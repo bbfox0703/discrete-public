@@ -1637,8 +1637,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 .DumpClassInfoAsync(userAssemblies)
                 .ConfigureAwait(true);
 
-            (string text, Il2cppHeaderBatchExporter.BatchStats stats) =
-                Il2cppHeaderBatchExporter.RenderFromBulk(userAssemblies, bulk);
+            // Off the UI thread: every field of every class is resolved against the whole pool.
+            (string text, Il2cppHeaderBatchExporter.BatchStats stats) = await Task
+                .Run(() => Il2cppHeaderBatchExporter.RenderFromBulk(userAssemblies, bulk))
+                .ConfigureAwait(true);
 
             await File.WriteAllTextAsync(path, text).ConfigureAwait(true);
 

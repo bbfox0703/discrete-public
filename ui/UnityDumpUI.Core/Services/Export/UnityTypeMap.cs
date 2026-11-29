@@ -20,7 +20,7 @@ namespace UnityDumpUI.Core.Services.Export;
 public readonly record struct ManagedTypeShape(
     int     SizeBytes,        // x64 sizeof for value types; 8 for pointers
     bool    IsPointer,        // true ⇒ field stores an 8-byte qword pointer
-    string  CeTypeKeyword,    // CE Structure Dissect type keyword
+    string  CeTypeKeyword,    // CE Structure Dissect type keyword; "Pointer" is not one for CE XML records
     string  CHeaderType);     // C/C++ header type keyword
 
 public static class UnityTypeMap
