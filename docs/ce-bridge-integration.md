@@ -88,15 +88,17 @@ during a push waits for it.
 4. *(Optional but useful)*: browse to a class / call a method / run an
    address lookup so you have something to push to CE.
 5. **Tools → "Inject Discrete Bridge into CE Table…"**. Embeds the **core**
-   only — `utils.lua` + `unity_dump.lua` (inject the backend DLL + start the
+   only — `discrete_utils.lua` + `unity_dump.lua` (inject the backend DLL + start the
    pipe) — plus the `Load Discrete Bridge` AA entry. The status banner ends
    with `Bridge ready (2 files + bootstrap AA) — enable "Load Discrete
    Bridge" in CE to activate`. Every other lua helper is embedded
    automatically by the action that needs it (see step 7) — you don't pick
    anything here.
 6. **Switch to CE**, find the new **Load Discrete Bridge** entry in
-   the address list, **toggle its checkbox**. Lua console prints
-   `[Discrete] Load Discrete Bridge: ready — DLL build N`.
+   the address list, **toggle its checkbox**. It stays ticked only when the
+   pipe answers for the game CE has open; otherwise CE refuses the tick and the
+   Lua Engine shows why. (With `DISCRETE_DEBUG = 1` a success prints
+   `[Discrete] Load Discrete Bridge: ready -- <backend> / DLL build N`.)
 7. *(Now or later)* push individual features to CE:
    - **Methods grid** → right-click an overload → *"Create AA in CE"*
      (Phase 18c — AOB scan + registersymbol; works with or without
@@ -122,8 +124,8 @@ That's the whole flow. Everything below is reference material.
 After step 5, `Table → Show table files` lists just the **core**:
 
 ```
-utils.lua             (~6 KB)   ← core (bootstrap loads it)
-unity_dump.lua        (~7 KB)   ← core (inject DLL + start pipe)
+discrete_utils.lua              ← core (unity_dump.lua loads it)
+unity_dump.lua                  ← core (inject DLL + start pipe)
 ```
 
 Each **Send to CE Table / Create AA** action then embeds the one lua helper
@@ -134,8 +136,22 @@ lua its own entries actually use:
 |---|---|---|
 | MethodCall → *Send to CE Table* | `unity_invoke.lua`            | `callUnityMethod` |
 | Methods → *Create AA in CE* (Mono JIT) | `unity_symbols.lua`     | `registerMethodSymbol` |
-| Methods → *register (sig-match)* (DLL-free) | `mono_registersymbol_helpers.lua` | `discrete_mono_registerSymbolBySignatureMatch` |
+| Methods → *register (sig-match)* (DLL-free) | `mono_registersymbol_helpers.lua` | `discrete_mono_registerSymbolEx` |
 | Address Lookup → *Send to CE Table* | *(none — pure asm symbol)* | — |
+
+**Re-embedding replaces what is loaded.** CE keeps one Lua state for the whole
+session, longer than any table, so a helper whose functions are already defined
+may be the copy of an older table or an older DiscreteUI. A row therefore
+compares the *text* of the table's file with the text that ran last
+(`_G.discrete_loadedFiles[<file>]`) and runs the file again when they differ;
+an unchanged file is not run twice. The core needs no such record: every tick
+of *Load Discrete Bridge* runs `unity_dump.lua`, which loads
+`discrete_utils.lua` from beside itself (never through `require`, whose cache
+would return an older copy) and publishes it as
+`package.loaded['discrete_utils']`. The un-prefixed `mono_*` helpers are
+replaced only when they came from this file; a user's own autorun functions of
+the same names stay. Rows pushed by an older DiscreteUI keep their old loader
+(load once per CE session) until they are pushed again.
 
 > **`register (sig-match)` is universal across Mono AND IL2CPP.** CE's
 > "Activate Mono features" dissector drives the `mono_*` Lua API on *both*
@@ -158,7 +174,7 @@ never embedded.
 The DLLs are **not** embedded — ship them next to the distributed `.CT`
 so they can be updated independently and stay off AV radar. Place all
 three (the bridge picks the right one at runtime by backend + bitness via
-`utils.lua`'s `M.dllPath`):
+`discrete_utils.lua`'s `M.findDll`):
 
 ```
 Discrete-Mono.dll        ← Mono, 64-bit
@@ -167,10 +183,35 @@ Discrete-Mono-x86.dll    ← Mono, 32-bit (renamed from dist/x86/Discrete-Mono.d
                             so it doesn't collide with the x64 name)
 ```
 
-`M.dllPath` searches the `.CT`'s own folder first (then the CE-install
-`discrete\` subfolder and `%LOCALAPPDATA%\discrete\`, then the legacy `Discrete_Dumper\`), checking
-file existence at each, so a stale CE dialog path can't send it to the
-wrong copy.
+A table script cannot ask CE which file its table came from, so `M.findDll`
+tries these places in order and takes the first that holds the right-bitness
+DLL (`Discrete-Mono-x86.dll`, or `x86\Discrete-Mono.dll` as in `dist\`, for a
+32-bit game). When none does, the error lists every place and, for one that was
+not searched, why:
+
+| # | Place | Condition |
+|---|---|---|
+| 0 | the global `DISCRETE_DLL_PATH` | a UTF-8 file path set by a script (Mode B does) |
+| 1 | the trainer's folder | CE was started by a trainer |
+| 2 | the folder of `unity_dump.lua` | it was run from a file outside CE's folder |
+| 3 | the open table's folder | CE's *Open* dialog (else *Save*) names a `.CT` that carries the bridge on disk. The dialogs keep the last table of the session, so a table without the bridge, or a last-saved one that is not the open one, is not used |
+| 4 | DiscreteUI's own folder | `%LOCALAPPDATA%\discrete\dll-dir.txt`, which DiscreteUI writes at startup when backend DLLs are beside it: UTF-8, no BOM, one absolute folder path, replaced atomically |
+| 5 | the open table's folder, unchecked | a `.CETRAINER`, or a table file Lua cannot read |
+| 6 | `<CE>\discrete\`, then `<CE>\` | |
+| 7 | `%LOCALAPPDATA%\discrete\`, then the legacy `Discrete_Dumper\` | |
+
+**Non-ASCII folders.** CE's `injectDLL` hands the path to `LoadLibraryA`, so it
+needs the ANSI code-page form of a path that CE's dialogs and the breadcrumb
+give as UTF-8 (`M.pathForms`, checked by converting back). A path without an
+exact ANSI form is refused before injecting; move the DLL to a plain path, or
+inject with DiscreteUI's *Pick & inject*, which does not go through CE.
+
+**What `injectDLL` returned is not believed on its own.** Afterwards the target's
+module list is asked, for a bounded time: a DLL that shows up is loaded even
+though CE returned `false` (it gave up waiting), and one that does not show up
+after `true` either failed to load or was mapped by hand (CE's *Always force load
+modules*). A hand-mapped copy is not supported (it cannot handle exceptions) and
+is never followed by a second injection into the same process.
 
 **Packaging helper.** `tools\Package-CTDist.ps1` assembles the
 distribution folder for you — it copies the three DLLs out of `dist\`,
@@ -194,14 +235,36 @@ distribution is one command too.
 Load Discrete Bridge       [ ]
 ```
 
-Each subsequent *Send to CE Table…* click adds one more entry. They all
-prepend the bridge-loaded guard so toggling them before *Load Discrete
-Bridge* prints a clear hint instead of silently failing.
+Each subsequent *Send to CE Table…* click adds one more entry. Those that use
+the pipe start with the bridge guard: CE refuses the tick, with a clear hint,
+unless *Load Discrete Bridge* was verified **for the process CE has open now**.
+
+### What a tick of *Load Discrete Bridge* proves
+
+`unity_dump.lua` returns its outcome (`ok`, `reason`, `pid`, `backend`, `build`,
+`started`) and the entry raises an error, so CE does not tick it, when there is
+no process, no Unity backend, no DLL, a failed injection, a pipe server that did
+not start, a pipe name another process holds, or a handshake that does not come
+from this process. The last one matters because the pipe name is global: the
+answer's backend, DLL build, pointer size, executable name (and process id, when
+a DLL sends one) are compared with the opened process.
+
+`_G.discrete_bridgeLoaded` then holds that **process id**. CE unticks every entry
+*without running `[DISABLE]`* when it opens another process, so the flag of a
+game that is gone must not count; every tick runs the whole start again (a mapped
+DLL is not injected twice). `true`, set by an entry from an older DiscreteUI, is
+still accepted by the rows.
 
 ### Teardown lifecycle (dormant only — no FreeLibrary)
 
-**Disable `Load Discrete Bridge` → dormant.** The `[DISABLE]` block calls
-`discreteShutdown()`, which invokes the DLL's `Discrete_Shutdown` export:
+**Disable `Load Discrete Bridge` → undoes what it started.** The entry owns the
+pipe of a process in which it injected the DLL or revived a dormant one
+(`_G.discrete_bridgeOwner` holds that process id). Only then does `[DISABLE]`
+call `discreteShutdown()`. A DLL that DiscreteUI or a proxy brought along keeps
+serving: unticking the entry leaves that pipe alone. To stop it anyway, run
+`discreteShutdown()` in CE's Lua Engine: it stops the pipe whoever started it.
+
+`discreteShutdown()` invokes the DLL's `Discrete_Shutdown` export:
 the pipe server thread is stopped + joined and the `runtime_invoke` MinHook
 detour is removed. The DLL stays **mapped** — re-enabling is cheap, since
 `unity_dump.lua`'s `main()` sees the module already mapped, skips
@@ -270,11 +333,13 @@ Two failure modes are distinct and the UI reports them differently:
 if syntaxcheck then return end
 -- WARNING: this AOB is the method prologue and is NOT guaranteed unique … (DLL pattern)
 --   ─or─  -- NOTE: AOB generated by the AOBMaker app and verified unique … (app route)
-…discrete_logScan helper (idempotent across scripts)…
 {$asm}
 // MainGame.PLY_WORK.AddGrowHpMax(System.Int32) → 0x7FF876123450
 aobscanmodule(PLY_WORK_AddGrowHpMax_int32, GameAssembly.dll, 48 8B …)
 registersymbol(PLY_WORK_AddGrowHpMax_int32)
+
+{$lua}
+…one-shot timer: report the symbol once the assembler pass registered it…
 
 [DISABLE]
 {$asm}
@@ -296,10 +361,11 @@ method-entry symbol at `anchor + injectionOffset` in a `{$lua}` block.
 [ENABLE]
 {$lua}
 if syntaxcheck then return end
-if not _G.discrete_bridgeLoaded then
-  print('[Discrete] Enable "Load Discrete Bridge" first')
-  return
+if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then
+  _G.DISCRETE_HAD_ERROR = true
+  error('[Discrete] Enable "Load Discrete Bridge" first')
 end
+…load unity_invoke.lua from the table, unless this version of it ran already…
 
 local args = {
   argInt32(7),
@@ -346,6 +412,20 @@ request after that; the same table goes to the clipboard as CE XML. The record
 tree has no read-only form, so the row's description warns that CE writes a
 longer typed text past the end of the string; the CE XML form carries a locked
 drop-down list instead, which leaves CE's value editor nothing to write.
+
+---
+
+### Foreign names in generated scripts
+
+Class, method and type names go into a script through `LuaText`: `Quoted` inside
+Lua literals (the value is exactly the name), `Comment` inside `--` / `//`
+comments (line breaks and control characters become spaces). Both break a closing
+long bracket, because AOBMaker carries the script inside one. `CeLuaVmTests`
+compiles every `{$lua}` block of every generator on CE's own Lua VM with names an
+obfuscator could produce.
+
+Symbols are registered with `donotsave` (`registerSymbol(name, address, true)`):
+a table saved while a row is ticked must not bring the old absolute address back.
 
 ---
 
@@ -469,23 +549,22 @@ caller check comes later.
 
 - Open CE's Lua console (`Ctrl+Alt+L`) before flipping the checkbox.
   Errors print there, not in DiscreteUI.
-- Most common cause: the `Discrete-{Backend}.dll` files aren't in
-  `<CE-install>/discrete/`. The bootstrap calls `unity_dump.lua` →
-  `injectDLL(<that path>)`. Either:
+- Most common cause: no `Discrete-{Backend}.dll` in any place the bridge looks;
+  the message lists them (see *Backend DLLs go beside the .CT*). Either:
   - Inject the DLL via DiscreteUI's *Pick & inject…* first (preferred —
     DiscreteUI knows where its own DLL is), then enable the bridge;
-  - Or copy the DLLs from `dist/` into `<CE-install>/discrete/`
-    once. The proxy-deploy panel doesn't help here — that's for the
+  - Or start DiscreteUI once: it records its folder for CE's scripts;
+  - Or copy the DLLs from `dist/` into `<CE-install>/discrete/`.
+    The proxy-deploy panel doesn't help here — that's for the
     proxy DLLs, not the dumper.
 
-### `[Discrete] DLL build symbol not yet resolvable` after enable
+### CE does not keep the bridge ticked
 
-The bridge loaded but `Discrete_GetBuildNumber` couldn't resolve via
-CE's symbolhandler. Either:
-- The DLL isn't injected (inject via DiscreteUI first); or
-- CE's symbolhandler hasn't finished scanning the freshly-injected DLL.
-  Wait a few seconds, then **disable + re-enable** the bridge entry.
-  The bootstrap re-runs and the smoke usually passes the second time.
+The bridge did not come up for the game CE has open, and the Lua Engine says why.
+`Pipe name conflict` / `the pipe answers for another process`: another game with
+Discrete loaded holds the pipe; close it. `the pipe does not answer` right after
+the first injection: wait a few seconds and tick again (the DLL is not injected a
+second time).
 
 ### "Send to CE Table" button is hidden
 
@@ -506,14 +585,10 @@ date. Discrete's wire payload is the same shape regardless of plugin
 version; you'll know you're hitting this if and only if the message
 text matches verbatim.
 
-### Re-enabling `Load Discrete Bridge` is a silent no-op
+### A game restart unticks everything
 
-By design — `_G.discrete_bridgeLoaded` is set after the first run.
-Disable + re-enable to pick up updated lua content. Toggling `[DISABLE]`
-runs `discreteShutdown()` (stops the pipe + removes the hook, DLL stays
-mapped) before clearing the flag, so re-enable restarts the pipe without
-re-injecting. The DLL stays mapped for the process lifetime — see
-*Teardown lifecycle* above for why there's no FreeLibrary unload.
+CE does that itself when it opens another process. Tick *Load Discrete Bridge*
+again: the rows refuse until the bridge was verified for the new process.
 
 ---
 
@@ -531,10 +606,10 @@ Run after any Phase 22 code change:
    `(1/4) Checking AOBMaker plugin availability…` →
    `(4/4) Creating Load Discrete Bridge AA entry…` →
    `Bridge ready (2 files + bootstrap AA) …`. Total ≤ 2 s.
-5. CE → `Table → Show table files`. Verify `utils.lua` + `unity_dump.lua`
+5. CE → `Table → Show table files`. Verify `discrete_utils.lua` + `unity_dump.lua`
    are present (the action helpers get embedded later, in steps 8–9).
-6. CE address list shows `Load Discrete Bridge` entry. Enable it. Lua
-   console prints `[Discrete] Load Discrete Bridge: ready — DLL build N`.
+6. CE address list shows `Load Discrete Bridge` entry. Enable it. It stays
+   ticked and nothing is printed (`DISCRETE_DEBUG = 1` prints the build).
 7. Inject the DLL via DiscreteUI's *Pick & inject…* (or skip if step 6
    already injected via the bootstrap). Browse a class.
 8. Methods grid → *Find overloads…* → tick one → *Push aobscan to CE*. A new

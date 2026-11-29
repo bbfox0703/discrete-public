@@ -43,7 +43,7 @@ You don't need C++ or .NET expertise — the tools handle that.
 | Requirement | Notes |
 |---|---|
 | **Windows 10 or 11**, x64 | DiscreteUI.exe is 64-bit only (32-bit games are still supported via cross-bitness injection). |
-| **Cheat Engine 7.5+** (7.6+ recommended) | Needed for `loadLibrary` / table-side scripts. |
+| **Cheat Engine 7.5+** (7.6+ recommended) | Needed for `injectDLL` / table-side scripts. |
 | **Latest Visual C++ Redistributable (x64)** | Required by both `DiscreteUI.exe` and the 64-bit backend DLLs. The "Visual C++ Redistributable for Visual Studio 2015-2022" covers everything we ship — Microsoft maintains forward-compat in this family across MSVC 14.x. [x64 download](https://aka.ms/vs/17/release/vc_redist.x64.exe). |
 | **Latest Visual C++ Redistributable (x86)** | Only required if you target 32-bit Unity Mono games. Same "2015-2022" redist covers x86 builds. [x86 download](https://aka.ms/vs/17/release/vc_redist.x86.exe). |
 | **.NET runtime** | **Not needed separately.** `DiscreteUI.exe` is published as Native AOT and is fully self-contained. |
@@ -100,7 +100,7 @@ End user extracts the release zip into `<CE-install>/discrete/`.
     ├── Discrete-Mono.dll       ← required for Mono targets
     ├── Discrete-IL2CPP.dll     ← required for IL2CPP targets
     ├── unity_dump.lua             ← required (injector)
-    ├── utils.lua                  ← required
+    ├── discrete_utils.lua         ← required
     ├── unity_symbols.lua          ← optional
     ├── unity_invoke.lua           ← optional
     ├── mono_registersymbol_helpers.lua  ← optional
@@ -111,8 +111,8 @@ End user extracts the release zip into `<CE-install>/discrete/`.
 
 The CT's `[ENABLE]` script does:
 ```lua
-dofile(getCheatEngineDir() .. 'discrete\\unity_dump.lua')
-inject(getOpenedProcessID())
+local r = dofile(getCheatEngineDir() .. 'discrete\\unity_dump.lua')
+if not r.ok then error(r.reason) end   -- CE then refuses the tick
 ```
 
 **Pro**: one install serves every Discrete-using CT.
@@ -131,7 +131,7 @@ Copy its `bootstrap()` function into your CT's autorun script, edit
 `bootstrap()` from your `[ENABLE]` block.
 
 Tip: embed only the files you actually use. A minimum-functional CT
-only needs `Discrete-{Mono,IL2CPP}.dll` + `utils.lua` +
+only needs `Discrete-{Mono,IL2CPP}.dll` + `discrete_utils.lua` +
 `unity_dump.lua`. Adding the optional scripts is a few extra KB each.
 
 **Pro**: end user does nothing — opens `.CT`, plays. No "download
@@ -182,6 +182,7 @@ After deploying (any mode above) and opening a Unity game in CE:
 
 ```lua
 -- Open CE's Lua console (View → Lua Engine, or Ctrl+Alt+L), then:
+DISCRETE_DEBUG = 1
 dofile([[<CE>\discrete\unity_dump.lua]])
 -- Output:
 --   [Discrete] Backend: IL2CPP — DLL injected (build N)
@@ -233,7 +234,7 @@ console — usually visible at the bottom of the Lua Engine window.
 ```lua
 -- Verify pipe + backend detection:
 dofile([[<CE>\discrete\unity_dump.lua]])
--- (the inject() call also prints the handshake)
+-- (DISCRETE_DEBUG = 1 first, to see the banners of a run that succeeds)
 
 -- Walk every class in an assembly (large output — pipe it):
 dofile([[<CE>\discrete\unity_symbols.lua]])

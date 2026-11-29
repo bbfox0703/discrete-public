@@ -24,7 +24,7 @@ Two changes fix this:
 
 - A flag controls informational / progress / data output. Default **off**.
 - The flag is the global **`DISCRETE_DEBUG`** (set `DISCRETE_DEBUG = 1` before
-  running a script to opt in) — or, in `utils.lua` consumers, `U.DEBUG = true`.
+  running a script to opt in) — or, in `discrete_utils.lua` consumers, `U.DEBUG = true`.
 - When the flag is **off**, `log()` / `dbg()` / `warn()` print **nothing**.
 - When the flag is **on**, everything prints **and** the Lua Engine is left open
   so you can actually read it (see rule 3).
@@ -66,17 +66,18 @@ CE API notes (verified against `celua.txt`):
 - `synchronize(fn)` — runs `fn` on the main thread; form methods must run there.
 - `celua.txt` documents lowercase `close()` / `hide()`. CE also exposes the
   published Pascal `Close()` (the form's real method, what the user runs). The
-  `utils.lua` helper tries `Close()` → `close()` → `hide()`, each `pcall`-guarded,
+  `discrete_utils.lua` helper tries `Close()` → `close()` → `hide()`, each `pcall`-guarded,
   so it works on any CE build. Inline snippets use `e.Close()` for brevity;
   wrap the whole `synchronize` in `pcall` if the surrounding block isn't already
   guarded.
 
-## Reference implementation — `scripts/utils.lua`
+## Reference implementation — `scripts/discrete_utils.lua`
 
-Files that `require 'utils'` get the whole convention for free:
+Files that use it get the whole convention for free (`unity_dump.lua` loads it
+from beside itself and publishes it under this name):
 
 ```lua
-local U = require 'utils'
+local U = require 'discrete_utils'
 
 U.DEBUG = false               -- or set global DISCRETE_DEBUG = 1
 
@@ -91,7 +92,7 @@ end)
 -- it closes the Lua Engine; on any error it prints it and leaves the window up.
 ```
 
-`utils.lua` API added for this convention:
+`discrete_utils.lua` API added for this convention:
 
 - `U.DEBUG` — per-module flag (default `false`). Global `DISCRETE_DEBUG == 1`
   also enables output.
@@ -105,21 +106,21 @@ end)
 
 ## Shared globals (the cross-script protocol)
 
-Standalone files and generated AA blocks can't share `utils.lua`'s module
+Standalone files and generated AA blocks can't share `discrete_utils.lua`'s module
 state, so two globals carry the convention across every surface:
 
 - **`_G.DISCRETE_DEBUG`** — set to `1` to enable verbose output and keep the
   Lua Engine open (so you can read it). Off/absent by default.
 - **`_G.DISCRETE_HAD_ERROR`** — the shared "did anything fail?" flag. Every
   `err()` sets it `true`; an entry point resets it `false` at the start; the
-  close-tail closes the Lua Engine only when it's still `false`. `utils.lua`'s
+  close-tail closes the Lua Engine only when it's still `false`. `discrete_utils.lua`'s
   `err()`/`resetError()` mirror the module-local flag to this global too.
 
-## Standalone files (no `require 'utils'`)
+## Standalone files (no `discrete_utils.lua`)
 
 `unity_symbols.lua`, `unity_invoke.lua`, and `mono_registersymbol_helpers.lua`
 are drop-in single files (embedded individually in a `.CT`), so they can't
-depend on `utils.lua`. They are **libraries** — the user calls their functions
+depend on `discrete_utils.lua`. They are **libraries** — the user calls their functions
 interactively or from an AA — so they do NOT auto-close the Lua Engine (that
 would disrupt an interactive session); they only DEBUG-gate their output. Each
 embeds this self-contained header:
@@ -185,6 +186,8 @@ generated `[ENABLE]` and `[DISABLE]` block:
    leaves the Lua Engine visible with the message. This covers:
    - a missing prerequisite ("file missing from CT", "parse error", "Enable
      Load Discrete Bridge first");
+   - a bridge that did not come up: `unity_dump.lua` returns its outcome and
+     *Load Discrete Bridge* raises for a failed one;
    - a **failed registration**. The register helpers print why and return
      `false`; the block collects the results in a local `registered`, and when
      one is false it unregisters its symbols (the entry's `[DISABLE]` will never
@@ -207,8 +210,8 @@ must be updated in lockstep.**
 Two per-generator caveats:
 
 - **`AobAaScriptGenerator`** reports its result from a **deferred timer**
-  (`discrete_runAfterAsm`) because the `{$asm}` scan hasn't run when the
-  synchronous `{$lua}` block ends. So its `discrete_logScan` must set
+  (`runAfterAsm`) because the `{$asm}` scan hasn't run when the
+  synchronous `{$lua}` block ends. So its `logScan` must set
   `_G.DISCRETE_HAD_ERROR = true` on a `NOT FOUND` (and gate its success line),
   and the close-tail must go at the **end of the deferred callback**, not the
   end of the synchronous block — otherwise it would close before success/failure
@@ -222,7 +225,7 @@ Two per-generator caveats:
 
 ## Rollout status
 
-- [x] `scripts/utils.lua` + `dist/utils.lua` — reference implementation
+- [x] `scripts/discrete_utils.lua` — reference implementation
       (`DEBUG` flag, gated `log`/`dbg`/`warn`, always-print `err` + sticky flag,
       `closeLuaEngine`/`closeLuaEngineIfQuiet`/`guard`, mirrors `_G.DISCRETE_HAD_ERROR`).
 - [x] `scripts/unity_dump.lua` — first adopter (`U.guard(main)`; success is
@@ -236,7 +239,7 @@ Two per-generator caveats:
 - [x] `scripts/mono_registersymbol_helpers.lua` — shadow-`print` gate + `eprint`
       for failures.
 - [x] C# generators: `MonoRegisterSymbolAaScriptGenerator`, `AobAaScriptGenerator`
-      (close-tail inside the deferred `discrete_runAfterAsm` callback),
+      (close-tail inside the deferred `runAfterAsm` callback),
       `AddressLookupAaScriptGenerator`, `BootstrapAaScriptGenerator` (+ their tests)
       and the shared `AaLuaLoader` `AppendHadErrorReset`/`AppendCloseLuaEngineTail`
       tail (`AppendSelfLoad` failures raise an error).
