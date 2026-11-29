@@ -51,7 +51,14 @@
               <DataGridTextColumn Header="Class FQN" Binding="{Binding ClassFqn}" Width="Auto" MinWidth="240" SortMemberPath="ClassFqn" CanUserSort="True"/>
               <DataGridTextColumn Header="Assembly" Binding="{Binding Assembly}" Width="Auto" MinWidth="140" SortMemberPath="Assembly" CanUserSort="True"/>
               <DataGridTextColumn Header="Presence" Binding="{Binding PresenceDisplay}" Width="80" SortMemberPath="Presence" CanUserSort="True"/>
-              <DataGridTextColumn Header="Inst (avg±sd)" Binding="{Binding InstancesDisplay}" Width="120" SortMemberPath="AvgInstances" CanUserSort="True"/>
+              <DataGridTemplateColumn Header="Inst (avg±sd)" Width="120" SortMemberPath="AvgInstances" CanUserSort="True">
+                <DataGridTemplateColumn.CellTemplate>
+                  <DataTemplate>
+                    <TextBlock Text="{Binding InstancesDisplay}" VerticalAlignment="Center" Margin="4,0"
+                               ToolTip.Tip="{Binding TruncatedNote}"/>
+                  </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+              </DataGridTemplateColumn>
               <DataGridTextColumn Header="CV" Binding="{Binding CvDisplay}" Width="70" SortMemberPath="Cv" CanUserSort="True"/>
               <DataGridTextColumn Header="Fld" Binding="{Binding FieldCount}" Width="55" SortMemberPath="FieldCount" CanUserSort="True"/>
               <DataGridTextColumn Header="Prim%" Binding="{Binding PrimitivePctDisplay}" Width="65" SortMemberPath="PrimitiveFieldRatio" CanUserSort="True"/>

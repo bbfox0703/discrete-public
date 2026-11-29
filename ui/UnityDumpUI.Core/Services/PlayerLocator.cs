@@ -1494,6 +1494,11 @@ public sealed class PlayerLocator
         GetAssembliesResult assemblies;
         try { assemblies = await _backend.GetAssembliesAsync(ct).ConfigureAwait(false); }
         catch (PipeProtocolException ex) { notes.Add($"classes: getAssemblies failed ({ex.Message})"); return; }
+        if (!string.IsNullOrEmpty(assemblies.Error))
+        {
+            notes.Add($"classes: getAssemblies failed ({assemblies.Error})");
+            return;
+        }
 
         // Assembly-CSharp(-firstpass) first — that's where the pawn class
         // lives in the overwhelming majority of games; asmdef assemblies after.

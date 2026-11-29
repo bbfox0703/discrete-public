@@ -1517,6 +1517,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // we don't want a partial dump as a result of UI lag.
             GetAssembliesResult asmResult = await _backend
                 .GetAssembliesAsync().ConfigureAwait(true);
+            if (!string.IsNullOrEmpty(asmResult.Error))
+            {
+                ErrorMessage = $"getAssemblies failed: {asmResult.Error}";
+                return;
+            }
             var userAssemblies = SystemAssemblyFilter.SelectUserAssemblies(
                 asmResult.Assemblies.Select(a => a.Name));
             if (userAssemblies.Count == 0)
@@ -1599,6 +1604,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             GetAssembliesResult asmResult = await _backend
                 .GetAssembliesAsync().ConfigureAwait(true);
+            if (!string.IsNullOrEmpty(asmResult.Error))
+            {
+                ErrorMessage = $"getAssemblies failed: {asmResult.Error}";
+                return;
+            }
             var userAssemblies = SystemAssemblyFilter.SelectUserAssemblies(
                 asmResult.Assemblies.Select(a => a.Name));
             if (userAssemblies.Count == 0)

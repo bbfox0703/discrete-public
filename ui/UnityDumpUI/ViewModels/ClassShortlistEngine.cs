@@ -92,6 +92,20 @@ public sealed class ClassShortlistRow
 
     public required bool IsSynthetic { get; init; }
 
+    /// <summary>Snaps in which the capture budget ran out before this class, so its
+    /// instances were not captured and a count of 0 means "unknown".</summary>
+    public int TruncatedSnaps { get; init; }
+
+    /// <summary>The budgets that cut this class, as the DLL names them.</summary>
+    public IReadOnlyList<string> TruncatedBy { get; init; } = Array.Empty<string>();
+
+    public bool IsTruncated => TruncatedSnaps > 0;
+
+    /// <summary>Tooltip for a cut class; null for a complete one.</summary>
+    public string? TruncatedNote => IsTruncated
+        ? $"Instances not captured in {TruncatedSnaps} of {SnapCount} snapshot(s): {string.Join(", ", TruncatedBy)}."
+        : null;
+
     /// <summary>Full field shape (first-seen order). Drives the 29i-1
     /// class-structure browser's preview column + detail panel.</summary>
     public required IReadOnlyList<ClassFieldInfo> Fields { get; init; }
@@ -113,7 +127,7 @@ public sealed class ClassShortlistRow
             return s;
         }
     }
-    public string InstancesDisplay => $"{AvgInstances:0} ± {StdDevInstances:0.0}";
+    public string InstancesDisplay => $"{AvgInstances:0} ± {StdDevInstances:0.0}" + (IsTruncated ? " ⚠" : string.Empty);
     public string CvDisplay        => Cv.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture);
     public string PrimitivePctDisplay => Pct(PrimitiveFieldRatio);
     public string StringPctDisplay    => Pct(StringFieldRatio);
@@ -142,6 +156,8 @@ public static class ClassShortlistEngine
         public required string ClassFqn;
         public required bool   IsSynthetic;
         public int[]               PerSnap     = Array.Empty<int>();
+        public HashSet<int>        TruncatedSnaps = new();
+        public SortedSet<string>   TruncatedBy    = new(StringComparer.Ordinal);
         // First-seen field shape, ordered. Replaces the old name-only
         // HashSet (29i-1) so the structure browser can render type + kind.
         public Dictionary<string, ClassFieldInfo> Fields = new(StringComparer.Ordinal);
@@ -183,6 +199,12 @@ public static class ClassShortlistEngine
                         PerSnap     = new int[snapCount],
                     };
                     byKey[key] = acc;
+                }
+
+                if (!string.IsNullOrEmpty(c.Truncated))
+                {
+                    acc.TruncatedSnaps.Add(s);
+                    acc.TruncatedBy.Add(c.Truncated);
                 }
 
                 if (c.Instances is null) continue;
@@ -244,6 +266,8 @@ public static class ClassShortlistEngine
                 ArrayFieldRatio     = acc.ArrayObs     / total,
                 NullFieldRatio      = acc.NullObs      / total,
                 IsSynthetic         = acc.IsSynthetic,
+                TruncatedSnaps      = acc.TruncatedSnaps.Count,
+                TruncatedBy         = acc.TruncatedBy.ToList(),
             });
         }
 

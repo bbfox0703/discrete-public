@@ -1023,9 +1023,13 @@ public sealed partial class PivotViewModel : ObservableObject
                 evicted++;
             }
 
+            int truncated = _allShortlistRows.Count(r => r.IsTruncated);
+            string truncNote = truncated > 0
+                ? $" ⚠ {truncated:N0} class(es) have uncaptured instances (snapshot budget)."
+                : string.Empty;
             ShortlistStatus =
                 $"Analyzed {_allShortlistRows.Count:N0} class(es) in {sw.ElapsedMilliseconds} ms — " +
-                $"{ClassShortlist.Count:N0} shown. Double-click a row to set Class FQN.";
+                $"{ClassShortlist.Count:N0} shown. Double-click a row to set Class FQN.{truncNote}";
             _logger.Write(SnapshotStore.LogCategory,
                 $"PivotShortlist: snaps={selected.Count} asm='{AssemblyFilter}' → {_allShortlistRows.Count} classes in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
@@ -1051,7 +1055,8 @@ public sealed partial class PivotViewModel : ObservableObject
         {
             if (!ShortlistShowSynthetic && row.IsSynthetic) continue;
             if (!ShortlistShowPartial && row.Presence < row.SnapCount) continue;
-            if (row.FieldCount < 2) continue;   // nothing to key+value on
+            // Nothing to key+value on, unless the fields are only unknown.
+            if (row.FieldCount < 2 && !row.IsTruncated) continue;
             if (nameFilter is not null &&
                 row.ClassFqn.IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
