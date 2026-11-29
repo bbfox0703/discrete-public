@@ -46,6 +46,10 @@
 `SIBLING-SYNC-REVIEW-2026-11-29`）。仍存在的已知限制：沒有解析出型別的陣列元素與物件末端的 reference-like 欄位維持 pointer 寬度；pid
 被系統重用時，舊的擁有紀錄可能殘留。
 
+改進項（SYNC-30、32–41）另由兩個 reader 複檢：pipe 與 Lua 5 筆、匯出與 AOBMaker 9 筆，全部 `FIXED`（dev-log
+`SIBLING-IMPROVE-REVIEW-2026-11-29`）。仍存在的限制：舊 DLL 或 `List<T>` 的同名 enum 以匯出類別的 assembly 先找到者為準；舊版已存檔的
+列自己的 [DISABLE] 仍會移除 symbol；對舊 DLL 每次 RPC 都要先 handshake。
+
 ## 需要維護者決定
 
 | ID | 項目 | 兩種做法 | Status |

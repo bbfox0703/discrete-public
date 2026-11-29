@@ -24,6 +24,24 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1599) — The improvements reviewed by readers who did not write them `[SIBLING-IMPROVE-REVIEW-2026-11-29]`
+
+- **Pipe, UI and Lua rows (5):** the "…" button comes back after a disconnect; a full DLL refuses a client instead of accepting and
+  never answering it (an instance is offered only while a slot is free, and the spare one stays parked so the name is kept);
+  "Connected" also pings the bulk connection, and the cancel fallback has a deadline; the symbol-release scan is linear (an
+  embedded hex blob froze CE for seconds); a picker connects only on a row; the proof over the old name is tried twice.
+- **Exports and AOBMaker (9):** IL2CPP enum members come from the class itself (image + token, or the declaring chain), so nested
+  enums have lists and a name shared by two types is refused; "not found" no longer turns the lists off; lists are per assembly; a
+  held push is dropped when its game goes; empty objects, array limit 0 and spare list capacity are not reported as losses; a
+  table sent to CE carries no enum rows. Fields carry `enum_class`.
+- **Behaviour change:** `il2cppGetMetadataTypeFields` takes a nested type as `Outer/Inner` with the outer namespace.
+- **Proof on real metadata:** `metadata-cli check-identity` over the seven golden games (7.5k–40.5k types each): 0 wrong, 0 lost. A
+  lookup by name alone would return another type for 61–359 enums per game. `metadata_golden.py` requires its exit code.
+- **Tests:** `CI=true build.cmd publish`: C# 1749, Rust 121 / 122, C++ 2175 / 2176, Lua 78 + 368, golden 1589 + 33, no warnings;
+  `proxy_precrt_gate --all`; the AOT UI opens and exits 0. Not verified: CE, AOBMaker, a game, the driven UI.
+
+-----
+
 ## 2026-11-29 (build 1598) — One pipe per game; entries that share a symbol; calls that untick themselves `[PIPE-PER-PROCESS-2026-11-29]`
 
 - **SYNC-41** The DLL serves `\\.\pipe\DiscreteBfx_<pid>`, and the old `\\.\pipe\DiscreteBfx` while it can own it, so saved tables and
