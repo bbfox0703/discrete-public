@@ -3146,7 +3146,8 @@ void Test_AL11_LoggerAtomicAppendAndConcurrentRename() {
 
 }  // namespace
 
-// =====================================================================// Address operands of a 32-bit AOB pattern: the caller's memory query decides
+// ============================================================================
+// Address operands of a 32-bit AOB pattern: the caller's memory query decides
 // which 4-byte operands are wildcarded.
 // ============================================================================
 void Test_DR1_AobAddressOperands() {
@@ -3230,8 +3231,6 @@ void Test_DR5_MetadataLoadGate() {
     CHECK(!rejected.ShouldTry(std::numeric_limits<std::uint64_t>::max()));
 }
 
-int main() {
-=======
 int main(int argc, char** argv) {
     if (argc == 2) return RunPipeServerChildMode(argv[1]);
 

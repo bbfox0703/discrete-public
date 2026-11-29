@@ -12,9 +12,9 @@
 ## Summary
 
 <!-- derived: begin -->
-- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 97 CLOSED, 21 OPEN
-- **Residual and new issues:** 65 — 32 OPEN, 33 FIXED
-- **Open by severity:** 3 High, 10 Medium, 19 Low
+- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 104 CLOSED, 14 OPEN
+- **Residual and new issues:** 67 — 18 OPEN, 49 FIXED
+- **Open by severity:** 2 High, 5 Medium, 11 Low
 <!-- derived: end -->
 
 ## Findings
@@ -23,12 +23,12 @@
 |---|---|---|---|---|---|
 | A-H1 | High | FreeLibrary（`lpReserved == NULL`）收尾路徑在 loader lock 下必然卡住或在卸載後回跳進已 unmap 的程式碼 | 1539 | VERIFIED | CLOSED |
 | A-H2 | High | `ScanForValue` / `ScanForString` 宣告 `noexcept`，但內部會配置記憶體、開 thread；在 32-bit 遊戲中失敗會 `std::terminate` 直接殺掉遊戲 | 1533 | VERIFIED | CLOSED |
-| A-M1 | Medium | 某個 client 斷線時，可能取消另一個 client 正在跑的 scan | 1542 | PARTIAL | OPEN |
+| A-M1 | Medium | 某個 client 斷線時，可能取消另一個 client 正在跑的 scan | 1542 | PARTIAL | CLOSED |
 | A-M2 | Medium | `ReadLine` 會丟掉同一次 `ReadFile` 中 `'\n'` 之後的位元組 | 1542 | VERIFIED | CLOSED |
-| A-M3 | Medium | Named pipe 缺少遠端拒絕與 instance 擁有權保護，而且 pipe 名稱是全機共用 | 1555 | REGRESSED | OPEN |
+| A-M3 | Medium | Named pipe 缺少遠端拒絕與 instance 擁有權保護，而且 pipe 名稱是全機共用 | 1555 | REGRESSED | CLOSED |
 | A-M4 | Medium | 公開 export 繞過 per-PID single-init 閘門 | 1555 | VERIFIED | CLOSED |
 | A-M5 | Medium | Proxy 的 backend 偵測 5 秒就放棄，而且不留任何 log | 1556 | VERIFIED | CLOSED |
-| A-M6 | Medium | Memory.cpp 的掃描 helper 違反 SEH-leaf rule，把 `bad_alloc` 當成「讀取失敗」吞掉 | 1556 | PARTIAL | OPEN |
+| A-M6 | Medium | Memory.cpp 的掃描 helper 違反 SEH-leaf rule，把 `bad_alloc` 當成「讀取失敗」吞掉 | 1556 | PARTIAL | CLOSED |
 | A-M7 | Medium | `MainThreadHook::Uninstall` 的 detour drain 有進入競態，而且實際上限是約 31 秒而不是 2 秒 | 1554 | VERIFIED | CLOSED |
 | A-M8 | Medium | `Discrete_Shutdown` 的收尾順序讓卡在 `SubmitAndWait` 的 worker 拖垮 pipe drain | 1554 | VERIFIED | CLOSED |
 | A-M9 | Medium | Proxy installer 的 Detect 與 Install 對「第三方 proxy 共存」的判斷互相矛盾 | 1549 | VERIFIED | CLOSED |
@@ -39,19 +39,19 @@
 | A-L2 | Low | 文件與實作不一致 / 過時註解（含 AUDIT 訊號 2、3） | 1586 | VERIFIED | CLOSED |
 | A-L3 | Low | `Discrete_StopPipe` → `Discrete_StartPipe` 會讓 disconnect hooks 永久消失 | 1554 | VERIFIED | CLOSED |
 | A-L4 | Low | `WriteLine` 為了附加 `'\n'` 複製整份回應 | 1586 | VERIFIED | CLOSED |
-| A-L5 | Low | `ReadLine` 超過 1 MiB 時直接斷線，不回錯誤 | 1542 | PARTIAL | OPEN |
-| A-L6 | Low | Stop / Start 循環的邊界狀況 | 1555 | PARTIAL | OPEN |
+| A-L5 | Low | `ReadLine` 超過 1 MiB 時直接斷線，不回錯誤 | 1542 | PARTIAL | CLOSED |
+| A-L6 | Low | Stop / Start 循環的邊界狀況 | 1555 | PARTIAL | CLOSED |
 | A-L7 | Low | `ScanCancel::RequestCancel` 的 check-then-store 有 TOCTOU | 1542 | VERIFIED | CLOSED |
 | A-L8 | Low | 注入器的成功判定與權限 | 1587 | VERIFIED | CLOSED |
 | A-L9 | Low | `inject-x86` 把 `IsWow64Process` 失敗回報成「目標是 x64」，非 ASCII 路徑會截斷 stdout | 1587 | VERIFIED | CLOSED |
-| A-L10 | Low | Proxy 的小問題 | 1586 | PARTIAL | OPEN |
+| A-L10 | Low | Proxy 的小問題 | 1586 | PARTIAL | CLOSED |
 | A-L11 | Low | Logger 跨模組併寫與 DllMain 內的例外風險 | 1586 | VERIFIED | CLOSED |
 | A-L12 | Low | Magic string：`LogLoadedModules` 直接寫 `L"init"` | 1539 | VERIFIED | CLOSED |
 | A-L13 | Low | `AOBScan` / `AOBScanModule` 是 dead code，而且沒有 SEH 保護 | 1556 | VERIFIED | CLOSED |
 | A-L14 | Low | SEH 讀取會吞掉 `STATUS_GUARD_PAGE_VIOLATION` | 1556 | VERIFIED | CLOSED |
 | A-L15 | Low | `g_scanThreadCap` 是全域狀態，多個 client 同時掃描時互相覆寫 | 1553 | VERIFIED | CLOSED |
 | A-L16 | Low | `SubmitAndWait` 的 inline main-thread 路徑沒有設定 `t_inside_work_item` | 1554 | VERIFIED | CLOSED |
-| A-L17 | Low | Proxy deploy 的批次作業會作用在被 filter 隱藏的已選列；安裝不是原子操作 | 1587 | PARTIAL | OPEN |
+| A-L17 | Low | Proxy deploy 的批次作業會作用在被 filter 隱藏的已選列；安裝不是原子操作 | 1587 | PARTIAL | CLOSED |
 | A-L18 | Low | Identity guard 的覆蓋與語意 | 1588 | VERIFIED | CLOSED |
 | A-L19 | Low | `proxy_precrt_gate.py --all` 在兩個 proxy 都沒 build 時回報 PASS | 1588 | VERIFIED | CLOSED |
 | A-L20 | Low | Disconnect hook 在每次 client 斷線都觸發 full GC（跨模組觀察） | 1586 | VERIFIED | CLOSED |
@@ -146,19 +146,21 @@
 
 | ID | From | Severity | Issue | Status | Where / why |
 |---|---|---|---|---|---|
-| A-R1 | A-M3, A-L6 | High | acceptor 自行停止後再 `Start()`，對 joinable 的 `std::thread` 賦值 → `std::terminate` | OPEN |  |
-| A-R2 | A-M3, A-L6 | Medium | FIRST_PIPE_INSTANCE 衝突後 pipe server 永久停擺，不重試 | OPEN |  |
-| A-R3 | NEW | Medium | `ServeClient` 的 `monitor` thread 沒有 RAII，例外離開即 `std::terminate`（同 B-R16、C-R11） | OPEN |  |
-| A-R4 | NEW | Medium | 行程結束時 static `g_worker` 解構 → fast-fail 0xC0000409 | OPEN |  |
-| A-R5 | A-M6, A-L14 | Medium | runtime 呼叫 shim 也換成只攔記憶體錯誤的 SEH filter，整數除零／illegal instruction／C++ 例外會殺掉遊戲 | OPEN |  |
-| A-R6 | A-M6 | Low | 掃描 worker 的 `bad_alloc` 仍靜默截斷結果 | OPEN |  |
-| A-R7 | A-M1 | Low | 兩個 client 都在掃描時，一個斷線會取消另一個（同 C-R10） | OPEN |  |
-| A-R8 | A-L5 | Low | `-32600 request too large` 的回應通常送不到 client | OPEN |  |
-| A-R9 | A-M5 | Low | proxy loader thread／ntdll callback 留在沒有 pin 住的 proxy；每次 DLL load 都做檔案 I/O | OPEN |  |
-| A-R10 | A-M6 | Low | 掃描器會掃到自己的 64 KB 複製視窗 | OPEN |  |
-| A-R11 | A-L10 | Low | winmm proxy 缺少 RtMidi 等使用者需要的 export | OPEN |  |
-| A-R12 | A-L8 | Low | 注入成功判定接受任何同檔名的 module | OPEN |  |
-| A-R13 | A-L17 | Low | proxy 安裝的 rollback 缺口與 `.discrete.bak`／`.tmp` 殘留 | OPEN |  |
+| A-R1 | A-M3, A-L6 | High | acceptor 自行停止後再 `Start()`，對 joinable 的 `std::thread` 賦值 → `std::terminate` | FIXED | build 1592 |
+| A-R2 | A-M3, A-L6 | Medium | FIRST_PIPE_INSTANCE 衝突後 pipe server 永久停擺，不重試 | FIXED | build 1592 |
+| A-R3 | NEW | Medium | `ServeClient` 的 `monitor` thread 沒有 RAII，例外離開即 `std::terminate`（同 B-R16、C-R11） | FIXED | build 1592 |
+| A-R4 | NEW | Medium | 行程結束時 static `g_worker` 解構 → fast-fail 0xC0000409 | FIXED | build 1592 |
+| A-R5 | A-M6, A-L14 | Medium | runtime 呼叫 shim 也換成只攔記憶體錯誤的 SEH filter，整數除零／illegal instruction／C++ 例外會殺掉遊戲 | FIXED | build 1592 |
+| A-R6 | A-M6 | Low | 掃描 worker 的 `bad_alloc` 仍靜默截斷結果 | FIXED | build 1592 |
+| A-R7 | A-M1 | Low | 兩個 client 都在掃描時，一個斷線會取消另一個（同 C-R10） | FIXED | build 1592 |
+| A-R8 | A-L5 | Low | `-32600 request too large` 的回應通常送不到 client | FIXED | build 1592 |
+| A-R9 | A-M5 | Low | proxy loader thread／ntdll callback 留在沒有 pin 住的 proxy；每次 DLL load 都做檔案 I/O | FIXED | build 1592 |
+| A-R10 | A-M6 | Low | 掃描器會掃到自己的 64 KB 複製視窗 | FIXED | build 1592 |
+| A-R11 | A-L10 | Low | winmm proxy 缺少 RtMidi 等使用者需要的 export | FIXED | build 1592 |
+| A-R12 | A-L8 | Low | 注入成功判定接受任何同檔名的 module | FIXED | build 1592 |
+| A-R13 | A-L17 | Low | proxy 安裝的 rollback 缺口與 `.discrete.bak`／`.tmp` 殘留 | FIXED | build 1592 |
+| A-R14 | NEW | Low | pipe 名稱被別的遊戲佔用時，`unity_dump.lua` 仍印 "Pipe ready" | OPEN |  |
+| A-R15 | NEW | Low | Mono `FindAllInstances`／`ReverseLookupIndex` 的候選 vtable 存在 heap vector，會被同一次走訪掃到 | OPEN |  |
 | B-R1 | B-M9 | High | IL2CPP field xref 丟掉 chained `.pdata` fragment 裡的所有命中（實測佔程式碼 3.5–24%） | OPEN |  |
 | B-R2 | B-M8 | High | Mono `findFieldReferences` 對每個 MemberRef 呼叫會 assert 的 `mono_field_from_token`，可能 abort 遊戲 | OPEN |  |
 | B-R3 | B-M4 | Medium | vtable 建立前 `[ThreadStatic]` 欄位未被識別，回傳 ok 與錯誤位址 | OPEN |  |
@@ -174,7 +176,7 @@
 | B-R13 | B-L1 | Low | klass offset 校正又是 `call_once`，而且非原子發布 | OPEN |  |
 | B-R14 | B-L6 | Low | `getEnumValues` 仍只看 parent 簡單名稱 | OPEN |  |
 | B-R15 | B-L8 | Low | 仍有未經 SEH 的 runtime accessor | OPEN |  |
-| B-R16 | NEW | Medium | （與 A-R3 同一問題，由 B 區塊獨立發現） | OPEN |  |
+| B-R16 | NEW | Medium | （與 A-R3 同一問題，由 B 區塊獨立發現） | FIXED | build 1592 |
 | B-R17 | B-L3, B-L12 | Low | dead code（`ContainsKlass`、`ContainsVtable`、`SehGetVtable`、未用的 string binding）與過時註解 | OPEN |  |
 | C-R1 | C-H1 | High | snapshot 的 `SnapshotFieldEntry.Offset` 仍是 `ulong`，遇到 `[ThreadStatic]`（-1）整個 snapshot 失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R2 | C-H3 | High | v29+ FieldDefault 的 I1/U1/I2/U2/U4/負 I4 解碼全錯，測試鎖住錯誤值 | FIXED | dev-log AUDIT-RESIDUAL-C |
@@ -185,8 +187,8 @@
 | C-R7 | C-L3 | Low | class-scoped `scanFieldValue` 沒有套用 instance set 對齊 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R8 | C-L6 | Low | 5 分鐘 idle 過期現在也作用在 refine／view | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R9 | C-L2 | Low | `pipe-protocol.md` 數節仍與程式碼不符 | FIXED | dev-log AUDIT-RESIDUAL-C |
-| C-R10 | C-M1 | Low | `cancelScan` 仍是 process-global（同 A-R7） | OPEN |  |
-| C-R11 | NEW | Low | （與 A-R3 同一問題，由 C 區塊獨立發現） | OPEN |  |
+| C-R10 | C-M1 | Low | `cancelScan` 仍是 process-global（同 A-R7） | FIXED | build 1592 |
+| C-R11 | NEW | Low | （與 A-R3 同一問題，由 C 區塊獨立發現） | FIXED | build 1592 |
 | D-R1 | D-H1 | Medium | 32-bit AOB：絕對位址 imm32 仍是 literal | FIXED | build 1591 |
 | D-R2 | D-M6, D-M4 | Medium | `metadata_golden.json` 沒有隨 D-M6 rebaseline，golden 閘門在有 fixture 的機器上失敗 | FIXED | build 1591 |
 | D-R3 | D-M7 | Medium | SDK patch 浮動 + lock file 含 SDK 隱含套件，之後會讓 CI locked restore 失敗 | FIXED | build 1591 |

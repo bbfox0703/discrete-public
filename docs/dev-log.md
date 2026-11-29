@@ -24,6 +24,33 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1592) — Pipe server, scans, proxies, injector: the block A residuals `[AUDIT-RESIDUAL-A-2026-11-29]`
+
+- **A-R1**, **A-R2** A pipe-name conflict is retried until the server is stopped, so a game started while an older one still
+  owns the name connects once it is free. It used to stop for good, and the next `Discrete_StartPipe` ended the game by
+  assigning to a joinable `std::thread`.
+- **A-R3** (**B-R16**, **C-R11**) An exception out of a request costs the client its connection, not the game: the disconnect
+  monitor is RAII and `Dispatch` catches everything. **A-R4** A game that exits normally no longer fast-fails with
+  0xC0000409: the acceptor is a raw handle, and the detours stop reaching destroyed statics.
+- **A-R5** The 205 runtime-call shims contain a divide by zero, an illegal instruction or a C++ exception again; the
+  memory-only filter stays on memory reads.
+- **A-R6** A scan worker that runs out of memory fails the RPC instead of shortening the list. **A-R10** Scanners keep their
+  copy windows on the worker stack, so they cannot match their own copies.
+- **A-R7** (**C-R10**) One cancel token per connection. A disconnect cancels its own scan; `cancelScan` cancels the scans of
+  the calling client process. **A-R8** An oversized request is skipped and answered -32600, and the session goes on.
+- **A-R9** The proxy pins itself before its loader thread starts and polls modules only. **A-R11** winmm exports 181 / 193 and
+  version 17 / 17 of the system DLL's names (x64 / x86), the x86 stdcall arity compared with SysWOW64; the pre-CRT gate
+  checks completeness, calls every export before DllMain (x64) and checks the proxy survives FreeLibrary.
+- **A-R12** The injector's zero-exit-code fallback needs the same file. **A-R13** A proxy install rolls back fully and leaves
+  no `.discrete.bak` / `.tmp` behind.
+- **Tests:** `pipe_server_test` drives the real PipeServer over its own pipe name with child processes. `build.cmd test`:
+  C# 1347, C++ 1419 (x64) / 1420 (x86), Lua 106 + 56; `build.cmd dll` without warnings; `proxy_precrt_gate --all` passes.
+  Mutations fail the tests for A-R1/R2, A-R3, A-R4, A-R7 (disconnect) and A-R10. Not verified: a live game, x86 pre-CRT
+  calls (no 32-bit interpreter), inject-x86 end to end.
+- **Left:** after a name conflict `unity_dump.lua` still prints "Pipe ready" (filed as A-R14).
+
+-----
+
 ## 2026-11-29 (no build change) — Exporters and CE Lua: the block E residuals `[AUDIT-RESIDUAL-E-2026-11-29]`
 
 - **E-R1** Template CE XML, CSX and the SDK header classify engine and BCL enums and structs (`KeyCode`, `Vector3Int`,
