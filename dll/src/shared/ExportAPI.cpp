@@ -534,7 +534,10 @@ json CaptureIl2cppStructFields(const StructDecodeFieldFn& decodeField,
     if (sc == nullptr || depthLeft <= 0) return json::object();
     if (!IL2CPP::ProbeKlassValid(sc)) return json{{"struct_error", "invalid struct class"}};
 
-    static Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> s_cache;
+    // Leaked: freeing into the arena during process exit could wait on a lock whose
+    // owner was killed.
+    static auto& s_cache = *Discrete::OwnMemory::NewLeaked<
+        Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult>>();
     static std::mutex s_mtx;
     IL2CPP::ClassInfoResult res;
     {
@@ -10024,7 +10027,8 @@ void RegisterCoreHandlers() {
         // (see the Mono handler for the rationale: avoids re-running
         // ReadClassInfo's field/method enumeration for recurring classes during
         // deep drilldown). Mutex for concurrent interactive/bulk pipes.
-        static Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> s_walkClassCache;
+        static auto& s_walkClassCache = *Discrete::OwnMemory::NewLeaked<
+            Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult>>();   // leaked as s_cache is
         static std::mutex s_walkClassCacheMtx;
 
         json fields = json::array();

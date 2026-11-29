@@ -135,14 +135,14 @@ MonoClassField* SehNextFieldProbe(fn_class_get_fields fn, MonoClass* k, void** i
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("mono_class_get_fields", code);
         return nullptr;
     }
 }
 const char* SehFieldNameProbe(fn_field_get_name fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehFieldOffsetProbe(fn_field_get_offset fn, MonoClassField* f) {
     __try { return fn(f); }
@@ -1065,6 +1065,8 @@ bool SweepRegionLoad(const std::uint8_t* base, std::size_t size,
             });
         return true;
     } catch (const std::bad_alloc&) {
+        // The second push_back of a pair may be the one that failed.
+        outQwords.resize(outAddrs.size());
         return false;
     }
 }

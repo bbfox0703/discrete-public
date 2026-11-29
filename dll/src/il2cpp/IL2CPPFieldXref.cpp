@@ -115,7 +115,7 @@ const char* SehClassNs(fn_class_get_namespace fn, Il2CppClass* k) {
 }
 const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 bool SehFieldOffset(fn_field_get_offset fn, FieldInfo* f, std::size_t* out) {
     __try { *out = fn(f); return true; }

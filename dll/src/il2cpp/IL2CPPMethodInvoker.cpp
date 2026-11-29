@@ -133,7 +133,7 @@ int SehClassValueSize(fn_class_value_size fn, Il2CppClass* k, std::uint32_t* ali
 }
 bool SehIsGenericClass(fn_class_is_generic fn, const Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 bool SehIsGenericMethod(fn_method_is_generic fn, const MethodInfo* m) {
     __try { return fn(m); }

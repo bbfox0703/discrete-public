@@ -191,7 +191,7 @@ const MonoTableInfo* SehTableInfo(fn_image_get_table_info fn, MonoImage* img, in
 }
 int SehTableRows(fn_table_info_get_rows fn, const MonoTableInfo* t) {
     __try { return fn(t); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 bool SehDecodeRowCol(fn_metadata_decode_row_col fn, const MonoTableInfo* t, int row0,
                      std::uint32_t col, std::uint32_t* out) {

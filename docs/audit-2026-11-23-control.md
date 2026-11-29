@@ -161,6 +161,9 @@
 | A-R13 | A-L17 | Low | proxy 安裝的 rollback 缺口與 `.discrete.bak`／`.tmp` 殘留 | FIXED | build 1592 |
 | A-R14 | NEW | Low | pipe 名稱被別的遊戲佔用時，`unity_dump.lua` 仍印 "Pipe ready" | FIXED | build 1593 |
 | A-R15 | NEW | Low | Mono `FindAllInstances`／`ReverseLookupIndex` 的候選 vtable 存在 heap vector，會被同一次走訪掃到 | FIXED | build 1593 |
+| A-R16 | NEW | Medium | 合併時 8 個 runtime shim 又換回只攔記憶體錯誤的 filter（A-R5 重開） | FIXED | dev-log AUDIT-REVIEW |
+| A-R17 | NEW | Low | 兩個 static map 在行程結束時釋放到 OwnMemory arena，可能等到已被終止 thread 的鎖 | FIXED | dev-log AUDIT-REVIEW |
+| A-R18 | NEW | Low | pipe slot 全滿時的重試最長 2 s，可能吃掉 cancel 連線的逾時 | FIXED | dev-log AUDIT-REVIEW |
 | B-R1 | B-M9 | High | IL2CPP field xref 丟掉 chained `.pdata` fragment 裡的所有命中（實測佔程式碼 3.5–24%） | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R2 | B-M8 | High | Mono `findFieldReferences` 對每個 MemberRef 呼叫會 assert 的 `mono_field_from_token`，可能 abort 遊戲 | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R3 | B-M4 | Medium | vtable 建立前 `[ThreadStatic]` 欄位未被識別，回傳 ok 與錯誤位址 | FIXED | dev-log AUDIT-RESIDUAL-B |
@@ -179,6 +182,8 @@
 | B-R16 | NEW | Medium | （與 A-R3 同一問題，由 B 區塊獨立發現） | FIXED | build 1592 |
 | B-R17 | B-L3, B-L12 | Low | dead code（`ContainsKlass`、`ContainsVtable`、`SehGetVtable`、未用的 string binding）與過時註解 | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R18 | B-L8 | Low | `ExportAPI.cpp` 仍有未經 SEH 的 `class_vtable`／`class_is_valuetype`／`class_get_name` | FIXED | build 1593 |
+| B-R19 | NEW | Low | Mono `FindAllInstances` OOM 時可能讀到 `slots` 之後一格 | FIXED | dev-log AUDIT-REVIEW |
+| B-R20 | NEW | Low | IL2CPP generic class 上限把沒有 instance 的 klass 也算進去 | FIXED | dev-log AUDIT-REVIEW |
 | C-R1 | C-H1 | High | snapshot 的 `SnapshotFieldEntry.Offset` 仍是 `ulong`，遇到 `[ThreadStatic]`（-1）整個 snapshot 失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R2 | C-H3 | High | v29+ FieldDefault 的 I1/U1/I2/U2/U4/負 I4 解碼全錯，測試鎖住錯誤值 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R3 | C-M8 | High | Group scan 用預設資料型別（aggregateNoByte／aggregateAll）一律失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |

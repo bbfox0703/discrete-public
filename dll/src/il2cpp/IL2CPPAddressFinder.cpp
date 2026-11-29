@@ -136,14 +136,14 @@ FieldInfo* SehNextFieldProbe(fn_class_get_fields fn, Il2CppClass* k, void** iter
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_fields", code);
         return nullptr;
     }
 }
 const char* SehFieldNameProbe(fn_field_get_name fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::size_t SehFieldOffsetProbe(fn_field_get_offset fn, FieldInfo* f) {
     __try { return fn(f); }
@@ -1665,10 +1665,6 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
                 dynamicScope->images.find(image) == dynamicScope->images.end()) {
                 continue;
             }
-            if (out.dynamicKlasses.size() >= dynamicScope->maxKlasses) {
-                out.dynamicTruncated = true;
-                break;
-            }
             out.dynamicKlasses.push_back(reinterpret_cast<Il2CppClass*>(klass));
             set.klasses.push_back(klass);
         }
@@ -1704,6 +1700,19 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
         for (auto& kv : m) {
             auto& dst = out.byClass[kv.first];
             dst.insert(dst.end(), kv.second.begin(), kv.second.end());
+        }
+    }
+    if (dynamicScope != nullptr) {
+        // The cap counts classes with instances; open and static-only
+        // instantiations have none and would use it up.
+        std::erase_if(out.dynamicKlasses,
+                      [&](Il2CppClass* k) { return out.byClass.find(k) == out.byClass.end(); });
+        if (out.dynamicKlasses.size() > dynamicScope->maxKlasses) {
+            out.dynamicTruncated = true;
+            for (std::size_t i = dynamicScope->maxKlasses; i < out.dynamicKlasses.size(); ++i) {
+                out.byClass.erase(out.dynamicKlasses[i]);
+            }
+            out.dynamicKlasses.resize(dynamicScope->maxKlasses);
         }
     }
     for (auto& kv : out.byClass) {

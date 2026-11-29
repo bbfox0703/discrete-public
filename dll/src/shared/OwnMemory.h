@@ -98,8 +98,9 @@ private:
     std::uint8_t*                                         bumpEnd_ = nullptr;
 };
 
-// The process-wide arena. Never destroyed: containers with static or thread
-// lifetime still free into it while the process ends.
+// The process-wide arena. Never destroyed. A container with static lifetime must
+// be leaked (NewLeaked): process exit kills the other threads first, and one of
+// them may have held the arena lock that a destructor would wait for.
 Arena& Shared();
 
 // ---------------------------------------------------------------------------

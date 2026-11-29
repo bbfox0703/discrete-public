@@ -559,8 +559,10 @@ void AcceptLoop() {
                 msg += " (all " + std::to_string(kMaxPipeInstances) + " slots in use)";
             }
             failures.Report(msg);
-            WaitOrStop(retryMs);
-            retryMs = (std::min)(retryMs * 2, kRetryMaxMs);
+            // A full pipe frees up whenever a client leaves, so it is not backed off.
+            const bool full = err == ERROR_PIPE_BUSY;
+            WaitOrStop(full ? kRetryMinMs : retryMs);
+            retryMs = full ? kRetryMinMs : (std::min)(retryMs * 2, kRetryMaxMs);
             continue;
         }
         failures.Reset();
