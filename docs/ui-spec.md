@@ -23,10 +23,12 @@ ui/
 │   │   ├── MethodOverloadsViewModel.cs      <- Phase 18c
 │   │   ├── MethodCallViewModel.cs           <- Phase 19d
 │   │   ├── ProcessPickerViewModel.cs
+│   │   ├── GamePickerViewModel.cs
 │   │   └── ProxyDeployViewModel.cs
 │   ├── Views/
 │   │   ├── MainWindow.axaml{,.cs}
 │   │   ├── ProcessPickerWindow.axaml{,.cs}
+│   │   ├── GamePickerWindow.axaml{,.cs}
 │   │   ├── ProxyDeployWindow.axaml{,.cs}
 │   │   ├── MethodOverloadsWindow.axaml{,.cs}    <- Phase 18c
 │   │   └── MethodCallWindow.axaml{,.cs}         <- Phase 19d
@@ -103,6 +105,7 @@ App.OnFrameworkInitializationCompleted:
        ▼
    InjectAndConnect path:
        • ProcessPickerWindow → ProcessRow
+       • GamePickerWindow → PipeTarget
        • WindowsDllInjector.InjectAsync(pid, dllPath)
        • PipeClient.ConnectAsync(MagicStrings.PipeName)
        • BackendAdapter.HandshakeAsync() → fills handshake fields
@@ -429,6 +432,7 @@ stays converter-free for AOT. It must be an OR, not a status-only gate: the
 |---|---|---|
 | `MainWindow` | — | Main shell. Tabbed right pane: Fields / Inspector / Methods / Symbol Finder / Address Lookup / Scene / Value Search / Snapshot / SPC Query. |
 | `ProcessPickerWindow` | Yes | Pick a Unity process to inject into. Shown via `vm.PickProcessAsync`. |
+| `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. |
 | `ProxyDeployWindow` | No (top-level) | Bulk install/uninstall version.dll/winmm.dll across the user's Steam library. |
 | `MethodOverloadsWindow` | Yes | Phase 18c — list every overload of a method, multi-select for AOB AA-script generation. |
 | `MethodCallWindow` | Yes | Phase 19d — invoke a single method overload with args + see result / exception. |

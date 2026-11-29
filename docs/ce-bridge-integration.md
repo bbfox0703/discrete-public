@@ -306,8 +306,17 @@ unless *Load Discrete Bridge* was verified **for the process CE has open now**.
 `started`) and the entry raises an error, so CE does not tick it, when there is
 no process, no Unity backend, no DLL, a failed injection, a pipe server that did
 not start, a pipe name another process holds, or a handshake that does not come
-from this process. The last one matters because the pipe name is global. The
-handshake's `pid` settles whose answer it is; another backend or build is then
+from this process.
+
+The bridge and its rows talk to the pipe of the process CE has open,
+`DiscreteBfx_<pid>`, so several games with Discrete loaded do not get in each other's
+way. An older DLL in the game (a proxy that was never refreshed) serves only the
+legacy name `DiscreteBfx`, which belongs to one game at a time: then every request is
+preceded by a handshake on the same connection, and nothing is sent when that answer
+comes from another process. The *pipe name conflict* message is about that case
+only.
+
+The handshake's `pid` settles whose answer it is; another backend or build is then
 only mentioned in a debug run. A DLL that sends no `pid` is compared by backend,
 build, pointer size and executable name. When both runtimes are loaded (a mod
 loader may host Mono inside an IL2CPP game), IL2CPP is the backend, as in the DLL.
@@ -327,7 +336,7 @@ and per memory record (`_G.discrete_bridgeOwners[pid]`), so a second bridge entr
 an entry of another table, and a switch to another game and back change nothing
 about it. Only the owner's `[DISABLE]`, with that process open, calls
 `discreteShutdown()`. Everything else is left alone: a DLL that DiscreteUI or a
-proxy brought along, also while it is still starting or waiting for the pipe name,
+proxy brought along, also while it is still starting or waiting for its pipe name,
 one parked in an earlier CE session, and the pipe of another entry (whose rows
 also stay usable). To stop any of them, run `discreteShutdown()` in CE's Lua
 Engine: it stops the pipe whoever started it.
@@ -410,8 +419,8 @@ registersymbol(PLY_WORK_AddGrowHpMax_int32)
 …one-shot timer: report the symbol once the assembler pass registered it…
 
 [DISABLE]
-{$asm}
-unregistersymbol(PLY_WORK_AddGrowHpMax_int32)
+{$lua}
+…remove the symbol, unless another ticked entry registers it too…
 ```
 
 No bridge-loaded guard — this is pure AOB and works standalone. The first
@@ -422,6 +431,26 @@ short "verified unique" note when the AOBMaker app produced the AOB (see
 When a unique AOB starts *before* the method entry (Mode D extended it
 backwards), the script scans into an `<sym>_aob` anchor and registers the real
 method-entry symbol at `anchor + injectionOffset` in a `{$lua}` block.
+
+### Entries that share a symbol
+
+The symbol name comes from class, method and overload, so the same method pushed
+twice (by AOB, by mono register, from the clipboard) gives entries with one symbol.
+CE keeps one list of symbols: what any of them removes is gone for all. So a
+generated `[DISABLE]`, and an `[ENABLE]` that undoes a failed registration, first
+asks **CE's address list** who else is ticked and registers the symbol, and leaves
+it alone if somebody does. The last one unticked removes it.
+
+There is no counter. CE unticks entries without running `[DISABLE]` when it opens
+another process, and drops them when another table is opened or an entry is deleted;
+a count kept in Lua would survive all of that. The ticks in the address list are what
+is true. An entry counts when its script calls anything named `…register…symbol…`
+with the symbol as the first argument (the assembler's `registersymbol(a b)`
+included), so an entry saved by an older DiscreteUI, or written by hand, counts too.
+What an older entry does on its own untick cannot be helped: it removes the symbol.
+
+This is why AOB entries, which register through the assembler, remove through Lua:
+`unregisterSymbol` takes out a symbol whoever registered it.
 
 ### MethodCallWindow → "Send to CE Table…" (Phase 22e)
 
@@ -443,11 +472,21 @@ local r = callUnityMethod(
   args,
   { signatureMatch = '(System.Int32)', instance = '0x000002201761E3D0' })
 prettyPrint(r)
+…schedule the untick…
 
 [DISABLE]
 {$lua}
--- callMethod has no teardown — re-toggle to repeat the call
+-- callMethod has no teardown — tick the entry again to repeat the call
 ```
+
+The entry is **momentary**: about 50 ms after the call it unticks itself, so every
+tick (or hotkey press) is a call. It has to wait, because CE sets `Active` only after
+the script has run: an untick from inside `[ENABLE]` changes nothing
+(`TMemoryRecord.setActive`). The timer looks the entry up again and unticks it only
+when it is the same object with the same script, so an entry deleted meanwhile, or
+one that took its place in another table, is left alone. The untick runs nothing that
+prints or closes the Lua Engine. A call that raises (no bridge, no pipe) refuses the
+tick; one the game refused prints why and unticks as well.
 
 ### Address Lookup → "Send to CE Table…" (Phase 22e)
 
@@ -533,7 +572,7 @@ probed once at startup; click ↻ after starting `AOBMaker.exe` to re-check.
   overload above `[ENABLE]` say why. A failure of the app itself is not asked
   for again for the remaining overloads.
 - **Process targeting.** The app needs to know which process to scan; DiscreteUI
-  resolves the **game PID** from the connected `\\.\pipe\DiscreteBfx` pipe's
+  resolves the **game PID** from the connected pipe's
   *server* end (`GetNamedPipeServerProcessId` — our backend DLL lives inside the
   game) and passes it as `processId`. If unknown, the app falls back to its own
   resolution (e.g. CE's attached process).
@@ -674,8 +713,10 @@ caller check comes later.
 ### CE does not keep the bridge ticked
 
 The bridge did not come up for the game CE has open, and the Lua Engine says why.
-`Pipe name conflict` / `the pipe answers for another process`: another game with
-Discrete loaded holds the pipe; close it. `the pipe does not answer` right after
+`Pipe name conflict` / `the pipe answers for another process`: the DLL in this game is
+an older one without a pipe of its own, and another game with Discrete loaded holds
+the legacy pipe. Update the DLL (for a proxy: *Proxy Deploy… → Update all deployed*)
+and restart the game, or close the other game. `the pipe does not answer` right after
 the first injection: wait a few seconds and tick again (the DLL is not injected a
 second time).
 
@@ -731,7 +772,7 @@ Run after any Phase 22 code change:
    enabled it.
 9. Methods grid → right-click → *Call method…* → fill an arg → *Send to
    CE Table*. New entry appears; enable it; Lua console prints the
-   return value.
+   return value and the entry unticks itself. Enable it again: it calls again.
 10. Address Lookup tab → paste a known instance address (typically from
     Inspector right-click → "Find what's at this address") → run lookup
     → *Send to CE Table*. New parent + child entries appear; enable

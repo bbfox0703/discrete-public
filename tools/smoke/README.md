@@ -1,6 +1,6 @@
 # tools/smoke — headless live-smoke harness
 
-Drives the injected DLL over `\\.\pipe\DiscreteBfx` directly, so the live-smoke
+Drives the injected DLL over `\\.\pipe\DiscreteBfx_<pid>` directly, so the live-smoke
 items in [../../docs/audit-2026-08-13-smoke.md](../../docs/audit-2026-08-13-smoke.md)
 can be run **without DiscreteUI and without Cheat Engine**. Python 3 only (stdlib
 + ctypes); no PowerShell (AV heuristics flag it on this dev box).
@@ -21,6 +21,9 @@ cp dist/version.dll dist/Discrete-Mono.dll dist/Discrete-IL2CPP.dll "<game folde
 "C:/Program Files (x86)/Steam/steam.exe" -applaunch <appid>
 uv run python tools/smoke/probe.py <exe-name-substring>
 ```
+
+With several games running, set `DISCRETE_PID` (or pass `dh.Rpc(pid=...)`): each game
+serves a pipe of its own, and `dh` refuses to guess.
 
 `dh.inject(pid, dll)` is there for targets without a proxy (x64 LoadLibraryW
 injection); 32-bit targets need `dist/x86/inject-x86.exe <pid> <dll>` instead.

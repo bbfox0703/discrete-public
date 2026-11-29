@@ -44,7 +44,8 @@ extern "C" {
     int      Discrete_Init();          // idempotent; 0 = success
     void     Discrete_Shutdown();      // idempotent
     int      Discrete_StartPipe();     // 0 = success or already running
-    int32_t  Discrete_IsPipeListening();  // 1 = the pipe name leads here
+    int32_t  Discrete_IsPipeListening();        // 1 = the process's own pipe name leads here
+    int32_t  Discrete_IsLegacyPipeListening();  // 1 = the legacy pipe name leads here
     void     Discrete_StopPipe();
     DiscreteBackend Discrete_GetBackendType();
     uint32_t Discrete_GetBuildNumber();
@@ -67,14 +68,21 @@ want explicit control:
 
 Idempotent: second `Init()` is a no-op; second `StartPipe()` returns
 the same status. `StartPipe()` waits up to 500 ms for the server's first
-attempt to create the pipe; its return value says whether the server runs, not
-whether it got the name.
+attempt to create the process's own pipe; its return value says whether the server
+runs, not whether it got the name.
 
 `Discrete_IsPipeListening()` says that: `1` while this process owns an instance
-of `\\.\pipe\DiscreteBfx`, `0` while the server is stopped or another process
-holds the name. The server keeps retrying, so a `0` can become a `1` without
-any further call. `unity_dump.lua` reports a lasting `0` as a name conflict; a
-DLL without the export is treated as before.
+of `\\.\pipe\DiscreteBfx_<pid>`, `0` while the server is stopped or another process
+created that name first. `Discrete_IsLegacyPipeListening()` says the same of
+`\\.\pipe\DiscreteBfx`, which one game at a time can own. The server keeps retrying
+both, so a `0` can become a `1` without any further call.
+
+A DLL without `Discrete_IsLegacyPipeListening` has only the legacy name, and its
+`Discrete_IsPipeListening` speaks of that one: there `unity_dump.lua` reports a lasting
+`0` as a name conflict. A DLL without either export is judged by its handshake alone.
+A script from before the pipe per process reads `1` from a newer DLL although the
+legacy name it uses may belong to another game; the handshake check of
+`unity_dump.lua` catches that.
 
 `Shutdown` tears down the pipe server, flushes logs, releases caches
 (class-pointer cache from Phase 17, etc.). The host process is
@@ -140,18 +148,18 @@ conditionally compiles the Mono or IL2CPP arm based on the
 
 [PipeServer.cpp](../dll/src/shared/PipeServer.cpp):
 
-- **Pipe name**: `\\.\pipe\DiscreteBfx` (single instance per host
-  process — second connection from a second client is rejected with
-  `ERROR_PIPE_BUSY`).
-- **IO model**: overlapped IO + dispatcher thread. Each connection
+- **Pipe names**: `\\.\pipe\DiscreteBfx_<pid>` always, `\\.\pipe\DiscreteBfx`
+  (legacy) while no other process owns it. One `Endpoint` with an acceptor thread
+  per name; a name that is refused is retried on that thread alone. The first
+  instance of each is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, under the same
+  user + SYSTEM security descriptor. See
+  [pipe-protocol.md](pipe-protocol.md#pipe-names).
+- **Clients**: `kMaxClients` at a time, counted over both names (`ClientSlot`).
+- **IO model**: overlapped IO, one worker thread per client. Each connection
   is single-threaded — pipe handlers run sequentially per connection.
 - **Wire format**: newline-delimited JSON. Request:
   `{"id": N, "cmd": "...", "args": {...}}\n`. Response:
   `{"id": N, "result": {...}}\n` or `{"id": N, "error": "..."}\n`.
-
-The single-instance + single-threaded-per-connection design keeps
-the per-PID class-pointer cache (Phase 17) and the resolver
-singletons safe to access without locks.
 
 See [pipe-protocol.md](pipe-protocol.md) for the every command's
 shape.
@@ -240,12 +248,12 @@ DLL injected (via DiscreteUI Pick & Inject, proxy DLL, or Test-Handshake.ps1)
 DllMain (DLL_PROCESS_ATTACH):
    1. Log::Init() — create %LOCALAPPDATA%\discrete\Logs\<pid>\
    2. Discrete_Init() — initialize backend resolver singletons (lazy bind)
-   3. Discrete_StartPipe() — spawn pipe server thread
+   3. PipeServer::Start() — spawn one acceptor thread per pipe name
    4. StartRetentionSweep() — spawn the one-shot log retention thread
    5. Return TRUE
    │
    ▼
-Pipe server accepts connections at \\.\pipe\DiscreteBfx
+Pipe server accepts connections at \\.\pipe\DiscreteBfx_<pid> (and the legacy \\.\pipe\DiscreteBfx)
    │
    ▼
 Per-RPC dispatch:

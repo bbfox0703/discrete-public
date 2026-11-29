@@ -1,8 +1,12 @@
 """dh.py - headless harness for the Discrete DLL.
 
-Talks to the DiscreteBfx named pipe (line-delimited JSON, PIPE_TYPE_BYTE, max 4
-instances) and provides process samplers, so every DLL-side smoke item can be
-driven without the UI or Cheat Engine.
+Talks to a game's pipe (line-delimited JSON, PIPE_TYPE_BYTE, a few clients at a
+time) and provides process samplers, so every DLL-side smoke item can be driven
+without the UI or Cheat Engine.
+
+Which game: the pid argument, else the DISCRETE_PID environment variable, else the
+only game that serves a pipe of its own, else the legacy pipe of an older DLL.
+Several games and no pid is an error.
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -11,7 +15,35 @@ import os
 import subprocess
 import time
 
-PIPE_PATH = r'\\.\pipe\DiscreteBfx'
+PIPE_ROOT = '\\\\.\\pipe\\'
+PIPE_PREFIX = 'DiscreteBfx_'
+LEGACY_PIPE = 'DiscreteBfx'
+PID_ENV = 'DISCRETE_PID'
+
+
+def game_pids(names=None):
+    """Pids of the games that serve a pipe of their own. Lists names, opens none."""
+    if names is None:
+        names = os.listdir(PIPE_ROOT)
+    pids = set()
+    for name in names:
+        tail = name[len(PIPE_PREFIX):]
+        if name.lower().startswith(PIPE_PREFIX.lower()) and tail.isascii() and tail.isdigit():
+            pids.add(int(tail))
+    return sorted(pids)
+
+
+def pipe_path(pid=None, names=None, env=None):
+    """The pipe to open: see the module text."""
+    if pid is None:
+        pid = (os.environ if env is None else env).get(PID_ENV) or None
+    if pid is not None:
+        return PIPE_ROOT + PIPE_PREFIX + str(int(pid))
+    pids = game_pids(names)
+    if len(pids) > 1:
+        raise RuntimeError('several games serve a pipe (pids %s): pass a pid or set %s'
+                           % (', '.join(map(str, pids)), PID_ENV))
+    return PIPE_ROOT + (PIPE_PREFIX + str(pids[0]) if pids else LEGACY_PIPE)
 
 k32 = ctypes.WinDLL('kernel32', use_last_error=True)
 psapi = ctypes.WinDLL('psapi', use_last_error=True)
@@ -21,21 +53,23 @@ psapi = ctypes.WinDLL('psapi', use_last_error=True)
 class Rpc:
     """One pipe connection. Open several to mimic the UI's cancel channel."""
 
-    def __init__(self, timeout=10.0, label=''):
+    def __init__(self, timeout=10.0, label='', pid=None):
         self.label = label
         self._f = None
         self._buf = b''
         deadline = time.time() + timeout
         last = None
+        path = PIPE_ROOT
         while time.time() < deadline:
             try:
-                self._f = open(PIPE_PATH, 'r+b', buffering=0)
+                path = pipe_path(pid)
+                self._f = open(path, 'r+b', buffering=0)
                 break
             except OSError as e:
                 last = e
                 time.sleep(0.2)
         if self._f is None:
-            raise OSError('cannot open %s: %s' % (PIPE_PATH, last))
+            raise OSError('cannot open %s: %s' % (path, last))
         self._id = 0
 
     def send(self, cmd, args=None, rid=None):

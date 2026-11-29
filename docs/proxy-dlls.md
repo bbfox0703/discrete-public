@@ -382,7 +382,7 @@ game directory.
    scan reads the prefix's stub Steam registry entry and
    `steamapps\libraryfolders.vdf`, so it does not see the Linux Steam
    library.
-3. **Same prefix for every client.** The pipe `\\.\pipe\DiscreteBfx` is only
+3. **Same prefix for every client.** The game's pipe (`\\.\pipe\DiscreteBfx_<pid>`) is only
    visible inside one Wine prefix (one wineserver). Start `DiscreteUI.exe`
    and Cheat Engine inside the game's prefix, e.g.
    `protontricks-launch --appid <appid> DiscreteUI.exe`. The same applies to

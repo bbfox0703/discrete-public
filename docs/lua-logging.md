@@ -216,12 +216,17 @@ Two per-generator caveats:
   and the close-tail must go at the **end of the deferred callback**, not the
   end of the synchronous block — otherwise it would close before success/failure
   is known.
+- A script that registers symbols removes them with
+  `AaLuaLoader.AppendReleaseSymbols`, which leaves a symbol that another ticked entry
+  registers too (see [ce-bridge-integration.md](ce-bridge-integration.md#entries-that-share-a-symbol)).
 - **`CallMethodAaScriptGenerator`** is the deliberate **exception** to the close
   rule. A call-method AA exists to *show* the result, so `prettyPrint` **always
   prints** (its summary/note go through an ungated `emit`; only failures ride
   `err`), and this generator emits **no** flag reset and **no** close-tail — CE's
   Lua Engine is left open with the result on screen. Every other generated action
-  is quiet setup and does close on a clean run.
+  is quiet setup and does close on a clean run. Its entry unticks itself from a timer
+  (`AppendDeferredUntick`); the `[DISABLE]` that runs then prints and closes nothing,
+  so a result or an error stays on screen.
 
 ## Rollout status
 

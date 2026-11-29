@@ -139,7 +139,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "build.ps1" -Mode Publish -C
 |      |   +-- FieldExporter   <- CE symbol / XML / CSX|
 |      |                                               |
 +----------------------+-------------------------------+
-                       | Named Pipe: \\.\pipe\DiscreteBfx
+                       | Named Pipe: \\.\pipe\DiscreteBfx_<pid>
                        | JSON over pipe (newline-delimited)
 +----------------------v-------------------------------+
 |  UnityDumpUI (Avalonia + ReactiveUI, standalone exe) |
@@ -325,7 +325,9 @@ The metadata version (24, 27, 29, 31...) determines struct sizes.
 
 ## Pipe Protocol (JSON-RPC)
 
-Pipe name: `\\.\pipe\DiscreteBfx`
+Pipe name: `\\.\pipe\DiscreteBfx_<pid>`, one per game process, plus the legacy
+`\\.\pipe\DiscreteBfx` while the game can own it
+([pipe-protocol.md](pipe-protocol.md#pipe-names))
 
 ### Handshake
 

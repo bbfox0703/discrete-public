@@ -63,7 +63,7 @@ Supported game runtimes:
 | File | Provides |
 |---|---|
 | **`DiscreteUI.exe`** | GUI for everything. Seven tabs: Fields, Inspector, Methods, Symbol Finder, Address Lookup, Scene, Value Search. |
-| **`Discrete-Mono.dll` / `Discrete-IL2CPP.dll`** | Injected backend. Speaks named-pipe JSON-RPC on `\\.\pipe\DiscreteBfx`. |
+| **`Discrete-Mono.dll` / `Discrete-IL2CPP.dll`** | Injected backend. Speaks named-pipe JSON-RPC on `\\.\pipe\DiscreteBfx_<pid>`, one pipe per game (and on the older name `\\.\pipe\DiscreteBfx` while no other game has it). |
 | **`version.dll` / `winmm.dll`** *(proxy DLLs)* | Drop next to the game's `.exe` for pre-Unity-init injection. Auto-selects Mono vs IL2CPP backend. |
 | **`unity_dump.lua`** | One-shot injector from CE Lua. |
 | **`unity_symbols.lua`** | Register static fields + method addresses as CE symbols so CT memory records can reference them by name. |
@@ -186,8 +186,8 @@ DISCRETE_DEBUG = 1
 dofile([[<CE>\discrete\unity_dump.lua]])
 -- Output:
 --   [Discrete] Backend: IL2CPP — DLL injected (build N)
---   [Discrete] Pipe ready: \\.\pipe\DiscreteBfx
--- (an error instead when another process owns that pipe name)
+--   [Discrete] Pipe ready: \\.\pipe\DiscreteBfx_<pid>
+-- (an error instead when the game's pipe does not answer)
 
 -- Or launch DiscreteUI.exe for the GUI (Address Lookup, Inspector,
 -- Scene, Value Search and the rest live there).
@@ -249,7 +249,8 @@ RPCs so CE stays responsive even on a 300-method class.
 ### Running diagnostics from PowerShell
 
 The release package ships PowerShell smoke harnesses under `tools/`.
-They open `\\.\pipe\DiscreteBfx` directly and send JSON-RPC frames.
+They open `\\.\pipe\DiscreteBfx` directly and send JSON-RPC frames. That name leads to
+one game at a time: with several games loaded, close the others.
 Useful for reproducing bugs without launching DiscreteUI or CE.
 
 ```powershell

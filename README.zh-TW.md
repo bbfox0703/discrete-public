@@ -43,6 +43,8 @@ SmartScreen 或防毒軟體可能會警告。
 
 1. 啟動 Unity 遊戲。
 2. 執行 `DiscreteUI.exe` → **Pick & inject…** → 選擇遊戲 → **Inject & Connect**。
+   已經載入 DLL 的遊戲(proxy、Cheat Engine)直接按 **Connect**;有好幾個這樣的遊戲時會列出清單讓你選,
+   狀態列會顯示目前連到哪一個。
 3. 瀏覽 assembly 與 class;在 class 上按右鍵 → **Inspect (find instances)…**。
 
 **只用 Cheat Engine**
@@ -82,7 +84,7 @@ x86 產出在 `dist\x86\`。
 
 ```
 Cheat Engine (+ Lua bridge) ─┐
-                             ├─ \\.\pipe\DiscreteBfx (JSON) ─► Discrete-Mono.dll / Discrete-IL2CPP.dll
+                             ├─ \\.\pipe\DiscreteBfx_<pid> ──► Discrete-Mono.dll / Discrete-IL2CPP.dll
 DiscreteUI.exe ──────────────┘                                  注入 Unity 遊戲,
                                                                 讀取 Mono / IL2CPP runtime 資料
 ```

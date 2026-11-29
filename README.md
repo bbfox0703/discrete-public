@@ -44,6 +44,8 @@ Windows SmartScreen or antivirus may warn on first run.
 
 1. Start the Unity game.
 2. Run `DiscreteUI.exe` → **Pick & inject…** → choose the game → **Inject & Connect**.
+   A game that has the DLL already (proxy, Cheat Engine): **Connect**. With several such
+   games you choose from a list; the status shows which one you are connected to.
 3. Browse assemblies and classes; right-click a class → **Inspect (find instances)…**.
 
 **With Cheat Engine only**
@@ -84,7 +86,7 @@ developer environment. x86 outputs go to `dist\x86\`.
 
 ```
 Cheat Engine (+ Lua bridge) ─┐
-                             ├─ \\.\pipe\DiscreteBfx (JSON) ─► Discrete-Mono.dll / Discrete-IL2CPP.dll
+                             ├─ \\.\pipe\DiscreteBfx_<pid> ──► Discrete-Mono.dll / Discrete-IL2CPP.dll
 DiscreteUI.exe ──────────────┘                                  injected into the Unity game,
                                                                 reads Mono / IL2CPP runtime data
 ```

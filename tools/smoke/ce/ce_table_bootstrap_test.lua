@@ -256,7 +256,7 @@ function bootstrap()
         error("[bootstrap] neither injectDLL nor loadLibrary available in this CE build")
     end
     if sleep then sleep(300) end  -- pipe-server thread spin-up budget
-    _msg("DLL loaded; pipe should be live at \\\\.\\pipe\\DiscreteBfx")
+    _msg("DLL loaded; pipe should be live at \\\\.\\pipe\\DiscreteBfx_<pid>")
 
     -- 4. Make the Lua bridges available. utils MUST load first so the
     -- other bridges can `require 'utils'` (or read M.* globals).

@@ -8,18 +8,43 @@ script that talks to it.
 
 | Property | Value |
 | --- | --- |
-| Pipe name | `\\.\pipe\DiscreteBfx` |
+| Pipe name | `\\.\pipe\DiscreteBfx_<pid>`, one per game process (the game's process id in decimal). The DLL also serves the [legacy name](#pipe-names) `\\.\pipe\DiscreteBfx` while no other process owns it |
 | Direction | duplex (`InOut`) |
 | Framing | line-delimited UTF-8 JSON; each request and each response is one line terminated with `\n` |
-| Concurrency | up to 4 concurrent client connections (`kMaxPipeInstances = 4`), each served on its own worker thread; sessions (`snapshot*`, `beginValueScan`, `beginGroupScan`) are isolated per connection (`ownerClientId`), and so is cancellation (see [`cancelScan`](#cancelscan)) |
-| Lifetime | created by `Discrete_StartPipe` after `Discrete_Init`; torn down by `Discrete_StopPipe` or `Discrete_Shutdown`. The name is never shared between processes: while another one owns it (a second game, or a previous run that is still closing), the server retries every 0.25–2 s and the pipe comes up as soon as the name is free |
+| Concurrency | up to 4 clients at a time (`kMaxClients`) over both names together, each served on its own worker thread; sessions (`snapshot*`, `beginValueScan`, `beginGroupScan`) are isolated per connection (`ownerClientId`), and so is cancellation (see [`cancelScan`](#cancelscan)) |
+| Lifetime | created by `Discrete_StartPipe` after `Discrete_Init`; torn down by `Discrete_StopPipe` or `Discrete_Shutdown`. A name is never shared between processes: while another one owns it, the server retries every 0.25–2 s and the pipe comes up as soon as the name is free. Each name has an acceptor thread of its own, so a refused one does not delay the other |
 | Line cap | a request line longer than 1 MiB is read to its end, skipped and answered with `-32600` and `"id": null`; the connection stays usable. A line that passes 64 MiB without a `\n` gets the client disconnected |
+
+### Pipe names
+
+`\\.\pipe\DiscreteBfx_<pid>` leads to process `<pid>` and to nothing else, which is
+why a client that knows its game dials that name. A game's pipe is found without
+opening any: list `\\.\pipe\` for the prefix. A listed name is a live server.
+
+`\\.\pipe\DiscreteBfx` (legacy) is the one name every DLL served before. A newer DLL
+still serves it when it can own it, so saved tables, older scripts and older UIs keep
+working with a single game. With several games it leads to whichever came first, so a
+client may use it only for an older DLL, and only after proof:
+
+- **by process**: `GetNamedPipeServerProcessId` on the connection, or
+- **by `handshake` on the same connection**: its `pid` must be the wanted process. A
+  DLL that sends no `pid` is compared by `game_pointer_size` and `game_module`.
+
+A connection never changes the process it leads to; a name can, between two
+connections. DiscreteUI (`GamePipeConnector`) and the Lua bridge (the *Pipe transport*
+block of `discrete_utils.lua`, `unity_invoke.lua` and `unity_symbols.lua`) follow
+this. `Discrete_IsPipeListening` answers for the own name,
+`Discrete_IsLegacyPipeListening` for the legacy one; a DLL without the latter export
+has the legacy name only.
+
+The client limit is shared: when the clients of one name hold every slot, a client of
+the other name is connected and its first request is answered when a slot frees up.
 
 Open from PowerShell:
 
 ```powershell
 $client = New-Object System.IO.Pipes.NamedPipeClientStream(
-    '.', 'DiscreteBfx', 'InOut')
+    '.', "DiscreteBfx_$gamePid", 'InOut')
 $client.Connect(5000)
 $writer = New-Object System.IO.StreamWriter($client); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($client)
@@ -160,6 +185,7 @@ Identifies the runtime, the DLL build, and the backend it's compiled for.
 {
   "engine": "Unity",
   "pid": 12345,                   // the game process this DLL lives in
+  "legacy_pipe": true,            // this process also owns the legacy pipe name (absent: it has no other)
   "backend": "IL2CPP",            // detected from the host process
   "dll_variant": "IL2CPP",        // which DLL variant is loaded
   "game_module": "Game.exe",

@@ -53,7 +53,8 @@ local ok2, val2 = pcall(U.callDLL, "Discrete_StartPipe", "int32")
 DLOG("  callDLL(Discrete_StartPipe,int32) -> ok=%s ret=%s (%d ms)",
      tostring(ok2), tostring(val2), getTickCount() - t2)
 
-local f = io.open([[\\.\pipe\DiscreteBfx]], "r+b")
+local f = io.open([[\\.\pipe\DiscreteBfx_]] .. getOpenedProcessID(), "r+b")
+       or io.open([[\\.\pipe\DiscreteBfx]], "r+b")      -- an older DLL
 if f then
     f:write('{"id":1,"cmd":"handshake"}\n') f:flush()
     local resp = f:read("*l") f:close()

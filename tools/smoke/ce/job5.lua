@@ -52,7 +52,8 @@ DLOG("  callDLL(Discrete_StartPipe,int32) -> ok=%s ret=%s (0 = ok, pipe already 
      tostring(okSp), tostring(spRet))
 
 -- And prove the pipe itself answers through the Lua bridge, not just the export.
-local f = io.open([[\\.\pipe\DiscreteBfx]], "r+b")
+local f = io.open([[\\.\pipe\DiscreteBfx_]] .. getOpenedProcessID(), "r+b")
+       or io.open([[\\.\pipe\DiscreteBfx]], "r+b")      -- an older DLL
 if f then
     f:write('{"id":1,"cmd":"handshake"}\n')
     f:flush()
