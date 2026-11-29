@@ -139,7 +139,7 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
     }
 
     // ---- Source sections: ONLY the `il2cpp` section ----
-    // Phase 28b-v3.1 finding: scanning all exec sections including `.text`
+    // Scanning all exec sections including `.text`
     // produces ~45K false-positive matches (vendored CRT code, Fiber-Local-
     // Storage shims, Windows API name lookup tables — every `lea reg,
     // [string]; call helper` qualifies). The post-call IL2CPP class-init
@@ -302,10 +302,8 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
                     s.callIP      = callIP;
                     s.callTarget  = callTarget;
 
-                    // Phase 28b-v3.1 — read slot value at scan time. If high
-                    // 32 bits are zero AND low 32 bits decode to a valid
-                    // metadata-usage token (kind in 1..6), capture the
-                    // token + decoded kind/index for later static mapping.
+                    // Diagnostic: capture the slot's value when it is still a
+                    // metadata-usage token (high 32 bits zero, kind in 1..6).
                     std::uint64_t slotVal = 0;
                     if (Memory::SafeReadBytes(
                             reinterpret_cast<const void*>(leaTarget),

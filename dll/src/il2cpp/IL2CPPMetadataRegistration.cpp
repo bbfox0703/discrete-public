@@ -58,10 +58,6 @@ struct State {
     const std::uint8_t*     reg                 = nullptr;
     const void* const*      types               = nullptr;
     std::size_t             typesCount          = 0;
-    // Phase 28b-v3.1 — metadataUsages array (registration + 0x78,
-    // count at +0x70).
-    const void* const*      metadataUsages      = nullptr;
-    std::size_t             metadataUsagesCount = 0;
 };
 
 // B-L1: Lock-free publish-once on success; 1s throttled retry on failure.
@@ -237,25 +233,13 @@ bool DoFind(State& outState) {
                     outState.typesCount = typesCnt;
                     outState.types = reinterpret_cast<const void* const*>(typesPtr);
 
-                    // Phase 28b-v3.1 — pull metadataUsages too (offsets 0x70/0x78).
-                    std::uint64_t usagesCnt = 0;
-                    std::memcpy(&usagesCnt, pLocal + 0x70, 8);
-                    std::uintptr_t usagesPtr = 0;
-                    std::memcpy(&usagesPtr, pLocal + 0x78, 8);
-                    outState.metadataUsagesCount = static_cast<std::size_t>(usagesCnt);
-                    outState.metadataUsages =
-                        reinterpret_cast<const void* const*>(usagesPtr);
-
                     char line[256];
                     ::_snprintf_s(line, sizeof(line), _TRUNCATE,
-                        "MetadataRegistration: hit at 0x%p, types=0x%p count=%u, "
-                        "metadataUsages=0x%p count=%llu "
+                        "MetadataRegistration: hit at 0x%p, types=0x%p count=%u "
                         "(scanned %zu bytes across %zu sections)",
                         static_cast<const void*>(pReal),
                         reinterpret_cast<const void*>(typesPtr),
                         typesCnt,
-                        reinterpret_cast<const void*>(usagesPtr),
-                        static_cast<unsigned long long>(usagesCnt),
                         scanBytes, sections.size());
                     Log::Write(MagicStrings::LogCategoryInit, line);
                     hitFound = true;
@@ -307,8 +291,6 @@ bool Find() {
 const void*        GetBase()                { const State* s = EnsureFound(); return s ? s->reg                 : nullptr; }
 const void* const* TypesArray()             { const State* s = EnsureFound(); return s ? s->types               : nullptr; }
 std::size_t        TypesCount()             { const State* s = EnsureFound(); return s ? s->typesCount          : 0u; }
-const void* const* MetadataUsagesArray()    { const State* s = EnsureFound(); return s ? s->metadataUsages      : nullptr; }
-std::size_t        MetadataUsagesCount()    { const State* s = EnsureFound(); return s ? s->metadataUsagesCount : 0u; }
 
 std::uint8_t GetTypeTag(std::int32_t typeIndex) {
     const State* s = EnsureFound();
