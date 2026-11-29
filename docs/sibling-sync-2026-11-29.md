@@ -65,10 +65,10 @@
 | SYNC-35 | 匯出說明截掉了什麼；大小上限防 OOM | 中 | S | FIXED |
 | SYNC-36 | 直接把 CE XML 送進 CE（`ImportCheatTableXml`） | 中 | M | FIXED |
 | SYNC-37 | 推送的項目收進同一個 CE 資料夾（`group`） | 低 | S | FIXED：腳本類進資料夾；record tree 與 CE XML 受協定限制留在根層 |
-| SYNC-38 | 同一方法的兩列共用 symbol 時的引用計數 | 低 | S | OPEN |
-| SYNC-39 | CallMethod 這類一次性的列自動取消勾選（必須延後執行） | 低 | S | OPEN |
+| SYNC-38 | 同一方法的兩列共用 symbol 時的引用計數 | 低 | S | FIXED |
+| SYNC-39 | CallMethod 這類一次性的列自動取消勾選（必須延後執行） | 低 | S | FIXED |
 | SYNC-40 | 匯出改用批次 walk | 速度 | M | FIXED |
-| SYNC-41 | 每個行程一個 pipe 名稱 | 大改，範圍超出 CE 輸出 | M–L | OPEN |
+| SYNC-41 | 每個行程一個 pipe 名稱 | 大改，範圍超出 CE 輸出 | M–L | FIXED |
 
 ## 已檢查、不用動
 

@@ -24,6 +24,21 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1598) — One pipe per game; entries that share a symbol; calls that untick themselves `[PIPE-PER-PROCESS-2026-11-29]`
+
+- **SYNC-41** The DLL serves `\\.\pipe\DiscreteBfx_<pid>`, and the old `\\.\pipe\DiscreteBfx` while it can own it, so saved tables and
+  older UIs keep working with one game; a refused old name never stops the other. The four client slots are shared.
+  `Discrete_IsPipeListening` is about the own name; `Discrete_IsLegacyPipeListening` and `handshake.legacy_pipe` are new.
+- **UI:** Connect takes the one game there is and lists them when there are several ("…" always lists); after an inject it dials
+  that process. The old name counts only when the server or the handshake proves the process. The status names the game.
+- **Lua:** the scripts use the own name of CE's opened process and the old one only after a handshake on that connection.
+- **SYNC-38** An untick looks at CE's address list: a symbol another ticked entry registers stays. There is no counter to go stale.
+- **SYNC-39** A CallMethod entry unticks itself after the call, by a deferred timer; a refused call prints and unticks.
+- **Tests:** `build.cmd test`: C# 1705, Rust 121 / 122, C++ 2090 / 2091 (two names, two processes, takeover), Lua 78 + 353, golden 1589 +
+  33; `build.cmd dll` without warnings. 20 of 20 mutants detected. Not verified: CE, a game, elevated games, the driven UI.
+
+-----
+
 ## 2026-11-29 (build 1597) — CE exports: enum lists, readable strings, what was left out, batched walks `[SIBLING-IMPROVE-2026-11-29]`
 
 - **SYNC-30** Enum fields get a drop-down list in CE XML (live and template, array slots, dictionary values, flattened members). A
