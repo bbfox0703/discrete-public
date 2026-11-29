@@ -713,6 +713,9 @@
                                    Value="{Binding Browser.MinStringLength, Mode=TwoWay}"
                                    Minimum="0" Maximum="1024" Increment="8" />
                   </Grid>
+                  <CheckBox Content="{StaticResource Browser.OptEnumDropDowns}"
+                            IsChecked="{Binding Browser.EnumDropDowns, Mode=TwoWay}"
+                            ToolTip.Tip="On (the default): an enum record in a CE table shows &quot;2 : Sword&quot; and its value dialog lists the enum's members; any other number, such as a combination of [Flags] members, can still be typed. Members are read once per enum. A list that several records use is written once, into an &quot;enum lists&quot; row at the end of the table; deleting that row leaves plain numbers. Off: enum records show and take plain numbers in the value column itself." />
                   <CheckBox Content="{StaticResource Browser.OptEditableStringRecords}"
                             IsChecked="{Binding Browser.EditableStringRecords, Mode=TwoWay}"
                             ToolTip.Tip="Off (the default): every exported String record carries a locked drop-down list with nothing to pick, so editing its value in Cheat Engine writes nothing; the value column still shows the live string. On: the record stays editable, and Cheat Engine writes a typed string whole plus its terminator, whatever the record's length. A managed string is allocated at its exact length, so a longer text overwrites the next object on the game's heap and can crash the game, and the string's own length field is not updated." />
@@ -744,7 +747,8 @@
           <TextBlock Text="{Binding Browser.CopyCeXmlProgress}"
                      VerticalAlignment="Center" Opacity="0.75" FontSize="11"
                      IsVisible="{Binding Browser.CopyCeXmlProgress, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                     ToolTip.Tip="Copy CE XML progress — live entry count while exporting, then the final line count." />
+                     MaxWidth="420" TextTrimming="CharacterEllipsis"
+                     ToolTip.Tip="{Binding Browser.CopyCeXmlProgress}" />
           <Button Content="Cancel"
                   VerticalAlignment="Center" Margin="4,0,0,0"
                   IsVisible="{Binding Browser.IsExporting}"
@@ -981,7 +985,8 @@
                 <TextBlock Text="{Binding Inspector.CopyCeXmlProgress}"
                            VerticalAlignment="Center" Opacity="0.75" FontSize="11"
                            IsVisible="{Binding Inspector.CopyCeXmlProgress, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                           ToolTip.Tip="Copy CE XML / field progress — live entry count while exporting, then the final line count." />
+                           MaxWidth="420" TextTrimming="CharacterEllipsis"
+                           ToolTip.Tip="{Binding Inspector.CopyCeXmlProgress}" />
                 <Button Content="Cancel"
                         VerticalAlignment="Center"
                         IsVisible="{Binding Inspector.IsExporting}"

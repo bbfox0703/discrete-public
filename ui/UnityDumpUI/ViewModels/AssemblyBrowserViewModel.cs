@@ -139,6 +139,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// <summary>Leave exported CE String records editable. Off by default: CE writes a
     /// typed string past the game's buffer.</summary>
     [ObservableProperty] private bool _editableStringRecords;
+    /// <summary>Give exported enum records a drop-down list of the enum's members.</summary>
+    [ObservableProperty] private bool _enumDropDowns = true;
 
     /// <summary>Game-process pointer size (4 = x86/WOW64, 8 = x64, 0 = unknown →
     /// defaults to 8). Set by <see cref="MainWindowViewModel"/> after handshake so
@@ -163,7 +165,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         EnforceMinStringLength: EnforceMinStringLength,
         MinStringLength:        Math.Max(0, MinStringLength),
         FillEmptyArraySlots:    FillEmptyArraySlots,
-        EditableStringRecords:  EditableStringRecords);
+        EditableStringRecords:  EditableStringRecords,
+        EnumDropDowns:          EnumDropDowns);
 
     /// <summary>Raised when any persisted export knob changes, so the owner can
     /// write the full <see cref="UserSettings"/> back to disk. Distinct from the
@@ -190,6 +193,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     partial void OnMinStringLengthChanged(int value)         => ExportOptionsChanged?.Invoke();
     partial void OnFillEmptyArraySlotsChanged(bool value)    => ExportOptionsChanged?.Invoke();
     partial void OnEditableStringRecordsChanged(bool value)  => ExportOptionsChanged?.Invoke();
+    partial void OnEnumDropDownsChanged(bool value)          => ExportOptionsChanged?.Invoke();
 
     /// <summary>Push persisted export knobs from loaded <see cref="UserSettings"/>
     /// into the bound properties. Numeric / true-default keys are nullable in the
@@ -217,6 +221,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         if (s.ExportMinStringLength is int msl) MinStringLength = msl;
         FillEmptyArraySlots     = s.ExportFillEmptyArraySlots;
         EditableStringRecords   = s.ExportEditableStringRecords;
+        if (s.ExportEnumDropDowns is bool ed) EnumDropDowns = ed;
     }
 
     /// <summary>Copy current export knobs into <paramref name="s"/> ahead of a
@@ -241,6 +246,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportMinStringLength        = MinStringLength;
         s.ExportFillEmptyArraySlots    = FillEmptyArraySlots;
         s.ExportEditableStringRecords  = EditableStringRecords;
+        s.ExportEnumDropDowns          = EnumDropDowns;
     }
 
     public AssemblyBrowserViewModel(BackendAdapter backend, FileLogger logger)
@@ -565,18 +571,19 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private Task ExportSdkHeaderAsync() =>
-        ExportAsync("h", "C/C++ header", (self, ancestors, assembly, options, lookup, ct) =>
-            SdkHeaderExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct));
+        ExportAsync("h", "C/C++ header", (self, ancestors, assembly, options, lookup, ct, report) =>
+            SdkHeaderExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct, report));
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private Task ExportCsxAsync() =>
-        ExportAsync("csx", "CE Structure Dissect", (self, ancestors, assembly, options, lookup, ct) =>
-            CsxExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct));
+        ExportAsync("csx", "CE Structure Dissect", (self, ancestors, assembly, options, lookup, ct, report) =>
+            CsxExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct, report));
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private Task ExportCeXmlAsync() =>
-        ExportAsync("CT", "CE cheat table", (self, ancestors, assembly, options, lookup, ct) =>
-            CeXmlExporter.RenderAsync(CeXmlBaseAddress, self, ancestors, assembly, options, lookup, ct));
+        ExportAsync("CT", "CE cheat table", (self, ancestors, assembly, options, lookup, ct, report) =>
+            CeXmlExporter.RenderAsync(CeXmlBaseAddress, self, ancestors, assembly, options, lookup, ct,
+                                      report: report));
 
     /// <summary>
     /// Copy CE XML for the whole class to the clipboard — paste straight into
@@ -612,9 +619,10 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 if (ReferenceEquals(_exportCts, myCts))
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderAsync(
                 CeXmlBaseAddress, self, ancestors, assembly,
-                CurrentExportOptions, _backend, ct, progress).ConfigureAwait(true);
+                CurrentExportOptions, _backend, ct, progress, report).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
             bool copied = await ClipboardCopy.ReportAsync(
@@ -626,9 +634,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 return;
             }
             int lines = CountLines(xml);
-            CopyCeXmlProgress = $"copied {lines:N0} lines";
+            CopyCeXmlProgress = report.Status($"copied {lines:N0} lines");
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
-                $"copy CE XML clipboard ({xml.Length} bytes, {lines} lines, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})");
+                report.Status($"copy CE XML clipboard ({xml.Length} bytes, {lines} lines, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})"));
         }
         catch (OperationCanceledException)
         {
@@ -761,16 +769,17 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 return;
             }
             CopyCeXmlProgress = "exporting…";
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderFieldsAsync(
                 baseAddress, entries, declaring, assembly,
-                CurrentExportOptions, _backend, ct, layout).ConfigureAwait(true);
+                CurrentExportOptions, _backend, ct, layout, report).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
             if (toCe)
             {
                 CopyCeXmlProgress = "sending to CE…";
                 string outcome = await CeSender!.SendAsync(xml, nameSummary, CopyToClipboardAsync, ct).ConfigureAwait(true);
-                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = outcome;
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome);
                 _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                     $"send CE field {nameSummary} ({xml.Length} bytes): {CeSender.Status}");
                 return;
@@ -783,7 +792,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 CopyCeXmlProgress = "copy failed";
                 return;
             }
-            CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"copy CE field {nameSummary} clipboard ({xml.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit})");
         }
@@ -831,7 +840,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     private async Task ExportAsync(
         string ext, string description,
         Func<GetClassInfoResult, IReadOnlyList<GetClassInfoResult>?, string,
-             ExportOptions, IClassInfoLookup, CancellationToken,
+             ExportOptions, IClassInfoLookup, CancellationToken, ExportReport,
              Task<string>> renderer)
     {
         if (SaveFileAsync is null) return;
@@ -868,15 +877,16 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         try
         {
             CopyCeXmlProgress = "exporting…";
+            var report = new ExportReport();
             string text = await renderer(self, ancestors, assembly,
-                CurrentExportOptions, _backend, ct).ConfigureAwait(true);
+                CurrentExportOptions, _backend, ct, report).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
             await File.WriteAllTextAsync(path, text, ct).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            CopyCeXmlProgress = $"exported {CountLines(text):N0} lines";
+            CopyCeXmlProgress = report.Status($"exported {CountLines(text):N0} lines");
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
-                $"export {ext} -> {path} ({text.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})");
+                report.Status($"export {ext} -> {path} ({text.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})"));
         }
         catch (OperationCanceledException)
         {

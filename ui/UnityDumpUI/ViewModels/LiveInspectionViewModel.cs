@@ -1821,9 +1821,10 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 if (ReferenceEquals(_exportCts, myCts))
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderAsync(
                 address, info, ancestors: null,
-                usedAssembly, options, _backend, ct, progress)
+                usedAssembly, options, _backend, ct, progress, report)
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
@@ -1840,7 +1841,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 CopyCeXmlProgress = "copy failed";
                 return;
             }
-            CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
             _logger.Write(Constants.LogCategoryView,
                 $"copy CE XML instance {label} @ {address} ({xml.Length} bytes)");
         }
@@ -1876,7 +1877,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     {
         CopyCeXmlProgress = "sending to CE…";
         string outcome = await CeSender!.SendAsync(xml, what, CopyToClipboardAsync, myCts.Token).ConfigureAwait(true);
-        if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = outcome;
+        if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome);
         _logger.Write(Constants.LogCategoryView, $"send CE XML {what} ({xml.Length} bytes): {CeSender.Status}");
     }
 
@@ -1950,8 +1951,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 if (ReferenceEquals(_exportCts, myCts))
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
-                built, targetAssembly, options, _backend, ct, progress, rootAsOffset)
+                built, targetAssembly, options, _backend, ct, progress, rootAsOffset, report)
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
@@ -1968,7 +1970,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 CopyCeXmlProgress = "copy failed";
                 return;
             }
-            CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
             _logger.Write(Constants.LogCategoryView,
                 $"copy CE field node {summary} ({xml.Length} bytes, depth={options.DrilldownDepth}, relRoot={rootAsOffset})");
         }

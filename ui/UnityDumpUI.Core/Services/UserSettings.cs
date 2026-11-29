@@ -73,6 +73,7 @@ public sealed class UserSettings
     [JsonPropertyName("export_min_string_length")]         public int?  ExportMinStringLength        { get; set; }
     [JsonPropertyName("export_fill_empty_array_slots")]    public bool  ExportFillEmptyArraySlots    { get; set; }
     [JsonPropertyName("export_editable_string_records")]   public bool  ExportEditableStringRecords  { get; set; }
+    [JsonPropertyName("export_enum_drop_downs")]           public bool? ExportEnumDropDowns          { get; set; }
 
     /// <summary>"Auto-activate" for scripts pushed into CE. Off by default: CE runs a
     /// ticked script before it answers, and an unticked one is the user's to start.</summary>
@@ -128,6 +129,7 @@ public sealed class UserSettings
         PushFolderOff                = PushFolderOff,
         AobMakerHintsShown           = AobMakerHintsShown,
         ExportEditableStringRecords  = ExportEditableStringRecords,
+        ExportEnumDropDowns          = ExportEnumDropDowns,
     };
 }
 
