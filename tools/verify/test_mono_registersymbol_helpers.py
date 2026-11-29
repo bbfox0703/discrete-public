@@ -24,6 +24,9 @@ on Cheat Engine's own Lua 5.3 VM (ce_lua53_host.py) to verify:
      (`List<System.Int32>` <-> `List`1<int>`, `Outer.Inner` <-> `Outer/Inner`).
   9. Open generic siblings and candidates without an address never make a match
      ambiguous and are never handed to `mono_compile_method`.
+ 10. Every symbol is registered with donotsave, so a saved table keeps no address.
+ 11. A collector that did not connect is reported, by both register layers.
+ 12. A re-load replaces this file's own public functions, never a user's.
 """
 
 from __future__ import annotations
@@ -54,8 +57,10 @@ end
 _G.getOpenedProcessID = function() return 1234 end
 _G.monopipe = {}
 _G.LaunchMonoDataCollector = function() return true end
-_G.registerSymbol = function(name, addr)
+local savedSymbols = 0
+_G.registerSymbol = function(name, addr, donotsave)
   registered[name] = addr
+  if donotsave ~= true then savedSymbols = savedSymbols + 1 end
 end
 
 local currentMethods = {}
@@ -279,6 +284,46 @@ check(registered["s_abs"] == nil and rawget(_G, "DISCRETE_HAD_ERROR") == true, "
 -- 11. A compiler-generated name that starts with '<' is not an argument list
 reset({ { name = "Cg", params = nil, sig = "Foo/<Bar>d__1", addr = 0xB001 } })
 check(_G.discrete_mono_registerSymbolEx("s_cg", "", "Foo", "Cg", { "Foo.<Bar>d__1" }) == true, "compiler-generated name")
+
+-- 12. The public helpers register with donotsave too
+reset({ { name = "Pub", params = { parameters = { { typename = "System.Int32" } } }, sig = "int", addr = 0xC001 } })
+_G.mono_findMethod = function() return 10 end
+check(_G.mono_registerSymbol("p1", "", "Foo", "Pub") == true, "mono_registerSymbol")
+check(_G.mono_registerSymbolEx("p2", "", "Foo", "Pub", { "System.Int32" }) == true, "mono_registerSymbolEx")
+check(_G.mono_registerSymbolBySignatureMatch("p3", "", "Foo", "Pub", { "int" }) == true, "mono_...BySignatureMatch")
+check(_G.discrete_mono_registerSymbol("p4", "", "Foo", "Pub") == true, "discrete_mono_registerSymbol")
+check(savedSymbols == 0, "no symbol is saved with the table, got " .. savedSymbols)
+
+-- 13. The collector does not come up: both layers say so and stay unattached
+for _, call in ipairs({
+  function() return _G.discrete_mono_registerSymbolEx("s", "", "Foo", "Pub", { "System.Int32" }) end,
+  function() return _G.mono_registerSymbolEx("s", "", "Foo", "Pub", { "System.Int32" }) end,
+}) do
+  reset({ { name = "Pub", params = { parameters = { { typename = "System.Int32" } } }, sig = "int", addr = 0xD001 } })
+  _G.monopipe, _G.lastMonoPID = nil, nil
+  _G.LaunchMonoDataCollector = function() return nil, "No mono library loaded yet" end
+  check(call() == false, "no collector: refused")
+  check(rawget(_G, "DISCRETE_HAD_ERROR") == true, "no collector: flagged")
+  check(table.concat(errors, "\n"):find("No mono library loaded yet", 1, true) ~= nil, "no collector: CE's reason")
+  check(_G.lastMonoPID ~= 1234, "no collector: not remembered as attached")
+  _G.LaunchMonoDataCollector = function() return nil end
+  errors = {}
+  check(call() == false and #errors > 0, "no collector, no reason: still a message")
+  _G.LaunchMonoDataCollector = function() error("boom") end
+  errors = {}
+  check(call() == false and table.concat(errors):find("boom", 1, true) ~= nil, "a throwing collector")
+  _G.LaunchMonoDataCollector = function() _G.monopipe = {}; return true end
+  check(call() == true, "it comes up on the next try")
+end
+
+-- 14. Re-loading the file
+local oldEx, oldPublic = _G.discrete_mono_registerSymbolEx, _G.mono_registerSymbolEx
+local theirs = function() return "theirs" end
+_G.mono_registerSymbol = theirs
+dofile(helperPath)
+check(_G.discrete_mono_registerSymbolEx ~= oldEx, "the private function is replaced")
+check(_G.mono_registerSymbolEx ~= oldPublic, "so is the public one this file defined")
+check(_G.mono_registerSymbol == theirs, "a user's own function stays")
 
 _origPrint(string.format("OK: %d Lua checks passed", passed))
 '''

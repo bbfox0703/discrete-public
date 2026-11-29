@@ -10,9 +10,8 @@
 --
 -- Loaded into a cheat table by Tools → Inject Discrete Bridge
 -- (alongside the 7 unity_*.lua bridge files). Generated AA scripts
--- pull this file out of the CT via findTableFile() and run it once
--- per CE session — the `if _G.xxx == nil` guards make repeated
--- loads cheap and harmless.
+-- pull this file out of the CT via findTableFile() and run it again
+-- only when its text differs from the copy that ran last.
 --
 -- The three register helpers:
 --   mono_registerSymbol(name, ns, cls, method)
@@ -39,9 +38,10 @@
 -- lazily on the first register call so the bridge bootstrap can
 -- ship this even to users who never touch Mono helpers.
 
--- Idempotency: every public symbol is guarded so multiple loads
--- (re-running the bootstrap, re-opening the .CT) don't redefine
--- in-flight functions. Each guard wraps a single function.
+-- The public (un-prefixed) names may belong to a user's own autorun script, so
+-- each is defined only when it is free or holds an earlier copy from this file
+-- (see _mayDefine): CE's Lua state outlives a table, and a newer copy of the
+-- file has to replace the one an older table left behind.
 
 -- Logging convention (docs/lua-logging.md): this file's own print()s are
 -- progress/info, so we shadow print() with a DEBUG-gated version; a normal
@@ -55,10 +55,39 @@ local function _dbgOn() return (tonumber(rawget(_G, "DISCRETE_DEBUG")) or 0) >= 
 local function print(...) if _dbgOn() then _rawprint(...) end end
 local function eprint(...) rawset(_G, "DISCRETE_HAD_ERROR", true); _rawprint(...) end
 
+-- The file a function was compiled from names its owner: the loaders give this
+-- chunk its file name, from a table or from disk.
+local kFileName = "mono_registersymbol_helpers.lua"
+local function _mayDefine(name)
+  local f = rawget(_G, name)
+  if f == nil then return true end
+  if type(f) ~= "function" or not (debug and debug.getinfo) then return false end
+  local src = debug.getinfo(f, "S").source
+  return type(src) == "string" and src:sub(-#kFileName) == kFileName
+end
+
+-- Start CE's Mono data collector for the opened process. Returns true when its
+-- pipe is up; otherwise says why, under `label`, and returns false.
+local function _launchCollector(label, pid)
+  local ok, res, why = pcall(LaunchMonoDataCollector)
+  if not ok then
+    eprint(string.format("%s LaunchMonoDataCollector failed: %s", label, tostring(res)))
+    return false
+  end
+  if monopipe == nil then
+    eprint(string.format("%s CE's Mono data collector did not connect%s", label,
+                         why and (": " .. tostring(why)) or "."))
+    eprint(label .. " Resume the game if it is paused, then use CE's Mono menu -> Activate mono features.")
+    return false
+  end
+  _G.lastMonoPID = pid
+  return true
+end
+
 -- ----------------------------------------------------------------
 -- SafeMonoDestroy — clean teardown of CE's Mono data collector.
 -- ----------------------------------------------------------------
-if _G.SafeMonoDestroy == nil then
+if _mayDefine('SafeMonoDestroy') then
   _G.SafeMonoDestroy = function()
     print("SafeMonoDestroy: begin cleanup...")
 
@@ -107,7 +136,7 @@ end
 -- Auto-called by each register helper. Tracks last-seen PID so a
 -- process switch tears down the stale collector before relaunching.
 -- ----------------------------------------------------------------
-if _G.mono_ensureAttached == nil then
+if _mayDefine('mono_ensureAttached') then
   _G.mono_ensureAttached = function()
     local pid = getOpenedProcessID()
     if pid == 0 then
@@ -121,23 +150,17 @@ if _G.mono_ensureAttached == nil then
       if monopipe ~= nil then
         pcall(_G.SafeMonoDestroy)
       end
-      local ok, err = pcall(LaunchMonoDataCollector)
-      if not ok then
-        eprint(string.format("mono_ensureAttached: ERROR LaunchMonoDataCollector failed: %s",
-                            tostring(err)))
-        return false
-      end
-      _G.lastMonoPID = pid
+      return _launchCollector("mono_ensureAttached: ERROR", pid)
     end
 
-    return monopipe ~= nil
+    return true
   end
 end
 
 -- ----------------------------------------------------------------
 -- mono_registerSymbol — first matching method name (no overload).
 -- ----------------------------------------------------------------
-if _G.mono_registerSymbol == nil then
+if _mayDefine('mono_registerSymbol') then
   _G.mono_registerSymbol = function(symbolname, namespace, classname, methodname)
     if not _G.mono_ensureAttached() then return false end
 
@@ -155,7 +178,7 @@ if _G.mono_registerSymbol == nil then
       return false
     end
 
-    registerSymbol(symbolname, addr)
+    registerSymbol(symbolname, addr, true)
     print(string.format("mono_registerSymbol: registered %s = %X", symbolname, addr))
     return true
   end
@@ -168,7 +191,7 @@ end
 -- "System.Int32" / "UnityEngine.Vector3" — the substring matcher
 -- will otherwise let "Int32" match "UInt32" and friends.
 -- ----------------------------------------------------------------
-if _G.mono_registerSymbolEx == nil then
+if _mayDefine('mono_registerSymbolEx') then
   _G.mono_registerSymbolEx = function(symbolname, namespace, classname, methodname, paramTypes)
     if not _G.mono_ensureAttached() then return false end
 
@@ -216,7 +239,7 @@ if _G.mono_registerSymbolEx == nil then
                                 namespace, classname, methodname))
             return false
           end
-          registerSymbol(symbolname, addr)
+          registerSymbol(symbolname, addr, true)
           print(string.format("mono_registerSymbolEx: registered %s = %X", symbolname, addr))
           return true
         end
@@ -236,7 +259,7 @@ end
 -- differs from another by something other than param count.
 -- sigExcludes is optional; pass to filter out near-misses.
 -- ----------------------------------------------------------------
-if _G.mono_registerSymbolBySignatureMatch == nil then
+if _mayDefine('mono_registerSymbolBySignatureMatch') then
   _G.mono_registerSymbolBySignatureMatch = function(symbolname, namespace, classname,
                                                     methodname, sigContains, sigExcludes)
     if not _G.mono_ensureAttached() then return false end
@@ -290,7 +313,7 @@ if _G.mono_registerSymbolBySignatureMatch == nil then
                                   namespace, classname, methodname))
               return false
             end
-            registerSymbol(symbolname, addr)
+            registerSymbol(symbolname, addr, true)
             print(string.format("mono_registerSymbolBySignatureMatch: registered %s = %X (sig=%s)",
                                 symbolname, addr, sig))
             return true
@@ -335,15 +358,9 @@ local function _discrete_ensure_attached()
     if monopipe ~= nil and _G.SafeMonoDestroy then
       pcall(_G.SafeMonoDestroy)
     end
-    local ok, err = pcall(LaunchMonoDataCollector)
-    if not ok then
-      eprint(string.format("[discrete] LaunchMonoDataCollector failed: %s",
-                          tostring(err)))
-      return false
-    end
-    _G.lastMonoPID = pid
+    return _launchCollector("[discrete]", pid)
   end
-  return monopipe ~= nil
+  return true
 end
 
 -- Primitive / BCL alias table so Mono's mono_signature_get_desc shorthands
@@ -614,7 +631,7 @@ local function _discrete_register_unique(symbolname, label, methodname, matches)
     return false
   end
 
-  registerSymbol(symbolname, usable[1].address)
+  registerSymbol(symbolname, usable[1].address, true)
   print(string.format("[discrete] registered %s = %X  (%s)",
                       symbolname, usable[1].address, tostring(usable[1].desc)))
   return true
@@ -682,7 +699,7 @@ _G.discrete_mono_registerSymbol = function(symbolname, namespace, classname, met
     return false
   end
 
-  registerSymbol(symbolname, addr)
+  registerSymbol(symbolname, addr, true)
   print(string.format("[discrete] registered %s = %X", symbolname, addr))
   return true
 end
