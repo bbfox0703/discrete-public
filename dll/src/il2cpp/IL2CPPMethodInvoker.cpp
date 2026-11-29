@@ -607,7 +607,7 @@ void DecodePrimitiveUnbox(const std::string& primType, UnboxFn&& unbox, CallRetu
     out.kind = CallReturn::Kind::Unsupported;
 }
 
-// B-M3 — classify and decode the return value from il2cpp_runtime_invoke:
+// Classify and decode the return value from il2cpp_runtime_invoke:
 //   * System.Boolean → CallReturn::Kind::Bool
 //   * Primitives → unboxed scalar
 //   * Enums → unboxed underlying integer (never a transient boxed address)
@@ -857,7 +857,7 @@ CallMethodResult CallMethod(Il2CppClass* klass,
         return finish();
     }
 
-    // B-M2 — RAII GC-root pin list keeps every allocated Il2CppString* alive
+    // RAII GC-root pin list keeps every allocated Il2CppString* alive
     // across subsequent allocations and through il2cpp_runtime_invoke.
     using PinFn  = std::uintptr_t (*)(void*);
     using FreeFn = void (*)(std::uintptr_t);

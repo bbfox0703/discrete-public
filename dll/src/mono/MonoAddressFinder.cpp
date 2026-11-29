@@ -126,7 +126,7 @@ const char* SehImageNameProbe(fn_image_get_name fn, MonoImage* img) {
     __try { return fn(img); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-// Phase 17b — SEH-protected field-walk primitives.
+// SEH-protected field-walk primitives.
 MonoClass* SehParentLookup(fn_class_get_parent fn, MonoClass* k) {
     __try { return fn(k); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -444,7 +444,7 @@ std::string StripDllSuffix(const std::string& s) {
     return s;
 }
 
-// Phase 17b — see il2cpp/IL2CPPAddressFinder.cpp for the design rationale
+// See il2cpp/IL2CPPAddressFinder.cpp for the design rationale
 // (the two implementations are kept symmetric except where the Mono and
 // IL2CPP runtime APIs diverge).
 struct ResolvedField {
@@ -457,7 +457,7 @@ struct ResolvedField {
     bool          isEnum      = false;
     std::string   underlyingTypeName;
     std::string   declaredIn;
-    // Phase 31-5 — for an inline value-type STRUCT field (isValueType &&
+    // For an inline value-type STRUCT field (isValueType &&
     // !isEnum, not a primitive), the field's struct class, so a hit landing
     // INSIDE the struct can be named to the specific component (`_position.y`).
     MonoClass*    valueTypeClass = nullptr;
@@ -546,7 +546,7 @@ std::vector<ResolvedField> EnumerateInstanceFields(MonoClass* klass) {
                         int s = SehValueSizeProbe(r.class_value_size, fc);
                         if (s > 0) sz = static_cast<std::size_t>(s);
                     }
-                    // Phase 31-5 — remember the struct class for value-type
+                    // Remember the struct class for value-type
                     // (non-enum, NON-primitive) fields so an interior hit can be
                     // named to its component. Primitives MUST stay null: their
                     // single internal field (e.g. System.Single.m_value) is of
@@ -587,7 +587,7 @@ std::string ClassifyKind(const ResolvedField& rf, std::ptrdiff_t fieldOffset) {
     return "pointer";
 }
 
-// Phase 31-5 — when the queried offset lands INSIDE an inline value-type struct
+// When the queried offset lands INSIDE an inline value-type struct
 // field (e.g. a Vector3 `_position` at +0x14C, hit at +0x150 = the `.y` float),
 // name the specific component (`_position.y`) instead of reporting a generic
 // "interior" hit on the whole struct. The struct's own member offsets are
@@ -653,7 +653,7 @@ FieldHit MakeFieldHit(const ResolvedField& rf, std::ptrdiff_t fieldOffset, bool 
     fh.interiorOffset = (fh.kind == "interior")
         ? (fieldOffset - static_cast<std::ptrdiff_t>(rf.offset))
         : 0;
-    // Phase 31-5 — promote an interior hit on a value-type struct to the
+    // Promote an interior hit on a value-type struct to the
     // specific component (`_position.y`). No-op for primitives / pointers /
     // base-of-struct hits.
     if (exact) NameStructComponent(rf, fieldOffset, fh);
@@ -741,7 +741,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Phase 27c — array element resolution. If klass is an array type (T[] /
+    // Array element resolution. If klass is an array type (T[] /
     // List<T>'s _items), compute element index from the offset instead of
     // falling through to per-field resolution.
     //
@@ -798,7 +798,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Phase 17b — resolve which declared field contains the queried offset.
+    // Resolve which declared field contains the queried offset.
     if (!resolvedAsArray) {
         ResolveFieldAt(k, out.fieldOffset, out.field, out.nearestField,
                        out.nearestFieldDelta);

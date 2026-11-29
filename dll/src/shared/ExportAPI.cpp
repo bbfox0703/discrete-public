@@ -135,7 +135,7 @@ ProcessMemorySnapshot QueryProcessMemory() noexcept {
     return out;
 }
 
-// C-L7: Dynamic 32-bit guard threshold — 75% of the process's actual virtual
+// Dynamic 32-bit guard threshold — 75% of the process's actual virtual
 // address space (`ullTotalVirtual` = 2 GB on non-LAA x86, 3 GB on /3GB, 4 GB
 // on WOW64 + LARGEADDRESSAWARE). Protects both 2 GB legacy Unity builds and
 // 4 GB WOW64 builds against snapshot OOM CTDs.
@@ -170,7 +170,7 @@ constexpr double        kSnapshotAvailPhysFraction     = 0.60;
 constexpr std::size_t   kSnapshotMemCheckInterval       = 2048;
 
 // ---------------------------------------------------------------------------
-// Phase 31-2 (Phase B) — generic value-type struct member capture.
+// Generic value-type struct member capture.
 //
 // Phase A (decodeField, named Unity math structs) emits x/y/z for Vector3 &
 // friends by hard-coded offsets. Phase B extends this to ARBITRARY value-type
@@ -313,7 +313,7 @@ json CaptureMonoStructFields(const StructDecodeFieldFn& decodeField,
         if (f.flags & 0x10u) continue;          // skip statics
         if (produced >= memberCap) break;
         const long relOff = static_cast<long>(f.offset) - hdr;
-        if (relOff < 0) continue;               // C-L8: skip torn-class negative struct offsets
+        if (relOff < 0) continue;               // Skip torn-class negative struct offsets
         std::uintptr_t memberAddr = structBase + static_cast<std::uintptr_t>(relOff);
         const std::string& decType = (f.isEnum && !f.underlyingTypeName.empty())
             ? f.underlyingTypeName : f.typeName;
@@ -521,7 +521,7 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
 namespace Snapshot = ::Discrete::Snapshot;
 namespace IL2CPP   = ::Discrete::IL2CPP;
 
-// Phase 31-2 (Phase B) — IL2CPP twin of CaptureMonoStructFields (see the Mono
+// IL2CPP twin of CaptureMonoStructFields (see the Mono
 // definition above for the full rationale + offset formula). Same header-strip
 // (`offset - kObjectHeader`), same caps + SEH safety via ReadClassInfo /
 // ProbeKlassValid / Memory::SafeReadBytes. NOTE: the -header convention is
@@ -555,7 +555,7 @@ json CaptureIl2cppStructFields(const StructDecodeFieldFn& decodeField,
         if (f.flags & 0x10u) continue;          // skip statics
         if (produced >= memberCap) break;
         const long relOff = static_cast<long>(f.offset) - hdr;
-        if (relOff < 0) continue;               // C-L8: skip torn-class negative struct offsets
+        if (relOff < 0) continue;               // Skip torn-class negative struct offsets
         std::uintptr_t memberAddr = structBase + static_cast<std::uintptr_t>(relOff);
         const std::string& decType = (f.isEnum && !f.underlyingTypeName.empty())
             ? f.underlyingTypeName : f.typeName;
@@ -736,7 +736,7 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
     return out;
 }
 
-// Phase 30b — IL2CPP game-side streaming decoder. Owns the heap-walk result +
+// IL2CPP game-side streaming decoder. Owns the heap-walk result +
 // all the decode context snapshotBegin used to hold as locals, so snapshotChunk
 // can decode plan rows ON DEMAND and free each chunk's payload after it ships —
 // bounding the game-process transient peak to ~one chunk + the plan + the
@@ -751,7 +751,7 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
 // are function-local lambdas in RegisterCoreHandlers, so they're handed in as
 // std::function copies at construction.
 
-// Phase 30d — opt-in decode timing. The per-field chrono + the end-of-stream
+// Opt-in decode timing. The per-field chrono + the end-of-stream
 // "decode split" log line cost ~0.2s on a large capture, so they default OFF and
 // turn on only when the env var DISCRETE_SNAPSHOT_DECODE_TIMING is set to 1 (set
 // it on the GAME process to profile a slow capture). Read once per process.
@@ -851,7 +851,7 @@ public:
 
         // One ThreadAttachGuard per chunk. Safe on IL2CPP (no BDWGC finalizer
         // accumulation) — this is the trade that lets decode live in Chunk.
-        // C-M5(3): Runs OUTSIDE SessionManager::mu_, serialized per-session via
+        // Runs OUTSIDE SessionManager::mu_, serialized per-session via
         // `decodeMu_` (released before gc_collect + Sleep so neither global
         // session operations nor concurrent DecodeStats calls stall).
         {
@@ -871,7 +871,7 @@ public:
             {
                 std::lock_guard<std::mutex> lk(decodeMu_);
                 for (std::size_t i = cursor; i < end; ++i) {
-                    // C-M5(2): Idempotent replay — only charge stats/budgets for
+                    // Idempotent replay — only charge stats/budgets for
                     // newly visited plan rows (i >= highWaterCursor_).
                     const bool recordStats =
                         Discrete::ExportHelpers::ShouldChargeStreamingPlanRow(i, highWaterCursor_);
@@ -958,7 +958,7 @@ private:
         return false;
     }
 
-    // Phase 29f (Layer B) — reference-array element inner-field capture.
+    // Reference-array element inner-field capture.
     // Returns {"fields":[…]} or {"element_class_error":"…"}. Budget caps
     // ATTEMPTS (not just captures) — bounds JSON memory AND object_get_class
     // volume on a large game.
@@ -1005,7 +1005,7 @@ private:
                     ? f.underlyingTypeName : f.typeName;
                 json d = decodeField_(decodeType, fieldAddr);
                 for (auto kv = d.begin(); kv != d.end(); ++kv) fe[kv.key()] = kv.value();
-                // Phase 31-2 (Phase B) — value-type struct field on an array
+                // Value-type struct field on an array
                 // element fans out (one extra level). See the Mono twin.
                 if (valueStructFields_ &&
                     ShouldExpandValueStruct(f.isValueType, f.isEnum,
@@ -1115,7 +1115,7 @@ private:
         }
         if (!statics.empty()) classEntry["statics"] = std::move(statics);
 
-        // Phase 30a — build the instance field SCHEMA once per class (sorted
+        // Build the instance field SCHEMA once per class (sorted
         // by offset), emit it once, then per instance emit only the value
         // array aligned to this order.
         struct FieldDesc {
@@ -1177,7 +1177,7 @@ private:
             }
             if (memBudgetHit_ || (recordStats && countBudgetHit_)) break;
 
-            // C-M5(1): Revalidate live object header before decoding fields.
+            // Revalidate live object header before decoding fields.
             // Between Begin and Chunk, GC may have collected or repurposed this
             // address for a different Il2CppClass; skip stale slots instead of
             // misdecoding foreign memory as bogus field changes.
@@ -1235,7 +1235,7 @@ private:
                 } else if (valueStructFields_ &&
                            ShouldExpandValueStruct(fd.isValueType, fd.isEnum,
                                fd.valueTypeClass, *fd.type, entry)) {
-                    // Phase 31-2 (Phase B) — generic value-type struct member
+                    // Generic value-type struct member
                     // fan-out (gated). Named math structs already done in decodeField.
                     auto _sT0 = timing_ ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
                     json sub = CaptureIl2cppStructFields(decodeField_,
@@ -1350,7 +1350,7 @@ constexpr const char* BackendName(DiscreteBackend b) {
     }
 }
 
-// Phase 25 — ASCII case-insensitive substring search. Field / method
+// ASCII case-insensitive substring search. Field / method
 // names are always ASCII in C# Mono / IL2CPP, so this avoids dragging
 // in <locale> or Unicode-folded comparison logic.
 bool ICaseContainsAscii(std::string_view haystack, std::string_view needle) {
@@ -1423,7 +1423,7 @@ bool IsSystemOrEngineAssembly(const std::string& name) {
     return false;
 }
 
-// Phase 27a — shared helpers for the scanFieldValue handler (both backends).
+// Shared helpers for the scanFieldValue handler (both backends).
 // `Memory::` below resolves to Discrete::Memory:: via this using; the
 // alternative is to fully qualify each occurrence, which makes the helper
 // signatures unreadable. Phase 27b adds the `ValueScan` alias for the
@@ -1472,7 +1472,7 @@ const char* ValueDataTypeClrName(Memory::ValueDataType dt) {
 // on 64-bit ints. Returns false if the value is out of range or wrong kind.
 bool PackJsonValueToBytes(const json& v, Memory::ValueDataType dt, std::uint8_t out[8]) {
     std::memset(out, 0, 8);
-    // C-M8: strict non-truncating numeric parsing — preserves full 64-bit
+    // Strict non-truncating numeric parsing — preserves full 64-bit
     // integer precision (both JSON integers and decimal/hex strings) and
     // rejects fractional floats, NaN/Inf, out-of-range doubles (avoiding UB),
     // and trailing garbage instead of silently truncating.
@@ -1556,7 +1556,7 @@ json DecodeValueBytesToJson(const std::uint8_t bytes[8], Memory::ValueDataType d
     return nullptr;
 }
 
-// Phase 27b-4 — wire encoding string → StringEncoding enum.
+// Wire encoding string → StringEncoding enum.
 bool ParseStringEncoding(std::string_view s, Memory::StringEncoding& out) {
     if (s == "utf16" || s == "utf-16" || s == "utf16le" || s.empty()) {
         out = Memory::StringEncoding::Utf16Le; return true;
@@ -1646,7 +1646,7 @@ bool ParseValueScanType(std::string_view s, Memory::ValueScanType& out) {
     return false;
 }
 
-// Phase 27b — session-level refine comparator. Moved to ValueRefine.{h,cpp}
+// Session-level refine comparator. Moved to ValueRefine.{h,cpp}
 // in Phase R2 so the Rust port (ValueRefineRs.cpp) can replace it; the
 // alias keeps every call site below unchanged.
 using ::Discrete::ValueRefine::CompareCandidateForRefine;
@@ -1899,7 +1899,7 @@ std::string Utf8FromWide(const std::wstring& w) {
     return out;
 }
 
-// Phase 30d — memoize the immutable backend/version detection. The DLL lives
+// Memoize the immutable backend/version detection. The DLL lives
 // inside ONE game process for its whole lifetime, so backend / unity_version /
 // metadata_version / game_module never change; only assemblies_count + live
 // memory are dynamic (recomputed every handshake below). BackendDetector::Detect()
@@ -1928,7 +1928,7 @@ static std::string CurrentGameBuildId() {
 #elif defined(DISCRETE_BACKEND_IL2CPP)
     id = Snapshot::ComputeGameBuildId(MagicStrings::ModuleIL2CPP);
 #endif
-    // C-L7: Explicit host EXE fallback when none of the runtime modules matched.
+    // Explicit host EXE fallback when none of the runtime modules matched.
     if (id.empty()) id = Snapshot::ComputeGameBuildId(nullptr);
     return id;
 }
@@ -1988,7 +1988,7 @@ json BuildHandshakeJson() {
     j["assemblies_count"] = assembliesCount.load();
     j["build"]    = static_cast<std::uint32_t>(DISCRETE_BUILD_NUMBER);
     j["protocol"] = 1;
-    // Phase 29b — the same gameBuildId hash snapshotBegin emits, so the UI can
+    // The same gameBuildId hash snapshotBegin emits, so the UI can
     // detect "we reconnected to a different game" without taking a snapshot first.
     // Computed once above (also the detection cache key); FNV-1a over module path
     // + file size + last-write-time.
@@ -2003,14 +2003,14 @@ json BuildHandshakeJson() {
     j["game_pointer_size"] = mem.pointerSize;
     j["game_working_set"]  = mem.workingSet;
     j["game_private_usage"] = mem.privateUsage;
-    // E-L10: backend-agnostic capability flag so the UI doesn't branch on the
+    // Backend-agnostic capability flag so the UI doesn't branch on the
     // backend name to decide whether module-relative method symbols can export.
 #if defined(DISCRETE_BACKEND_IL2CPP)
     j["stable_module_relative_methods"] = true;
 #else
     j["stable_module_relative_methods"] = false;
 #endif
-    // C-L8: advertise every registered RPC command name so the UI can probe
+    // Advertise every registered RPC command name so the UI can probe
     // capabilities without switching on the backend string.
     j["commands"] = PipeServer::RegisteredCommands();
     return j;
@@ -2083,7 +2083,7 @@ void RegisterCoreHandlers() {
         TryInstallMainThreadHookAndReport(j);
         return j;
     });
-    // Phase 2: `scan` re-runs backend detection and returns the same shape as handshake.
+    // `scan` re-runs backend detection and returns the same shape as handshake.
     // Phase 17a follow-up: also drops the address-finder class-pointer cache so
     // newly-loaded assemblies get picked up by the next whatIsAt call.
     PipeServer::RegisterHandler(MagicStrings::CmdScan, [](const json&) -> json {
@@ -2140,7 +2140,7 @@ void RegisterCoreHandlers() {
         return json{{"state", ForegroundHook::IsKeepForegroundEnabled()}};
     });
 
-    // Phase 27b — refineValueScan + endValueScan. Backend-agnostic: refine
+    // RefineValueScan + endValueScan. Backend-agnostic: refine
     // walks the session's candidate vector and re-reads each candidate's
     // value via SafeReadBytes (no Mono/IL2CPP runtime APIs), end drops the
     // session. Both handlers registered in RegisterCoreHandlers so they
@@ -2473,13 +2473,13 @@ void RegisterCoreHandlers() {
     });
 
     // ----------------------------------------------------------------------
-    // Phase 6 — backend-agnostic memory ops.
+    // Backend-agnostic memory ops.
     // readMemory / writeMemory / resolvePointer act on the host process's
     // address space. They use SEH-protected primitives in Memory.cpp so a
     // bad pointer returns an error envelope instead of crashing the game.
     // ----------------------------------------------------------------------
 
-    // C-L4: Strict hex-string / non-negative-integer address parser (no trailing
+    // Strict hex-string / non-negative-integer address parser (no trailing
     // garbage, no silent x86 truncation, no overflow or negative integers).
     auto parseAddr = [](const json& v, std::uintptr_t& out) -> bool {
         return Discrete::ExportHelpers::ParseAddress(v, out);
@@ -2537,7 +2537,7 @@ void RegisterCoreHandlers() {
     auto decodeField = [formatHex, bytesToHex](const std::string& typeName,
                                                std::uintptr_t addr) -> json {
         json out;
-        // Phase 30d — SafeReadBytesSeq (thread-local region cache) instead of
+        // SafeReadBytesSeq (thread-local region cache) instead of
         // SafeReadBytes: snapshot decode reads thousands of small fields per
         // GC-heap region, and the per-read VirtualQuery was ~84% of capture time
         // (decode-split telemetry). SEH still guards every read.
@@ -2654,7 +2654,7 @@ void RegisterCoreHandlers() {
             out["string"] = std::move(utf8);
             out["string_length"] = len;
         } else {
-            // Phase 31-1 (Phase A) — known Unity math value-structs are plain
+            // Known Unity math value-structs are plain
             // N-float / N-byte blobs stored inline (the field storage IS the
             // value; no header, no deref). Emit their members as a `fields`
             // sub-list so snapshot / SPC / pivot can see x/y/z instead of a
@@ -2704,7 +2704,7 @@ void RegisterCoreHandlers() {
     };
 
     // ------------------------------------------------------------------------
-    // Phase 29 — inline array-element capture used by the snapshot handlers.
+    // Inline array-element capture used by the snapshot handlers.
     // Given a non-null managed array pointer + the element type name + a cap,
     // reads the array header and emits up to `cap` elements with their values
     // decoded by the same `decodeField` lambda used by walkInstance. Backend-
@@ -2712,7 +2712,7 @@ void RegisterCoreHandlers() {
     // layout (16-byte object header + length at +0x18 + data at +0x20 on x64;
     // half that on x86).
     //
-    // Element-size + classification resolution (C-M4): primitives, System.String,
+    // Element-size + classification resolution: primitives, System.String,
     // System.Object, jagged arrays, and named Unity math structs are resolved
     // directly; user classes, enums, and custom value-type structs use the
     // runtime `SnapshotArrayElemHint` populated from `class_get_element_class` +
@@ -2741,7 +2741,7 @@ void RegisterCoreHandlers() {
             };
         }
 
-        // Phase 30d — region-cached reads (see decodeField): array headers +
+        // Region-cached reads (see decodeField): array headers +
         // contiguous elements are same-region bursts, so skip the per-read
         // VirtualQuery. SEH still guards every read.
         auto rd = [](std::uintptr_t a, void* dst, std::size_t n) {
@@ -2790,7 +2790,7 @@ void RegisterCoreHandlers() {
                     std::uintptr_t v = 0;
                     if (rd(slotAddr, &v, sizeof(std::uintptr_t))) {
                         e["ptr"] = formatHex(v);
-                        // Phase 29f (Layer B): chase the element object one level
+                        // Chase the element object one level
                         // deeper ONLY for confirmed reference-type elements.
                         if (elementFieldCapturer && v != 0) {
                             json inner = elementFieldCapturer(v);
@@ -3006,7 +3006,7 @@ void RegisterCoreHandlers() {
                     elemClassName   = IL2CPP::ClassLeafName(k);
                     elemClassNs     = IL2CPP::ClassNamespace(k);
                     elemIsValueType = IL2CPP::ClassIsValueType(k);
-                    // Only query class_value_size for value types (C-H2).
+                    // Only query class_value_size for value types.
                     if (elemIsValueType && r.class_value_size != nullptr) {
                         classValueSize = SehValueSize(r.class_value_size, k);
                     }
@@ -3015,7 +3015,7 @@ void RegisterCoreHandlers() {
 #elif defined(DISCRETE_BACKEND_MONO)
             const auto& r = Mono::GetResolver();
             if (r.resolved) {
-                // Phase 14d: Mono::Find* helpers do their own attach/detach,
+                // Mono::Find* helpers do their own attach/detach,
                 // so call them OUTSIDE of any guard (avoids the nested
                 // attach pattern noted in build #54's BongoCat regression).
                 Mono::MonoImage* img = Mono::FindImageByName(elemAsm);
@@ -3028,7 +3028,7 @@ void RegisterCoreHandlers() {
                         elemClassName   = Mono::ClassLeafName(k);
                         elemClassNs     = Mono::ClassNamespace(k);
                         elemIsValueType = Mono::ClassIsValueType(k);
-                        // Only query class_value_size for value types (C-H2).
+                        // Only query class_value_size for value types.
                         if (elemIsValueType && r.class_value_size != nullptr) {
                             classValueSize = SehValueSize(r.class_value_size, k);
                         }
@@ -3383,7 +3383,7 @@ void RegisterCoreHandlers() {
         return result;
     });
 
-    // Phase 21a — setInstanceField. Inverse of walkInstance's per-field
+    // SetInstanceField. Inverse of walkInstance's per-field
     // read: given instance + cumulative offset + type + value, write
     // sizeof(type) bytes at instance+offset. Backend-agnostic — just
     // SEH-protected SafeWriteBytes; the field offset is already known
@@ -3547,7 +3547,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // ---- Phase 32 — generic post-scan instance filter (backend-agnostic) -----
+    // ---- Generic post-scan instance filter (backend-agnostic) -----
     // findInstances is a raw "first qword == class header" heap scan, so its
     // matches mix real instances with noise (transient stack slots, runtime
     // bookkeeping) AND with semantically-uninteresting live siblings (pooled /
@@ -4050,7 +4050,7 @@ void RegisterCoreHandlers() {
             static_cast<std::size_t>(args.value("instanceDecodeBudget", 50000));
         if (instanceDecodeBudget > 2000000) instanceDecodeBudget = 2000000;
 
-        // Phase 29f (Layer B) — reference-array inner-field capture opt-in.
+        // Reference-array inner-field capture opt-in.
         // arrayElementFields turns it on; elementFieldCap bounds per-element
         // field count; arrayElementTargets (optional) limits capture to
         // matching "FQN" / "FQN.fieldName" entries. The x86 blanket gate is
@@ -4137,7 +4137,7 @@ void RegisterCoreHandlers() {
             return json{{"error", "no assemblies visible (default exclude removed every assembly; try includeSystemAssemblies=true)"}};
         }
 
-        // C-M1: own a ScanCancel::Scope across the entire Mono snapshot heap
+        // Own a ScanCancel::Scope across the entire Mono snapshot heap
         // walk + decode so UI Cancel / client disconnect can abort cleanly and
         // an overlapping cancel can never return a silently-truncated snapshot.
         Memory::ScanThreadCapScope scanThreadCap(args.value("parallel", true) ? 0u : 1u);
@@ -4273,7 +4273,7 @@ void RegisterCoreHandlers() {
         session->gameSessionId = Snapshot::SessionManager::GameSessionId();
         session->instanceCap   = instanceCap;
         session->arrayCap      = arrayCap;
-        // Phase 29f (Layer B) — x86 blanket gate: 32-bit targets only get
+        // X86 blanket gate: 32-bit targets only get
         // inner-field capture when an explicit target set is supplied
         // (blanket on x86 risks the OOM the cap-clamp/refusal gate guards
         // against). x64 leaves targets empty for blanket capture.
@@ -4286,7 +4286,7 @@ void RegisterCoreHandlers() {
         // Effective state echoed in the Begin response so the UI knows when
         // the x86 blanket gate silently disabled a requested capture.
         const bool effArrayElementFields = session->arrayElementFields;
-        // Phase 31-2 (Phase B) — generic value-type struct fan-out. Default on;
+        // Generic value-type struct fan-out. Default on;
         // off restores the pre-31-2 single-ptr-word behaviour. memberCap mirrors
         // elementFieldCap as a per-struct bound. Captured into locals because the
         // session is std::move'd into the SessionManager before the Begin
@@ -4389,7 +4389,7 @@ void RegisterCoreHandlers() {
         std::size_t skippedOpenGenericArrays = 0;
         std::size_t classInfoCacheHits = 0;
         std::size_t classInfoCacheMisses = 0;
-        // Phase 29f (Layer B) — shared across the whole decode loop so the
+        // Shared across the whole decode loop so the
         // element-capture budget bounds total memory + object_get_class volume
         // (elementsProcessed caps ATTEMPTS, not just captures).
         std::size_t elementsProcessed = 0;
@@ -4440,7 +4440,7 @@ void RegisterCoreHandlers() {
                 return inserted.first->second;
             };
 
-            // Phase 29f (Layer B) — given a reference-array element object
+            // Given a reference-array element object
             // pointer, resolve its runtime class and walk its own fields one
             // level deep, reusing the cached getClassInfo + shared decodeField
             // exactly like the top-level instance walk. Returns
@@ -4492,7 +4492,7 @@ void RegisterCoreHandlers() {
                             ? f.underlyingTypeName : f.typeName;
                         json d = decodeField(decodeType, fieldAddr);
                         for (auto kv = d.begin(); kv != d.end(); ++kv) fe[kv.key()] = kv.value();
-                        // Phase 31-2 (Phase B) — a value-type struct field on an
+                        // A value-type struct field on an
                         // array element fans out too (one extra level), so e.g.
                         // an array of objects each carrying a custom struct shows
                         // its members. Gated by valueStructFields; capped shallow.
@@ -4614,7 +4614,7 @@ void RegisterCoreHandlers() {
                 }
                 if (!statics.empty()) classEntry["statics"] = std::move(statics);
 
-                // Phase 30a — build the instance field SCHEMA once per class
+                // Build the instance field SCHEMA once per class
                 // (sorted by offset; mirror of the IL2CPP path), emit it once,
                 // then per instance emit only the value array aligned to it.
                 // Eliminates the per-instance repetition of name/type/offset/from
@@ -4740,7 +4740,7 @@ void RegisterCoreHandlers() {
                         } else if (session->valueStructFields &&
                                    ShouldExpandValueStruct(fd.isValueType, fd.isEnum,
                                        fd.valueTypeClass, *fd.type, entry)) {
-                            // Phase 31-2 (Phase B) — generic value-type struct
+                            // Generic value-type struct
                             // member fan-out (gated by valueStructFields). Named
                             // math structs already fanned out inside decodeField.
                             json sub = CaptureMonoStructFields(decodeField,
@@ -4823,7 +4823,7 @@ void RegisterCoreHandlers() {
             });
         }
 
-        // C-L6: Mono decoded every class payload during Begin, so `plan` is no
+        // Mono decoded every class payload during Begin, so `plan` is no
         // longer needed — free it immediately to reduce 32-bit peak memory, and
         // wrap `classes` in an immutable shared_ptr so snapshotChunk can slice
         // outside SessionManager's global mutex.
@@ -4953,7 +4953,7 @@ void RegisterCoreHandlers() {
         if (!found) {
             return json{{"error", "session_not_found"}, {"snapshotId", sidStr}};
         }
-        // C-L6: Perform the JSON slice copy outside SessionManager::mu_.
+        // Perform the JSON slice copy outside SessionManager::mu_.
         if (sharedClasses) {
             totalPlan = sharedClasses->size();
             if (startCursor > totalPlan) startCursor = totalPlan;
@@ -4990,7 +4990,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 25 — cross-class symbol finder (Mono). Walks every class in the
+    // Cross-class symbol finder (Mono). Walks every class in the
     // given assembly (or array of assemblies), iterates fields + methods,
     // returns rows whose names match a case-insensitive substring pattern.
     // Same surface as the IL2CPP handler below; both emit the same wire
@@ -5190,7 +5190,7 @@ void RegisterCoreHandlers() {
         return response;
     });
 
-    // Phase 28a — findFieldReferences (Mono). Walks every method in the
+    // FindFieldReferences (Mono). Walks every method in the
     // target assembly's IL bytecode and returns every method that touches
     // the named field via ldfld / stfld / ldsfld / stsfld / ldflda /
     // ldsflda. Exact match — IL operand tokens uniquely identify the
@@ -5222,7 +5222,7 @@ void RegisterCoreHandlers() {
         Mono::MonoImage* img = Mono::FindImageByName(assembly);
         if (img == nullptr) return json{{"error", "assembly not found: " + assembly}};
 
-        // C-M1: own a ScanCancel::Scope across the IL walk.
+        // Own a ScanCancel::Scope across the IL walk.
         ScanCancel::Scope scanCancelScope;
         auto fr = Mono::FindFieldReferences(img, ns, klassNm, fieldNm, kind,
                                             static_cast<std::size_t>(limit));
@@ -5427,10 +5427,10 @@ void RegisterCoreHandlers() {
         if (args.contains("limit") && args["limit"].is_number_unsigned()) {
             limit = std::min<std::size_t>(args["limit"].get<std::size_t>(), 4096);
         }
-        // C-M1: own a ScanCancel::Scope across the Mono instance scan.
+        // Own a ScanCancel::Scope across the Mono instance scan.
         ScanCancel::Scope scanCancelScope;
 
-        // Phase 32 — opt-in `liveOnly`: enumerate ONLY live managed objects via
+        // Opt-in `liveOnly`: enumerate ONLY live managed objects via
         // mono_gc_walk_heap (stops the world, visits each live object + its
         // MonoClass*). This skips dead/uncollected shells and runtime-bookkeeping
         // false positives that the raw pointer scan picks up. Falls back to the
@@ -5477,7 +5477,7 @@ void RegisterCoreHandlers() {
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
-        // Phase 32 — `sane` layer needs this class's managed reference-field
+        // `sane` layer needs this class's managed reference-field
         // offsets (non-static, non-value-type). Built from class metadata only
         // when requested. Mirrors walkInstance's chain walk + ReadClassInfo.
         std::vector<std::uint64_t> refOffsets;
@@ -5510,7 +5510,7 @@ void RegisterCoreHandlers() {
                 }
             }
         }
-        // Phase 32 — generic post-scan filter (validate / aliveOnly / sane / fieldFilter).
+        // Generic post-scan filter (validate / aliveOnly / sane / fieldFilter).
         // expectedHeader = MonoVTable* (the first qword of a real Mono object).
         json filterStats = filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, refOffsets, boolOffsets);
         filterStats["live_walk"] = usedLiveWalk;
@@ -5556,7 +5556,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 21a — listFieldValuesAcrossInstances (Mono).
+    // ListFieldValuesAcrossInstances (Mono).
     // Inverse of walkInstance: given a class spec + a fixed cumulative byte
     // offset from instance base + the field's managed type, find every live
     // instance of the class and decode the field at instance+offset for each.
@@ -5596,8 +5596,8 @@ void RegisterCoreHandlers() {
         if (args.contains("limit") && args["limit"].is_number_unsigned()) {
             limit = std::min<std::size_t>(args["limit"].get<std::size_t>(), 4096);
         }
-        // C-M1: own a ScanCancel::Scope across the heap scan + row decode.
-        // C-L3: match findInstances's skipMapped=true and post-scan validation.
+        // Own a ScanCancel::Scope across the heap scan + row decode.
+        // Match findInstances's skipMapped=true and post-scan validation.
         const bool skipMapped = args.value("skipMapped", true);
         ScanCancel::Scope scanCancelScope;
         auto matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(vtable),
@@ -5635,7 +5635,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 27a — scanFieldValue (Mono).
+    // ScanFieldValue (Mono).
     // CE-style value search filtered to Unity managed instances. Two modes:
     //   * Global (default): walks every committed RW region with the same
     //     MEM_IMAGE + thread-stack filter `findInstances` uses, then feeds
@@ -5676,7 +5676,7 @@ void RegisterCoreHandlers() {
         // --- Parse wire shape ---
         std::string dtStr = args.value("dataType", std::string{"int32"});
 
-        // Phase 27b-4 — string scan path. Different request shape:
+        // String scan path. Different request shape:
         //   value     : string (the search string in UTF-8 wire encoding)
         //   encoding  : "utf16"|"utf8"|"ascii" (default utf16, matches managed)
         //   matchMode : "exact"|"contains" (default contains)
@@ -6089,7 +6089,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 27b — beginValueScan (Mono). Identical inputs to scanFieldValue's
+    // BeginValueScan (Mono). Identical inputs to scanFieldValue's
     // global mode (no class-scoped support in v1 — class-scoped is already
     // fast enough as a one-shot; session value is in the refine workflow).
     // Difference: stores the candidate set in ValueScan::SessionManager so
@@ -6353,7 +6353,7 @@ void RegisterCoreHandlers() {
             args.value("limit", std::int64_t{200}), 200u, 50000u);
         const std::size_t perInstanceLeafCap = 256;
 
-        // Phase 1 — raw scan every task (pure SafeReadBytes; no mono_* APIs).
+        // Raw scan every task (pure SafeReadBytes; no mono_* APIs).
         std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
@@ -6366,14 +6366,14 @@ void RegisterCoreHandlers() {
             scannedBytesTotal += stats.bytesScanned;
         }
 
-        // Phase 2 — ONE shared reverse-lookup index (built single-threaded; gated
+        // ONE shared reverse-lookup index (built single-threaded; gated
         // on the COMBINED candidate count, same amortization rule as the single
         // scan). This single build serves every task's resolution.
         Mono::ThreadAttachGuard scanGuard(Mono::GetRootDomain());
         Mono::ReverseLookupIndex revIndex;
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
-        // Phase 3 — resolve each raw hit to (instance, field), tag with its slot.
+        // Resolve each raw hit to (instance, field), tag with its slot.
         std::vector<GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOverrun = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
@@ -6480,7 +6480,7 @@ void RegisterCoreHandlers() {
         if (!args.contains("address") || !parseAddr(args["address"], addr)) {
             return json{{"error", "missing/invalid 'address'"}};
         }
-        // Optional cap on emitted Dictionary<K,V> key/value pairs (default 256, max 4096, C-L5).
+        // Optional cap on emitted Dictionary<K,V> key/value pairs (default 256, max 4096).
         std::size_t dictPairCap = kDictDefaultPairCap;
         if (args.contains("dictLimit") && args["dictLimit"].is_number()) {
             dictPairCap = Discrete::ExportHelpers::ClampRpcLimit(
@@ -6490,7 +6490,7 @@ void RegisterCoreHandlers() {
         Mono::MonoClass* k = resolveClassFromArgs(args, err);
         if (k == nullptr) return json{{"error", err}};
 
-        // Phase 31-6 — reject a garbage class early. The header path
+        // Reject a garbage class early. The header path
         // (klass_from_header_addr → ClassOfObject) can hand back a bogus class
         // when a deep Copy-CE-XML drilldown dereferences a stale / mis-typed
         // pointer (now reachable because Phase 31 walks value-struct members).
@@ -6513,7 +6513,7 @@ void RegisterCoreHandlers() {
         Mono::MonoDomain* domain = Mono::GetRootDomain();
         if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
-        // Phase 31-6 (a) — value-type struct walk (the Inspector "expand"
+        // Value-type struct walk (the Inspector "expand"
         // drill on an inline Vector3 / Quaternion / custom struct). The field
         // storage IS the value, so there is NO object header at `addr`. But
         // mono_field_get_offset reports a value type's instance-field offsets
@@ -6542,7 +6542,7 @@ void RegisterCoreHandlers() {
             }
         }
 
-        // Phase 31-6 — runaway-chain bail (mirror the IL2CPP handler). A real
+        // Runaway-chain bail (mirror the IL2CPP handler). A real
         // managed class's inheritance chain terminates at System.Object within
         // a handful of levels. Hitting the 16-cap means class_get_parent kept
         // returning non-null GARBAGE — the address wasn't a real class (a stale
@@ -6559,7 +6559,7 @@ void RegisterCoreHandlers() {
                 "(runaway class chain — likely a value-type field or stale pointer)"}};
         }
 
-        // Phase 31-6 — process-lifetime ClassInfo cache for the walk path.
+        // Process-lifetime ClassInfo cache for the walk path.
         // Inspector / Copy-CE-XML drilldown re-walks the same classes over and
         // over (a depth-5 export touches recurring types — many Vector3s,
         // shared component types). Without a cache, each node re-ran
@@ -6624,7 +6624,7 @@ void RegisterCoreHandlers() {
                 for (auto kv = decoded.begin(); kv != decoded.end(); ++kv) {
                     entry[kv.key()] = kv.value();
                 }
-                // Phase 31-2 (Phase B) — inline generic value-type struct: fan
+                // Inline generic value-type struct: fan
                 // out its members (custom int/double structs etc). Always-on in
                 // the interactive walk (single, on-demand; named math structs
                 // were already handled inside decodeField).
@@ -6723,7 +6723,7 @@ void RegisterCoreHandlers() {
     });
 
     // Phase 5 segment 3 — getMetadataStats (Mono).
-    // C-L3: Hold ONE outer ThreadAttachGuard across the whole assembly/class
+    // Hold ONE outer ThreadAttachGuard across the whole assembly/class
     // walk (matching searchSymbols / dumpClassInfo / snapshot) so nested
     // Mono helpers reuse the thread attachment via ThreadAttachGuard's
     // thread-local depth counter instead of attach/detaching once per assembly.
@@ -6870,7 +6870,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 17a — address finder (Mono); 17b adds field-offset resolution.
+    // Address finder (Mono); 17b adds field-offset resolution.
     // Backward 8-byte stride scan from the queried address; matches MonoVTable*
     // candidates against a cache built lazily on first call. The cache walks
     // every assembly's classes once and resolves a vtable per class via
@@ -6902,7 +6902,7 @@ void RegisterCoreHandlers() {
                 {"scannedSteps", hit.scannedSteps},
             };
         }
-        // Phase 17b — render FieldHit (shared shape across backends).
+        // Render FieldHit (shared shape across backends).
         auto fieldToJson = [](const Mono::FieldHit& f) -> json {
             json out = {
                 {"name",         f.name},
@@ -6965,7 +6965,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 18 — find method instances (Mono). Walks the supplied class's
+    // Find method instances (Mono). Walks the supplied class's
     // declared methods, returns every overload of `method` with native
     // address (post-JIT) + decoded signature + symbol-safe humanSuffix.
     PipeServer::RegisterHandler(MagicStrings::CmdFindMethodInstances,
@@ -7013,7 +7013,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 19b — callMethod (Mono, static-only). Mirror of the IL2CPP
+    // CallMethod (Mono, static-only). Mirror of the IL2CPP
     // handler in the IL2CPP block below: same wire shape, same arg-marshal
     // semantics, mono_runtime_invoke instead of il2cpp_runtime_invoke. 19c
     // will lift the static-only / no-string restrictions; 19b stays tight
@@ -7253,10 +7253,10 @@ void RegisterCoreHandlers() {
         return result;
     });
 #elif defined(DISCRETE_BACKEND_IL2CPP)
-    // Phase 4: IL2CPP API path. Same command names as the Mono variant.
+    // IL2CPP API path. Same command names as the Mono variant.
     // (formatHex is the shared lambda declared in the backend-agnostic block above.)
 
-    // Phase 29h — shared helper for instance heap scans (findInstances and
+    // Shared helper for instance heap scans (findInstances and
     // listFieldValuesAcrossInstances). Computes the Il2CppClass* metadata-arena
     // address span so class self-references (element_class/castClass) and
     // FieldInfo[].parent slots — which legitimately hold the class pointer but
@@ -7439,7 +7439,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 25 — cross-class symbol finder (IL2CPP). Mirror of the Mono
+    // Cross-class symbol finder (IL2CPP). Mirror of the Mono
     // handler above; same wire shape + same single-or-multi assembly arg
     // semantics. IL2CPP method entries additionally carry the AOT pointer
     // (Mono needs mono_compile_method to JIT — too expensive for a bulk
@@ -7593,7 +7593,7 @@ void RegisterCoreHandlers() {
         return response;
     });
 
-    // Phase 28b — findFieldReferences (IL2CPP). Dispatches on static vs
+    // FindFieldReferences (IL2CPP). Dispatches on static vs
     // instance:
     //   * STATIC → FindStaticFieldReferences: resolve static-storage address
     //     via il2cpp_class_get_static_data + offset, scan GameAssembly.dll's
@@ -7630,7 +7630,7 @@ void RegisterCoreHandlers() {
         const IL2CPP::Il2CppImage* img = IL2CPP::FindImageByName(assembly);
         if (img == nullptr) return json{{"error", "assembly not found: " + assembly}};
 
-        // Phase 28b — resolve the field's static-vs-instance flag up front so
+        // Resolve the field's static-vs-instance flag up front so
         // we dispatch to the right scanner. Static fields → RIP/chain scan
         // (exact); instance fields → declaring-class AOB scan (heuristic).
         IL2CPP::Il2CppClass* targetClassForFlags = IL2CPP::FindClass(img, ns, klassNm);
@@ -7656,7 +7656,7 @@ void RegisterCoreHandlers() {
             return json{{"error", "field not found: " + fieldNm}};
         }
 
-        // C-M1: own a ScanCancel::Scope across the IL2CPP xref scan.
+        // Own a ScanCancel::Scope across the IL2CPP xref scan.
         ScanCancel::Scope scanCancelScope;
         auto fr = fieldIsStatic
             ? IL2CPP::FindStaticFieldReferences(img, ns, klassNm, fieldNm, kind,
@@ -7762,7 +7762,7 @@ void RegisterCoreHandlers() {
                          (ns.empty() ? klassNm : ns + "." + klassNm)}};
         }
 
-        // C-M1: own a ScanCancel::Scope across the module + heap diagnostic scan.
+        // Own a ScanCancel::Scope across the module + heap diagnostic scan.
         ScanCancel::Scope scanCancelScope;
         auto d = IL2CPP::DiagnoseClassReferences(
             klass, fieldNm, heapScan, static_cast<std::size_t>(heapLimit));
@@ -8283,7 +8283,7 @@ void RegisterCoreHandlers() {
             static_cast<std::size_t>(args.value("instanceDecodeBudget", 50000));
         if (instanceDecodeBudget > 2000000) instanceDecodeBudget = 2000000;
 
-        // Phase 29f (Layer B) — reference-array inner-field capture opt-in
+        // Reference-array inner-field capture opt-in
         // (mirror of the Mono handler).
         const bool reqArrayElementFields = args.value("arrayElementFields", false);
         const bool reqCaptureStaticValues = args.value("captureStaticValues", false);
@@ -8360,7 +8360,7 @@ void RegisterCoreHandlers() {
             return json{{"error", "no assemblies visible (default exclude removed every assembly; try includeSystemAssemblies=true)"}};
         }
 
-        // C-M1 + B-M10: own a ScanCancel::Scope (and honor optional serial
+        // Own a ScanCancel::Scope (and honor optional serial
         // thread cap) across the IL2CPP snapshot wide heap walk + plan build.
         Memory::ScanThreadCapScope scanThreadCap(args.value("parallel", true) ? 0u : 1u);
         ScanCancel::Scope scanCancelScope;
@@ -8393,7 +8393,7 @@ void RegisterCoreHandlers() {
             IL2CPP::Il2CppClass* klass = nullptr;
         };
         OwnMemory::Vector<ClassDesc> descs;
-        // Phase 29f (Layer B) — set of every enumerated in-scope class. The
+        // Set of every enumerated in-scope class. The
         // element-field capturer only deep-walks an element whose runtime
         // class is in here, so a garbage/out-of-scope class that
         // object_get_class hands back for a false-positive array slot can't
@@ -8424,7 +8424,7 @@ void RegisterCoreHandlers() {
         session->gameSessionId = Snapshot::SessionManager::GameSessionId();
         session->instanceCap   = instanceCap;
         session->arrayCap      = arrayCap;
-        // Phase 29f (Layer B) — x86 blanket gate (mirror of Mono).
+        // X86 blanket gate (mirror of Mono).
         session->elementFieldCap     = elementFieldCap;
         session->elementCaptureBudget = elementCaptureBudget;
         session->captureStaticValues  = reqCaptureStaticValues;
@@ -8432,7 +8432,7 @@ void RegisterCoreHandlers() {
         session->arrayElementFields  = reqArrayElementFields &&
             !(memBeforeIl.pointerSize == 4 && session->arrayElementTargets.empty());
         const bool effArrayElementFields = session->arrayElementFields;
-        // Phase 31-2 (Phase B) — generic value-type struct fan-out (see Mono path).
+        // Generic value-type struct fan-out (see Mono path).
         // Locals because session is moved before the Begin response is built.
         const bool        effValueStructFields = args.value("valueStructFields", true);
         const std::size_t effStructMemberCap   = Discrete::ExportHelpers::ClampRpcLimit(
@@ -8508,7 +8508,7 @@ void RegisterCoreHandlers() {
                 return a.instances.size() < b.instances.size();
             });
 
-        // ---- Phase 30b: build the streaming decoder; DO NOT decode here ----
+        // ---- Build the streaming decoder; DO NOT decode here ----
         // The decoder owns the plan (moved) + the heap-walk context. Decode
         // happens on demand in snapshotChunk, which frees each chunk's payload
         // after it ships — bounding the game-process transient peak to ~one
@@ -8571,7 +8571,7 @@ void RegisterCoreHandlers() {
             {"regionsSkipStack", bulk.regionsSkipStack},
             {"bytesScanned",     bulk.bytesScanned},
         };
-        // Phase 30b — no decodeStats here: decode happens during snapshotChunk,
+        // No decodeStats here: decode happens during snapshotChunk,
         // so decodedInstances / truncation / peakPrivateUsage are finalized on
         // the last chunk's response (the UI reads them from there).
 
@@ -8613,7 +8613,7 @@ void RegisterCoreHandlers() {
             {"includeSystemAssemblies",  includeSystemAsm},
             {"plan",                    std::move(planArr)},
             {"scanStats",               std::move(scanStats)},
-            // Phase 30b — decodeStats + truncatedByMemory/Count omitted here;
+            // DecodeStats + truncatedByMemory/Count omitted here;
             // they're finalized on the last snapshotChunk (decode is deferred).
             {"gamePointerSize",         memAfterIl.pointerSize},
             {"gameWorkingSet",          memAfterIl.workingSet},
@@ -8623,7 +8623,7 @@ void RegisterCoreHandlers() {
 
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotChunk,
         [](const json& args) -> json {
-        // Phase 30b — IL2CPP streaming: decode plan rows ON DEMAND via the
+        // IL2CPP streaming: decode plan rows ON DEMAND via the
         // session's streamDecoder, then this chunk's payload is freed once the
         // response is serialized (it's never retained in the session). That
         // bounds the game-process peak to ~one chunk instead of the whole
@@ -8651,7 +8651,7 @@ void RegisterCoreHandlers() {
         bool haveStats   = false;
         bool truncByMem  = false;
         bool truncByCount = false;
-        // C-M5(3): Hold SessionManager::mu_ ONLY long enough to grab a
+        // Hold SessionManager::mu_ ONLY long enough to grab a
         // shared_ptr to the streaming decoder (or copy the legacy pre-built
         // slice). DecodeRange, gc_collect(0), and Sleep(500) all run OUTSIDE
         // the global mutex so concurrent snapshotBegin / snapshotEnd /
@@ -8710,7 +8710,7 @@ void RegisterCoreHandlers() {
             {"done",       done},
             {"classes",    std::move(classes)},
         };
-        // Phase 30b — finalized decode stats + truncation + post-stream game
+        // Finalized decode stats + truncation + post-stream game
         // memory ship on the LAST chunk (decode ran across the chunks, so these
         // aren't known until now). The UI prefers these over the Begin values.
         if (haveStats) {
@@ -8933,7 +8933,7 @@ void RegisterCoreHandlers() {
         return result;
     });
 
-    // Phase 5: global-metadata.dat string literal dump.
+    // Global-metadata.dat string literal dump.
     PipeServer::RegisterHandler(MagicStrings::CmdIL2CPPGetMetadataStrings,
         [](const json& args) -> json {
         const auto& mp = IL2CPP::Metadata::Parser::Get();
@@ -8988,7 +8988,7 @@ void RegisterCoreHandlers() {
             limit = std::min<std::size_t>(args["limit"].get<std::size_t>(), 4096);
         }
 
-        // Phase 29h — exclude the Il2CppClass* metadata arena (see
+        // Exclude the Il2CppClass* metadata arena (see
         // computeArenaExclude above). Excluded hits don't count toward `limit`,
         // so the walk continues past the low-address arena to the real
         // instances. Both filters default on; `excludeArena` / `skipMapped`
@@ -8998,7 +8998,7 @@ void RegisterCoreHandlers() {
         std::uintptr_t exLow = 0, exHigh = 0;
         computeArenaExclude(excludeArena, exLow, exHigh);
 
-        // C-M1: own a ScanCancel::Scope across the IL2CPP instance scan.
+        // Own a ScanCancel::Scope across the IL2CPP instance scan.
         ScanCancel::Scope scanCancelScope;
         Memory::ScanStats stats{};
         auto matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(k),
@@ -9006,7 +9006,7 @@ void RegisterCoreHandlers() {
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
-        // Phase 32 — `sane` layer needs this class's managed reference-field
+        // `sane` layer needs this class's managed reference-field
         // offsets (non-static, non-value-type). Mirrors walkInstance's chain walk.
         std::vector<std::uint64_t> refOffsets;
         std::vector<std::uint64_t> boolOffsets;
@@ -9040,11 +9040,11 @@ void RegisterCoreHandlers() {
                 }
             }
         }
-        // Phase 32 — generic post-scan filter (validate / aliveOnly / sane / fieldFilter).
+        // Generic post-scan filter (validate / aliveOnly / sane / fieldFilter).
         // expectedHeader = Il2CppClass* (the first qword of a real IL2CPP object).
         json filterStats = filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, refOffsets, boolOffsets);
         if (args.value("liveOnly", false)) {
-            // C-L3: IL2CPP does not expose a live-heap walk API; report this
+            // IL2CPP does not expose a live-heap walk API; report this
             // explicitly to mirror the Mono handler's filter stats contract.
             filterStats["live_walk"] = false;
             filterStats["live_walk_unavailable"] = true;
@@ -9087,7 +9087,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 21a — listFieldValuesAcrossInstances (IL2CPP). See the Mono
+    // ListFieldValuesAcrossInstances (IL2CPP). See the Mono
     // handler above for the contract; per-backend differences are:
     //   * heap scan target is the Il2CppClass* (not a VTable).
     //   * `vtable` is not emitted (Mono-specific).
@@ -9112,7 +9112,7 @@ void RegisterCoreHandlers() {
             limit = std::min<std::size_t>(args["limit"].get<std::size_t>(), 4096);
         }
 
-        // Phase 29h — same metadata-arena exclusion as findInstances; this
+        // Same metadata-arena exclusion as findInstances; this
         // handler enumerates instances via the identical pointer scan, so it
         // suffered the same arena-residue crowd-out.
         const bool excludeArena = args.value("excludeArena", true);
@@ -9120,7 +9120,7 @@ void RegisterCoreHandlers() {
         std::uintptr_t exLow = 0, exHigh = 0;
         computeArenaExclude(excludeArena, exLow, exHigh);
 
-        // C-M1: own a ScanCancel::Scope across the IL2CPP heap scan + decode.
+        // Own a ScanCancel::Scope across the IL2CPP heap scan + decode.
         ScanCancel::Scope scanCancelScope;
         Memory::ScanStats stats{};
         auto matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(k),
@@ -9128,7 +9128,7 @@ void RegisterCoreHandlers() {
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
-        // C-L3: apply the same default post-scan header validation as findInstances
+        // Apply the same default post-scan header validation as findInstances
         // so listing field values across instances matches the instance list.
         (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, {}, {});
 
@@ -9167,7 +9167,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 27a — scanFieldValue (IL2CPP). Mirror of the Mono handler above;
+    // ScanFieldValue (IL2CPP). Mirror of the Mono handler above;
     // see that block for full design notes. IL2CPP-specific differences:
     //   * Heap scan target for class-scoped mode is the Il2CppClass* itself
     //     (the first qword of an object header). Mono uses MonoVTable*.
@@ -9188,7 +9188,7 @@ void RegisterCoreHandlers() {
 
         std::string dtStr = args.value("dataType", std::string{"int32"});
 
-        // Phase 27b-4 — string scan path (IL2CPP). Mirror of the Mono
+        // String scan path (IL2CPP). Mirror of the Mono
         // handler's string branch; backend difference is just which
         // WhatIsAt + BuildClassRangeCache we call.
         if (dtStr == "string") {
@@ -9573,7 +9573,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 27b — beginValueScan (IL2CPP). Mirror of the Mono backend
+    // BeginValueScan (IL2CPP). Mirror of the Mono backend
     // beginValueScan; same global-mode-only design, stores candidate
     // metadata resolved by IL2CPP::WhatIsAt into ValueScan::SessionManager
     // so subsequent refineValueScan calls don't have to re-scan memory.
@@ -9840,7 +9840,7 @@ void RegisterCoreHandlers() {
             args.value("limit", std::int64_t{200}), 200u, 50000u);
         const std::size_t perInstanceLeafCap = 256;
 
-        // Phase 1 — raw scan every task (pure SafeReadBytes; no runtime APIs).
+        // Raw scan every task (pure SafeReadBytes; no runtime APIs).
         std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
@@ -9853,14 +9853,14 @@ void RegisterCoreHandlers() {
             scannedBytesTotal += stats.bytesScanned;
         }
 
-        // Phase 2 — one shared reverse-lookup index (gated on the COMBINED count,
+        // One shared reverse-lookup index (gated on the COMBINED count,
         // same amortization rule as the single scan; below the threshold the
         // per-candidate WhatIsAt backward scan is cheaper than a full-heap walk).
         IL2CPP::ThreadAttachGuard scanGuard(IL2CPP::GetDomain());
         IL2CPP::ReverseLookupIndex revIndex;
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
-        // Phase 3 — resolve each raw hit to (instance, field), tag with its slot.
+        // Resolve each raw hit to (instance, field), tag with its slot.
         std::vector<GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOverrun = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
@@ -9961,7 +9961,7 @@ void RegisterCoreHandlers() {
         if (!args.contains("address") || !parseAddr(args["address"], addr)) {
             return json{{"error", "missing/invalid 'address'"}};
         }
-        // Optional cap on emitted Dictionary<K,V> key/value pairs (default 256, max 4096, C-L5).
+        // Optional cap on emitted Dictionary<K,V> key/value pairs (default 256, max 4096).
         std::size_t dictPairCap = kDictDefaultPairCap;
         if (args.contains("dictLimit") && args["dictLimit"].is_number()) {
             dictPairCap = Discrete::ExportHelpers::ClampRpcLimit(
@@ -9981,7 +9981,7 @@ void RegisterCoreHandlers() {
         IL2CPP::Il2CppDomain* domain = IL2CPP::GetDomain();
         if (domain == nullptr) return json{{"error", "no il2cpp domain"}};
 
-        // Phase 31-6 (a) — value-type struct walk: subtract the object header
+        // Value-type struct walk: subtract the object header
         // for inline structs (member offsets are header-inclusive, but there's
         // no header at `addr`). Same convention as Mono (confirmed there via
         // live-smoke); IL2CPP field offsets are likewise object-relative incl.
@@ -10020,7 +10020,7 @@ void RegisterCoreHandlers() {
                 "(runaway class chain — likely a value-type field or stale pointer)"}};
         }
 
-        // Phase 31-6 — process-lifetime ClassInfo cache for the walk path
+        // Process-lifetime ClassInfo cache for the walk path
         // (see the Mono handler for the rationale: avoids re-running
         // ReadClassInfo's field/method enumeration for recurring classes during
         // deep drilldown). Mutex for concurrent interactive/bulk pipes.
@@ -10076,7 +10076,7 @@ void RegisterCoreHandlers() {
                 for (auto kv = decoded.begin(); kv != decoded.end(); ++kv) {
                     entry[kv.key()] = kv.value();
                 }
-                // Phase 31-2 (Phase B) — inline generic value-type struct fan-out
+                // Inline generic value-type struct fan-out
                 // (see the Mono walkInstance handler). Always-on interactive walk.
                 if (ShouldExpandValueStruct(f.isValueType, f.isEnum,
                                             f.valueTypeClass, f.typeName, entry)) {
@@ -10213,7 +10213,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 17a — address finder (IL2CPP); 17b adds field-offset resolution.
+    // Address finder (IL2CPP); 17b adds field-offset resolution.
     // Backward 8-byte stride scan; matches Il2CppClass* candidates against a
     // cache built lazily on first call. Cache is one full
     // EnumerateAssemblies → EnumerateClasses pass through every image; ~tens
@@ -10244,7 +10244,7 @@ void RegisterCoreHandlers() {
                 {"scannedSteps", hit.scannedSteps},
             };
         }
-        // Phase 17b — render FieldHit (shared shape across backends).
+        // Render FieldHit (shared shape across backends).
         auto fieldToJson = [](const IL2CPP::FieldHit& f) -> json {
             json out = {
                 {"name",         f.name},
@@ -10300,7 +10300,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 18 — find method instances (IL2CPP). Returns every overload of
+    // Find method instances (IL2CPP). Returns every overload of
     // `method` on the supplied class, with the AOT native address read out
     // of MethodInfo->methodPointer (or il2cpp_method_get_pointer where
     // bound). No JIT step — IL2CPP is AOT.
@@ -10349,7 +10349,7 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 19a — callMethod (IL2CPP, static-only). Parses typed args from
+    // CallMethod (IL2CPP, static-only). Parses typed args from
     // the JSON request, marshals into IL2CPP's void** params, invokes
     // il2cpp_runtime_invoke under SEH, captures managed exceptions, and
     // unboxes the return value per the resolved method's formal returnType.
@@ -10598,7 +10598,7 @@ void RegisterCoreHandlers() {
 extern "C" {
 
 int Discrete_Init() {
-    // A-M4: reject calls routed to a second, dormant DLL copy that lost the
+    // Reject calls routed to a second, dormant DLL copy that lost the
     // per-PID single-init mutex in DllMain so it can never spin up a second
     // pipe server or stack duplicate MinHook detours.
     if (!Discrete::ModuleLifecycle::OwnsInit()) {
@@ -10612,7 +10612,7 @@ int Discrete_Init() {
     Discrete::Log::Init("ExportAPI: Discrete_Init");
     RegisterCoreHandlers();
 
-    // A-L20: Mark batch / scan / xref / snapshot commands that allocate heavy
+    // Mark batch / scan / xref / snapshot commands that allocate heavy
     // runtime metadata or finalizer garbage so the disconnect GC-drain hook
     // runs ONLY after clients that actually executed heavy work — preventing
     // 50-200 ms full-GC stalls on every short CE-bridge burst.
@@ -10701,7 +10701,7 @@ int Discrete_Init() {
         "ExportAPI: registered IL2CPP GC-drain disconnect hook");
 #endif
 
-    // C-L6: Drop ONLY sessions owned by the disconnecting client (eliminating
+    // Drop ONLY sessions owned by the disconnecting client (eliminating
     // the concurrent-disconnect ActiveClientCount() > 1 race and preventing one
     // client from wiping another client's active sessions), and run a lazy
     // expiry sweep across all three session managers.
@@ -10735,7 +10735,7 @@ void Discrete_Shutdown() {
     // already Running on the main thread finishes and signals its event cleanly.
     Discrete::MainThreadDispatcher::Shutdown();
     Discrete::PipeServer::Stop();
-    // A-L3: clear disconnect hooks only on full Shutdown (not in PipeServer::Stop),
+    // Clear disconnect hooks only on full Shutdown (not in PipeServer::Stop),
     // so Discrete_StopPipe -> Discrete_StartPipe preserves them while
     // Discrete_Shutdown -> Discrete_Init never duplicates them.
     Discrete::PipeServer::ClearDisconnectHooks();

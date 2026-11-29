@@ -67,13 +67,13 @@ inline constexpr const char* CmdIL2CPPGetMetadataStrings      = "il2cppGetMetada
 inline constexpr const char* CmdIL2CPPGetMetadataTypeFields   = "il2cppGetMetadataTypeFields";
 inline constexpr const char* CmdIL2CPPGetMetadataRegistration = "il2cppGetMetadataRegistration";
 
-// Phase 17a — address finder (reverse lookup): identify which managed
+// Address finder (reverse lookup): identify which managed
 // instance + class an arbitrary process address belongs to. Inverse of
 // findInstances.
 inline constexpr const char* CmdWhatIsAt              = "whatIsAt";
 inline constexpr const char* CmdGetClassRangeStats    = "getClassRangeStats";
 
-// Phase 21a — reverse-property lookup. Given a class spec + a fixed
+// Reverse-property lookup. Given a class spec + a fixed
 // byte offset from the instance base, scan the heap for live instances
 // (same scan findInstances uses) and decode the field at each
 // instance+offset. Inverse of walkInstance (one instance, all fields):
@@ -84,7 +84,7 @@ inline constexpr const char* CmdGetClassRangeStats    = "getClassRangeStats";
 inline constexpr const char* CmdListFieldValuesAcrossInstances =
     "listFieldValuesAcrossInstances";
 
-// Phase 18 — find method instances + AOB pattern generator.
+// Find method instances + AOB pattern generator.
 // findMethodInstances enumerates every overload of a named method on a class
 // and returns each one's native address + decoded signature + a symbol-safe
 // human-readable suffix used for AA script symbol naming.
@@ -93,7 +93,7 @@ inline constexpr const char* CmdListFieldValuesAcrossInstances =
 inline constexpr const char* CmdFindMethodInstances   = "findMethodInstances";
 inline constexpr const char* CmdGetMethodAobPattern   = "getMethodAobPattern";
 
-// Phase 19 — Lua-callable Unity methods (managed invocation).
+// Lua-callable Unity methods (managed invocation).
 // callMethod resolves a method by class + name (+ optional signatureMatch
 // to disambiguate overloads), marshals primitive / null / address / string /
 // value-struct args into a void** params array, calls the runtime invoke entry
@@ -102,7 +102,7 @@ inline constexpr const char* CmdGetMethodAobPattern   = "getMethodAobPattern";
 // captured managed exception. See docs/pipe-protocol.md and docs/lua-invoke.md.
 inline constexpr const char* CmdCallMethod            = "callMethod";
 
-// Phase 21a — Inspector field write-back. Given an instance address,
+// Inspector field write-back. Given an instance address,
 // a field offset (cumulative from the instance base), a type tag (same
 // taxonomy as Phase 19 callMethod arg builders), and a JSON-typed value,
 // write sizeof(type) bytes to instance+offset via SEH-protected
@@ -112,7 +112,7 @@ inline constexpr const char* CmdCallMethod            = "callMethod";
 // root marshaling.
 inline constexpr const char* CmdSetInstanceField      = "setInstanceField";
 
-// Phase 25 — cross-class symbol finder. Walks every class in the given
+// Cross-class symbol finder. Walks every class in the given
 // assembly, iterates its fields + methods, and returns rows whose name
 // contains the supplied substring (case-insensitive). The UI exposes
 // this as a Tab so the user no longer has to click each class in turn
@@ -124,7 +124,7 @@ inline constexpr const char* CmdSetInstanceField      = "setInstanceField";
 //   limit   : optional int — default 200, hard-cap 5000
 inline constexpr const char* CmdSearchSymbols         = "searchSymbols";
 
-// Phase 28 — Field → Methods cross-reference. Inverse of Phase 25
+// Field → Methods cross-reference. Inverse of Phase 25
 // `searchSymbols`: given a Unity field, list every method that reads
 // and/or writes it.
 //
@@ -214,14 +214,14 @@ inline constexpr const char* CmdDiagnoseClassReferences = "diagnoseClassReferenc
 //               contextHex, contextSlotOffset }] }
 inline constexpr const char* CmdDumpLazyInitSlots       = "dumpLazyInitSlots";
 
-// Phase 27a — Unity-aware value scan (First Scan).
+// Unity-aware value scan (First Scan).
 // Searches process memory (or a single class's live instances in
 // class-scoped mode) for primitive values matching the request and
 // filters non-Unity-managed hits via the Phase 17 whatIsAt class-range
 // cache. Wire request fields:
 //   dataType  : "int8"|"int16"|"int32"|"int64"
 //               |"uint8"|"uint16"|"uint32"|"uint64"
-//               |"float"|"double"  (string scan lives in Phase 27b)
+//               |"float"|"double"  (string scan lives)
 //   scanType  : "exact"|"range"  (changed/unchanged/etc. live in 27b)
 //   value     : number (exact match) or range lower bound
 //   valueTo   : number (range upper bound, inclusive — required when
@@ -250,7 +250,7 @@ inline constexpr const char* CmdDumpLazyInitSlots       = "dumpLazyInitSlots";
 //   mode = "global"|"class-scoped".
 inline constexpr const char* CmdScanFieldValue        = "scanFieldValue";
 
-// Phase 27b — Session-state RPCs for CE-style First Scan / Next Scan
+// Session-state RPCs for CE-style First Scan / Next Scan
 // workflow. `beginValueScan` takes the same args as `scanFieldValue`
 // but additionally stores the candidate list server-side under a
 // generated `sessionId`. Subsequent `refineValueScan` calls re-read
@@ -340,7 +340,7 @@ inline constexpr const char* CmdDumpIl2cppSymbols     = "dumpIl2cppSymbols";
 //     count, scanned, truncated, missing_assemblies? }
 inline constexpr const char* CmdDumpClassInfo         = "dumpClassInfo";
 
-// Phase 29 — "全抓" snapshot & diff. Three-RPC lifecycle (mirrors the
+// "全抓" snapshot & diff. Three-RPC lifecycle (mirrors the
 // Phase 27b beginValueScan / refineValueScan / endValueScan shape):
 //
 //   snapshotBegin  — runs ONE wide heap walk on the active backend,
@@ -352,7 +352,7 @@ inline constexpr const char* CmdDumpClassInfo         = "dumpClassInfo";
 //     List<T> field. Hard-caps 8192 / 4096 (raised 2026-05-27 from
 //     1024 / 256 — dense classes were silently clipped at the prior
 //     ceiling).
-//     Phase 29f (Layer B): when `arrayElementFields=true`, each
+//     When `arrayElementFields=true`, each
 //     reference-type array element's own object fields are captured one
 //     level deep (up to `elementFieldCap`, default 16 / hard-cap 64) so
 //     the UI can pivot array elements by an inner field. `arrayElementTargets`

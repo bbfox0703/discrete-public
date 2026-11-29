@@ -117,7 +117,7 @@ FindMethodResult FindMethodInstances(MonoClass* klass,
     }
 
     // Capture the class's Outer/Inner display name + outermost namespace once
-    // (B-L12) so nested types round-trip cleanly back into FindClass.
+    // so nested types round-trip cleanly back into FindClass.
     std::string classDisplay;
     std::string classNs;
     {

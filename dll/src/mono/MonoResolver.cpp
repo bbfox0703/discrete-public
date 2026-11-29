@@ -18,7 +18,7 @@ namespace Discrete::Mono {
 
 namespace {
 
-// B-L1: Lock-free publish-once on success, immutable unresolved fallback on
+// Lock-free publish-once on success, immutable unresolved fallback on
 // failure, with 1s throttled retries so a missing export neither races with
 // concurrent readers (writing moduleName / slots in-place) nor floods logs.
 std::atomic<const Resolver*> g_resolved{nullptr};
@@ -151,7 +151,7 @@ void DoResolve(Resolver& out) {
     optBind("mono_class_get_nesting_type",      out.class_get_nesting_type);
     optBind("mono_class_get_nested_types",      out.class_get_nested_types);
 
-    // Phase 18 — method signature decoding. Optional: missing exports just
+    // Method signature decoding. Optional: missing exports just
     // disable findMethodInstances signature output, the rest of the resolver
     // still works.
     optBind("mono_method_signature",            out.method_signature);
@@ -160,7 +160,7 @@ void DoResolve(Resolver& out) {
     optBind("mono_signature_get_return_type",   out.signature_get_return_type);
     optBind("mono_method_get_param_names",      out.method_get_param_names);
 
-    // Phase 19 — managed-method invocation. Optional at resolve time so
+    // Managed-method invocation. Optional at resolve time so
     // pre-19 features (handshake / class walking / findMethodInstances)
     // keep working on minimal Mono builds where these are missing; the
     // callMethod handler refuses cleanly when runtime_invoke is unbound.
@@ -171,7 +171,7 @@ void DoResolve(Resolver& out) {
     optBind("mono_gchandle_new",                out.gchandle_new);
     optBind("mono_gchandle_free",               out.gchandle_free);
 
-    // Phase 28 — IL body access. Optional: missing exports just disable
+    // IL body access. Optional: missing exports just disable
     // findFieldReferences on this backend; the rest of the runtime stays up.
     // Every modern Mono build (Unity 5+) ships these; the optBind keeps the
     // resolver tolerant of legacy/stripped builds where they might not be.
@@ -189,7 +189,7 @@ void DoResolve(Resolver& out) {
     // Mono build (Unity 5+) under the canonical name.
     optBind("mono_gc_collect",                  out.gc_collect);
 
-    // Phase 32 — live-object enumeration for findInstances liveOnly. Exported
+    // Live-object enumeration for findInstances liveOnly. Exported
     // by Unity's mono-2.0-bdwgc.dll; legacy/embedded Mono may lack them, in
     // which case liveOnly falls back to the raw pointer scan.
     optBind("mono_gc_walk_heap",                out.gc_walk_heap);

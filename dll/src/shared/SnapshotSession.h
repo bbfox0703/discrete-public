@@ -70,7 +70,7 @@ struct PlanAssemblyEntry {
 // chunk emit be a single move into the response array.
 using ClassPayload = nlohmann::json;
 
-// Phase 30b — game-side streaming decode. The decoder owns the heap-walk
+// Game-side streaming decode. The decoder owns the heap-walk
 // result + all decode context that snapshotBegin used to hold as locals, so
 // snapshotChunk can decode plan rows ON DEMAND (and free each chunk's payload
 // after it ships) instead of pre-building the WHOLE snapshot into
@@ -109,7 +109,7 @@ struct ISnapshotStreamDecoder {
 
 struct Session {
     std::uint64_t                          id              = 0;
-    // C-L6: PipeServer worker connection id that created this session (0 =
+    // PipeServer worker connection id that created this session (0 =
     // legacy/unscoped, e.g. unit tests calling SessionManager directly).
     std::uint64_t                          ownerClientId   = 0;
     std::string                            capturedAt;     // ISO-8601 UTC
@@ -118,7 +118,7 @@ struct Session {
     std::size_t                            instanceCap     = 100;
     std::size_t                            arrayCap        = 50;
 
-    // Phase 29f (Layer B) — reference-array inner-field capture. When
+    // Reference-array inner-field capture. When
     // enabled, each reference-type array element gets its element object's
     // own fields walked one level deep (so the UI can pivot array elements
     // by an inner field instead of by index). elementFieldCap bounds the
@@ -136,7 +136,7 @@ struct Session {
     // remaining elements stay ptr-only. Targeted captures rarely approach it.
     std::size_t                            elementCaptureBudget = 20000;
 
-    // Phase 31-2 (Phase B) — generic value-type struct member fan-out. When on
+    // Generic value-type struct member fan-out. When on
     // (default), snapshot decode recurses into custom value-type struct fields
     // (int/double/… members, not just named Vector3) and emits their members as
     // `fields` (same wire shape as the Phase A named structs), so SPC / diff /
@@ -164,20 +164,20 @@ struct Session {
     // session (see `streamDecoder`).
     std::vector<ClassPayload>              classes;
 
-    // C-L6: Shared immutable view of `classes`, populated right before
+    // Shared immutable view of `classes`, populated right before
     // SessionManager::Begin so snapshotChunk can copy only the shared_ptr
     // inside SessionManager::View and perform the JSON slice copy outside the
     // global SessionManager mutex without blocking concurrent snapshotEnd /
     // DropForOwner / snapshotBegin calls.
     std::shared_ptr<const std::vector<ClassPayload>> sharedClasses;
 
-    // Phase 30b — game-side streaming decode (IL2CPP). When set, snapshotChunk
+    // Game-side streaming decode (IL2CPP). When set, snapshotChunk
     // decodes plan rows on demand via this decoder instead of slicing the
     // pre-built `classes`; `classes`/`plan` stay empty (the decoder owns the
     // heap-walk data) to avoid duplicating the instance-address vectors. null
     // ⇒ decode-in-Begin path (Mono / legacy).
     //
-    // C-M5(3): held via shared_ptr so CmdSnapshotChunk can grab a local ref
+    // Held via shared_ptr so CmdSnapshotChunk can grab a local ref
     // inside SessionManager::View and immediately release the global mutex
     // before running DecodeRange / gc_collect / Sleep — preventing a slow
     // chunk from blocking concurrent snapshotEnd / DropAll / snapshotBegin
@@ -265,7 +265,7 @@ private:
 // "mono-2.0-bdwgc.dll" / "mono.dll" for Mono). Returns an empty string when a
 // non-null `moduleName` is not loaded so callers can try secondary module names
 // (e.g. legacy mono.dll) before explicitly requesting the host EXE with nullptr
-// (C-L7).
+//.
 std::string ComputeGameBuildId(const wchar_t* moduleName);
 
 // Compute / cached: the current ISO-8601 UTC timestamp string. Called

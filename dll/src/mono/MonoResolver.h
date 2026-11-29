@@ -45,7 +45,7 @@ using fn_field_get_flags        = std::uint32_t  (*)(MonoClassField*);
 using fn_method_get_name        = const char*    (*)(MonoMethod*);
 using fn_method_get_token       = std::uint32_t  (*)(MonoMethod*);
 using fn_method_get_flags       = std::uint32_t  (*)(MonoMethod*, std::uint32_t* /*iflags*/);
-// Phase 18 — method signature decoding. mono_method_signature returns the
+// Method signature decoding. mono_method_signature returns the
 // per-method signature handle; the *_signature_get_* family iterates params
 // and returns the return type. mono_method_get_param_names is optional and
 // fills a caller-supplied array of `const char*` (one slot per declared
@@ -71,7 +71,7 @@ using fn_method_is_generic      = int            (*)(MonoMethod*);
 using fn_class_get_type         = MonoType*      (*)(MonoClass*);
 using fn_type_get_type          = int            (*)(MonoType*);
 
-// --- Mono enum decode (Phase 5 follow-up) -----------------------------------
+// --- Mono enum decode -----------------------------------
 using fn_field_get_data         = const char*    (*)(MonoClassField*);
 using fn_class_is_enum          = int            (*)(MonoClass*);
 using fn_class_enum_basetype    = MonoType*      (*)(MonoClass*);
@@ -80,7 +80,7 @@ using fn_class_enum_basetype    = MonoType*      (*)(MonoClass*);
 // unbound, walkInstance falls back to its existing catch-all decode.
 using fn_class_from_mono_type   = MonoClass*     (*)(MonoType*);
 
-// --- Mono array element metadata (Phase 10 follow-up) ----------------------
+// --- Mono array element metadata ----------------------
 using fn_class_get_element_class = MonoClass*    (*)(MonoClass*);
 using fn_class_get_rank         = int            (*)(MonoClass*);
 using fn_class_value_size       = int            (*)(MonoClass*, std::uint32_t* /*align*/);
@@ -97,13 +97,13 @@ using fn_runtime_invoke         = MonoObject*    (*)(MonoMethod*, void* /*obj*/,
 using fn_object_unbox           = void*          (*)(MonoObject*);
 using fn_object_get_class       = MonoClass*     (*)(MonoObject*);
 using fn_string_new             = MonoString*    (*)(MonoDomain*, const char* /*utf8*/);
-// B-M2 — GC handle pinning for managed objects allocated during callMethod
+// GC handle pinning for managed objects allocated during callMethod
 // argument marshaling (e.g. mono_string_new). Optional: falls back to stack
 // rooting when unbound.
 using fn_gchandle_new           = std::uint32_t  (*)(MonoObject*, int /*pinned*/);
 using fn_gchandle_free          = void           (*)(std::uint32_t /*gchandle*/);
 
-// --- Phase 28 — IL body access for findFieldReferences --------------------
+// --- IL body access for findFieldReferences --------------------
 // `mono_method_get_header` returns the per-method IL header (callable on
 // methods with a managed body — abstract / pinvoke / icall methods return
 // null). `mono_method_header_get_code` extracts the IL byte pointer plus
@@ -135,7 +135,7 @@ using fn_class_get_type_token   = std::uint32_t  (*)(MonoClass*);
 // hook silently no-ops when unbound.
 using fn_gc_collect             = void           (*)(int /*generation, -1 = full*/);
 
-// --- Phase 32 — live-object enumeration (Unity Mono / bdwgc) ----------------
+// --- Live-object enumeration (Unity Mono / bdwgc) ----------------
 // `mono_gc_walk_heap(flags, callback, data)` is a public MONO_API profiler
 // entry: it stops the world, walks every LIVE managed object, and invokes the
 // callback once per object with the object pointer + its MonoClass*. We use it
@@ -192,7 +192,7 @@ struct Resolver {
     fn_method_get_name        method_get_name        = nullptr;
     fn_method_get_token       method_get_token       = nullptr;
     fn_method_get_flags       method_get_flags       = nullptr;
-    // Phase 18 — method signature decoding (param types + return type).
+    // Method signature decoding (param types + return type).
     fn_method_signature           method_signature           = nullptr;
     fn_signature_get_param_count  signature_get_param_count  = nullptr;
     fn_signature_get_params       signature_get_params       = nullptr;
@@ -222,7 +222,7 @@ struct Resolver {
     fn_class_instance_size    class_instance_size    = nullptr;
     fn_class_is_valuetype     class_is_valuetype     = nullptr;
 
-    // Phase 19 — managed-method invocation.
+    // Managed-method invocation.
     fn_runtime_invoke         runtime_invoke         = nullptr;
     fn_object_unbox           object_unbox           = nullptr;
     fn_object_get_class       object_get_class       = nullptr;
@@ -230,7 +230,7 @@ struct Resolver {
     fn_gchandle_new           gchandle_new           = nullptr;
     fn_gchandle_free          gchandle_free          = nullptr;
 
-    // Phase 28 — IL body access for findFieldReferences.
+    // IL body access for findFieldReferences.
     fn_method_get_header      method_get_header      = nullptr;
     fn_method_header_get_code method_header_get_code = nullptr;
     fn_metadata_free_mh       metadata_free_mh       = nullptr;
@@ -243,7 +243,7 @@ struct Resolver {
     // Disconnect-time GC drain — see header comment on fn_gc_collect.
     fn_gc_collect             gc_collect             = nullptr;
 
-    // Phase 32 — live-object enumeration (findInstances liveOnly mode).
+    // Live-object enumeration (findInstances liveOnly mode).
     fn_gc_walk_heap           gc_walk_heap           = nullptr;
     fn_object_get_size        object_get_size        = nullptr;
 };

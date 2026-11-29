@@ -22,7 +22,7 @@ namespace Discrete::IL2CPP {
 
 namespace {
 
-// B-L1: Publish-once on successful scan; immutable empty fallback with 1s
+// Publish-once on successful scan; immutable empty fallback with 1s
 // throttled retry if GameAssembly.dll / sections were not ready on first call.
 std::atomic<const std::vector<LazyInitSlot>*> g_slotsPtr{nullptr};
 const std::vector<LazyInitSlot>               g_emptySlots{};
@@ -222,7 +222,7 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
 
     for (const auto& sec : scanSections) {
         const std::size_t size = sec.hi - sec.lo;
-        // B-L5: Use SafePeScan::ScanReadableSpans so an AC-stripped page inside
+        // Use SafePeScan::ScanReadableSpans so an AC-stripped page inside
         // a 1 MiB chunk falls back to 4 KiB page-by-page reads instead of
         // dropping readable code before the bad page.
         SafePeScan::ScanReadableSpans(

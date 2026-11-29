@@ -71,7 +71,7 @@ struct ThreadStackRange {
 // `GameObject*` locals in old frames happen to pass the first-qword check).
 std::vector<ThreadStackRange> CollectThreadStackRanges();
 
-// Phase P1 — worker thread count for parallel heap scans. Leaves headroom for
+// Worker thread count for parallel heap scans. Leaves headroom for
 // the game + our own threads and clamps to a memory-bandwidth-sane upper bound.
 // Shared by the in-process scanners (Memory.cpp) and the IL2CPP snapshot heap
 // walk (IL2CPPAddressFinder::FindAllInstances).
@@ -118,7 +118,7 @@ struct ScanStats {
     std::size_t threadStacks      = 0;  // count of stack ranges collected
 };
 
-// Phase 27a — Unity-aware value scan support.
+// Unity-aware value scan support.
 // Typed comparisons used by `ScanForValue` and the scanFieldValue RPC.
 // Wire-side enums in [docs/pipe-protocol.md](../../docs/pipe-protocol.md);
 // these mirror the C# `ScanDataType` / `ValueScanType` shape.
@@ -206,7 +206,7 @@ void SetScanValueHi(ValueScanRequest& req, T value) noexcept {
     ::memcpy(req.hi, &value, sizeof(T));
 }
 
-// Phase 27b-4 — string scan support.
+// String scan support.
 // CE's UTF-16 / UTF-8 / ASCII search. Unity managed strings are UTF-16
 // length-prefixed (chars[] inline after the 16-byte object header), so
 // the natural scan target is "find this UTF-16 byte sequence anywhere in
@@ -256,7 +256,7 @@ bool ScanStringSpan(const std::uint8_t* base, std::size_t size,
 // object is its Il2CppClass*; in Mono it's a MonoVTable*. Returns at most
 // `limit` matches (use SIZE_MAX for unbounded).
 //
-// **Filters applied (Phase 23 — managed-heap convergence):**
+// **Filters applied (managed-heap convergence):**
 //   • Skip `MEM_IMAGE` regions (DLL/EXE `.data` / `.bss` — these hold IL2CPP
 //     RGCTX cache entries and Mono's class/vtable tables, which legitimately
 //     store class-pointer values at +0x00 and would otherwise be false-positive
@@ -264,7 +264,7 @@ bool ScanStringSpan(const std::uint8_t* base, std::size_t size,
 //   • Skip regions overlapping any live thread's stack (stale local-variable
 //     pointers from old frames survive until overwritten by deeper calls).
 //
-// **Address-exclusion range (Phase 29h — findInstances metadata-arena filter):**
+// **Address-exclusion range (findInstances metadata-arena filter):**
 //   When `excludeHigh > excludeLow`, any match whose *address* lies inside
 //   `[excludeLow, excludeHigh)` is dropped and does NOT count toward `limit`.
 //   IL2CPP findInstances passes the Il2CppClass* metadata-arena span here so

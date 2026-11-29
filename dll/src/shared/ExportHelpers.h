@@ -24,7 +24,7 @@ inline bool IsSystemEnum(std::string_view ns, std::string_view name) noexcept {
     return ns == "System" && name == "Enum";
 }
 
-// Normalize a runtime field offset before emitting it to JSON (C-H1).
+// Normalize a runtime field offset before emitting it to JSON.
 // IL2CPP encodes [ThreadStatic] fields with THREAD_STATIC_FIELD_OFFSET = -1
 // inside std::size_t (18446744073709551615 on x64, 4294967295 on x86);
 // Mono uses signed int (-1) for FieldEntry and std::size_t for FieldHit.
@@ -284,7 +284,7 @@ inline bool DecodeIl2CppFieldDefaultByTag(std::int32_t metadataVersion,
     }
 }
 
-// C-M6: normalize per-assembly cap into global `truncated` vs multi-assembly
+// Normalize per-assembly cap into global `truncated` vs multi-assembly
 // `truncatedAssemblies` matching the SearchSymbolsResult DTO contract:
 // single-assembly mode sets `truncated = true` (leaving `truncatedAssemblies`
 // empty), while multi-assembly mode records the capped assembly name in
@@ -302,7 +302,7 @@ inline void RecordSearchSymbolsAsmCap(bool multiAsm,
     }
 }
 
-// C-M8: strict JSON numeric-value parsers for value/group scans.
+// Strict JSON numeric-value parsers for value/group scans.
 // Rejects non-finite doubles (NaN/Inf), fractional floats for integer scans
 // (3.7 will NOT silently truncate to 3), out-of-range doubles (avoiding C++
 // float-to-int UB), trailing garbage in strings ("3.7", "12abc"), negative
@@ -755,14 +755,14 @@ inline SnapshotArrayElemPlan ResolveSnapshotArrayElementPlan(
     return plan;  // Unknown
 }
 
-// C-M5(1): Revalidate an IL2CPP managed object header word against the expected
+// Revalidate an IL2CPP managed object header word against the expected
 // Il2CppClass* before decoding fields on a deferred streaming chunk.
 inline bool IsLiveIl2CppInstanceHeader(std::uintptr_t liveHeaderWord,
                                        std::uintptr_t expectedKlass) noexcept {
     return expectedKlass != 0 && liveHeaderWord == expectedKlass;
 }
 
-// C-M5(2): Idempotent cursor helper for streaming snapshot decode. Returns true
+// Idempotent cursor helper for streaming snapshot decode. Returns true
 // when plan index `idx` is newly visited (stats/budgets should be charged and
 // `highWaterCursor` advances to `idx + 1`), false when `idx` was already decoded
 // in an earlier call (replay: decode payload without double-counting stats).
@@ -773,7 +773,7 @@ inline bool ShouldChargeStreamingPlanRow(std::size_t idx,
     return true;
 }
 
-// C-L4: Strict address parser for JSON RPC args.
+// Strict address parser for JSON RPC args.
 //   * String values are ALWAYS parsed as hexadecimal (optional "0x"/"0X"
 //     prefix). Rejects empty strings, signs/whitespace, trailing garbage,
 //     64-bit overflow, and values exceeding `maxAddr` (e.g. > UINT32_MAX on x86).
@@ -831,7 +831,7 @@ inline bool ParseAddress(const nlohmann::json& v, std::uintptr_t& out) noexcept 
     return true;
 }
 
-// C-L5: Decode the first Unicode code point of a UTF-8 string into its first
+// Decode the first Unicode code point of a UTF-8 string into its first
 // UTF-16 code unit (CLR System.Char). Rejects empty or malformed UTF-8.
 inline bool DecodeFirstUtf16CodeUnit(std::string_view utf8, std::uint16_t& out) noexcept {
     if (utf8.empty()) return false;
@@ -879,7 +879,7 @@ inline bool DecodeFirstUtf16CodeUnit(std::string_view utf8, std::uint16_t& out) 
     return false;
 }
 
-// C-L5: Clamp an RPC limit parameter: <= 0 falls back to `defaultVal`, values
+// Clamp an RPC limit parameter: <= 0 falls back to `defaultVal`, values
 // exceeding `maxVal` clamp to `maxVal` (never reset to default).
 inline std::size_t ClampRpcLimit(std::int64_t requested,
                                  std::size_t  defaultVal,
@@ -890,7 +890,7 @@ inline std::size_t ClampRpcLimit(std::int64_t requested,
     return static_cast<std::size_t>(u);
 }
 
-// C-L7: 32-bit OOM pre-check threshold as 75% of the process's actual virtual
+// 32-bit OOM pre-check threshold as 75% of the process's actual virtual
 // address space (`GlobalMemoryStatusEx().ullTotalVirtual`). Properly protects
 // non-LAA 2 GB 32-bit games (1.5 GB threshold) as well as 4 GB WOW64 LAA games
 // (~3.0 GB threshold).

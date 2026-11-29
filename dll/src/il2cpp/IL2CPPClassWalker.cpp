@@ -182,7 +182,7 @@ Il2CppClass* SehObjectGetClass(fn_object_get_class fn, Il2CppObject* o) {
 }
 // Copy a NUL-terminated runtime name into a bounded local buffer under SEH so
 // garbage pointers never AV off mapped memory, then validate as printable ASCII
-// or strict UTF-8 (B-M5: supports CJK / Unicode obfuscated names while still
+// or strict UTF-8 (supports CJK / Unicode obfuscated names while still
 // rejecting control bytes, invalid UTF-8, empty or unterminated garbage).
 bool SehCopyNameBounded(const char* s, char* out, std::size_t cap) noexcept {
     __try {
@@ -360,7 +360,7 @@ Il2CppClass* FindClass(const Il2CppImage* image,
         Il2CppClass* k = SehClassFromName(r.class_from_name, image, ns.c_str(), name.c_str());
         if (k != nullptr) return k;
 
-        // Phase 31-6 (b) — nested-type fallback (see Mono FindClass). A nested
+        // Nested-type fallback (see Mono FindClass). A nested
         // type's FQN arrives with a '.' separator and gets split as
         // ns="Outer", name="Inner", but "Outer" is the enclosing type, not a
         // namespace. Retry: last dot-segment of `ns` = outer type, then find
@@ -451,7 +451,7 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                         const char* pn = SehClassName(r.class_get_name, parent);
                         const char* pns = (r.class_get_namespace != nullptr)
                             ? SehCall(r.class_get_namespace, parent) : nullptr;
-                        // B-L6: require System.Enum (not a user-defined Enum in another namespace).
+                        // Require System.Enum (not a user-defined Enum in another namespace).
                         if (pn == nullptr || std::strcmp(pn, "Enum") != 0) return;
                         if (r.class_get_namespace != nullptr &&
                             (pns == nullptr || std::strcmp(pns, "System") != 0)) return;
@@ -475,13 +475,13 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                         }
                     };
                     detectEnum(fc, fe.isEnum, fe.underlyingTypeName);
-                    // Phase 31-2 (Phase B) — remember the field's runtime class
+                    // Remember the field's runtime class
                     // for inline value-type STRUCT fields (not enums) so the
                     // decode paths recurse into members by exact class pointer.
                     // Set after enum detection so enums don't keep a class.
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
 
-                    // C-M4 — for 1D array fields (`T[]`), resolve element class
+                    // For 1D array fields (`T[]`), resolve element class
                     // metadata once here so snapshot array walks know the exact
                     // stride + value-type / enum classification without guessing.
                     if (fe.typeName.size() >= 2 &&
@@ -579,7 +579,7 @@ StaticFieldAddress ResolveStaticFieldAddress(Il2CppClass* klass, const std::stri
     out.flags    = flags;
     out.typeName = typeName;
 
-    // B-M4: reject non-static, const/literal (0x40), and [ThreadStatic] (-1 /
+    // Reject non-static, const/literal (0x40), and [ThreadStatic] (-1 /
     // SIZE_MAX) fields before touching static storage so we never return base-1
     // or alias offset 0.
     const auto kind = Discrete::ManagedLayout::ClassifyStaticFieldStorage(flags, offset);
@@ -613,7 +613,7 @@ void* ResolveStaticBaseAddress(Il2CppClass* klass) {
     if (klass == nullptr) return nullptr;
     const auto& r = GetResolver();
     if (!r.resolved || r.class_get_static_data == nullptr) return nullptr;
-    // B-L8: Mirror MonoClassWalker::ResolveStaticBaseAddress — acquire a
+    // Mirror MonoClassWalker::ResolveStaticBaseAddress — acquire a
     // reentrant ThreadAttachGuard so direct callers outside an outer guard stay
     // attached to the IL2CPP domain.
     Il2CppDomain* domain = GetDomain();
@@ -639,7 +639,7 @@ MethodPointer GetMethodPointerByName(Il2CppClass* klass, const std::string& meth
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) return out;
 
-    // B-L9: scan all matching overloads and surface ambiguity rather than
+    // Scan all matching overloads and surface ambiguity rather than
     // silently returning the first overload.
     const MethodInfo* match = nullptr;
     std::size_t matchCount = 0;

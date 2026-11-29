@@ -99,7 +99,7 @@ inline std::string ShortenManagedTypeNameImpl(const std::string& raw, int depth)
 
     // 1. Peel trailing array specifiers (`[]`, `[,]`, jagged `[][]`) BEFORE
     //    checking the primitive table so `System.Int32[]` becomes `intArr`
-    //    instead of `Int32Arr` (B-L10).
+    //    instead of `Int32Arr`.
     std::size_t arrayDims = 0;
     while (!base.empty() && base.back() == ']') {
         const std::size_t open = FindMatchingOpen(base, '[', ']');
@@ -121,7 +121,7 @@ inline std::string ShortenManagedTypeNameImpl(const std::string& raw, int depth)
 
     // 2. Extract trailing generic argument list (`<T1, T2>` or Mono's `[T1,T2]`)
     //    before taking the leaf segment so generic arguments distinguish
-    //    `List<int>` (`List_int`) from `List<string>` (`List_string`) (B-L10).
+    //    `List<int>` (`List_int`) from `List<string>` (`List_string`).
     std::vector<std::string> genericArgShorts;
     if (depth < 8 && !base.empty()) {
         std::size_t open = std::string::npos;
@@ -150,7 +150,7 @@ inline std::string ShortenManagedTypeNameImpl(const std::string& raw, int depth)
 
     // 3. Take the last segment after '/' or '.' at bracket depth 0 BEFORE
     //    stripping generic arity backticks, so `Ns.Outer`1/Inner` yields
-    //    `Inner` instead of truncating at `Outer`1` (B-L10).
+    //    `Inner` instead of truncating at `Outer`1`.
     {
         int angleDepth = 0;
         int bracketDepth = 0;

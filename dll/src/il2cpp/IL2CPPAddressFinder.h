@@ -20,7 +20,7 @@
 
 namespace Discrete::IL2CPP {
 
-// Phase 17b — field-offset resolution result. One declared field that the
+// Field-offset resolution result. One declared field that the
 // queried address falls inside (or the closest one below it for the
 // "no-exact-match" case). Populated by ResolveFieldAt(klass, fieldOffset);
 // surfaced through the AddressLookup result below.
@@ -55,7 +55,7 @@ struct AddressLookup {
     std::string  ns;                      // namespace; "" for global
     std::string  className;               // e.g. "PLY_WORK"
     std::ptrdiff_t fieldOffset = 0;      // bytes from instance base to queried address
-    // Phase 17b — field resolution. `field` carries the matching declared
+    // Field resolution. `field` carries the matching declared
     // field when the queried offset falls inside one; otherwise `field.present`
     // is false and `nearestField` carries the closest field below the offset
     // (with `nearestFieldDelta` measuring the gap).

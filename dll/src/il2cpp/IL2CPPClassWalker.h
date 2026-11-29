@@ -30,13 +30,13 @@ struct FieldEntry {
     bool          isEnum             = false;
     bool          isValueType        = false;
     std::string   underlyingTypeName;
-    // Phase 31-2 (Phase B) — runtime class of an inline value-type STRUCT field
+    // Runtime class of an inline value-type STRUCT field
     // (isValueType && !isEnum, not a primitive), captured during ReadClassInfo
     // so the decode paths recurse into struct members by class pointer instead
     // of re-resolving by name. nullptr otherwise. Never owned. See the Mono
     // walker for the full rationale.
     Il2CppClass*  valueTypeClass     = nullptr;
-    // C-M4 — for 1D array fields (`T[]`), element layout resolved once via
+    // For 1D array fields (`T[]`), element layout resolved once via
     // il2cpp_class_get_element_class + il2cpp_class_is_valuetype +
     // il2cpp_class_value_size (+ enum underlying type) during ReadClassInfo.
     bool          arrayElemLayoutKnown = false;
@@ -72,7 +72,7 @@ Il2CppClass*            FindClass(const Il2CppImage* image,
                                   const std::string& ns, const std::string& name);
 ClassInfoResult         ReadClassInfo(Il2CppClass* klass);
 
-// Phase 29f (Layer B) — SEH-guarded il2cpp_object_get_class on a raw managed
+// SEH-guarded il2cpp_object_get_class on a raw managed
 // object pointer. Returns nullptr if the resolver lacks the export, the
 // pointer is null, or the call faults (false-positive / garbage array slot).
 // Used by the snapshot reference-array inner-field capture to resolve each
@@ -111,7 +111,7 @@ void* ResolveStaticBaseAddress(Il2CppClass* klass);
 
 struct MethodPointer {
     bool          ok         = false;
-    bool          ambiguous  = false;  // true when >1 overload shares `methodName` (B-L9)
+    bool          ambiguous  = false;  // true when >1 overload shares `methodName`
     std::size_t   matchCount = 0;
     void*         address    = nullptr;
     std::string   name;

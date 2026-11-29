@@ -118,7 +118,7 @@ FindMethodResult FindMethodInstances(Il2CppClass* klass,
         return result;
     }
 
-    // Capture Outer/Inner display name + outermost namespace once (B-L12)
+    // Capture Outer/Inner display name + outermost namespace once
     // so nested types round-trip cleanly back into FindClass.
     std::string classDisplay;
     std::string classNs;

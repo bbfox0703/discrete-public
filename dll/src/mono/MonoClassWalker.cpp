@@ -182,7 +182,7 @@ const char* SehImageNameProbe(fn_image_get_name fn, MonoImage* img) {
 }
 // Copy a NUL-terminated runtime name into a bounded local buffer under SEH so
 // arbitrary garbage pointers never AV off mapped memory, then validate as
-// printable ASCII or strict UTF-8 (B-M5: allows CJK / Unicode obfuscated names
+// printable ASCII or strict UTF-8 (allows CJK / Unicode obfuscated names
 // while still rejecting control chars, invalid UTF-8, empty or unterminated
 // garbage).
 bool SehCopyNameBounded(const char* s, char* out, std::size_t cap) noexcept {
@@ -283,7 +283,7 @@ MonoClass* FindClass(MonoImage* image, const std::string& ns, const std::string&
         MonoClass* k = SehClassFromName(r.class_from_name, image, ns.c_str(), name.c_str());
         if (k != nullptr) return k;
 
-        // Phase 31-6 (b) — nested-type fallback. A nested type's FQN comes
+        // Nested-type fallback. A nested type's FQN comes
         // across with a '.' separator (e.g. "CharacterData.NonSerialized"),
         // which callers split as ns="CharacterData", name="NonSerialized".
         // But "CharacterData" is the ENCLOSING TYPE, not a namespace, so the
@@ -391,7 +391,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                         MonoType* base = SehEnumBasetype(r.class_enum_basetype, fc);
                         if (base != nullptr) fe.underlyingTypeName = TypeName(base);
                     }
-                    // Phase 31-2 (Phase B) — remember the field's runtime class
+                    // Remember the field's runtime class
                     // for inline value-type STRUCT fields (not enums) so the
                     // decode paths can recurse into the struct's members by
                     // class pointer (exact, nested-type-safe). Primitives also
@@ -399,7 +399,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                     // (they decode to a scalar value, never a bare pointer).
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
 
-                    // C-M4 — for 1D array fields (`T[]`), resolve element class
+                    // For 1D array fields (`T[]`), resolve element class
                     // metadata once here so snapshot array walks know the exact
                     // stride + value-type / enum classification without guessing.
                     if (fe.typeName.size() >= 2 &&

@@ -66,7 +66,7 @@ using fn_runtime_invoke_t = Discrete::Mono::MonoObject* (*)(
     void**,
     Discrete::Mono::MonoObject**);
 // Atomic so HookedRuntimeInvoke and Install never race, and NEVER cleared back
-// to nullptr once created (A-M7): a thread that jumped into the detour just
+// to nullptr once created: a thread that jumped into the detour just
 // before MH_DisableHook patched the prologue can still enter before hitting
 // g_inDetour.fetch_add(1). Keeping the trampoline intact (the DLL is pinned
 // via ModuleLifecycle::PinModuleContaining anyway) guarantees that straggler
@@ -76,7 +76,7 @@ void* g_hookTarget = nullptr;  // target pointer already registered with MH_Crea
 
 // Threads currently executing inside HookedRuntimeInvoke. Uninstall() drains
 // this to zero (after MH_DisableHook stops new entries) with a real wall-clock
-// deadline via GetTickCount64() (A-M7).
+// deadline via GetTickCount64().
 std::atomic<int> g_inDetour{0};
 
 constexpr std::uint64_t kUninstallDrainTimeoutMs = 2000;
@@ -181,7 +181,7 @@ void Uninstall() {
         // 1. Stop NEW calls reaching the detour (restores original bytes).
         ::MH_DisableHook(target);
         // 2. Drain threads still inside HookedRuntimeInvoke using a real
-        //    wall-clock deadline (A-M7 — 2000 x Sleep(1) took up to ~31 s on
+        //    wall-clock deadline (2000 x Sleep(1) took up to ~31 s on
         //    the 15.6 ms timer tick). Never call MH_RemoveHook or null
         //    g_orig_runtime_invoke: the DLL is pinned and retaining the
         //    trampoline closes the pre-fetch_add entry race completely.

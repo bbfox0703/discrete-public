@@ -641,7 +641,7 @@ std::vector<const void*> ScanForPointer(std::uintptr_t target, std::size_t limit
     return matches;
 }
 
-// ---------- Phase 27a — Typed value scan -----------------------------------
+// ---------- Typed value scan -----------------------------------
 //
 // Reuses the same MEM_IMAGE + thread-stack filtering as `ScanForPointer`. Each
 // region is scanned by a typed inner loop dispatched once on `req.dataType` so
@@ -842,7 +842,7 @@ std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
     return matches;
 }
 
-// ---------- Phase 27b-4 — String (byte-sequence) scan -----------------------
+// ---------- String (byte-sequence) scan -----------------------
 //
 // CE-style UTF-16 / UTF-8 / ASCII search. The caller pre-encodes the
 // needle into bytes (e.g. wstring → UTF-16LE bytes); this scanner just

@@ -125,7 +125,7 @@ const char* SehImageNameProbe(fn_image_get_name fn, const Il2CppImage* img) {
     __try { return fn(img); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-// Phase 17b — SEH-protected field-walk primitives. Used by ResolveFieldAt
+// SEH-protected field-walk primitives. Used by ResolveFieldAt
 // to enumerate a class's instance fields and compute each field's storage
 // size without crashing on ill-formed metadata.
 Il2CppClass* SehParentLookup(fn_class_get_parent fn, Il2CppClass* k) {
@@ -445,7 +445,7 @@ std::string StripDllSuffix(const std::string& s) {
     return s;
 }
 
-// Phase 17b — resolved field row used by ResolveFieldAt. Same shape as
+// Resolved field row used by ResolveFieldAt. Same shape as
 // FieldHit but without the offset-classifier yet (fillin happens after we
 // pick a winner).
 struct ResolvedField {
@@ -458,7 +458,7 @@ struct ResolvedField {
     bool          isEnum      = false;
     std::string   underlyingTypeName;
     std::string   declaredIn;
-    // Phase 31-5 — struct class of an inline value-type (non-enum) field, so a
+    // Struct class of an inline value-type (non-enum) field, so a
     // hit landing inside it can be named to the component (`_position.y`).
     Il2CppClass*  valueTypeClass = nullptr;
 };
@@ -582,7 +582,7 @@ OwnMemory::Vector<ResolvedField> EnumerateInstanceFields(Il2CppClass* klass) {
                         int s = SehValueSizeProbe(r.class_value_size, fc);
                         if (s > 0) sz = static_cast<std::size_t>(s);
                     }
-                    // Phase 31-5 — remember the struct class for value-type
+                    // Remember the struct class for value-type
                     // (non-enum, NON-primitive) fields so an interior hit names
                     // its component. Primitives MUST stay null: their internal
                     // self-typed field would make NameStructComponent recurse
@@ -630,7 +630,7 @@ std::string ClassifyKind(const ResolvedField& rf, std::ptrdiff_t fieldOffset) {
     return "pointer";
 }
 
-// Phase 31-5 — promote an interior hit on an inline value-type struct field to
+// Promote an interior hit on an inline value-type struct field to
 // the specific component (`_position.y`). Mirror of the Mono twin: struct member
 // offsets are header-inclusive, so struct-relative = member.offset −
 // kObjectHeader matches the queried interior offset. Rewrites `fh` in place;
@@ -705,7 +705,7 @@ FieldHit MakeFieldHit(const ResolvedField& rf, std::ptrdiff_t fieldOffset, bool 
     fh.interiorOffset = (fh.kind == "interior")
         ? (fieldOffset - static_cast<std::ptrdiff_t>(rf.offset))
         : 0;
-    // Phase 31-5 — name the struct component on an interior value-struct hit.
+    // Name the struct component on an interior value-struct hit.
     if (exact) NameStructComponent(rf, fieldOffset, fh);
     return fh;
 }
@@ -1172,7 +1172,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Phase 27c — array element resolution. If klass is an array type, compute
+    // Array element resolution. If klass is an array type, compute
     // the element index from the queried offset and report it as an array-
     // element instead of falling through to declared-field resolution.
     //
@@ -1226,7 +1226,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Phase 17b — resolve which declared field contains the queried offset.
+    // Resolve which declared field contains the queried offset.
     if (!resolvedAsArray) {
         ResolveFieldAt(k, out.fieldOffset, out.field, out.nearestField,
                        out.nearestFieldDelta);

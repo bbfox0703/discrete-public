@@ -106,7 +106,7 @@ std::vector<ClassPointerSlot> EnumerateClassPointerSlots(
     OwnMemory::Vector<std::uint8_t> buf;
     buf.reserve(kChunkSize);
 
-    // B-L5: Anti-cheat page-strip tolerance via SafePeScan::ScanReadableSpans —
+    // Anti-cheat page-strip tolerance via SafePeScan::ScanReadableSpans —
     // when a 1 MiB chunk read fails due to a single PAGE_NOACCESS / PAGE_GUARD
     // page, falls back to 4 KiB page-by-page reads so readable pages BEFORE
     // the bad page are never dropped.

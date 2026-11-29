@@ -168,7 +168,7 @@ std::uint32_t DetectMainThreadId() {
     return best_tid;
 }
 
-// RAII guard for `t_inside_work_item` (A-L16): saves and restores the flag on
+// RAII guard for `t_inside_work_item`: saves and restores the flag on
 // both Drain() and the inline main-thread SubmitAndWait() path so nested calls
 // and thrown exceptions never leave t_inside_work_item stuck or unset.
 struct InsideWorkItemGuard {
@@ -232,7 +232,7 @@ void AbortPending() {
 
 void Shutdown() {
     // Flip g_initialized under g_mutex so SubmitAndWait's locked re-check
-    // cannot enqueue a new item after AbortPendingLocked() drains g_queue (A-M8).
+    // cannot enqueue a new item after AbortPendingLocked() drains g_queue.
     std::lock_guard<std::mutex> lock(g_mutex);
     g_initialized.store(false);
     AbortPendingLocked();
@@ -325,7 +325,7 @@ DispatchResult SubmitAndWait(WorkFn work, std::int32_t timeout_ms) {
     // the main thread waits on an event that only the main thread can set.
     const std::uint32_t main_tid = g_main_thread_id.load();
     if (::GetCurrentThreadId() == main_tid) {
-        // A-L16: set t_inside_work_item on the inline main-thread path too so
+        // Set t_inside_work_item on the inline main-thread path too so
         // ThreadAttachGuard skips attach/detach just like inside Drain().
         InsideWorkItemGuard workGuard;
         try {
@@ -357,7 +357,7 @@ DispatchResult SubmitAndWait(WorkFn work, std::int32_t timeout_ms) {
     }
 
     // Re-check g_initialized and queue cap atomically under g_mutex before
-    // pushing so Shutdown() cannot race between the initial check and push_back (A-M8).
+    // pushing so Shutdown() cannot race between the initial check and push_back.
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (!g_initialized.load()) {

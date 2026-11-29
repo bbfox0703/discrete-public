@@ -201,7 +201,7 @@ public:
     /// In-process ctor: resolves the current process's
     /// <c>&lt;gameDir&gt;/il2cpp_data/Metadata/global-metadata.dat</c> via
     /// <see cref="BackendDetector"/> and loads it. Used by the DLL build.
-    /// CLI builds (Phase 13) skip this and call <see cref="LoadFromPath"/>
+    /// CLI builds skip this and call <see cref="LoadFromPath"/>
     /// directly so they don't pull <c>BackendDetector</c> into the link.
     /// </summary>
     void Load();
@@ -213,7 +213,7 @@ public:
     /// </summary>
     bool LoadFromPath(const std::wstring& path);
 
-    // Phase R1: the implementation lives in the Rust core (dll/rust,
+    // The implementation lives in the Rust core (dll/rust,
     // dll/src/il2cpp/MetadataParserRs.cpp is the wrapper). The object owns a
     // Rust handle, so it is move-only; Get()'s singleton lambda returns by
     // move.

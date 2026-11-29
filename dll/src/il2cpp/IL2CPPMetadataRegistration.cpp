@@ -27,7 +27,7 @@
 //   offset  0x70  size_t metadataUsagesCount     (8 bytes — no padding)
 //   offset  0x78  ptr    metadataUsages
 //
-// B-M7 — every module read (PE headers, section scan chunks, types[] entries)
+// Every module read (PE headers, section scan chunks, types[] entries)
 // goes through Memory::SafeRead / SafeReadBytes (1 MiB chunks with 128 B
 // overlap and 4 KiB page-by-page fallback on AC-stripped pages) so PAGE_NOACCESS
 // or PAGE_GUARD pages inside GameAssembly.dll never AV the game process.
@@ -60,7 +60,7 @@ struct State {
     std::size_t             typesCount          = 0;
 };
 
-// B-L1: Lock-free publish-once on success; 1s throttled retry on failure.
+// Lock-free publish-once on success; 1s throttled retry on failure.
 std::atomic<const State*> g_foundState{nullptr};
 std::mutex                g_findMu;
 std::uint64_t             g_lastFailTickMs = 0;

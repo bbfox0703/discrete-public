@@ -68,7 +68,7 @@ struct Candidate {
 
 struct Session {
     std::uint64_t                          id            = 0;
-    std::uint64_t                          ownerClientId = 0;  // C-L6: 0 = unowned/test
+    std::uint64_t                          ownerClientId = 0;  // 0 = unowned/test
     std::vector<SlotSpec>                  slots;       // 2..4
     std::vector<Candidate>                 candidates;
     std::chrono::steady_clock::time_point  lastUse;
@@ -85,7 +85,7 @@ public:
                         std::uint64_t ownerClientId = 0);
 
     // Run `fn(slots, candidates&)` under the manager's lock. Returns false if the
-    // session doesn't exist, expired, or belongs to a different client (C-L6).
+    // session doesn't exist, expired, or belongs to a different client.
     template <typename Fn>
     bool RefineWith(std::uint64_t sessionId, Fn&& fn, std::uint64_t callerClientId = 0) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -120,7 +120,7 @@ public:
     // Drop a specific session (enforces ownerClientId when both are non-zero).
     bool End(std::uint64_t sessionId, std::uint64_t callerClientId = 0);
 
-    // C-L6: Drop all sessions owned by a disconnecting client.
+    // Drop all sessions owned by a disconnecting client.
     std::size_t DropForOwner(std::uint64_t ownerClientId);
 
     // Idle window: long enough that playing between two Next Scans keeps the

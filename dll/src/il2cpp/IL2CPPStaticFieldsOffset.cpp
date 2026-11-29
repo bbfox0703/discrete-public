@@ -36,7 +36,7 @@ void* SehStaticDataProbe(fn_class_get_static_data fn, Il2CppClass* k) {
 }
 #pragma warning(pop)
 
-// B-L1: Latch permanently on first discovered non-zero offset; on failure
+// Latch permanently on first discovered non-zero offset; on failure
 // (e.g. runtime still booting, no classes have static_fields yet), retry at
 // most once per second instead of freezing at 0 for the process lifetime.
 std::atomic<std::size_t> g_offset{0};

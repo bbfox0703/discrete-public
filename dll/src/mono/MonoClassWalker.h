@@ -30,14 +30,14 @@ struct FieldEntry {
     // For enum fields: the underlying integer type name (e.g.
     // "System.Int32"). Empty when isEnum=false or detection failed.
     std::string   underlyingTypeName;
-    // Phase 31-2 (Phase B) — for an inline value-type STRUCT field (isValueType
+    // For an inline value-type STRUCT field (isValueType
     // && !isEnum, not a primitive), the field's runtime class, captured here
     // during ReadClassInfo so the snapshot / walkInstance decode can recurse
     // into its members WITHOUT re-resolving the type by name (which is
     // ambiguous for nested types). nullptr otherwise. Raw pointer to an
     // incomplete type — never owned, valid for the session.
     MonoClass*    valueTypeClass     = nullptr;
-    // C-M4 — for 1D array fields (`T[]`), element layout resolved once via
+    // For 1D array fields (`T[]`), element layout resolved once via
     // mono_class_get_element_class + mono_class_is_valuetype +
     // mono_class_value_size (+ enum basetype) during ReadClassInfo. Prevents
     // snapshot walkArrayElementsInline from guessing pointer stride on
@@ -91,14 +91,14 @@ struct ClassInfoResult {
 // was added, 2026-06-06.)
 ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup = true);
 
-// Phase 29f (Layer B) — SEH-guarded mono_object_get_class on a raw managed
+// SEH-guarded mono_object_get_class on a raw managed
 // object pointer. Returns nullptr if the resolver lacks the export, the
 // pointer is null, or the call faults (a false-positive / garbage array
 // slot). The snapshot reference-array inner-field capture uses this to
 // resolve each element object's runtime class before walking its fields.
 MonoClass* ClassOfObject(std::uintptr_t objPtr);
 
-// Phase 29f (Layer B) — SEH-guarded sanity probe for a MonoClass* that came
+// SEH-guarded sanity probe for a MonoClass* that came
 // from an unverified source (e.g. object_get_class on a false-positive array
 // slot). Returns true only when mono_class_get_name yields a non-empty name
 // without faulting. Mirrors IL2CPP::ProbeKlassValid; callers gate the
@@ -145,7 +145,7 @@ void* ResolveStaticBaseAddress(MonoClass* klass);
 
 struct CompiledMethodAddress {
     bool          ok         = false;
-    bool          ambiguous  = false;  // true when >1 overload shares `methodName` (B-L9)
+    bool          ambiguous  = false;  // true when >1 overload shares `methodName`
     std::size_t   matchCount = 0;
     void*         address    = nullptr;   // native code pointer after JIT
     std::string   name;
@@ -154,7 +154,7 @@ struct CompiledMethodAddress {
 
 // JIT-compiles the uniquely-named method and returns its native entry-point.
 // Checks overload ambiguity and open-generic definitions BEFORE invoking
-// mono_compile_method (B-L9). Wrapped in SEH; failure logs and returns ok=false.
+// mono_compile_method. Wrapped in SEH; failure logs and returns ok=false.
 CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& methodName);
 
 // --- Phase 5 follow-up: enum decode -----------------------------------------

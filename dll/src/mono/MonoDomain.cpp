@@ -43,7 +43,7 @@ bool SehAssemblyForeach(fn_assembly_foreach fn, EnumCtx* ctx, unsigned long& out
 }
 #pragma warning(pop)
 
-// B-M6 — OnAssembly runs INSIDE Mono's mono_assemblies_lock. It MUST be
+// OnAssembly runs INSIDE Mono's mono_assemblies_lock. It MUST be
 // noexcept and swallow all C++ exceptions (e.g. std::bad_alloc under x86
 // address-space pressure) locally so no exception ever unwinds across the
 // runtime lock frame and leaks mono_assemblies_lock permanently.

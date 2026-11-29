@@ -1,4 +1,4 @@
-// pin_probe_dll.cpp — test-only DLL used by discrete_dll_test (A-H1) to verify
+// pin_probe_dll.cpp — test-only DLL used by discrete_dll_test to verify
 // at the real Windows OS loader level (x64 + x86 WOW64) that:
 //   1. PinModuleContaining() pins the DLL during DLL_PROCESS_ATTACH.
 //   2. External FreeLibrary() calls do not deadlock under loader lock, do not

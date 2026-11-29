@@ -48,7 +48,7 @@ using fn_method_get_name        = const char*     (*)(const MethodInfo*);
 using fn_method_get_token       = std::uint32_t   (*)(const MethodInfo*);
 using fn_method_get_flags       = std::uint32_t   (*)(const MethodInfo*, std::uint32_t* /*iflags*/);
 using fn_method_get_pointer     = void*           (*)(const MethodInfo*);
-// Phase 18 — method signature decoding for findMethodInstances. All four
+// Method signature decoding for findMethodInstances. All four
 // are optional: missing on a given runtime just means the response carries
 // no signature breakdown, the address still ships.
 using fn_method_get_param_count = std::uint32_t   (*)(const MethodInfo*);
@@ -71,7 +71,7 @@ using fn_runtime_invoke         = Il2CppObject*  (*)(const MethodInfo*, void* /*
 using fn_object_unbox           = void*          (*)(Il2CppObject*);
 using fn_object_get_class       = Il2CppClass*   (*)(Il2CppObject*);
 using fn_string_new             = Il2CppString*  (*)(const char* /*utf8*/);
-// B-M2 — GC handle pinning for managed objects allocated during callMethod
+// GC handle pinning for managed objects allocated during callMethod
 // argument marshaling (e.g. il2cpp_string_new). Using std::uintptr_t is ABI-
 // compatible with both legacy uint32_t handles (zero-extended in RAX / low 32
 // bits in ECX) and Unity 2023+/6.0 pointer-sized Il2CppGCHandle (void*).
@@ -128,7 +128,7 @@ struct Resolver {
     fn_method_get_token       method_get_token       = nullptr;
     fn_method_get_flags       method_get_flags       = nullptr;
     fn_method_get_pointer     method_get_pointer     = nullptr;
-    // Phase 18 — method signature decoding.
+    // Method signature decoding.
     fn_method_get_param_count method_get_param_count = nullptr;
     fn_method_get_param       method_get_param       = nullptr;
     fn_method_get_param_name  method_get_param_name  = nullptr;
@@ -136,7 +136,7 @@ struct Resolver {
     fn_type_get_name          type_get_name          = nullptr;
     fn_free                   free                   = nullptr;
     fn_class_from_il2cpp_type class_from_il2cpp_type = nullptr;
-    // Phase 19 — managed-method invocation.
+    // Managed-method invocation.
     fn_runtime_invoke         runtime_invoke         = nullptr;
     fn_object_unbox           object_unbox           = nullptr;
     fn_object_get_class       object_get_class       = nullptr;

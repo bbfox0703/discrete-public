@@ -60,7 +60,7 @@ inline constexpr std::uint32_t kFieldAttrLiteral = 0x40u;
 
 // Normalize any runtime field offset (int on Mono, size_t on IL2CPP where
 // THREAD_STATIC_FIELD_OFFSET is (size_t)-1) into a unified int32_t with -1 as
-// the sentinel for thread-static / invalid offsets (B-M4).
+// the sentinel for thread-static / invalid offsets.
 template <typename T>
 inline constexpr std::int32_t NormalizeFieldOffset32(T raw) noexcept {
     if constexpr (std::is_signed_v<T>) {

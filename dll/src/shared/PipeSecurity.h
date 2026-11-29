@@ -1,4 +1,4 @@
-// PipeSecurity.h — Windows named-pipe security descriptor and flag helpers (A-M3).
+// PipeSecurity.h — Windows named-pipe security descriptor and flag helpers.
 //
 // Extracted into a shared header so both PipeServer.cpp and offline C++
 // self-tests (dll/tests/dll_core_test.cpp) exercise the exact same kernel
@@ -46,7 +46,7 @@ inline std::wstring BuildCurrentUserAndSystemSddl() {
     return L"D:P(A;;GA;;;SY)(A;;GA;;;CO)";
 }
 
-/// Open-mode flags for CreateNamedPipeW (A-M3).
+/// Open-mode flags for CreateNamedPipeW.
 /// Passing FILE_FLAG_FIRST_PIPE_INSTANCE on the first instance created by a
 /// PipeServer guarantees we detect if another process already owns the pipe
 /// name instead of silently sharing or hijacking it.
@@ -58,7 +58,7 @@ inline DWORD MakePipeOpenMode(bool firstInstance) noexcept {
     return mode;
 }
 
-/// Pipe-mode flags for CreateNamedPipeW (A-M3).
+/// Pipe-mode flags for CreateNamedPipeW.
 /// PIPE_REJECT_REMOTE_CLIENTS blocks network / SMB clients from connecting to
 /// the arbitrary-memory-read/write + invoke RPC surface.
 inline DWORD MakePipeMode() noexcept {

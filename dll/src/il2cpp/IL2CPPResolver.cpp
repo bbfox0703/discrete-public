@@ -18,7 +18,7 @@ namespace Discrete::IL2CPP {
 
 namespace {
 
-// B-L1: Latch permanently on success; on failure return an immutable
+// Latch permanently on success; on failure return an immutable
 // unresolved Resolver and throttle retries to once per second so early
 // startup probes never lock out later recovery.
 std::atomic<const Resolver*> g_resolved{nullptr};
@@ -115,7 +115,7 @@ void DoResolve(Resolver& out) {
     bindOpt("il2cpp_method_get_token",          out.method_get_token);
     bindOpt("il2cpp_method_get_flags",          out.method_get_flags);
     bindOpt("il2cpp_method_get_pointer",        out.method_get_pointer);
-    // Phase 18 — method signature decoding.
+    // Method signature decoding.
     bindOpt("il2cpp_method_get_param_count",    out.method_get_param_count);
     bindOpt("il2cpp_method_get_param",          out.method_get_param);
     bindOpt("il2cpp_method_get_param_name",     out.method_get_param_name);
@@ -123,7 +123,7 @@ void DoResolve(Resolver& out) {
     bindOpt("il2cpp_free",                      out.free);
     // Type → class bridge for inspector enum / value-type detection.
     bindOpt("il2cpp_class_from_il2cpp_type",    out.class_from_il2cpp_type);
-    // Phase 19 — managed-method invocation. Optional at resolve time so
+    // Managed-method invocation. Optional at resolve time so
     // pre-19 features (handshake / class walking / findMethodInstances)
     // keep working on minimal Unity builds where these are missing; the
     // callMethod handler refuses cleanly when runtime_invoke is unbound.
