@@ -115,7 +115,7 @@ that exactly one overload matches; otherwise the response is
 | `uint64`  | `ulong`   | JSON uint                    | 8 bytes |
 | `float`   | `single`  | JSON number                  | 4 bytes |
 | `double`  |           | JSON number                  | 8 bytes |
-| `char`    |           | JSON uint or 1-char string   | 2 bytes (UTF-16 code unit) |
+| `char`    |           | JSON uint 0-65535 or 1-char string | 2 bytes (UTF-16 code unit); a number outside the range is an error |
 | `string`  |           | JSON string (UTF-8)          | **19c only**; rejected before 19c |
 | `address` | `intptr`, `uintptr`, `ptr` | JSON hex string `"0x..."` or uint | Pass a pre-resolved managed pointer |
 | `null`    |           | (value ignored)              | Reference null. Slot holds NULL ptr. |
