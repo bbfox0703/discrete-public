@@ -1943,6 +1943,8 @@ json BuildHandshakeJson() {
 
     json j;
     j["engine"]       = "Unity";
+    // Lets a client tell this game from another instance of it that owns the pipe.
+    j["pid"]          = static_cast<std::uint32_t>(::GetCurrentProcessId());
     j["backend"]      = BackendDetector::BackendName(d.backend);
     j["dll_variant"]  = BackendName(BackendOfBuild());
     j["game_module"]  = Utf8FromWide(d.gameModule);

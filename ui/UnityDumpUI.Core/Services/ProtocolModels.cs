@@ -35,6 +35,8 @@ public sealed class RpcError
 public sealed class HandshakeResult
 {
     [JsonPropertyName("engine")]            public string? Engine          { get; set; }
+    /// <summary>The game process the DLL lives in; null from a DLL that does not say.</summary>
+    [JsonPropertyName("pid")]               public uint?   Pid             { get; set; }
     [JsonPropertyName("backend")]           public string? Backend         { get; set; }
     [JsonPropertyName("dll_variant")]       public string? DllVariant      { get; set; }
     [JsonPropertyName("game_module")]       public string? GameModule      { get; set; }

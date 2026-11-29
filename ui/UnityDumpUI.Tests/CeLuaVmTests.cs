@@ -152,7 +152,7 @@ public class CeLuaVmTests
             string? copied = null;
             var vm = new MethodOverloadsViewModel(null!, null!, name, name, name, name)
             {
-                CopyToClipboardAsync = text => { copied = text; return Task.CompletedTask; },
+                CopyToClipboardAsync = text => { copied = text; return Task.FromResult(true); },
             };
             vm.Overloads.Add(new MethodOverloadRow(new MethodOverloadEntry
             {

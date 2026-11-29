@@ -159,6 +159,7 @@ Identifies the runtime, the DLL build, and the backend it's compiled for.
 // result:
 {
   "engine": "Unity",
+  "pid": 12345,                   // the game process this DLL lives in
   "backend": "IL2CPP",            // detected from the host process
   "dll_variant": "IL2CPP",        // which DLL variant is loaded
   "game_module": "Game.exe",
