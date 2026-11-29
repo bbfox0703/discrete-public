@@ -21,7 +21,8 @@
 // Both Offset (decimal) AND OffsetHex (8-digit zero-padded uppercase) are
 // required by CE's loader — missing either raises EConvertError. Same for
 // DisplayMethod. We deliberately omit the <?xml ?> prolog and any
-// <!-- comments -->: stock CE output has neither.
+// <!-- comments -->: stock CE output has neither, and CE's loader takes every child node
+// of <Elements> for an element. What an export leaves out is in the ExportReport.
 //
 // Drilldown: for class-typed pointer fields, value structs, enums, and
 // contiguous collections (T[] / List<T>), RenderAsync resolves metadata via
@@ -32,6 +33,8 @@
 //   * Reference class  → Vartype="Pointer" element with nested <Structure>
 //   * T[] / List<T>    → Pointer → (List: _items @ 2*ptr + _size @ 3*ptr) →
 //                        SZARRAY data starting at 4*ptr with element-accurate stride
+//   * System.String    → Pointer → length @ 2*ptr (4 Bytes) + UTF-16 text @ 2*ptr + 4
+//                        (Unicode String, whose Bytesize is in BYTES)
 //   * Non-array collections (HashSet, Dictionary, IList, IEnumerable, ...) →
 //                        flat Pointer element (no fabricated array layout)
 
@@ -79,17 +82,49 @@ public static class CsxExporter
         string? assemblyName,
         ExportOptions options,
         IClassInfoLookup? lookup,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        ExportReport? report = null)
     {
         ct.ThrowIfCancellationRequested();
+        var rs = new RenderState(options, report);
         lookup = TemplateExportHelpers.Memoize(lookup);
         var sb = new StringBuilder(4096);
         sb.Append("<Structures>\n");
         var visited = new HashSet<string>();
-        await RenderRootAsync(sb, self, ancestors, assemblyName,
+        await RenderRootAsync(sb, rs, self, ancestors, assemblyName,
                               options, lookup, visited, ct).ConfigureAwait(false);
         sb.Append("</Structures>\n");
         return sb.ToString();
+    }
+
+    /// <summary>The output bound and the report of one render.</summary>
+    private sealed class RenderState
+    {
+        private readonly int _maxChars;
+
+        public RenderState(ExportOptions options, ExportReport? report)
+        {
+            Report = report ?? new ExportReport();
+            Report.Begin(options);
+            _maxChars = options.MaxOutputChars;
+        }
+
+        public ExportReport Report { get; }
+
+        /// <summary>Characters of the elements written so far, in whichever builder they are.</summary>
+        public int Chars { get; set; }
+
+        /// <summary>The output reached its bound. Every loop asks before its next element and
+        /// returns, so what is open still gets closed and the file loads.</summary>
+        public bool Full
+        {
+            get
+            {
+                if (Chars < _maxChars) return false;
+                Report.Stop(_maxChars);
+                return true;
+            }
+        }
     }
 
     // ---------- Root structure -------------------------------------------
@@ -112,16 +147,18 @@ public static class CsxExporter
         CollectFlatFieldsSync(elements, ref totalSize, self, isInherited: false, ptr);
 
         OpenStructure(sb, "  ", structName, totalSize);
+        var rs = new RenderState(options, report: null);
         foreach (EmittedElement e in elements)
         {
-            EmitElementOpen(sb, "      ", e);
+            if (rs.Full) break;
+            EmitElementOpen(sb, rs, "      ", e);
             sb.Append("/>\n");
         }
         CloseStructure(sb, "  ");
     }
 
     private static async Task RenderRootAsync(
-        StringBuilder sb, GetClassInfoResult self,
+        StringBuilder sb, RenderState rs, GetClassInfoResult self,
         IReadOnlyList<GetClassInfoResult>? ancestors, string? assemblyName,
         ExportOptions options, IClassInfoLookup? lookup,
         HashSet<string> visited, CancellationToken ct)
@@ -139,7 +176,7 @@ public static class CsxExporter
             foreach (GetClassInfoResult anc in ancestors)
             {
                 int end = await EmitClassFieldsAsync(
-                    body, "      ", anc, isInherited: true,
+                    body, rs, "      ", anc, isInherited: true,
                     baseOffset: 0, offsetAdjust: 0, namePrefix: null,
                     assemblyName, options, lookup, visited,
                     currentDepth: 0, ptr, ct, layout).ConfigureAwait(false);
@@ -147,7 +184,7 @@ public static class CsxExporter
             }
         }
         int selfEnd = await EmitClassFieldsAsync(
-            body, "      ", self, isInherited: false,
+            body, rs, "      ", self, isInherited: false,
             baseOffset: 0, offsetAdjust: 0, namePrefix: null,
             assemblyName, options, lookup, visited,
             currentDepth: 0, ptr, ct, layout).ConfigureAwait(false);
@@ -220,7 +257,7 @@ public static class CsxExporter
     // ---------- Async drilldown emission ---------------------------------
 
     private static async Task<int> EmitClassFieldsAsync(
-        StringBuilder sb, string indent,
+        StringBuilder sb, RenderState rs, string indent,
         GetClassInfoResult info, bool isInherited,
         int baseOffset, int offsetAdjust, string? namePrefix,
         string? assemblyName, ExportOptions options,
@@ -235,6 +272,7 @@ public static class CsxExporter
         foreach (FieldEntry f in fields.Where(x => !x.Static))
         {
             ct.ThrowIfCancellationRequested();
+            if (rs.Full) break;
             int fieldOffset = baseOffset + Math.Max(0, f.Offset - offsetAdjust);
             string fieldName = string.IsNullOrEmpty(namePrefix) ? f.Name : namePrefix + f.Name;
             string desc = isInherited
@@ -256,7 +294,7 @@ public static class CsxExporter
                             ? $"{fieldName}.{comp.Name} : {comp.ClrType}  (inherited from {declaredIn})"
                             : $"{fieldName}.{comp.Name} : {comp.ClrType}";
                         int coff = fieldOffset + comp.Offset;
-                        EmitFlat(sb, indent, coff, cs.CeTypeKeyword, cs.SizeBytes, cdesc,
+                        EmitFlat(sb, rs, indent, coff, cs.CeTypeKeyword, cs.SizeBytes, cdesc,
                                  DisplayMethodForType(comp.ClrType, cs.CeTypeKeyword));
                         if (coff + cs.SizeBytes > maxEnd) maxEnd = coff + cs.SizeBytes;
                     }
@@ -265,7 +303,7 @@ public static class CsxExporter
                 bool isNativeInt = TemplateExportHelpers.IsNativeIntType(f.Type);
                 string vt = isNativeInt ? TemplateExportHelpers.PointerVartype(ptr) : shape.CeTypeKeyword;
                 int sz = isNativeInt ? ptr : shape.SizeBytes;
-                EmitFlat(sb, indent, fieldOffset, vt, sz, desc, DisplayMethodForType(f.Type, vt));
+                EmitFlat(sb, rs, indent, fieldOffset, vt, sz, desc, DisplayMethodForType(f.Type, vt));
                 if (fieldOffset + sz > maxEnd) maxEnd = fieldOffset + sz;
                 continue;
             }
@@ -278,13 +316,14 @@ public static class CsxExporter
                 if (currentDepth < options.DrilldownDepth && options.ArrayLimit > 0)
                 {
                     await EmitCollectionElementAsync(
-                        sb, indent, fieldOffset, desc, elementType, isList,
+                        sb, rs, indent, fieldOffset, desc, elementType, isList,
                         assemblyName, options, lookup, visited,
                         currentDepth, ptr, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    EmitFlat(sb, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
+                    rs.Report.DepthStops++;
+                    EmitFlat(sb, rs, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
                 }
                 continue;
             }
@@ -293,23 +332,40 @@ public static class CsxExporter
             //    flat Pointer element — never fabricate an array layout.
             if (TemplateExportHelpers.IsNonArrayCollectionType(f.Type))
             {
-                EmitFlat(sb, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
+                EmitFlat(sb, rs, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
                 if (fieldOffset + ptr > maxEnd) maxEnd = fieldOffset + ptr;
                 continue;
             }
 
-            // 4. Ambiguous type: classify via lookup even at the depth cap and whatever
+            // 4. System.String: its length and text.
+            if (f.Type == "System.String")
+            {
+                if (currentDepth < options.DrilldownDepth)
+                {
+                    EmitStringElement(sb, rs, indent, fieldOffset, desc, ptr, options);
+                }
+                else
+                {
+                    rs.Report.DepthStops++;
+                    EmitFlat(sb, rs, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
+                }
+                if (fieldOffset + ptr > maxEnd) maxEnd = fieldOffset + ptr;
+                continue;
+            }
+
+            // 5. Ambiguous type: classify via lookup even at the depth cap and whatever
             //    the namespace, so an enum or ValueType struct never emits
             //    Vartype="Pointer".
             TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyFieldAsync(
                 f, assemblyName, ptr,
                 TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
+            if (tc.Category == TemplateExportHelpers.TypeCategory.Unresolved) rs.Report.Unresolved(f.Type);
 
             if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                             or TemplateExportHelpers.TypeCategory.KnownValue)
             {
                 int vsz = tc.SafeSize;
-                EmitInlineValue(sb, indent, fieldOffset, tc.ScalarType, vsz, desc);
+                EmitInlineValue(sb, rs, indent, fieldOffset, tc.ScalarType, vsz, desc);
                 if (fieldOffset + vsz > maxEnd) maxEnd = fieldOffset + vsz;
                 continue;
             }
@@ -326,7 +382,7 @@ public static class CsxExporter
                     try
                     {
                         inlineEnd = await EmitClassFieldsAsync(
-                            sb, indent, tc.Info!, isInherited: false,
+                            sb, rs, indent, tc.Info!, isInherited: false,
                             baseOffset: fieldOffset, offsetAdjust: headerAdj,
                             namePrefix: fieldName + ".",
                             assemblyName, options, lookup, visited,
@@ -340,44 +396,56 @@ public static class CsxExporter
                         continue;
                     }
                 }
+                if (currentDepth >= options.DrilldownDepth && tc.LayoutKnown
+                    && !TemplateExportHelpers.IsOpaqueFrameworkValueStruct(f.Type))
+                    rs.Report.DepthStops++;
                 // Empty, or of unknown size: one byte, the least a value takes.
                 sz = Math.Max(sz, 1);
-                EmitFlat(sb, indent, fieldOffset, "Array of byte", sz, desc, "hexadecimal");
+                EmitFlat(sb, rs, indent, fieldOffset, "Array of byte", sz, desc, "hexadecimal");
                 if (fieldOffset + sz > maxEnd) maxEnd = fieldOffset + sz;
                 continue;
             }
 
-            // 5. A framework type nothing is known about may be a value: CE would
+            // 6. A framework type nothing is known about may be a value: CE would
             //    dereference Vartype="Pointer", so it is an opaque pointer-sized slot. So
             //    is a type that has less room than a pointer takes.
             if (tc.Category == TemplateExportHelpers.TypeCategory.Unresolved
                 && (room < ptr || TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type)))
             {
                 int osz = Math.Min(ptr, room);
-                EmitFlat(sb, indent, fieldOffset, TemplateExportHelpers.OpaqueVartype(osz), osz, desc, "hexadecimal");
+                EmitFlat(sb, rs, indent, fieldOffset, TemplateExportHelpers.OpaqueVartype(osz), osz, desc, "hexadecimal");
                 if (fieldOffset + osz > maxEnd) maxEnd = fieldOffset + osz;
                 continue;
             }
             if (fieldOffset + ptr > maxEnd) maxEnd = fieldOffset + ptr;
 
-            // 6. Reference class (resolved or unresolved).
-            if (tc.Category == TemplateExportHelpers.TypeCategory.Reference
+            // 7. Reference class (resolved or unresolved).
+            bool expandable = tc.Category == TemplateExportHelpers.TypeCategory.Reference
                 && tc.LayoutKnown
-                && currentDepth < options.DrilldownDepth
-                && !TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type)
-                && visited.Add(tc.CycleKey!))
+                && !TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type);
+            if (expandable && currentDepth >= options.DrilldownDepth)
+            {
+                rs.Report.DepthStops++;
+                expandable = false;
+            }
+            else if (expandable && !visited.Add(tc.CycleKey!))
+            {
+                rs.Report.Cycles++;
+                expandable = false;
+            }
+            if (expandable)
             {
                 try
                 {
                     var elem = new EmittedElement(fieldOffset, "Pointer", ptr, desc, "hexadecimal");
-                    EmitElementOpen(sb, indent, elem);
+                    EmitElementOpen(sb, rs, indent, elem);
                     sb.Append(">\n");
 
                     string childStructIndent = indent + "  ";
                     string childElemsIndent  = indent + "      ";
                     var childBody = new StringBuilder(512);
                     int childTotal = await EmitClassFieldsAsync(
-                        childBody, childElemsIndent, tc.Info!, isInherited: false,
+                        childBody, rs, childElemsIndent, tc.Info!, isInherited: false,
                         baseOffset: 0, offsetAdjust: 0, namePrefix: null,
                         assemblyName, options, lookup, visited,
                         currentDepth + 1, ptr, ct).ConfigureAwait(false);
@@ -391,7 +459,7 @@ public static class CsxExporter
             }
             else
             {
-                EmitFlat(sb, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
+                EmitFlat(sb, rs, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
             }
         }
 
@@ -407,14 +475,14 @@ public static class CsxExporter
     /// <summary>One flat element for an inline value: typed when
     /// <paramref name="scalarType"/> names a CLR primitive, else opaque bytes.</summary>
     private static void EmitInlineValue(
-        StringBuilder sb, string indent, int offset, string? scalarType, int size, string desc)
+        StringBuilder sb, RenderState rs, string indent, int offset, string? scalarType, int size, string desc)
     {
         string vt = scalarType is null ? "Array of byte" : UnityTypeMap.Resolve(scalarType).CeTypeKeyword;
-        EmitFlat(sb, indent, offset, vt, size, desc, DisplayMethodForType(scalarType, vt));
+        EmitFlat(sb, rs, indent, offset, vt, size, desc, DisplayMethodForType(scalarType, vt));
     }
 
     private static async Task EmitCollectionElementAsync(
-        StringBuilder sb, string indent, int fieldOffset, string desc,
+        StringBuilder sb, RenderState rs, string indent, int fieldOffset, string desc,
         string elementType, bool isList,
         string? assemblyName, ExportOptions options,
         IClassInfoLookup? lookup, HashSet<string> visited,
@@ -425,7 +493,7 @@ public static class CsxExporter
         int dataOff  = 4 * ptr; // SZARRAY data:   +0x20 (x64) / +0x10 (x86)
 
         var outer = new EmittedElement(fieldOffset, "Pointer", ptr, desc, "hexadecimal");
-        EmitElementOpen(sb, indent, outer);
+        EmitElementOpen(sb, rs, indent, outer);
         sb.Append(">\n");
 
         string arrStructIndent = indent + "  ";
@@ -437,23 +505,23 @@ public static class CsxExporter
 
             var itemsElem = new EmittedElement(
                 itemsOff, "Pointer", ptr, $"_items : {elementType}[]", "hexadecimal");
-            EmitElementOpen(sb, listElemsIndent, itemsElem);
+            EmitElementOpen(sb, rs, listElemsIndent, itemsElem);
             sb.Append(">\n");
 
             arrStructIndent = listElemsIndent + "  ";
             await EmitSzArrayStructureAsync(
-                sb, arrStructIndent, elementType, dataOff,
+                sb, rs, arrStructIndent, elementType, dataOff,
                 assemblyName, options, lookup, visited,
                 currentDepth, ptr, ct).ConfigureAwait(false);
 
             sb.Append(listElemsIndent).Append("</Element>\n");
-            EmitFlat(sb, listElemsIndent, sizeOff, "4 Bytes", 4, "_size : System.Int32", "signed integer");
+            EmitFlat(sb, rs, listElemsIndent, sizeOff, "4 Bytes", 4, "_size : System.Int32", "signed integer");
             CloseStructure(sb, listStructIndent);
         }
         else
         {
             await EmitSzArrayStructureAsync(
-                sb, arrStructIndent, elementType, dataOff,
+                sb, rs, arrStructIndent, elementType, dataOff,
                 assemblyName, options, lookup, visited,
                 currentDepth, ptr, ct).ConfigureAwait(false);
         }
@@ -462,7 +530,7 @@ public static class CsxExporter
     }
 
     private static async Task EmitSzArrayStructureAsync(
-        StringBuilder sb, string structIndent, string elementType, int dataOff,
+        StringBuilder sb, RenderState rs, string structIndent, string elementType, int dataOff,
         string? assemblyName, ExportOptions options,
         IClassInfoLookup? lookup, HashSet<string> visited,
         int currentDepth, int ptr, CancellationToken ct)
@@ -472,6 +540,7 @@ public static class CsxExporter
         int totalSize = dataOff;
         string arrLabel = $"{elementType}[{options.ArrayLimit}]";
 
+        rs.Report.TemplateArrays++;
         ManagedTypeShape elemShape = UnityTypeMap.Resolve(elementType);
         if (!elemShape.IsPointer)
         {
@@ -481,12 +550,14 @@ public static class CsxExporter
             {
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
+                    ct.ThrowIfCancellationRequested();
+                    if (rs.Full) break;
                     int elemBase = dataOff + i * stride;
                     foreach (var comp in comps)
                     {
                         ManagedTypeShape cs = UnityTypeMap.Resolve(comp.ClrType);
                         int coff = elemBase + comp.Offset;
-                        EmitFlat(body, elemsIndent, coff, cs.CeTypeKeyword, cs.SizeBytes,
+                        EmitFlat(body, rs, elemsIndent, coff, cs.CeTypeKeyword, cs.SizeBytes,
                                  $"[{i}].{comp.Name} {comp.ClrType}",
                                  DisplayMethodForType(comp.ClrType, cs.CeTypeKeyword));
                         totalSize = Math.Max(totalSize, coff + cs.SizeBytes);
@@ -499,10 +570,23 @@ public static class CsxExporter
                 string dm  = DisplayMethodForType(elementType, vt);
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
+                    ct.ThrowIfCancellationRequested();
+                    if (rs.Full) break;
                     int off = dataOff + i * stride;
-                    EmitFlat(body, elemsIndent, off, vt, stride, $"[{i}] {elementType}", dm);
+                    EmitFlat(body, rs, elemsIndent, off, vt, stride, $"[{i}] {elementType}", dm);
                     totalSize = off + stride;
                 }
+            }
+        }
+        else if (elementType == "System.String")
+        {
+            for (int i = 0; i < options.ArrayLimit; ++i)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (rs.Full) break;
+                int off = dataOff + i * ptr;
+                EmitStringElement(body, rs, elemsIndent, off, $"[{i}] {elementType}", ptr, options);
+                totalSize = off + ptr;
             }
         }
         else
@@ -518,8 +602,10 @@ public static class CsxExporter
                 arrLabel = $"{elemName}[{options.ArrayLimit}]";
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
+                    ct.ThrowIfCancellationRequested();
+                    if (rs.Full) break;
                     int off = dataOff + i * tc.Size;
-                    EmitInlineValue(body, elemsIndent, off, tc.ScalarType, tc.SafeSize, $"[{i}] {elemName}");
+                    EmitInlineValue(body, rs, elemsIndent, off, tc.ScalarType, tc.SafeSize, $"[{i}] {elemName}");
                     totalSize = off + tc.Size;
                 }
             }
@@ -539,9 +625,11 @@ public static class CsxExporter
                     {
                         for (int i = 0; i < options.ArrayLimit; ++i)
                         {
+                            ct.ThrowIfCancellationRequested();
+                            if (rs.Full) break;
                             int slotOff = dataOff + i * elemSize;
                             int slotEnd = await EmitClassFieldsAsync(
-                                body, elemsIndent, tc.Info!, isInherited: false,
+                                body, rs, elemsIndent, tc.Info!, isInherited: false,
                                 baseOffset: slotOff, offsetAdjust: headerAdj,
                                 namePrefix: $"[{i}].",
                                 assemblyName, options, lookup, visited,
@@ -551,12 +639,18 @@ public static class CsxExporter
                     }
                     finally { visited.Remove(tc.CycleKey!); }
                 }
-                else if (elemSize > 0)
+                else if (elemSize <= 0)
+                {
+                    rs.Report.Unresolved(elementType);
+                }
+                else
                 {
                     for (int i = 0; i < options.ArrayLimit; ++i)
                     {
+                        ct.ThrowIfCancellationRequested();
+                        if (rs.Full) break;
                         int off = dataOff + i * elemSize;
-                        EmitInlineValue(body, elemsIndent, off, null, layout.SafeSize, $"[{i}] {elemName}");
+                        EmitInlineValue(body, rs, elemsIndent, off, null, layout.SafeSize, $"[{i}] {elemName}");
                         totalSize = off + elemSize;
                     }
                 }
@@ -573,14 +667,16 @@ public static class CsxExporter
                 {
                     for (int i = 0; i < options.ArrayLimit; ++i)
                     {
+                        ct.ThrowIfCancellationRequested();
+                        if (rs.Full) break;
                         int slotOff = dataOff + i * ptr;
                         var slot = new EmittedElement(slotOff, "Pointer", ptr, $"[{i}] {elemName}", "hexadecimal");
-                        EmitElementOpen(body, elemsIndent, slot);
+                        EmitElementOpen(body, rs, elemsIndent, slot);
                         body.Append(">\n");
 
                         var childBody = new StringBuilder(512);
                         int childTotal = await EmitClassFieldsAsync(
-                            childBody, elemsIndent + "      ", tc.Info!, isInherited: false,
+                            childBody, rs, elemsIndent + "      ", tc.Info!, isInherited: false,
                             baseOffset: 0, offsetAdjust: 0, namePrefix: null,
                             assemblyName, options, lookup, visited,
                             currentDepth + 1, ptr, ct).ConfigureAwait(false);
@@ -596,14 +692,17 @@ public static class CsxExporter
             }
             else
             {
+                if (tc.Category == TemplateExportHelpers.TypeCategory.Unresolved) rs.Report.Unresolved(elementType);
                 string vt = tc.Category == TemplateExportHelpers.TypeCategory.Unresolved
                             && TemplateExportHelpers.IsFrameworkOrEngineNamespace(elementType)
                     ? TemplateExportHelpers.PointerVartype(ptr)
                     : "Pointer";
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
+                    ct.ThrowIfCancellationRequested();
+                    if (rs.Full) break;
                     int off = dataOff + i * ptr;
-                    EmitFlat(body, elemsIndent, off, vt, ptr, $"[{i}] {elementType}", "hexadecimal");
+                    EmitFlat(body, rs, elemsIndent, off, vt, ptr, $"[{i}] {elementType}", "hexadecimal");
                     totalSize = off + ptr;
                 }
             }
@@ -614,18 +713,40 @@ public static class CsxExporter
         CloseStructure(sb, structIndent);
     }
 
+    /// <summary>A System.String reference: a Pointer element over the string object's length and
+    /// text. CE reads a Unicode String element's Bytesize whole, in bytes, and stops at the
+    /// terminator (cheat-engine 7.5 StructuresFrm2.pas <c>getBytesize</c>, byteinterpreter.pas);
+    /// a layout knows no length, so the window is the one the cheat table uses for such a
+    /// string.</summary>
+    private static void EmitStringElement(
+        StringBuilder sb, RenderState rs, string indent, int offset, string desc, int ptr, ExportOptions options)
+    {
+        int lengthOff = 2 * ptr;
+        int charsOff  = 2 * ptr + 4;
+        int bytes = 2 * TemplateExportHelpers.CeStringLength(null, options.MinStringChars);
+
+        EmitElementOpen(sb, rs, indent, new EmittedElement(offset, "Pointer", ptr, desc, "hexadecimal"));
+        sb.Append(">\n");
+        OpenStructure(sb, indent + "  ", "System.String", charsOff + bytes);
+        EmitFlat(sb, rs, indent + "      ", lengthOff, "4 Bytes", 4, "length : System.Int32", "signed integer");
+        EmitFlat(sb, rs, indent + "      ", charsOff, "Unicode String", bytes, "chars (UTF-16)", "unsigned integer");
+        CloseStructure(sb, indent + "  ");
+        sb.Append(indent).Append("</Element>\n");
+    }
+
     // ---------- Emission primitives --------------------------------------
 
     private static void EmitFlat(
-        StringBuilder sb, string indent, int offset,
+        StringBuilder sb, RenderState rs, string indent, int offset,
         string vartype, int bytesize, string description, string displayMethod)
     {
-        EmitElementOpen(sb, indent, new EmittedElement(offset, vartype, bytesize, description, displayMethod));
+        EmitElementOpen(sb, rs, indent, new EmittedElement(offset, vartype, bytesize, description, displayMethod));
         sb.Append("/>\n");
     }
 
-    private static void EmitElementOpen(StringBuilder sb, string indent, EmittedElement e)
+    private static void EmitElementOpen(StringBuilder sb, RenderState rs, string indent, EmittedElement e)
     {
+        int before = sb.Length;
         // Both Offset (decimal) and OffsetHex (8-digit hex) must render the
         // same value or CE refuses the dissect file.
         int o = e.Offset;
@@ -637,6 +758,7 @@ public static class CsxExporter
           .Append("\" Description=\"").Append(XmlEscape(e.Description))
           .Append("\" DisplayMethod=\"").Append(e.DisplayMethod)
           .Append("\"");
+        rs.Chars += sb.Length - before;
     }
 
     // ---------- Helpers ---------------------------------------------------

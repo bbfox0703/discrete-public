@@ -90,7 +90,8 @@ Each field is classified by `WalkedFieldKind` and rendered:
 
 - **Scalar** (`int`, `float`, `bool`, `enum`): `<VariableType>`
   matching CE's primitive types (`4 Bytes`, `Float`, `Byte`, etc.).
-  Enum fields use the underlying integer type, engine and BCL enums
+  Enum fields carry a drop-down list of the members (see
+  [Enum drop-downs](#enum-drop-downs)) and use the underlying integer type, engine and BCL enums
   (`UnityEngine.KeyCode`, `System.DayOfWeek`) included. When it cannot be told, the
   record is as wide as the reported size, else as the room to the next field up to 4
   bytes, else one byte.
@@ -155,7 +156,38 @@ a freeze, Lua's `memrec.Value`, and a user who empties the list in CE's Dropdown
 | `CE XML base address` | inferred | Override for structure mode's root `<Address>`. |
 | `Reserve a minimum string length` + `Min string length (chars)` | off / 32 | Floor every CE `String` `<Length>` to N characters, so a currently-short string still displays a longer value under a different save; a string already ≥ N is left as-is. `ZeroTerminate=1` keeps CE stopping at the real NUL. It sizes what CE reads and limits no write. A length that runs past the end of a mapped region makes CE show `??`. |
 | `Editable string records` | off | Leave String records editable in CE: see [String records are read-only](#string-records-are-read-only). |
+| `Enum drop-downs` | on | Enum records carry a drop-down list of the enum's members. See below. |
 | `Fill empty array slots` | off | Assume every array slot holds data even when a slot is a null pointer or the whole collection is empty/unallocated (the game hasn't loaded that record yet). See below. |
+
+#### Enum drop-downs
+
+An enum record (a field, an array slot, a dictionary value, a flattened or
+collapsed member; live and structure mode, and "Copy CE field") shows
+`2 : Sword` in CE's value column and its value dialog lists the members. The
+members come from `getEnumValues`, asked once per enum and export.
+
+- **The record stays editable.** The list is never `ReadOnly`, so CE's dialog takes
+  any number: a combination of `[Flags]` members, or a value the list does not hold.
+  (The wire does not say whether an enum is `[Flags]`, and the list does not need to
+  know.) CE opens its value dialog instead of the inline editor for a record with a
+  list; turn the option off to keep the inline editor.
+- **The value text is the one CE shows** for that record: decimal, signed or unsigned,
+  at the record's width. A list belongs to one display form of one enum, and a record
+  whose width is not the enum's own gets none. Members of equal value are listed once,
+  under the first name. CE splits a line at its first `:`, so a `:` in a name is safe;
+  a line break in one becomes a space.
+- **One list per enum.** An enum one record uses has its list in that record. An enum
+  several records use has its list once, in an `enum lists` group row at the end of the
+  table, and the records carry a `<DropDownListLink>`. CE finds the owner by its
+  description, without case, over the whole address list, so the owner is described by
+  the enum and the display form (`enum list: Game.State (4 bytes, signed)`; ASCII only,
+  as CE converts the code page of a description but not of a link): two exports pasted
+  into one table resolve to equal lists. Deleting the row leaves plain numbers.
+- **Bounds**: 512 members per list, 256 enums and 1 Mi characters of lists per export.
+  A shortened or missing list is in the [report](#what-was-left-out), and a shortened
+  shared list says so in its description. An enum whose members cannot be read (stripped
+  metadata, a Mono without `mono_field_get_data`) has no list; after 8 failures in a row
+  the export stops asking.
 
 #### `Fill empty array slots` (live mode)
 
@@ -237,7 +269,16 @@ overwritten with a truncated table.
       <Element Offset="20" Vartype="4 Bytes"  Bytesize="4"
                OffsetHex="00000014" Description="MAX_HP : Int32"/>
       <Element Offset="24" Vartype="Pointer"  Bytesize="8"
-               OffsetHex="00000018" Description="weapon : Item">
+               OffsetHex="00000018" Description="name : System.String">
+        <Structure Name="System.String">
+          <Elements>
+            <Element Offset="16" Vartype="4 Bytes" Bytesize="4" .../>
+            <Element Offset="20" Vartype="Unicode String" Bytesize="128" .../>
+          </Elements>
+        </Structure>
+      </Element>
+      <Element Offset="32" Vartype="Pointer"  Bytesize="8"
+               OffsetHex="00000020" Description="weapon : Item">
         <Structure Name="Item">
           <Elements>
             <!-- Item's own fields, rooted at offset 0 within the pointed-to allocation -->
@@ -252,6 +293,17 @@ overwritten with a truncated table.
 Matches a CE "Save structure" round-trip. Open in **Memory View →
 Tools → Dissect data/structures…** then **File → Open dissect
 data**.
+
+### Strings
+
+Within the drilldown depth a `System.String` (a field, an array or list slot) is a
+pointer to the string object's `length` (4 Bytes at `2*ptr`) and text (`Unicode String`
+at `2*ptr+4`, so `+0x14` on x64 and `+0x0C` on x86). A CSX `Bytesize` is in **bytes**,
+where the `<Length>` of a cheat table is in characters. A layout knows no length, so the
+text window is 64 characters, or `Min string length` when that is longer. CE reads the
+whole window, and shows nothing for a string whose window runs past the end of mapped
+memory. Editing the text in CE writes the typed string whole into the game's buffer:
+keep it no longer than the current one.
 
 ### When to use
 
@@ -560,6 +612,44 @@ reached in any test game so far; when it does, the response carries
 
 ## Common helpers
 
+### What was left out
+
+An export that leaves something out says so on the status line, in compact mode too, and
+in the View log. A cheat table also carries it as an XML comment ahead of
+`<CheatTable>`, which CE skips; a `.csx` has no comment (CE's structure loader takes
+every child node for an element), nor does a `.h`.
+[ExportReport.cs](../ui/UnityDumpUI.Core/Services/Export/ExportReport.cs) counts, for one
+render:
+
+- collections with more slots than the array limit (and the longest one), dictionaries
+  cut by the walk, and layout-only collections whose length is not known;
+- objects, structs and collections not expanded because of the drilldown depth, and
+  references back to an object being expanded;
+- objects and arrays that could not be read;
+- types nothing is known about, by name;
+- shortened and missing enum lists.
+
+Engine and framework objects are not followed by design and are not counted. A list's
+slots are its capacity, which may be more than its items.
+
+**Output bound.** `ExportOptions.MaxOutputChars` (256 Mi characters) bounds what one
+render of a cheat table or a `.csx` may produce. Every loop that emits checks it and the
+cancellation; at the bound the render stops, closes what is open, and says `STOPPED at
+the output limit`. The file loads and is not complete. It protects the UI's own memory
+(the builder, the string and the clipboard each hold the text); CE has no such limit.
+
+### Batch walks
+
+The live cheat-table export reads a list of siblings (an object's pointer and struct
+members, the slots of an array, the values of a dictionary) with
+[`walkInstances`](pipe-protocol.md#walkinstances-both) when the connected DLL serves it
+(its handshake lists the command), 64 at a time, and while at most 512 results are
+waiting it fetches the next breadth levels with them. The emitter is the same either
+way: it takes a fetched result where there is one and makes a single walk where there is
+not (an older DLL, a reply that stopped early, a retry by name). Batches ask for nothing
+the emitter would not walk, and the output is identical
+([ExportBatchWalkTests.cs](../ui/UnityDumpUI.Tests/ExportBatchWalkTests.cs)).
+
 ### `UnityTypeMap.cs`
 
 Maps managed type names (`System.Int32`, `UnityEngine.Vector3`) to:
@@ -605,10 +695,13 @@ options + (for CE XML live mode) the optional walked-instance tree.
 | File | What |
 |---|---|
 | [CeXmlExporter.cs](../ui/UnityDumpUI.Core/Services/Export/CeXmlExporter.cs) | `.CT` cheat-table emitter — structure & live modes |
+| [CeXmlExporter.State.cs](../ui/UnityDumpUI.Core/Services/Export/CeXmlExporter.State.cs) | Per-render state: ids, output bound, enum drop-down lists |
+| [CeXmlExporter.Prefetch.cs](../ui/UnityDumpUI.Core/Services/Export/CeXmlExporter.Prefetch.cs) | Batch walks for the live mode |
+| [ExportReport.cs](../ui/UnityDumpUI.Core/Services/Export/ExportReport.cs) | What an export left out |
 | [CsxExporter.cs](../ui/UnityDumpUI.Core/Services/Export/CsxExporter.cs) | `.csx` Structure Dissect emitter |
 | [SdkHeaderExporter.cs](../ui/UnityDumpUI.Core/Services/Export/SdkHeaderExporter.cs) | `.h` C/C++ struct emitter |
 | [SymbolExporter.cs](../ui/UnityDumpUI.Core/Services/Export/SymbolExporter.cs) | x64dbg `.dd64` / Ghidra label / IDA `.idc` emitter (IL2CPP only) |
-| [ExportOptions.cs](../ui/UnityDumpUI.Core/Services/Export/ExportOptions.cs) | Shared option DTO (depth, array limit, collapse, live, base address, min string length, fill empty array slots) |
+| [ExportOptions.cs](../ui/UnityDumpUI.Core/Services/Export/ExportOptions.cs) | Shared option DTO (depth, array limit, collapse, live, base address, min string length, fill empty array slots, enum drop-downs, output bound) |
 | [UnityTypeMap.cs](../ui/UnityDumpUI.Core/Services/Export/UnityTypeMap.cs) | Type-name → CE / C / size mapping |
 | [IClassInfoLookup.cs](../ui/UnityDumpUI.Core/Services/Export/IClassInfoLookup.cs) | Drilldown peer lookup interface |
 | [AobAaScriptGenerator.cs](../ui/UnityDumpUI.Core/Services/Export/AobAaScriptGenerator.cs) | Phase 18c AOB AA-script emitter |

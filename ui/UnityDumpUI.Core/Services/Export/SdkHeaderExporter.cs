@@ -39,7 +39,7 @@ public static class SdkHeaderExporter
                                 IReadOnlyList<GetClassInfoResult>? ancestors = null,
                                 string? assemblyName = null,
                                 int pointerSize = 8)
-        => RenderCoreAsync(self, ancestors, assemblyName, pointerSize, lookup: null, CancellationToken.None)
+        => RenderCoreAsync(self, ancestors, assemblyName, pointerSize, lookup: null, CancellationToken.None, report: null)
             .GetAwaiter().GetResult();
 
     /// <summary>
@@ -52,8 +52,9 @@ public static class SdkHeaderExporter
                                            string? assemblyName = null,
                                            ExportOptions? options = null,
                                            IClassInfoLookup? lookup = null,
-                                           CancellationToken ct = default)
-        => RenderCoreAsync(self, ancestors, assemblyName, options?.PointerSize ?? 8, lookup, ct);
+                                           CancellationToken ct = default,
+                                           ExportReport? report = null)
+        => RenderCoreAsync(self, ancestors, assemblyName, options?.PointerSize ?? 8, lookup, ct, report);
 
     private static async Task<string> RenderCoreAsync(
         GetClassInfoResult self,
@@ -61,7 +62,8 @@ public static class SdkHeaderExporter
         string? assemblyName,
         int pointerSize,
         IClassInfoLookup? lookup,
-        CancellationToken ct)
+        CancellationToken ct,
+        ExportReport? report)
     {
         ArgumentNullException.ThrowIfNull(self);
         ct.ThrowIfCancellationRequested();
@@ -91,6 +93,8 @@ public static class SdkHeaderExporter
         CHeader.ResolvedField[] resolved = await CHeader.ResolveAsync(
             sorted, assemblyName, ptr, TemplateExportHelpers.ResolverFor(lookup, assemblyName),
             namer: null, ct).ConfigureAwait(false);
+        for (int i = 0; i < resolved.Length; ++i)
+            if (resolved[i].CType is null) report?.Unresolved(sorted[i].Field.Type);   // a comment, no member
         CHeader.StructBody layout = CHeader.LayOut(sorted, resolved, sections: ancestors is { Count: > 0 });
 
         var body = new StringBuilder(layout.Text);
