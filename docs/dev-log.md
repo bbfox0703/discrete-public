@@ -24,6 +24,31 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1595) — CE records that cannot write past their field; a bridge tick that means something `[SIBLING-SYNC-2026-11-29]`
+
+- **CE XML.** **SYNC-09** String records are read-only (an "editable string records" option restores the old form): CE writes a
+  typed string whole, and a managed string is an exact-size object. **SYNC-10** `<Length>` is in characters. **SYNC-11** No
+  record has the type `Pointer`. **SYNC-12** An unexpanded struct is emitted at its real size, and no leaf is wider than its
+  field; the same for dictionary values, array slots, `System.*` values and the template and CSX leaves.
+- **Headers.** **SYNC-18** `il2cpp.h` has pool-unique names, escaped keywords, padding, enums with their underlying type and
+  by-value structs defined before use; it is rendered off the UI thread. **SYNC-19** A member never takes a type name the
+  struct spells. A test compiles both headers with `cl /Zs` over a nasty pool.
+- **Bridge.** **SYNC-07** Flags are per process id. **SYNC-08** `unity_dump.lua` returns its outcome and the bridge row raises,
+  so CE refuses the tick; the handshake must come from this process, and the DLL now sends its `pid`. **SYNC-24** Unticking
+  stops only what that row started; `discreteShutdown()` always stops. **SYNC-04** A re-embedded helper replaces the loaded one
+  (the text is compared), and `utils.lua` is `discrete_utils.lua`, so another script's `utils` is neither used nor replaced.
+- **Injection.** **SYNC-14** Paths are handed to `injectDLL` in the ANSI form, or refused with advice. **SYNC-15** The module list
+  decides whether the DLL is loaded, and a manual map is named. **SYNC-16** DiscreteUI writes `dll-dir.txt`; every place tried
+  is listed. **SYNC-20** A second enable skips extract and inject.
+- **Lua.** **SYNC-05** `donotsave`; **SYNC-21** numbers survive a comma locale; **SYNC-22** one escaper for strings and comments;
+  **SYNC-23** a collector failure says why. **SYNC-31** Every generated `{$lua}` block is compiled, and the bridge rows are run, on
+  Cheat Engine's own VM inside the C# tests.
+- **Tests:** `build.cmd test`: C# 1479 (0 skipped), Rust 121 / 122, C++ 1940 / 1941, Lua 78 + 243, golden 1589 + 33. Mutations: 21 of
+  22 in the Lua batch and 20 of 21 in the exporter batch were caught first time; the two others led to stronger tests.
+- **Not verified:** anything in CE or a game. An unresolved array element type still gets pointer-wide slots.
+
+-----
+
 ## 2026-11-29 (no build change) — AOBMaker answers are read, and "Copied" means copied `[SIBLING-SYNC-2026-11-29]`
 
 - **SYNC-01** A refused `GenerateAob` is shown: `Rejected:` with the same-elevation advice, `Not code:` and the rest named, in the
