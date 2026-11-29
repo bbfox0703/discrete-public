@@ -12,9 +12,9 @@
 ## Summary
 
 <!-- derived: begin -->
-- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 79 CLOSED, 39 OPEN
-- **Residual and new issues:** 65 — 65 OPEN
-- **Open by severity:** 6 High, 14 Medium, 45 Low
+- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 84 CLOSED, 34 OPEN
+- **Residual and new issues:** 65 — 55 OPEN, 10 FIXED
+- **Open by severity:** 6 High, 11 Medium, 38 Low
 <!-- derived: end -->
 
 ## Findings
@@ -99,19 +99,19 @@
 | C-L6 | Low | Session 管理的語意與資源 | 1579 | VERIFIED | CLOSED |
 | C-L7 | Low | 32-bit OOM 閘門與 build id 的小問題 | 1578 | VERIFIED | CLOSED |
 | C-L8 | Low | `PipeClient` / `BackendAdapter` 的小問題 | 1579 | VERIFIED | CLOSED |
-| D-H1 | High | AOB pattern builder 是 x86-64 解碼器，卻直接套用在 32-bit Mono 遊戲的 JIT 程式碼上，產生錯誤的 pattern | 1537 | PARTIAL | OPEN |
+| D-H1 | High | AOB pattern builder 是 x86-64 解碼器，卻直接套用在 32-bit Mono 遊戲的 JIT 程式碼上，產生錯誤的 pattern | 1537 | PARTIAL | CLOSED |
 | D-M1 | Medium | Chain detector 和 RIP xref scan 碰到不可讀的 page 時，會連帶丟掉它前面最多 1 MiB 的可讀程式碼 | 1568 | VERIFIED | CLOSED |
 | D-M2 | Medium | `discrete_core.h` 與 Rust `#[repr(C)]` 沒有任何編譯期對照，struct layout 漂移不會被抓到（audit-2026-11-23-plan.md 訊號 1） | 1568 | VERIFIED | CLOSED |
 | D-M3 | Medium | v38 / v39 的可變寬度 index 推斷只驗證 TypeDef[0]，method / parameter / image / field 表的 stride 錯了也不會被發現 | 1568 | VERIFIED | CLOSED |
 | D-M4 | Medium | Golden-hash 閘門沒有接進 build 或 CI；`cargo test` 也不是在出貨的編譯設定下執行（audit-2026-11-23-plan.md 訊號 3） | 1570 | VERIFIED | CLOSED |
 | D-M5 | Medium | `release.yml` 遇到已存在的 release 時，會用 raw commit list 覆蓋維護者改寫過的 notes，並替換已發布 release 的 assets（§7 訊號確認） | 1570 | VERIFIED | CLOSED |
-| D-M6 | Medium | `metadata-cli` 的 method → `methodPointers[]` 用「global method index − image.methodStart」定位，而 runtime 用的是 token RID（待驗證） | 1570 | PARTIAL | OPEN |
-| D-M7 | Medium | 出貨 UI 的 NuGet 相依仍有浮動版本，而且沒有 lock file；SDK 也是浮動的（§7 訊號確認） | 1570 | PARTIAL | OPEN |
+| D-M6 | Medium | `metadata-cli` 的 method → `methodPointers[]` 用「global method index − image.methodStart」定位，而 runtime 用的是 token RID（待驗證） | 1570 | PARTIAL | CLOSED |
+| D-M7 | Medium | 出貨 UI 的 NuGet 相依仍有浮動版本，而且沒有 lock file；SDK 也是浮動的（§7 訊號確認） | 1570 | PARTIAL | CLOSED |
 | D-L1 | Low | `Cargo.toml` 宣告 `rust-version = "1.85"`，但程式碼用了 Rust 1.88 才穩定的 let-chains | 1574 | VERIFIED | CLOSED |
 | D-L2 | Low | 「v16–v39 accepted」的實際語意是「只有 24/27/29/31–39 能解析型別表」；log 訊息誤導，還有 dead 分支（audit-2026-11-23-plan.md 訊號 2） | 1575 | VERIFIED | CLOSED |
-| D-L3 | Low | Rust 端大部分配置是 infallible，OOM 時會 abort 整個遊戲；legacy C++ 在這裡會丟 `bad_alloc`，可以被 pipe server 接住 | 1577 | PARTIAL | OPEN |
+| D-L3 | Low | Rust 端大部分配置是 infallible，OOM 時會 abort 整個遊戲；legacy C++ 在這裡會丟 `bad_alloc`，可以被 pipe server 接住 | 1577 | PARTIAL | CLOSED |
 | D-L4 | Low | `Parser::Get()` 在 process 生命週期內只載入一次：失敗不重試，成功則常駐整個檔案 | 1575 | VERIFIED | CLOSED |
-| D-L5 | Low | `scan_rip` 在 chunk 邊界會重複回報，REX 前綴之後的 6-byte 形式會被歸到前一個 byte（待驗證呼叫端是否去重） | 1577 | PARTIAL | OPEN |
+| D-L5 | Low | `scan_rip` 在 chunk 邊界會重複回報，REX 前綴之後的 6-byte 形式會被歸到前一個 byte（待驗證呼叫端是否去重） | 1577 | PARTIAL | CLOSED |
 | D-L6 | Low | Rust 的長時間掃描無法取消 | 1577 | VERIFIED | CLOSED |
 | D-L7 | Low | 非建置類 target 也會遞增 build number，`dist\build_number.txt` 和 `dist\` 中的 binary 對不起來 | 1574 | VERIFIED | CLOSED |
 | D-L8 | Low | 過時的變數、註解與文件 | 1574 | VERIFIED | CLOSED |
@@ -187,16 +187,16 @@
 | C-R9 | C-L2 | Low | `pipe-protocol.md` 數節仍與程式碼不符 | OPEN |  |
 | C-R10 | C-M1 | Low | `cancelScan` 仍是 process-global（同 A-R7） | OPEN |  |
 | C-R11 | NEW | Low | （與 A-R3 同一問題，由 C 區塊獨立發現） | OPEN |  |
-| D-R1 | D-H1 | Medium | 32-bit AOB：絕對位址 imm32 仍是 literal | OPEN |  |
-| D-R2 | D-M6, D-M4 | Medium | `metadata_golden.json` 沒有隨 D-M6 rebaseline，golden 閘門在有 fixture 的機器上失敗 | OPEN |  |
-| D-R3 | D-M7 | Medium | SDK patch 浮動 + lock file 含 SDK 隱含套件，之後會讓 CI locked restore 失敗 | OPEN |  |
-| D-R4 | D-L3 | Low | Rust 的 truncated 旗標沒有任何呼叫端；仍有 infallible 配置與永久快取的截斷結果 | OPEN |  |
-| D-R5 | D-L4 | Low | `Parser::Get()` 對永久性失敗無節流重試 | OPEN |  |
-| D-R6 | D-M4 | Low | `build test` 用過期的 harness 執行檔跑 golden | OPEN |  |
-| D-R7 | D-M3 | Low | metadata-cli 不顯示 tablesDegraded | OPEN |  |
-| D-R8 | D-L5 | Low | `0x40..0x4F` 後的 6-byte RIP 形式仍回報 ip-1 | OPEN |  |
-| D-R9 | D-L8 | Low | 修正後留下的過時註解 | OPEN |  |
-| D-R10 | D-L7 | Low | 非建置 target 仍會改寫 `dist\build_number.txt` | OPEN |  |
+| D-R1 | D-H1 | Medium | 32-bit AOB：絕對位址 imm32 仍是 literal | FIXED | build 1591 |
+| D-R2 | D-M6, D-M4 | Medium | `metadata_golden.json` 沒有隨 D-M6 rebaseline，golden 閘門在有 fixture 的機器上失敗 | FIXED | build 1591 |
+| D-R3 | D-M7 | Medium | SDK patch 浮動 + lock file 含 SDK 隱含套件，之後會讓 CI locked restore 失敗 | FIXED | build 1591 |
+| D-R4 | D-L3 | Low | Rust 的 truncated 旗標沒有任何呼叫端；仍有 infallible 配置與永久快取的截斷結果 | FIXED | build 1591 |
+| D-R5 | D-L4 | Low | `Parser::Get()` 對永久性失敗無節流重試 | FIXED | build 1591 |
+| D-R6 | D-M4 | Low | `build test` 用過期的 harness 執行檔跑 golden | FIXED | build 1591 |
+| D-R7 | D-M3 | Low | metadata-cli 不顯示 tablesDegraded | FIXED | build 1591 |
+| D-R8 | D-L5 | Low | `0x40..0x4F` 後的 6-byte RIP 形式仍回報 ip-1 | FIXED | build 1591 |
+| D-R9 | D-L8 | Low | 修正後留下的過時註解 | FIXED | build 1591 |
+| D-R10 | D-L7 | Low | 非建置 target 仍會改寫 `dist\build_number.txt` | FIXED | build 1591 |
 | E-R1 | E-H2 | Medium | template CE XML／CSX 仍把 engine／BCL 的 enum 與 struct 當 pointer | OPEN |  |
 | E-R2 | E-H2 | Low | inline struct stride 用 nested struct 的 size 當 alignment | OPEN |  |
 | E-R3 | E-L8 | Low | `Discrete_Shutdown` 逾時仍回報成功（`callDLL` void 先於 nil 檢查） | OPEN |  |

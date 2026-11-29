@@ -24,6 +24,32 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1591) — Rust core and offline tools: the block D residuals `[AUDIT-RESIDUAL-D-2026-11-29]`
+
+- **D-R1** 32-bit AOB patterns wildcard an imm32 (and the disp32 of `[reg+disp32]`) whose value is a readable address; Rust
+  reports the positions, the DLL decides. New `stats.absAddr`. A heap address the JIT embedded used to stay literal, so the
+  pattern found nothing in the next run.
+- **D-R2** `metadata_golden.json` re-recorded for the two v24 entries (only their four `symbols*` checks differ). The proof
+  is independent of the pipeline: an abstract method must have a null method pointer; indexing by token RID gives 0
+  violations, by position 1583 and 111. The two entries with no installed copy lost their `symbols*` hashes, and a
+  `not_recorded` list says so instead of failing or passing. One `r2_golden` `rip` entry held the chunk-boundary duplicate
+  an earlier fix removed; putting that hit back reproduces its old hash, so it was re-recorded.
+- **D-R3** `ui/global.json` pins the SDK exactly (`rollForward: disable`): the lock files name SDK-implied packages, so a
+  newer patch would have failed the locked restore of a tag build.
+- **D-R4** The Rust scans' truncation flags reach the RPC response; the parser's lazy indices reserve up front, never cache a
+  failed build and fall back to a linear scan.
+- **D-R5** A metadata file that was read and rejected is not read again; another failure is retried at most every 5 s.
+- **D-R6** `build.cmd test` builds the golden harness from the current sources first.
+- **D-R7** metadata-cli says on stderr when the tables are degraded.
+- **D-R8** A RIP hit's start is found by decoding from the `.pdata` function start, so a disp8 that looks like a REX prefix
+  no longer moves `hitAddress` one byte early.
+- **D-R9** Stale comments. **D-R10** Only a build whose steps all succeeded stamps `dist\build_number.txt`.
+- **Tests:** `CI=true build.cmd publish`: C# 1262, Rust 121 (x64) / 122 (x86), C++ 989 / 990, r2 synthetic 5/5. By hand over
+  five installed games: `metadata_golden` 1135 checks and `r2_golden` 25, none failed. Not verified: a live x86 Mono game
+  (D-R1), NU1004 itself (D-R3), a live field xref (D-R4, D-R8).
+
+-----
+
 ## 2026-11-29 (no build change) — The 118 audit fixes re-checked; a control table holds their status `[AUDIT-RECHECK-2026-11-29]`
 
 - **What changes:** [audit-2026-11-23-control.md](audit-2026-11-23-control.md) has one row per finding and one per residual
