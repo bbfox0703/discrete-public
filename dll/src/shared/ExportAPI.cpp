@@ -7858,13 +7858,8 @@ void RegisterCoreHandlers() {
         return response;
     });
 
-    // Phase 28b-v3.1 step 1 — dumpLazyInitSlots.
-    // Returns a sample of the lazy-init slot map (cached after first
-    // call to EnumerateLazyInitSlots), with raw bytes captured around
-    // each slot so we can determine the IL2CPP MetadataInitializerEntry
-    // struct layout empirically. v3.1 needs the typeIndex offset within
-    // the entry to map slot → class statically (= without depending on
-    // the AOT method to have executed in the current session).
+    // dumpLazyInitSlots — a sample of the lazy-init slot map (cached after the
+    // first EnumerateLazyInitSlots), with the raw bytes around each slot.
     PipeServer::RegisterHandler(MagicStrings::CmdDumpLazyInitSlots,
         [formatHex](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
@@ -7891,14 +7886,10 @@ void RegisterCoreHandlers() {
             return out;
         };
 
-        // v3.1 step 1 — keep this handler RUTHLESSLY safe. Earlier
-        // iteration crashed the host: the v3 lea+call scanner pattern
-        // over-matches (every `lea reg,[data]; call rel32` in `.text`
-        // matches, including thousands of non-init calls), so many
-        // slots hold things that AREN'T `Il2CppClass*` (string literals,
-        // MethodInfo*, plain globals, etc). Calling `class_get_name` on
-        // those AVs the runtime in places SEH can't always intercept.
-        // Resolution: this handler now ONLY does SEH-protected raw
+        // The lea+call pattern over-matches, so many slots hold things that are
+        // not an `Il2CppClass*` (string literals, MethodInfo*, plain globals).
+        // Passing those to the runtime faults in places SEH cannot always
+        // intercept, so this handler does SEH-protected raw
         // reads. The caller correlates `currentValue` with class
         // pointers from `diagnoseClassReferences` manually.
         const auto& allSlots = IL2CPP::EnumerateLazyInitSlots();
@@ -7964,9 +7955,7 @@ void RegisterCoreHandlers() {
                 }
             }
 
-            // v3.1 — token decode + (best-effort) static class resolution.
-            // Token info is captured at scan time so this is non-crashy:
-            // it's just looking up a typeIndex in an already-validated array.
+            // Metadata-usage token captured at scan time, if the slot held one.
             json tokenJson = nullptr;
             if (s.tokenKind != 0) {
                 static const char* kKindNames[] = {
