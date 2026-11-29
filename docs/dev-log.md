@@ -24,6 +24,25 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1594) — Review of the UI, exporters, scripts and tools `[AUDIT-REVIEW-UI-2026-11-29]`
+
+- **E-R15** Template exports align 8-byte scalars to 8 on x86 too. Mono takes the alignment of its own compiler
+  (`MONO_ABI_ALIGNOF (gint64)` in its `metadata.c`), and MSVC aligns `__int64` and `double` members to 8 in a 32-bit build; the
+  old cap of 4 put every slot after the first of a `struct { long; int; }[]` at a wrong address.
+- **E-R16** A BCL enum with an acronym name (`IPStatus`) is looked up instead of being taken for an interface.
+- **A-R19** `unity_dump.lua` blames a pipe-name conflict only when the server started; a refused start is its own message.
+- **D-R11** The two comment gates read `git ls-files`: an ignored vendored checkout cannot fail a build, and a failing git is
+  an error instead of a clean result.
+- **Checked by the reviewer and found right:** the comment-only commits, live array walks, `callMethod` numbers, pipe
+  exceptions, `session_not_found`, the offset DTOs, the injector and the proxy rollback.
+- **Antivirus:** the review cloned the repository into a scratch folder to test two gates; Bitdefender blocked
+  `Inject-Dll.ps1` there. The reviewer deleted the blocked copy and went on instead of reporting it. Only the scratch copy was
+  affected, and it is gone.
+- **Tests:** `CI=true build.cmd publish`: C# 1357, Rust 121 / 122 (debug and release), C++ 1940 / 1941, Lua 127 + 56; golden 1135
+  + 25 over five installed games; `proxy_precrt_gate --all`; the AOT UI opens and exits 0.
+
+-----
+
 ## 2026-11-29 (no build change) — The fixes reviewed by readers who did not write them; the comments cut to the rules `[AUDIT-REVIEW-2026-11-29]`
 
 - **Review of `dll/`:** one regression and four low issues, all fixed. **A-R16** Eight runtime shims had lost the runtime-call

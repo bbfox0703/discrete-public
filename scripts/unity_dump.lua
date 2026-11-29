@@ -219,8 +219,9 @@ local function main()
     --    pure nice-to-haves — DllMain has already started the pipe — so
     --    we treat any failure (e.g. CE can't resolve the export) as a
     --    soft warn rather than aborting the script.
+    local startRet
     local ok2, err = pcall(function()
-        local startRet = U.callDLL("Discrete_StartPipe", "int32")
+        startRet = U.callDLL("Discrete_StartPipe", "int32")
         if startRet ~= nil and startRet ~= 0 then
             U.warn("Discrete_StartPipe returned %d (non-zero); pipe may still be running from auto-start.", startRet)
         end
@@ -241,7 +242,14 @@ local function main()
 
     -- 6. Does the pipe name really lead to this game? false = another process owns
     --    it, nil = this DLL is too old to say. The DLL keeps trying on its own.
-    if pipeIsOurs() == false then
+    local ours = pipeIsOurs()
+    if ours == false and startRet ~= 0 then
+        -- The server is not running here, so no conflict explains the silence.
+        U.err("The pipe server did not start (Discrete_StartPipe returned %s).", tostring(startRet))
+        U.err("Check %%LOCALAPPDATA%%\\discrete\\Logs\\<pid>\\init\\current.log, then restart the game and re-run.")
+        return
+    end
+    if ours == false then
         U.err("Pipe name conflict: \\\\.\\pipe\\DiscreteBfx belongs to another process " ..
               "(another game with Discrete loaded, or a previous run still exiting).")
         U.err("Close that process; this game takes the name over by itself. Until then " ..

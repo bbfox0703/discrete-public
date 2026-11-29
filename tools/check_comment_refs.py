@@ -53,8 +53,11 @@ def read(p):
 
 
 def tracked():
-    out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout
-    return [f for f in out.split("\n") if f]
+    r = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    files = [f for f in r.stdout.split("\n") if f]
+    if r.returncode != 0 or not files:
+        raise SystemExit("CHECK FAILED: git ls-files gave no file list")
+    return files
 
 
 def comment_text(path, lines):

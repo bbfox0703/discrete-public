@@ -131,7 +131,7 @@ public class ExporterTypeClassificationTests
         Leaf("money", "Array of byte", 16);
         Leaf("id",    "Array of byte", 16);
         Leaf("maybe", "8 Bytes");
-        Leaf("mayIl", ptr == 8 ? "Array of byte" : "Array of byte", ptr == 8 ? 16 : 12);
+        Leaf("mayIl", "Array of byte", 16);
         Leaf("pair",  ptr == 8 ? "8 Bytes" : "4 Bytes");   // a value, but its layout is unknown
 
         XDocument csx = await Csx(hero, Engine(ptr), ptr);
@@ -238,17 +238,20 @@ public class ExporterTypeClassificationTests
             .Add("Game", "Pos2", "ValueType",                       // 8 + 4 = 12, align 4
                  F("v", "UnityEngine.Vector2", h), F("i", "System.Int32", h + 8))
             .Add("Game", "Price", "ValueType",                      // 16 + 4 = 20, align 4
-                 F("d", "System.Decimal", h), F("n", "System.Int32", h + 16));
+                 F("d", "System.Decimal", h), F("n", "System.Int32", h + 16))
+            .Add("Game", "Score", "ValueType",                      // 8 + 4 + pad = 16, align 8
+                 F("total", "System.Int64", h), F("rank", "System.Int32", h + 8));
 
         GetClassInfoResult hero = Class(
             F("items",  "Game.Item[]",  0x20),
             F("cells",  "Game.Cell[]",  0x28),
             F("pos2",   "Game.Pos2[]",  0x30),
-            F("prices", "Game.Price[]", 0x38));
+            F("prices", "Game.Price[]", 0x38),
+            F("scores", "Game.Score[]", 0x40));
 
         XDocument xml = await CeXml(hero, lookup, ptr, depth: 1);
         XDocument csx = await Csx(hero, lookup, ptr, depth: 1);
-        foreach ((string field, int stride) in new[] { ("items", 20), ("cells", 20), ("pos2", 12), ("prices", 20) })
+        foreach ((string field, int stride) in new[] { ("items", 20), ("cells", 20), ("pos2", 12), ("prices", 20), ("scores", 16) })
         {
             XElement slot1 = Entry(xml, field + " :").Descendants("CheatEntry")
                 .First(e => ((string?)e.Element("Description") ?? "").StartsWith("\"[1]"));
@@ -289,6 +292,17 @@ public class ExporterTypeClassificationTests
             .Select(i => F($"k{i}", "UnityEngine.KeyCode", 0x20 + 4 * i)).ToArray());
         await CeXml(hero, lookup);
         Assert.Single(lookup.Calls);
+    }
+
+    [Fact]
+    public async Task BclEnumWithAnAcronymName_IsLookedUp_NotTakenForAnInterface()
+    {
+        FakeLookup lookup = Engine(8).Add("System.Net.NetworkInformation", "IPStatus", "Enum",
+            F("value__", "System.Int32", 0x10));
+        XDocument xml = await CeXml(Class(F("status", "System.Net.NetworkInformation.IPStatus", 0x20)), lookup, 8);
+        XElement entry = Entry(xml, "status :");
+        Assert.Equal("4 Bytes", (string?)entry.Element("VariableType"));
+        Assert.Null(entry.Element("Offsets"));
     }
 
     [Fact]

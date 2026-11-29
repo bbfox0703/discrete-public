@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -151,6 +152,11 @@ def history_rows(text: str, rel: str = "x.cs") -> list[str]:
 
 def scan() -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
+    # What git ignores is not this repository's: vendored checkouts, build output.
+    git = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=ROOT, capture_output=True)
+    if git.returncode != 0 or not git.stdout:
+        raise SystemExit("CHECK FAILED: git ls-files gave no file list")
+    ours = set(git.stdout.decode("utf-8").split("\0"))
     for base_dir, exts in SCOPES:
         for base, dirs, files in os.walk(base_dir):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
@@ -159,7 +165,7 @@ def scan() -> dict[str, list[str]]:
                     continue
                 path = os.path.join(base, name)
                 rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
-                if rel in SKIP_FILES:
+                if rel in SKIP_FILES or rel not in ours:
                     continue
                 with open(path, encoding="utf-8-sig", errors="replace") as fh:
                     rows = history_rows(fh.read(), rel)

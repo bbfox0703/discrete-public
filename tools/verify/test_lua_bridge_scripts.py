@@ -235,6 +235,7 @@ end
 local ADDR = { Discrete_StartPipe = 1, Discrete_GetBuildNumber = 2, Discrete_IsPipeListening = 3 }
 
 -- `answers` lists what Discrete_IsPipeListening returns, call by call.
+local startRet = 0
 local function runDump(answers, hasExport, debug)
   local asked, slept, calls = 0, 0, {}
   printed, DISCRETE_HAD_ERROR, DISCRETE_DEBUG = {}, false, debug
@@ -248,7 +249,7 @@ local function runDump(answers, hasExport, debug)
       asked = asked + 1
       return answers[asked] or answers[#answers]
     end
-    return addr == 2 and 1590 or 0
+    return addr == 2 and 1590 or startRet
   end
   sleep = function(ms) slept = slept + ms end
   dofile(dir .. "/unity_dump.lua")
@@ -272,6 +273,13 @@ eq(DISCRETE_HAD_ERROR, true, "as an error, so the Lua Engine stays open")
 check(runDump({ 0 }, true, 1):find("Pipe ready", 1, true) == nil, "and no run claims the pipe is ready")
 eq(asked, 4, "after asking again a few times")
 check(slept <= 300 + 1000, "for about a second at most")
+
+startRet = 1
+text = runDump({ 0 }, true)
+check(text:find("conflict", 1, true) == nil, "a server that did not start is not called a conflict")
+check(text:find("did not start", 1, true) ~= nil, "but is reported")
+eq(DISCRETE_HAD_ERROR, true, "as an error")
+startRet = 0
 
 text, asked = runDump({ 0, 0, 1 }, true)
 eq(asked, 3, "a name freed meanwhile ends the questions")

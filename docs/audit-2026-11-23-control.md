@@ -13,7 +13,7 @@
 
 <!-- derived: begin -->
 - **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 118 CLOSED, 0 OPEN
-- **Residual and new issues:** 73 — 73 FIXED
+- **Residual and new issues:** 77 — 77 FIXED
 - **Open by severity:** none
 <!-- derived: end -->
 
@@ -164,6 +164,7 @@
 | A-R16 | NEW | Medium | 合併時 8 個 runtime shim 又換回只攔記憶體錯誤的 filter（A-R5 重開） | FIXED | dev-log AUDIT-REVIEW |
 | A-R17 | NEW | Low | 兩個 static map 在行程結束時釋放到 OwnMemory arena，可能等到已被終止 thread 的鎖 | FIXED | dev-log AUDIT-REVIEW |
 | A-R18 | NEW | Low | pipe slot 全滿時的重試最長 2 s，可能吃掉 cancel 連線的逾時 | FIXED | dev-log AUDIT-REVIEW |
+| A-R19 | NEW | Low | `unity_dump.lua` 把「server 沒啟動」也說成 pipe 名稱衝突 | FIXED | build 1594 |
 | B-R1 | B-M9 | High | IL2CPP field xref 丟掉 chained `.pdata` fragment 裡的所有命中（實測佔程式碼 3.5–24%） | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R2 | B-M8 | High | Mono `findFieldReferences` 對每個 MemberRef 呼叫會 assert 的 `mono_field_from_token`，可能 abort 遊戲 | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R3 | B-M4 | Medium | vtable 建立前 `[ThreadStatic]` 欄位未被識別，回傳 ok 與錯誤位址 | FIXED | dev-log AUDIT-RESIDUAL-B |
@@ -205,6 +206,7 @@
 | D-R8 | D-L5 | Low | `0x40..0x4F` 後的 6-byte RIP 形式仍回報 ip-1 | FIXED | build 1591 |
 | D-R9 | D-L8 | Low | 修正後留下的過時註解 | FIXED | build 1591 |
 | D-R10 | D-L7 | Low | 非建置 target 仍會改寫 `dist\build_number.txt` | FIXED | build 1591 |
+| D-R11 | NEW | Low | 註解閘門會掃到被 git 忽略的 vendored 原始碼；git 失敗時誤判通過 | FIXED | build 1594 |
 | E-R1 | E-H2 | Medium | template CE XML／CSX 仍把 engine／BCL 的 enum 與 struct 當 pointer | FIXED | dev-log AUDIT-RESIDUAL-E |
 | E-R2 | E-H2 | Low | inline struct stride 用 nested struct 的 size 當 alignment | FIXED | dev-log AUDIT-RESIDUAL-E |
 | E-R3 | E-L8 | Low | `Discrete_Shutdown` 逾時仍回報成功（`callDLL` void 先於 nil 檢查） | FIXED | dev-log AUDIT-RESIDUAL-E |
@@ -219,6 +221,8 @@
 | E-R12 | E-L2 | Low | 產生的 AA 忽略註冊結果 | FIXED | dev-log AUDIT-RESIDUAL-E |
 | E-R13 | E-M1 | Low | 匯出途中遊戲結束仍回報「已複製」截斷的表格 | FIXED | dev-log AUDIT-RESIDUAL-E |
 | E-R14 | NEW | Low | 含 enum 參數的方法「Send to CE」一律失敗 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R15 | E-H2 | Low | x86 上 8-byte 純量的對齊被夾成 4，template 匯出的 stride 錯誤 | FIXED | build 1594 |
+| E-R16 | NEW | Low | 縮寫命名的 BCL enum（`IPStatus`）被當成 interface | FIXED | build 1594 |
 
 ## Waiting for a live check
 

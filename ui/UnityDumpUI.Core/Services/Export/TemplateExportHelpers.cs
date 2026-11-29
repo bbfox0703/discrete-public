@@ -230,7 +230,7 @@ internal static class TemplateExportHelpers
         {
             string underlying = ResolveEnumUnderlyingType(info);
             int size = UnityTypeMap.Resolve(underlying).SizeBytes;
-            return new TypeClass(TypeCategory.Enum, info, key, underlying, size, Math.Min(size, ptr), layoutKnown);
+            return new TypeClass(TypeCategory.Enum, info, key, underlying, size, size, layoutKnown);
         }
         return IsValueTypeClass(info)
             ? new TypeClass(TypeCategory.ValueStruct, info, key, null, 0, 0, layoutKnown)
@@ -273,10 +273,11 @@ internal static class TemplateExportHelpers
         int lt = type.IndexOf('<');
         string root = UnityTypeMap.StripArity(lt > 0 ? type.Substring(0, lt) : type);
         if (s_frameworkReferences.Contains(root)) return true;
-        // BCL interfaces, by their naming rule (IDisposable; not Index or Int128).
+        // BCL interfaces, by their naming rule (IDisposable; not Index, Int128, or an
+        // acronym such as the enum IPStatus).
         if (!root.StartsWith("System.", StringComparison.Ordinal)) return false;
         string name = root.Substring(root.LastIndexOf('.') + 1);
-        return name.Length > 2 && name[0] == 'I' && char.IsUpper(name[1]);
+        return name.Length > 2 && name[0] == 'I' && char.IsUpper(name[1]) && char.IsLower(name[2]);
     }
 
     /// <summary>BCL value types whose layout is fixed by the runtime's own code, so
@@ -288,12 +289,11 @@ internal static class TemplateExportHelpers
         static TypeClass Known(string? scalar, int size, int align)
             => new(TypeCategory.KnownValue, null, null, scalar, size, align, true);
 
-        int a8 = Math.Min(8, ptr);
         switch (type)
         {
-        case "System.DateTime":       return Known("System.UInt64", 8, a8);
-        case "System.TimeSpan":       return Known("System.Int64", 8, a8);
-        case "System.DateTimeOffset": return Known(null, 8 + a8, a8);   // DateTime + Int16
+        case "System.DateTime":       return Known("System.UInt64", 8, 8);
+        case "System.TimeSpan":       return Known("System.Int64", 8, 8);
+        case "System.DateTimeOffset": return Known(null, 16, 8);   // DateTime + Int16
         case "System.Decimal":        return Known(null, 16, 4);
         case "System.Guid":           return Known(null, 16, 4);
         }
@@ -387,8 +387,7 @@ internal static class TemplateExportHelpers
         }
 
         if (maxEnd <= 0) return (0, 1);
-        int align = Math.Min(maxAlign, ptr);
-        return ((maxEnd + align - 1) / align * align, align);
+        return ((maxEnd + maxAlign - 1) / maxAlign * maxAlign, maxAlign);
     }
 
     private static async Task<(int Size, int Align)> MeasureFieldAsync(
@@ -401,12 +400,14 @@ internal static class TemplateExportHelpers
             if (IsNativeIntType(fieldType))
                 return (ptr, ptr);
             int sz = shape.SizeBytes;
+            // The runtimes take the alignment of their own compiler, which for Windows
+            // aligns 8-byte scalars to 8 in a 32-bit build too.
             int al = sz switch
             {
                 <= 1 => 1,
                 2    => 2,
                 4    => 4,
-                8    => UnityTypeMap.TryGetKnownMathComponents(fieldType) is null ? Math.Min(8, ptr) : 4,
+                8    => UnityTypeMap.TryGetKnownMathComponents(fieldType) is null ? 8 : 4,
                 _    => 4, // the math structs are float-aligned
             };
             return (sz, al);
