@@ -24,6 +24,23 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1593) — Scans skip the DLL's own memory; a pipe conflict is reported `[AUDIT-RESIDUAL-FINAL-2026-11-29]`
+
+- **A-R15** `OwnMemory`: the containers that hold class, vtable or object-header words, and buffers with copies of game memory,
+  live in blocks of their own that `EnumerateCommittedRegions` leaves out. They used to sit in the process heap, where a scan
+  could report our own index entry as an instance. A block that lands on a region the game freed mid-walk can still be read
+  by that walk.
+- **B-R18** The raw `class_vtable`, `class_is_valuetype`, `class_get_name` and `class_get_namespace` calls in `ExportAPI.cpp`
+  go through guarded accessors. `mono_gc_walk_heap` stays raw: the world is stopped during it, and unwinding out of a fault
+  would freeze the game.
+- **A-R14** `unity_dump.lua` says when another process owns the pipe name, through the new export
+  `Discrete_IsPipeListening`. `Discrete_StartPipe` waits at most 500 ms for the first instance or refusal; DllMain no longer
+  goes through it, because the acceptor cannot start under the loader lock.
+- **Tests:** `build.cmd test`: C# 1356, Rust 121 / 122, C++ 1940 (x64) / 1941 (x86), Lua 124 + 56. Four mutations are caught.
+  Not verified: a live game (phantom counts, the footprint in a 32-bit game, two games at once).
+
+-----
+
 ## 2026-11-29 (no build change) — The runtime-fault latch loses the word "poisoned" `[RUNTIME-FAULT-NAMING-2026-11-29]`
 
 - **Why:** the repo is public, and "poison" is the word the removed anti-tamper used (the hash self-check and the offset

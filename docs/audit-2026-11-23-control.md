@@ -12,9 +12,9 @@
 ## Summary
 
 <!-- derived: begin -->
-- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 117 CLOSED, 1 OPEN
-- **Residual and new issues:** 68 — 3 OPEN, 65 FIXED
-- **Open by severity:** 3 Low
+- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 118 CLOSED, 0 OPEN
+- **Residual and new issues:** 68 — 68 FIXED
+- **Open by severity:** none
 <!-- derived: end -->
 
 ## Findings
@@ -75,7 +75,7 @@
 | B-L5 | Low | chunk 讀取失敗時只前進 4 KB，會跳過壞頁之前的正常頁 | 1581 | VERIFIED | CLOSED |
 | B-L6 | Low | IL2CPP 判斷 enum 只看 parent 的簡單名稱是否為 `"Enum"` | 1557 | PARTIAL | CLOSED |
 | B-L7 | Low | IL2CPP instance field xref 的兩個 recall 缺口 | 1562 | PARTIAL | CLOSED |
-| B-L8 | Low | 兩個 backend 的實作細節漂移 | 1583 | PARTIAL | OPEN |
+| B-L8 | Low | 兩個 backend 的實作細節漂移 | 1583 | PARTIAL | CLOSED |
 | B-L9 | Low | 方法解析：只取第一個 overload、先 JIT 再判斷是否歧義 | 1584 | PARTIAL | CLOSED |
 | B-L10 | Low | `MethodSignatureFormat` 的 humanSuffix 碰撞 | 1584 | VERIFIED | CLOSED |
 | B-L11 | Low | 小型邊界問題 | 1584 | VERIFIED | CLOSED |
@@ -159,8 +159,8 @@
 | A-R11 | A-L10 | Low | winmm proxy 缺少 RtMidi 等使用者需要的 export | FIXED | build 1592 |
 | A-R12 | A-L8 | Low | 注入成功判定接受任何同檔名的 module | FIXED | build 1592 |
 | A-R13 | A-L17 | Low | proxy 安裝的 rollback 缺口與 `.discrete.bak`／`.tmp` 殘留 | FIXED | build 1592 |
-| A-R14 | NEW | Low | pipe 名稱被別的遊戲佔用時，`unity_dump.lua` 仍印 "Pipe ready" | OPEN |  |
-| A-R15 | NEW | Low | Mono `FindAllInstances`／`ReverseLookupIndex` 的候選 vtable 存在 heap vector，會被同一次走訪掃到 | OPEN |  |
+| A-R14 | NEW | Low | pipe 名稱被別的遊戲佔用時，`unity_dump.lua` 仍印 "Pipe ready" | FIXED | build 1593 |
+| A-R15 | NEW | Low | Mono `FindAllInstances`／`ReverseLookupIndex` 的候選 vtable 存在 heap vector，會被同一次走訪掃到 | FIXED | build 1593 |
 | B-R1 | B-M9 | High | IL2CPP field xref 丟掉 chained `.pdata` fragment 裡的所有命中（實測佔程式碼 3.5–24%） | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R2 | B-M8 | High | Mono `findFieldReferences` 對每個 MemberRef 呼叫會 assert 的 `mono_field_from_token`，可能 abort 遊戲 | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R3 | B-M4 | Medium | vtable 建立前 `[ThreadStatic]` 欄位未被識別，回傳 ok 與錯誤位址 | FIXED | dev-log AUDIT-RESIDUAL-B |
@@ -178,7 +178,7 @@
 | B-R15 | B-L8 | Low | 仍有未經 SEH 的 runtime accessor | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R16 | NEW | Medium | （與 A-R3 同一問題，由 B 區塊獨立發現） | FIXED | build 1592 |
 | B-R17 | B-L3, B-L12 | Low | dead code（`ContainsKlass`、`ContainsVtable`、`SehGetVtable`、未用的 string binding）與過時註解 | FIXED | dev-log AUDIT-RESIDUAL-B |
-| B-R18 | B-L8 | Low | `ExportAPI.cpp` 仍有未經 SEH 的 `class_vtable`／`class_is_valuetype`／`class_get_name` | OPEN |  |
+| B-R18 | B-L8 | Low | `ExportAPI.cpp` 仍有未經 SEH 的 `class_vtable`／`class_is_valuetype`／`class_get_name` | FIXED | build 1593 |
 | C-R1 | C-H1 | High | snapshot 的 `SnapshotFieldEntry.Offset` 仍是 `ulong`，遇到 `[ThreadStatic]`（-1）整個 snapshot 失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R2 | C-H3 | High | v29+ FieldDefault 的 I1/U1/I2/U2/U4/負 I4 解碼全錯，測試鎖住錯誤值 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R3 | C-M8 | High | Group scan 用預設資料型別（aggregateNoByte／aggregateAll）一律失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |
