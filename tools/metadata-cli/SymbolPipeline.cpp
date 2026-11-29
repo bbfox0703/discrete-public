@@ -2,6 +2,8 @@
 
 #include "SymbolPipeline.h"
 
+#include "LoadMetadata.h"
+
 #include <algorithm>
 #include <cstring>
 #include <sstream>
@@ -151,7 +153,7 @@ std::optional<PipelineResult> ResolveSymbols(const std::wstring& metadataPath,
     // -- metadata side --
     using Discrete::IL2CPP::Metadata::Parser;
     Parser parser;
-    if (!parser.LoadFromPath(metadataPath)) return fail("metadata load failed");
+    if (!Cli::LoadMetadata(parser, metadataPath)) return fail("metadata load failed");
     if (parser.TypeDefinitionCount() == 0)  return fail("metadata: type-tables not parsed for this version");
     if (parser.ImageCount() == 0)           return fail("metadata: image table empty (pre-v24.2 deferred)");
 

@@ -52,7 +52,9 @@ metadata-cli <subcommand> <spec> [args]
 
 Output is **line-oriented JSON** to stdout. Errors and diagnostic
 notes go to stderr. Exit code 0 on success, non-zero on parse
-failure.
+failure. A `note — … at least one table failed its size / layout check`
+line means the parser dropped a table it could not trust: the command
+still succeeds, but types, fields, methods or images may be missing.
 
 Global options:
 

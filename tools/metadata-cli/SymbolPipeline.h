@@ -12,7 +12,7 @@
 //     1. Walk each TypeDefinition in [image.typeStart, image.typeStart + image.typeCount)
 //     2. Walk each MethodDefinition of the type
 //     3. localIdx = (method.token & 0x00FFFFFF) - 1  (ECMA-335 MethodDef RID - 1,
-//        matching IL2CPP runtime GetTokenRowId(token) - 1; D-M6)
+//        matching IL2CPP runtime GetTokenRowId(token) - 1)
 //     4. addressVa = module.methodPointers[localIdx] (read from file bytes)
 //     5. addressRva = addressVa - imageBase (skip if == 0 i.e. abstract /
 //        generic-only / inlined method)
@@ -72,14 +72,14 @@ struct PipelineResult {
     std::size_t methodsTotal         = 0;
     std::size_t methodsResolved      = 0;   // had a non-null methodPointers[] entry
     std::size_t methodsNullPtr       = 0;   // null entry (abstract / generic / inlined)
-    std::size_t methodsIndexMismatch = 0;   // D-M6: token RID - 1 != (m.index - image.methodStart)
+    std::size_t methodsIndexMismatch = 0;   // Token RID - 1 != (m.index - image.methodStart)
     std::size_t classesTotal         = 0;
 
     std::vector<ResolvedClass>  classes;
     std::vector<ResolvedMethod> methods;
 };
 
-// D-M6: Re-exported from dll/src/shared/MethodTokenIndex.h for callers in
+// Re-exported from dll/src/shared/MethodTokenIndex.h for callers in
 // Discrete::Phase_D::Symbols (and shared with discrete_dll_test).
 using Discrete::Shared::ResolveMethodPointerIndex;
 

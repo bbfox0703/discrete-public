@@ -1,4 +1,4 @@
-// metadata-cli — Phase 13. Standalone parser for IL2CPP global-metadata.dat
+// metadata-cli — standalone parser for IL2CPP global-metadata.dat
 // files. Dumps assemblies / classes / fields / strip-stats from a metadata
 // blob WITHOUT injecting into any process.
 //
@@ -30,6 +30,7 @@
 #include "SymbolPipeline.h"
 #include "PathResolver.h"
 #include "FieldOffsets.h"
+#include "LoadMetadata.h"
 
 #include <algorithm>
 #include <fstream>
@@ -182,7 +183,7 @@ std::unique_ptr<BinaryEnrichment> LoadBinaryEnrichment(const std::wstring& gaPat
 
 int CmdInfo(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — file missing, not metadata, sanity mismatch, "
                    "or unsupported version (>31 needs the v38 section-based header — see "
                    "docs/il2cpp-metadata-crosscheck.md)\n", stderr);
@@ -243,7 +244,7 @@ int CmdInfo(const std::wstring& path) {
 
 int CmdStats(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 31]\n", stderr);
         return 1;
@@ -302,7 +303,7 @@ int CmdStats(const std::wstring& path) {
 
 int CmdTypes(const std::wstring& path, const BinaryEnrichment* enr) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 31]\n", stderr);
         return 1;
@@ -335,7 +336,7 @@ int CmdTypes(const std::wstring& path, const BinaryEnrichment* enr) {
 // v29 / v31 / v39 corpus before D-5.2's cross-linker leans on it.
 int CmdImages(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand\n", stderr);
         return 1;
     }
@@ -363,7 +364,7 @@ int CmdImages(const std::wstring& path) {
 
 int CmdMethods(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 39]\n", stderr);
         return 1;
@@ -402,7 +403,7 @@ int CmdMethod(const std::wstring& path,
               const std::string& typeName,
               const std::string& methodName) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics\n", stderr);
         return 1;
     }
@@ -459,7 +460,7 @@ int CmdMethod(const std::wstring& path,
 int CmdType(const std::wstring& path, const std::string& ns, const std::string& name,
             const BinaryEnrichment* enr) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 31]\n", stderr);
         return 1;
@@ -786,18 +787,15 @@ int CmdCodeModules(const std::wstring& path) {
 // Produces three files: <prefix>.dd64, <prefix>.ghidra.txt, <prefix>.idc.
 // Stdout is a JSON stats summary so the caller can see resolution rate
 // (resolved / total methods) without having to count file rows.
-// --- Phase R1: dump-parser ---------------------------------------------------
+// --- dump-parser --------------------------------------------------------------
 //
 // Walk of the whole public Parser API, one JSON line per record, plus
-// out-of-range probes for every getter. Every row is walked except three
-// calls that are O(n^2) through the legacy parser and therefore sampled
-// (FindFieldDefault, FindTypeByName, FindImageContainingMethod — see the
-// comments at each). Not meant for humans: tools/verify/metadata_golden.py
-// hashes its output and compares it with hashes recorded when the Rust parser
-// was proven byte-identical to the legacy C++ one (the R1 differential,
-// metadata_rust_diff.py, ran it through both), so any behavioural change
-// surfaces — including string literals, which no other subcommand prints.
-// Keep it deterministic: no timestamps, no paths.
+// out-of-range probes for every getter. Every row is walked, except that the
+// lookup calls (FindFieldDefault, FindTypeByName, FindImageContainingMethod) are
+// sampled. Not meant for humans: tools/verify/metadata_golden.py compares a hash
+// of its output with a recorded one, so any behavioural change surfaces,
+// including string literals, which no other subcommand prints. The sampling is
+// part of that output. Keep it deterministic: no timestamps, no paths.
 
 namespace {
 
@@ -988,10 +986,8 @@ int CmdDumpParser(const std::wstring& path) {
             PutJsonString(params[k].name);
             std::printf(",%d,%u]", params[k].typeIndex, params[k].token);
         }
-        // FindImageContainingMethod re-walks every image's types per call
-        // (O(methods x types) — hours on a 40k-type v39 file through the
-        // legacy parser), so only every 61st method, plus the first/last of
-        // each image via the image records below, is resolved.
+        // Sampled: the edges of every image are resolved with the image records
+        // below.
         if (m % 61u == 0u || m + 1u == nMeth) {
             auto img = p.FindImageContainingMethod(static_cast<std::int32_t>(m));
             std::printf("],\"image\":%d}\n", img ? img->index : -1);
@@ -1126,9 +1122,8 @@ int CmdSymbols(int argc, wchar_t** argv) {
            && writeFile(L".idc", ida);
     if (!ok) return 1;
 
-    // D-M6 diagnostic: surface any divergence between token-RID indexing and
-    // the legacy (globalIdx - image.methodStart) formula to stderr only when
-    // non-zero so fixtures with zero mismatches keep identical console output.
+    // Methods whose token RID is not their position in the image. Other dumpers
+    // index by position, so the note explains a difference in their output.
     if (r->methodsIndexMismatch > 0) {
         std::fprintf(stderr,
                      "metadata-cli: note — %zu method(s) had token RID index != "
