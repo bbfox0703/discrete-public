@@ -39,6 +39,7 @@ namespace {
 std::mutex g_mutex;
 fs::path g_logRoot;          // <base>\<pid>
 bool g_initialized = false;
+std::atomic<bool> g_abandoned{false};
 std::atomic<bool> g_sweepDone{false};
 
 const std::unordered_set<std::wstring>& KnownCategories() {
@@ -302,7 +303,12 @@ void SweepLogBase(const fs::path& base, const std::wstring& ownPid, SweepCounts&
 
 }  // namespace
 
+void AbandonForProcessExit() noexcept {
+    g_abandoned.store(true);
+}
+
 void Init() {
+    if (g_abandoned.load()) return;
     try {
         std::lock_guard lock(g_mutex);
         if (g_initialized) return;
@@ -317,6 +323,7 @@ void Init() {
 }
 
 void Write(std::wstring_view category, std::string_view message) {
+    if (g_abandoned.load()) return;
     try {
         std::lock_guard lock(g_mutex);
         if (!g_initialized) return;

@@ -152,7 +152,7 @@ void ScanRangeForPointer(std::uintptr_t base, std::size_t size,
     thread_local std::vector<std::uint8_t> buf;
     if (buf.size() < kChunkSize) buf.resize(kChunkSize);
 
-    // B-L5: Use SafePeScan::ScanReadableSpans so an AC-stripped / guarded page
+    // Use SafePeScan::ScanReadableSpans so an AC-stripped / guarded page
     // inside a 1 MiB chunk falls back to 4 KiB page reads instead of dropping
     // up to ~1 MiB of readable pages ahead of it.
     SafePeScan::ScanReadableSpans(
@@ -174,6 +174,9 @@ void ScanRangeForPointer(std::uintptr_t base, std::size_t size,
                 std::uintptr_t val = 0;
                 std::memcpy(&val, localSpan + i, sizeof(val));
                 if (val != target) continue;
+                // `buf` is heap memory too, full of copies of what was scanned.
+                const std::uintptr_t bufAddr = reinterpret_cast<std::uintptr_t>(buf.data());
+                if (realAddr0 + i >= bufAddr && realAddr0 + i < bufAddr + buf.size()) continue;
                 if (outSlots->size() >= limit) {
                     if (outCapHit) *outCapHit = true;
                     *outBytesScanned += i;

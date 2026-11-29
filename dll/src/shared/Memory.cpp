@@ -192,20 +192,19 @@ std::vector<CommittedRegion> EnumerateCommittedRegions() {
 }
 
 namespace {
-// Window size for SEH-leaf copy-then-scan (A-M6). Copying game memory into a
-// thread-local 64 KiB scratch buffer via leaf `ReadSeh` keeps EVERY `__try` in
-// this file strictly leaf-shaped (single memcpy) so `matches.push_back()` and
-// all C++ container growth run outside SEH and never get swallowed as read
-// failures on `std::bad_alloc`. 64 KiB stays hot in L1/L2 cache.
+// The chunk scanners copy game memory into a window through the leaf `ReadSeh`
+// and compare outside SEH, so growing the match list never runs inside a __try.
+// 64 KiB stays hot in L1/L2 cache.
+//
+// The window lives on the scanning thread's stack: a copy holds the very bytes
+// being searched for, object headers included, and the heap is scanned too, so a
+// heap copy would be reported as a match. Thread stacks are excluded from scans.
 constexpr std::size_t kScanWindowBytes = 64u * 1024u;
 
-std::vector<std::uint8_t>& ThreadLocalScanWindow(std::size_t minBytes) {
-    thread_local std::vector<std::uint8_t> tlBuf;
-    if (tlBuf.size() < minBytes) {
-        tlBuf.resize(minBytes);
-    }
-    return tlBuf;
-}
+// A window reads this much past the positions it owns, at most. A longer needle
+// is located by its first kMaxWindowOverlap bytes and the rest is verified in
+// place.
+constexpr std::size_t kMaxWindowOverlap = 4096u;
 
 // Compute a stride-aligned window advance step near `kScanWindowBytes`.
 inline std::size_t AlignedWindowStep(std::size_t stride) noexcept {
@@ -213,9 +212,8 @@ inline std::size_t AlignedWindowStep(std::size_t stride) noexcept {
     return (stride >= kScanWindowBytes) ? stride : ((kScanWindowBytes / stride) * stride);
 }
 
-// Scans one memory region for an aligned pointer match. Copies 64 KiB windows
-// through leaf `ReadSeh` and performs comparison + `matches.push_back` strictly
-// outside SEH (A-M6). Returns false on memory fault (region skipped).
+// Scans one chunk for an aligned pointer match. Returns false on a memory fault
+// (the rest of the chunk is skipped).
 // A match whose address lands in [excludeLow, excludeHigh) (when the range is
 // non-empty) is dropped without counting toward `limit`; such hits are tallied
 // into `excludedMatches` so callers can report how much arena residue was
@@ -227,16 +225,15 @@ bool ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
                           std::uintptr_t excludeLow, std::uintptr_t excludeHigh,
                           std::size_t& excludedMatches) {
     const bool hasExclude = excludeHigh > excludeLow;
-    auto& scratch = ThreadLocalScanWindow(kScanWindowBytes);
+    std::uintptr_t arr[kScanWindowBytes / sizeof(std::uintptr_t)];
 
     for (std::size_t off = 0; off < size; off += kScanWindowBytes) {
         if (matches.size() >= limit) return true;
         const std::size_t winBytes = std::min<std::size_t>(kScanWindowBytes, size - off);
-        if (!ReadSeh(base + off, scratch.data(), winBytes)) {
+        if (!ReadSeh(base + off, arr, winBytes)) {
             return false;
         }
         const std::size_t count = winBytes / sizeof(std::uintptr_t);
-        const auto* arr = reinterpret_cast<const std::uintptr_t*>(scratch.data());
         const std::uint8_t* origBase = base + off;
         std::size_t i = 0;
 #if defined(_M_X64)
@@ -415,8 +412,7 @@ bool RangesOverlap(const std::uint8_t* aLow, const std::uint8_t* aHigh,
 }
 
 // ===================================================================
-// Phase P1 — parallel region scan infrastructure (shared by
-// ScanForPointer / ScanForValue / ScanForString).
+// Parallel region scan infrastructure.
 //
 // Design (see docs/Memory-Scanning-Internals.md §16):
 //   * Serial pass: enumerate + filter committed regions (RW, non-image,
@@ -436,10 +432,9 @@ bool RangesOverlap(const std::uint8_t* aLow, const std::uint8_t* aHigh,
 //     lowest-address matches, matching the old serial contract).
 //
 // No per-chunk IsReadable/VirtualQuery: the region list already excludes
-// PAGE_GUARD/PAGE_NOACCESS, and the chunk scan runs inside __try so a rare
-// AC-stripped page only loses that one chunk (counted into readFailureBytes).
-// This removes one VirtualQuery syscall per 64 KB that the old serial path
-// paid.
+// PAGE_GUARD/PAGE_NOACCESS, and every window is read through the SEH leaf, so
+// a rare AC-stripped page only loses the rest of its chunk (counted into
+// readFailureBytes) and no chunk pays a VirtualQuery syscall.
 // ===================================================================
 
 // One unit of scan work. Owns the positions starting in [base, base+ownLen);
@@ -483,9 +478,9 @@ std::vector<ScanWorkItem> BuildScanChunks(
 }
 
 // Generic parallel driver. `chunkScan(base, scanSize, localOut, cap)` runs the
-// caller's SEH-wrapped inner loop for one chunk, appending matches to
-// `localOut` (capped at `cap`), returning false if the chunk AV'd. Results
-// come back in address-ascending order, truncated to `limit`.
+// caller's inner loop for one chunk, appending matches to `localOut` (capped at
+// `cap`), returning false if the chunk AV'd. Results come back in
+// address-ascending order, truncated to `limit`. Throws when a worker failed.
 template <typename ResultT, typename ChunkScanFn>
 std::vector<ResultT> RunParallelScan(
     const std::vector<ScanWorkItem>& chunks,
@@ -586,7 +581,7 @@ unsigned int ScanThreadCount() noexcept {
 }
 
 // Per-scan thread cap (Value Search "Parallel" toggle). 0 = no cap.
-// Thread-local (A-L15) so concurrent pipe clients never overwrite each other's
+// Thread-local so concurrent pipe clients never overwrite each other's
 // cap; parallel drivers read EffectiveScanThreads() on the calling worker
 // thread before spawning sub-threads.
 static thread_local unsigned int t_scanThreadCap = 0;
@@ -647,10 +642,8 @@ std::vector<const void*> ScanForPointer(std::uintptr_t target, std::size_t limit
 //
 // Reuses the same MEM_IMAGE + thread-stack filtering as `ScanForPointer`. Each
 // region is scanned by a typed inner loop dispatched once on `req.dataType` so
-// the per-byte hot path stays branch-free. Phase P1: the region walk runs
-// across N worker threads via `RunParallelScan` (see the parallel-scan infra
-// near the top of this file); each 1 MB chunk's typed loop is wrapped in __try
-// so an AC-stripped page only loses that chunk (counted in readFailureBytes).
+// the per-byte hot path stays branch-free. The region walk runs across N worker
+// threads via `RunParallelScan`.
 
 namespace {
 
@@ -783,10 +776,9 @@ void DispatchScanChunk(const std::uint8_t* buf,
     }
 }
 
-// SEH-leaf window copier + value scanner (A-M6). Copies stride-aligned 64 KiB
-// windows (+ `typeSize - 1` overlap so straddling values are owned by exactly
-// one window) through leaf `ReadSeh`, keeping all `matches.push_back()` outside
-// `__try` so `std::bad_alloc` unwinds cleanly instead of being swallowed.
+// Scans one chunk in stride-aligned windows, each reading `typeSize - 1` bytes
+// past the positions it owns, so a straddling value belongs to exactly one
+// window. Returns false on a memory fault.
 bool ScanValueChunkSafe(const std::uint8_t* base,
                         std::size_t          size,
                         const ValueScanRequest& req,
@@ -796,18 +788,19 @@ bool ScanValueChunkSafe(const std::uint8_t* base,
     if (typeSize == 0u || size < typeSize) return true;
     const std::size_t stride  = req.alignment ? req.alignment : typeSize;
     const std::size_t step    = AlignedWindowStep(stride);
-    const std::size_t maxCopy = step + typeSize - 1u;
-    auto& scratch = ThreadLocalScanWindow(maxCopy);
+    // A step wider than the window owns its first position and no other.
+    const std::size_t maxCopy = std::min(step, kScanWindowBytes) + typeSize - 1u;
+    std::uint8_t scratch[kScanWindowBytes + kMaxWindowOverlap];
 
     for (std::size_t off = 0; off < size; off += step) {
         if (matches.size() >= limit) return true;
         const std::size_t rem = size - off;
         if (rem < typeSize) break;
         const std::size_t copyLen = std::min<std::size_t>(rem, maxCopy);
-        if (!ReadSeh(base + off, scratch.data(), copyLen)) {
+        if (!ReadSeh(base + off, scratch, copyLen)) {
             return false;
         }
-        DispatchScanChunk(scratch.data(), base + off, copyLen, req, matches, limit);
+        DispatchScanChunk(scratch, base + off, copyLen, req, matches, limit);
     }
     return true;
 }
@@ -840,7 +833,6 @@ std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
         chunks, req.limit, &readFailureBytes,
         [&req](const std::uint8_t* base, std::size_t scanSize,
                std::vector<ValueScanCandidate>& local, std::size_t cap) -> bool {
-            // Leaf ReadSeh window copy + outside-SEH typed scan (A-M6).
             return ScanValueChunkSafe(base, scanSize, req, local, cap);
         });
     if (stats) stats->readFailureBytes = readFailureBytes.load();
@@ -895,7 +887,7 @@ bool ScanStringWindow(const std::uint8_t* buf, const std::uint8_t* origBase,
                 mask &= mask - 1;   // clear lowest set bit
             }
         }
-        // A-M11: advance `i` to the next multiple of `stride` so the scalar
+        // Advance `i` to the next multiple of `stride` so the scalar
         // tail stays on the `0, stride, 2*stride, ...` alignment grid when
         // `stride` does not divide 32 (e.g. 3, 5, 6, 7, 64).
         if (stride > 1u) {
@@ -920,28 +912,59 @@ bool ScanStringWindow(const std::uint8_t* buf, const std::uint8_t* origBase,
     return true;
 }
 
-// SEH-leaf window copier + string scanner (A-M6). Copies stride-aligned 64 KiB
-// windows (+ `needleSize - 1` overlap) through leaf `ReadSeh`, keeping all
-// `matches.push_back()` outside `__try`.
+// Compares live memory with `expected` without copying it to the heap.
+bool EqualsLiveMemory(const std::uint8_t* addr, const std::uint8_t* expected,
+                      std::size_t size) noexcept {
+    std::uint8_t block[1024];
+    while (size > 0) {
+        const std::size_t n = std::min(size, sizeof(block));
+        if (!ReadSeh(addr, block, n) || std::memcmp(block, expected, n) != 0) return false;
+        addr += n;
+        expected += n;
+        size -= n;
+    }
+    return true;
+}
+
+// Scans one chunk for the needle in stride-aligned windows, each reading far
+// enough past the positions it owns to hold the whole needle (or its probe, see
+// kMaxWindowOverlap). Returns false on a memory fault.
 bool ScanStringChunkSafe(const std::uint8_t* base, std::size_t size,
                          const std::uint8_t* needle, std::size_t needleSize,
                          std::size_t stride,
                          std::vector<StringScanCandidate>& matches,
                          std::size_t limit) {
     if (needleSize == 0u || size < needleSize) return true;
-    const std::size_t step    = AlignedWindowStep(stride);
-    const std::size_t maxCopy = step + needleSize - 1u;
-    auto& scratch = ThreadLocalScanWindow(maxCopy);
+    const std::size_t step      = AlignedWindowStep(stride);
+    const std::size_t probeSize = std::min(needleSize, kMaxWindowOverlap);
+    // A step wider than the window owns its first position and no other.
+    const std::size_t maxCopy   = std::min(step, kScanWindowBytes) + probeSize - 1u;
+    std::uint8_t scratch[kScanWindowBytes + kMaxWindowOverlap];
+    std::vector<StringScanCandidate> probeHits;
 
     for (std::size_t off = 0; off < size; off += step) {
         if (matches.size() >= limit) return true;
         const std::size_t rem = size - off;
         if (rem < needleSize) break;
         const std::size_t copyLen = std::min<std::size_t>(rem, maxCopy);
-        if (!ReadSeh(base + off, scratch.data(), copyLen)) {
+        if (!ReadSeh(base + off, scratch, copyLen)) {
             return false;
         }
-        ScanStringWindow(scratch.data(), base + off, copyLen, needle, needleSize, stride, matches, limit);
+        if (probeSize == needleSize) {
+            ScanStringWindow(scratch, base + off, copyLen, needle, needleSize, stride, matches, limit);
+            continue;
+        }
+        probeHits.clear();
+        ScanStringWindow(scratch, base + off, copyLen, needle, probeSize, stride, probeHits,
+                         static_cast<std::size_t>(-1));
+        for (StringScanCandidate hit : probeHits) {
+            const auto* at = static_cast<const std::uint8_t*>(hit.addr);
+            if (static_cast<std::size_t>(base + size - at) < needleSize) break;
+            if (!EqualsLiveMemory(at + probeSize, needle + probeSize, needleSize - probeSize)) continue;
+            hit.length = needleSize;
+            matches.push_back(hit);
+            if (matches.size() >= limit) return true;
+        }
     }
     return true;
 }

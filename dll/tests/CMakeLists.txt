@@ -20,15 +20,21 @@ set_target_properties(discrete_pin_probe PROPERTIES
 
 add_executable(discrete_dll_test
     dll_core_test.cpp
+    pipe_server_test.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/GroupScanSession.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Logger.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/MainThreadDispatcher.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Memory.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/shared/PipeServer.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/SnapshotSession.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ValueScanSession.cpp
 )
 
 add_dependencies(discrete_dll_test discrete_pin_probe)
+
+# Compiles in the seams that let the tests run the real server on a pipe name of
+# their own.
+target_compile_definitions(discrete_dll_test PRIVATE DISCRETE_PIPE_SERVER_TESTING)
 
 target_link_libraries(discrete_dll_test PRIVATE advapi32)
 

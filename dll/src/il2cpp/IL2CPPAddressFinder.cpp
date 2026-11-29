@@ -1528,7 +1528,7 @@ void SweepRegionPaged(
     std::uintptr_t minKlass, std::uintptr_t maxKlass,
     const std::vector<std::uintptr_t>& classSet,
     std::size_t& qwordsScanned,
-    OnHit&& onHit) noexcept
+    OnHit&& onHit)
 {
     constexpr std::size_t kPage = 4096;
     std::uintptr_t buf[kPage / sizeof(std::uintptr_t)];
@@ -1584,7 +1584,7 @@ void SweepRegion(
     std::unordered_map<Il2CppClass*, std::vector<std::uintptr_t>>& byClass,
     std::size_t perClassCap,
     std::size_t& totalInstances,
-    std::size_t& qwordsScanned) noexcept
+    std::size_t& qwordsScanned)
 {
     SweepRegionPaged(base, size, minKlass, maxKlass, classSet, qwordsScanned,
         [&](std::uintptr_t instAddr, std::uintptr_t qw) {
@@ -1609,7 +1609,7 @@ void SweepRegionFlat(
     std::uintptr_t minKlass, std::uintptr_t maxKlass,
     const std::vector<std::uintptr_t>& classSet,
     std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& out,
-    std::size_t& qwordsScanned) noexcept
+    std::size_t& qwordsScanned)
 {
     SweepRegionPaged(base, size, minKlass, maxKlass, classSet, qwordsScanned,
         [&](std::uintptr_t instAddr, std::uintptr_t qw) {
@@ -1719,9 +1719,8 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
         qScanned[tid] += qs;
     };
 
-    // Exception-safe worker pool (B-M10): joins started workers and drains
-    // remaining chunks inline on slot 0 if thread creation throws, instead of
-    // terminating the host process.
+    // Throws when a worker ran out of memory: its chunks were not swept, and a
+    // snapshot that misses instances must not look complete.
     Memory::Detail::RunIndexedWorkerPool(nthreads, worker);
 
     if (ScanCancel::IsCancelRequested()) {

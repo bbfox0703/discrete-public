@@ -40,6 +40,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -54,10 +55,12 @@
 #include <type_traits>
 #include <vector>
 
-namespace {
+#include "pipe_server_test.h"
 
-int g_checks   = 0;
-int g_failures = 0;
+namespace {
+std::atomic<int> g_checks{0};
+std::atomic<int> g_failures{0};
+}  // namespace
 
 void CheckImpl(bool cond, const char* expr, const char* file, int line) {
     ++g_checks;
@@ -67,7 +70,7 @@ void CheckImpl(bool cond, const char* expr, const char* file, int line) {
     }
 }
 
-#define CHECK(expr) CheckImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
+namespace {
 
 // ============================================================================
 // C-H1 — Field offset normalization ([ThreadStatic] SIZE_MAX -> -1)
@@ -494,18 +497,24 @@ void Test_AH2_ScannerExceptionSafety() {
         CHECK(count.load() == kItems);
     }
 
-    // 4. Worker throws std::bad_alloc inside a spawned std::thread:
-    //    must be caught inside safeWorker without calling std::terminate.
+    // 4. Worker throws std::bad_alloc inside a spawned std::thread: no
+    //    std::terminate, every worker joined, and the caller is told.
     {
         std::atomic<int> runs{0};
-        Detail::RunWorkerPool(
-            2,
-            [&]() {
-                runs.fetch_add(1, std::memory_order_relaxed);
-                throw std::bad_alloc();
-            },
-            [](auto fn) { return std::thread(fn); });
+        bool reported = false;
+        try {
+            Detail::RunWorkerPool(
+                2,
+                [&]() {
+                    runs.fetch_add(1, std::memory_order_relaxed);
+                    throw std::bad_alloc();
+                },
+                [](auto fn) { return std::thread(fn); });
+        } catch (const std::exception&) {
+            reported = true;
+        }
         CHECK(runs.load() == 2);
+        CHECK(reported);
     }
 
     // 5. Live end-to-end ScanForValue + ScanForString over a VirtualAlloc RW page.
@@ -929,79 +938,98 @@ void Test_BH2_AddressBoundsAndDynamicKlass() {
 }
 
 // ============================================================================
-// A-M1 + A-L7 — Per-client scan-monitor slot & atomic ScanCancel state
+// A-M1 + A-L7 — Per-connection cancel tokens & atomic token state
 // ============================================================================
 void Test_AM1_PerClientScanCancelAndAtomicState() {
     namespace SC = Discrete::ScanCancel;
 
-    CHECK(SC::ActiveCount() == 0ull);
+    CHECK(SC::CurrentToken().OwnerPid() == 0u);
+    CHECK(SC::CurrentToken().ActiveCount() == 0ull);
     CHECK(!SC::IsCancelRequested());
 
-    // Stray RequestCancel with no active scope must NOT arm the cancel flag.
-    SC::RequestCancel();
+    // With no scan running nothing is cancelled, and nothing stays armed.
+    CHECK(SC::RequestCancelAll() == 0u);
     CHECK(!SC::IsCancelRequested());
 
-    // Simulate two concurrent pipe clients: Client A enters a scan Scope while
-    // Client B stays in a non-scan RPC. Client B's monitor checks depthB (0)
-    // instead of global ActiveCount (1), so Client B never cancels Client A.
-    std::atomic<int>  depthA{0};
-    std::atomic<int>  depthB{0};
-    std::atomic<bool> aEntered{false};
-    std::atomic<bool> bChecked{false};
+    // Four connections: two of one client program, one each of two others.
+    SC::ClientToken uiBulk(100u);
+    SC::ClientToken uiInteractive(100u);
+    SC::ClientToken bridge(200u);
+    SC::ClientToken unknown(0u);
 
-    std::thread clientA([&]() {
-        SC::ClientSlotGuard slotA(depthA);
-        CHECK(depthA.load() == 0);
-        {
-            SC::Scope outer;
-            CHECK(depthA.load() == 1);
-            CHECK(SC::ActiveCount() == 1ull);
-            CHECK(!SC::IsCancelRequested());
-            aEntered.store(true, std::memory_order_release);
-            while (!bChecked.load(std::memory_order_acquire)) {
-                ::Sleep(1);
-            }
-            // Client B disconnected without holding a Scope -> A stays uncancelled.
-            CHECK(!SC::IsCancelRequested());
-            {
+    std::atomic<int>  entered{0};
+    std::atomic<bool> release{false};
+    auto client = [&](SC::ClientToken& token, bool scans) {
+        return std::thread([&, scans]() {
+            SC::ClientSlotGuard slot(token);
+            CHECK(&SC::CurrentToken() == &token);
+            if (scans) {
+                SC::Scope outer;
                 SC::Scope inner;
-                CHECK(depthA.load() == 2);
-                CHECK(SC::ActiveCount() == 2ull);
-                SC::RequestCancel();
-                CHECK(SC::IsCancelRequested());
+                CHECK(token.ActiveCount() == 2ull);
+                entered.fetch_add(1);
+                while (!release.load()) ::Sleep(1);
+            } else {
+                entered.fetch_add(1);
+                while (!release.load()) ::Sleep(1);
             }
-            // Inner scope left, outer still active -> cancel remains armed.
-            CHECK(depthA.load() == 1);
-            CHECK(SC::ActiveCount() == 1ull);
-            CHECK(SC::IsCancelRequested());
-        }
-        // Outermost scope left -> both counters zero and cancel cleared.
-        CHECK(depthA.load() == 0);
-    });
+            // The last scope clears the flag: it cannot leak into the next scan.
+            CHECK(token.ActiveCount() == 0ull);
+            CHECK(!SC::IsCancelRequested());
+        });
+    };
+    std::thread t1 = client(uiBulk, true);
+    std::thread t2 = client(uiInteractive, false);
+    std::thread t3 = client(bridge, true);
+    std::thread t4 = client(unknown, true);
+    while (entered.load() < 4) ::Sleep(1);
 
-    std::thread clientB([&]() {
-        SC::ClientSlotGuard slotB(depthB);
-        while (!aEntered.load(std::memory_order_acquire)) {
-            ::Sleep(1);
-        }
-        // Global scan is active, but Client B's own depth is 0 -> monitor MUST NOT probe/cancel.
-        CHECK(SC::ActiveCount() == 1ull);
-        CHECK(depthB.load(std::memory_order_acquire) == 0);
-        bChecked.store(true, std::memory_order_release);
-    });
+    // A connection without a scan has nothing to cancel.
+    CHECK(!uiInteractive.RequestCancel());
 
-    clientA.join();
-    clientB.join();
+    // Cancel by program reaches its other connection and no other program.
+    CHECK(SC::RequestCancelForOwner(uiInteractive.OwnerPid()) == 1u);
+    CHECK(uiBulk.IsCancelRequested());
+    CHECK(!bridge.IsCancelRequested());
+    CHECK(!unknown.IsCancelRequested());
 
-    CHECK(SC::ActiveCount() == 0ull);
-    CHECK(!SC::IsCancelRequested());
+    // An unknown program does not match a known one.
+    CHECK(SC::RequestCancelForOwner(0u) == 1u);
+    CHECK(unknown.IsCancelRequested());
+    CHECK(!bridge.IsCancelRequested());
+
+    // Cancel by connection.
+    CHECK(bridge.RequestCancel());
+    CHECK(bridge.IsCancelRequested());
+    CHECK(SC::RequestCancelForOwner(300u) == 0u);
+
+    release.store(true);
+    t1.join(); t2.join(); t3.join(); t4.join();
+
+    // Connections that are gone are no longer reachable.
+    CHECK(SC::RequestCancelAll() == 0u);
+
+    // Pool threads poll the token of the thread that started the pool.
+    {
+        SC::ClientToken token(1u);
+        SC::ClientSlotGuard slot(token);
+        SC::Scope scope;
+        CHECK(token.RequestCancel());
+        std::atomic<int> sawCancel{0};
+        Discrete::Memory::Detail::RunIndexedWorkerPool(3, [&](unsigned int) {
+            if (SC::IsCancelRequested()) sawCancel.fetch_add(1);
+        });
+        CHECK(sawCancel.load() == 3);
+    }
 
     // A-L7 race test: concurrent Scope enter/exit vs RequestCancel must never
-    // leave a leaked armed cancel flag once all scopes have exited.
+    // leave an armed cancel flag once all scopes have exited.
     std::atomic<bool> done{false};
+    SC::ClientToken raced(1u);
+    SC::ClientSlotGuard slot(raced);
     std::thread canceller([&]() {
         while (!done.load(std::memory_order_relaxed)) {
-            SC::RequestCancel();
+            raced.RequestCancel();
         }
     });
     for (int i = 0; i < 20000; ++i) {
@@ -1009,7 +1037,7 @@ void Test_AM1_PerClientScanCancelAndAtomicState() {
     }
     done.store(true, std::memory_order_relaxed);
     canceller.join();
-    CHECK(SC::ActiveCount() == 0ull);
+    CHECK(raced.ActiveCount() == 0ull);
     CHECK(!SC::IsCancelRequested());
 }
 
@@ -1084,16 +1112,40 @@ void Test_AM2_PipeLineBufferPreservesPipelinedBytes() {
         CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::LineReady);
         CHECK(line.size() == 16u);
 
+        // Nothing is reported, and nothing is stored, before the oversized
+        // line's own '\n' has arrived.
         const std::string overNoNl(17u, 'B');
         lb.Append(overNoNl.data(), overNoNl.size());
-        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::TooLarge);
+        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::NeedMore);
+        CHECK(lb.PendingBytes() == 0u);
 
-        const std::string overWithNl = std::string(17u, 'C') + "\n{\"ok\":1}\n";
-        lb.Append(overWithNl.data(), overWithNl.size());
+        const std::string tail = std::string(3u, 'C') + "\n{\"ok\":1}\n";
+        lb.Append(tail.data(), tail.size());
         CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::TooLarge);
-        // Subsequent line after an oversized line still decodes cleanly if caller continues.
+        // The next line decodes cleanly, and the cap starts over for it.
         CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::LineReady);
         CHECK(line == "{\"ok\":1}");
+
+        const std::string overWithNl = std::string(17u, 'D') + "\n";
+        lb.Append(overWithNl.data(), overWithNl.size());
+        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::TooLarge);
+        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::NeedMore);
+    }
+
+    // 5. a line that never ends is given up on, not read forever.
+    {
+        LineBuffer lb(16u, 64u);
+        std::string line;
+        const std::string chunk(20u, 'E');
+        auto st = LineBuffer::ExtractStatus::NeedMore;
+        int appended = 0;
+        while (st == LineBuffer::ExtractStatus::NeedMore && appended < 100) {
+            lb.Append(chunk.data(), chunk.size());
+            ++appended;
+            st = lb.TryPopLine(line);
+        }
+        CHECK(st == LineBuffer::ExtractStatus::Flooded);
+        CHECK(appended == 4);
     }
 }
 
@@ -1313,14 +1365,21 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
         CHECK(qScanned[0] == 50u);
     }
 
-    // 4. RunIndexedWorkerPool: worker-body exception is contained (no std::terminate).
-    {
-        std::atomic<int> completed{0};
-        RunIndexedWorkerPool(3, [&](unsigned int tid) {
-            if (tid == 1) throw std::bad_alloc();
-            completed.fetch_add(1, std::memory_order_relaxed);
-        });
-        CHECK(completed.load() == 2);
+    // 4. RunIndexedWorkerPool: a worker-body exception is reported once the other
+    //    workers are done, on a pool thread and inline alike.
+    for (unsigned int threads : {3u, 1u}) {
+        std::atomic<unsigned int> completed{0};
+        bool reported = false;
+        try {
+            RunIndexedWorkerPool(threads, [&](unsigned int tid) {
+                if (tid == threads - 1) throw std::bad_alloc();
+                completed.fetch_add(1, std::memory_order_relaxed);
+            });
+        } catch (const ScanWorkerFailed&) {
+            reported = true;
+        }
+        CHECK(completed.load() == threads - 1);
+        CHECK(reported);
     }
 
     // 5. A-L15: ScanThreadCapScope is strictly thread-local and nests cleanly.
@@ -1356,7 +1415,7 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
     }
     CHECK(GetScanThreadCap() == 0u);
 
-    // 6. C-M1: ScanForPointer honours ScanCancel::Scope + RequestCancel and
+    // 6. C-M1: ScanForPointer honours a cancelled ScanCancel::Scope and
     //    recovers cleanly after the scope exits.
     {
         void* page = ::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -1369,7 +1428,7 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
 
             {
                 Discrete::ScanCancel::Scope scope;
-                Discrete::ScanCancel::RequestCancel();
+                Discrete::ScanCancel::CurrentToken().RequestCancel();
                 CHECK(Discrete::ScanCancel::IsCancelRequested());
                 auto cancelledMatches = ScanForPointer(sentinel, 16, nullptr, 0, 0, true);
                 CHECK(cancelledMatches.empty());
@@ -1605,6 +1664,36 @@ bool TestRawReadWithFilter(const void* src, void* dst, std::size_t n) noexcept {
     }
 }
 
+enum class RuntimeFault { DivideByZero, IllegalInstruction, CppThrow, AccessViolation };
+volatile int g_testZero = 0;
+
+void RaiseRuntimeFault(RuntimeFault kind) {
+    switch (kind) {
+        case RuntimeFault::DivideByZero:
+            g_testZero = 1 / g_testZero;
+            break;
+        case RuntimeFault::IllegalInstruction:
+            ::RaiseException(static_cast<DWORD>(EXCEPTION_ILLEGAL_INSTRUCTION), 0, 0, nullptr);
+            break;
+        case RuntimeFault::CppThrow:
+            throw 42;
+        case RuntimeFault::AccessViolation:
+            *static_cast<volatile int*>(nullptr) = 1;
+            break;
+    }
+}
+
+// Same shape as the runtime-call shims: noexcept, one call through a pointer.
+bool TestRuntimeCall(void (*fn)(RuntimeFault), RuntimeFault kind) noexcept {
+    __try {
+        fn(kind);
+        return true;
+    } __except (Discrete::Seh::RuntimeCallExceptionFilter(
+                    GetExceptionCode(), GetExceptionInformation())) {
+        return false;
+    }
+}
+
 void TestThrowInsideSehFilter() {
     __try {
         throw std::bad_alloc();
@@ -1630,6 +1719,28 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
     CHECK(Discrete::Seh::MemoryAccessExceptionFilter(0xE06D7363u /*MSVC C++*/, nullptr)
           == EXCEPTION_CONTINUE_SEARCH);
     CHECK(Discrete::Seh::MemoryAccessExceptionFilter(EXCEPTION_BREAKPOINT, nullptr)
+          == EXCEPTION_CONTINUE_SEARCH);
+
+    // A fault inside runtime or game code ends the call, not the process.
+    for (RuntimeFault kind : {RuntimeFault::DivideByZero, RuntimeFault::IllegalInstruction,
+                              RuntimeFault::CppThrow, RuntimeFault::AccessViolation}) {
+        CHECK(!TestRuntimeCall(&RaiseRuntimeFault, kind));
+    }
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_PRIV_INSTRUCTION), nullptr)
+          == EXCEPTION_EXECUTE_HANDLER);
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_FLT_INVALID_OPERATION), nullptr)
+          == EXCEPTION_EXECUTE_HANDLER);
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_STACK_OVERFLOW), nullptr)
+          == EXCEPTION_CONTINUE_SEARCH);
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_BREAKPOINT), nullptr)
+          == EXCEPTION_CONTINUE_SEARCH);
+    // The memory-read filter must not widen with it.
+    CHECK(Discrete::Seh::MemoryAccessExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_INT_DIVIDE_BY_ZERO), nullptr)
           == EXCEPTION_CONTINUE_SEARCH);
 
     // 2. A-M6: real C++ std::bad_alloc propagates cleanly through the SEH filter.
@@ -1713,6 +1824,59 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
             }
             CHECK(foundStr == 1);
 
+            // A needle longer than the window overlap, straddling a window seam,
+            // with a decoy that differs in its last byte only.
+            std::vector<std::uint8_t> longNeedle(9000u);
+            for (std::size_t i = 0; i < longNeedle.size(); ++i) {
+                longNeedle[i] = static_cast<std::uint8_t>((i * 7u + i / 251u) & 0xFFu);
+            }
+            const std::size_t realOff  = 60000u;
+            const std::size_t decoyOff = 140000u;
+            std::memcpy(bytes + realOff, longNeedle.data(), longNeedle.size());
+            std::memcpy(bytes + decoyOff, longNeedle.data(), longNeedle.size());
+            bytes[decoyOff + longNeedle.size() - 1u] ^= 0xFFu;
+            // The first bytes of the needle right before the region end: its tail
+            // must not be looked for past the end.
+            std::memcpy(bytes + kBufSize - 5000u, longNeedle.data(), 5000u);
+
+            StringScanRequest lreq{};
+            lreq.needle    = longNeedle;
+            lreq.alignment = 1;
+            lreq.limit     = 64;
+            int foundReal = 0, foundOther = 0;
+            for (const auto& h : ScanForString(lreq, nullptr)) {
+                if (h.addr == bytes + realOff && h.length == longNeedle.size()) ++foundReal;
+                else if (h.addr >= bytes && h.addr < bytes + kBufSize) ++foundOther;
+            }
+            CHECK(foundReal == 1);
+            CHECK(foundOther == 0);
+
+            ::VirtualFree(region, 0, MEM_RELEASE);
+        }
+    }
+
+    // 5. the scanners never report their own copies of game memory. A
+    //    region full of the target keeps every worker's window full of it too.
+    {
+        constexpr std::size_t kBufSize = 8u * 1024u * 1024u;
+        void* region = ::VirtualAlloc(nullptr, kBufSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        CHECK(region != nullptr);
+        if (region != nullptr) {
+            const std::uintptr_t sentinel = static_cast<std::uintptr_t>(
+                sizeof(void*) == 8 ? 0x1B2D3F4A5C6E7081ull : 0x1B2D3F4Aull);
+            auto* words = static_cast<std::uintptr_t*>(region);
+            const std::size_t wordCount = kBufSize / sizeof(std::uintptr_t);
+            std::fill(words, words + wordCount, sentinel);
+            std::size_t strays = 0;
+            for (int round = 0; round < 8; ++round) {
+                for (const void* p : ScanForPointer(sentinel, wordCount * 2u)) {
+                    if (p < static_cast<const void*>(words) ||
+                        p >= static_cast<const void*>(words + wordCount)) {
+                        ++strays;
+                    }
+                }
+            }
+            CHECK(strays == 0u);
             ::VirtualFree(region, 0, MEM_RELEASE);
         }
     }
@@ -2982,8 +3146,7 @@ void Test_AL11_LoggerAtomicAppendAndConcurrentRename() {
 
 }  // namespace
 
-// ============================================================================
-// Address operands of a 32-bit AOB pattern: the caller's memory query decides
+// =====================================================================// Address operands of a 32-bit AOB pattern: the caller's memory query decides
 // which 4-byte operands are wildcarded.
 // ============================================================================
 void Test_DR1_AobAddressOperands() {
@@ -3068,6 +3231,10 @@ void Test_DR5_MetadataLoadGate() {
 }
 
 int main() {
+=======
+int main(int argc, char** argv) {
+    if (argc == 2) return RunPipeServerChildMode(argv[1]);
+
     Test_CH1_NormalizeFieldOffset();
     Test_CH2_ResolveArrayElementLayout();
     Test_CH3_Il2CppFieldDefaultDecoder();
@@ -3098,12 +3265,13 @@ int main() {
     Test_AL11_LoggerAtomicAppendAndConcurrentRename();
     Test_DR1_AobAddressOperands();
     Test_DR5_MetadataLoadGate();
+    RunPipeServerTests();
 
     const char* arch = (sizeof(void*) == 4) ? "x86" : "x64";
     if (g_failures == 0) {
-        std::printf("discrete_dll_test (%s): %d checks passed, 0 failed\n", arch, g_checks);
+        std::printf("discrete_dll_test (%s): %d checks passed, 0 failed\n", arch, g_checks.load());
         return 0;
     }
-    std::fprintf(stderr, "discrete_dll_test (%s): %d/%d checks FAILED\n", arch, g_failures, g_checks);
+    std::fprintf(stderr, "discrete_dll_test (%s): %d/%d checks FAILED\n", arch, g_failures.load(), g_checks.load());
     return 1;
 }

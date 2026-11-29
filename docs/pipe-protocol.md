@@ -11,8 +11,9 @@ script that talks to it.
 | Pipe name | `\\.\pipe\DiscreteBfx` |
 | Direction | duplex (`InOut`) |
 | Framing | line-delimited UTF-8 JSON; each request and each response is one line terminated with `\n` |
-| Concurrency | up to 4 concurrent client connections (`kMaxPipeInstances = 4`), each served on its own worker thread; sessions (`snapshot*`, `beginValueScan`, `beginGroupScan`) are isolated per connection (`ownerClientId`) |
-| Lifetime | created by `Discrete_StartPipe` after `Discrete_Init`; torn down by `Discrete_StopPipe` or DLL unload |
+| Concurrency | up to 4 concurrent client connections (`kMaxPipeInstances = 4`), each served on its own worker thread; sessions (`snapshot*`, `beginValueScan`, `beginGroupScan`) are isolated per connection (`ownerClientId`), and so is cancellation (see [`cancelScan`](#cancelscan)) |
+| Lifetime | created by `Discrete_StartPipe` after `Discrete_Init`; torn down by `Discrete_StopPipe` or `Discrete_Shutdown`. The name is never shared between processes: while another one owns it (a second game, or a previous run that is still closing), the server retries every 0.25–2 s and the pipe comes up as soon as the name is free |
+| Line cap | a request line longer than 1 MiB is read to its end, skipped and answered with `-32600` and `"id": null`; the connection stays usable. A line that passes 64 MiB without a `\n` gets the client disconnected |
 
 Open from PowerShell:
 
@@ -63,7 +64,7 @@ Error codes raised by the dispatcher itself:
 | `-32700` | request line was not valid JSON |
 | `-32600` | request had no `cmd` field or exceeded max frame size |
 | `-32601` | `cmd` not registered (unknown command) |
-| `-32000` | handler threw a C++ exception (message is `what()`) |
+| `-32000` | handler threw a C++ exception (message is `what()`). A scan whose worker ran out of memory in the game process answers this way: it never returns the partial result |
 | `-32603` | internal: response failed to serialize (rare; should not happen with `error_handler_t::replace`) |
 
 **Handler-level errors (`result.error`):** Once a command dispatches to its
@@ -1201,9 +1202,20 @@ Stateful CE-style First Scan / Next Scan workflow.
 ### `cancelScan`
 
 Cooperative cancellation for an in-flight value scan, group scan, heap scan,
-or Rust xref/chain scan. Takes no arguments and returns `{ ok: true }`. Sent
-from an idle connection (in dual-pipe mode, the UI's interactive pipe) so the
-long-running scan loop on the bulk pipe aborts promptly.
+or Rust xref/chain scan. Takes no arguments and returns
+`{ ok: true, cancelled }`, where `cancelled` says whether a scan was running to
+be cancelled.
+
+A connection that is mid-scan cannot service a request, so `cancelScan` is sent
+on another one (in dual-pipe mode, the UI's interactive pipe, or a short-lived
+extra connection). It cancels the scans of **the calling program**: every scan
+running on a connection that the same client process opened, which the server
+knows from `GetNamedPipeClientProcessId`. The UI cannot cancel a CE bridge
+script's scan, nor the other way round. Two connections of one process that both
+scan are both cancelled.
+
+A client that disconnects mid-scan cancels the scan of that connection and no
+other, not even one that another connection of the same process runs.
 
 ### `beginGroupScan` / `refineGroupScan` / `queryGroupCandidates` / `endGroupScan`
 

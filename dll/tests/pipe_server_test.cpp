@@ -1,0 +1,424 @@
+// pipe_server_test.cpp — PipeServer over a real named pipe whose name belongs to
+// this test run, so a game with the DLL loaded cannot interfere.
+
+#include "pipe_server_test.h"
+
+#include "PipeServer.h"
+#include "ScanCancel.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdint>
+#include <new>
+#include <string>
+#include <thread>
+#include <utility>
+
+using nlohmann::json;
+namespace PS = Discrete::PipeServer;
+namespace SC = Discrete::ScanCancel;
+
+namespace {
+
+constexpr wchar_t kPipeNameEnv[] = L"DISCRETE_TEST_PIPE";
+constexpr int     kChildExitCode = 7;
+
+// Client end of the pipe. Overlapped, so a server that never answers fails a
+// check instead of hanging the test run.
+class TestClient {
+public:
+    TestClient() = default;
+    ~TestClient() { Close(); }
+    TestClient(const TestClient&)            = delete;
+    TestClient& operator=(const TestClient&) = delete;
+
+    bool Connect(const std::wstring& name, DWORD timeoutMs) {
+        const ULONGLONG deadline = ::GetTickCount64() + timeoutMs;
+        for (;;) {
+            pipe_ = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+            if (pipe_ != INVALID_HANDLE_VALUE) return true;
+            if (::GetTickCount64() >= deadline) return false;
+            ::Sleep(10);
+        }
+    }
+
+    void Close() {
+        if (pipe_ != INVALID_HANDLE_VALUE) ::CloseHandle(pipe_);
+        pipe_ = INVALID_HANDLE_VALUE;
+    }
+
+    bool Send(const std::string& line, DWORD timeoutMs = 10000) {
+        const std::string data = line + "\n";
+        std::size_t off = 0;
+        while (off < data.size()) {
+            DWORD n = 0;
+            if (!Io(true, const_cast<char*>(data.data()) + off,
+                    static_cast<DWORD>(data.size() - off), timeoutMs, n) || n == 0) {
+                return false;
+            }
+            off += n;
+        }
+        return true;
+    }
+
+    // Empty on timeout or disconnect.
+    std::string ReadLine(DWORD timeoutMs = 10000) {
+        for (;;) {
+            const auto nl = rx_.find('\n');
+            if (nl != std::string::npos) {
+                std::string line = rx_.substr(0, nl);
+                rx_.erase(0, nl + 1);
+                return line;
+            }
+            char buf[4096];
+            DWORD n = 0;
+            if (!Io(false, buf, sizeof(buf), timeoutMs, n) || n == 0) return {};
+            rx_.append(buf, n);
+        }
+    }
+
+    json Call(const std::string& cmd, DWORD timeoutMs = 10000) {
+        if (!Send(json{{"id", 1}, {"cmd", cmd}}.dump(), timeoutMs)) return json("send failed");
+        return Parse(ReadLine(timeoutMs));
+    }
+
+    static json Parse(const std::string& line) {
+        json j = json::parse(line, nullptr, /*allow_exceptions=*/false);
+        return j.is_discarded() ? json("no reply") : j;
+    }
+
+private:
+    bool Io(bool write, char* data, DWORD len, DWORD timeoutMs, DWORD& transferred) {
+        OVERLAPPED ov{};
+        ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (ov.hEvent == nullptr) return false;
+        const BOOL started = write ? ::WriteFile(pipe_, data, len, nullptr, &ov)
+                                   : ::ReadFile(pipe_, data, len, nullptr, &ov);
+        bool ok = started != FALSE || ::GetLastError() == ERROR_IO_PENDING;
+        if (ok) {
+            if (::WaitForSingleObject(ov.hEvent, timeoutMs) != WAIT_OBJECT_0) ::CancelIoEx(pipe_, &ov);
+            ok = ::GetOverlappedResult(pipe_, &ov, &transferred, TRUE) != FALSE;
+        }
+        ::CloseHandle(ov.hEvent);
+        return ok;
+    }
+
+    HANDLE      pipe_ = INVALID_HANDLE_VALUE;
+    std::string rx_;
+};
+
+bool IsEcho(const json& reply) {
+    return reply.is_object() && reply.contains("result") && reply["result"] == "echo";
+}
+
+int ErrorCode(const json& reply) {
+    if (!reply.is_object() || !reply.contains("error")) return 0;
+    return reply["error"].value("code", 0);
+}
+
+bool WaitFor(const std::atomic<int>& counter, int atLeast, DWORD timeoutMs = 10000) {
+    const ULONGLONG deadline = ::GetTickCount64() + timeoutMs;
+    while (counter.load() < atLeast) {
+        if (::GetTickCount64() >= deadline) return false;
+        ::Sleep(5);
+    }
+    return true;
+}
+
+// "block" holds its worker until released and does not react to a cancel.
+std::atomic<int>  g_blockEntered{0};
+std::atomic<bool> g_blockRelease{false};
+// "scan" runs until it is cancelled or released.
+std::atomic<int>  g_scanEntered{0};
+std::atomic<int>  g_scanCancelled{0};
+std::atomic<bool> g_scanRelease{false};
+
+void RegisterTestHandlers() {
+    PS::RegisterHandler("echo", [](const json&) -> json { return "echo"; });
+    PS::RegisterHandler("throwStd", [](const json&) -> json { throw std::bad_alloc(); });
+    PS::RegisterHandler("throwOther", [](const json&) -> json { throw 42; });
+    PS::RegisterHandler("block", [](const json&) -> json {
+        g_blockEntered.fetch_add(1);
+        while (!g_blockRelease.load()) ::Sleep(5);
+        return "unblocked";
+    });
+    PS::RegisterHandler("scan", [](const json&) -> json {
+        SC::Scope scope;
+        g_scanEntered.fetch_add(1);
+        while (!g_scanRelease.load() && !SC::IsCancelRequested()) ::Sleep(5);
+        const bool cancelled = SC::IsCancelRequested();
+        if (cancelled) g_scanCancelled.fetch_add(1);
+        return json{{"cancelled", cancelled}};
+    });
+    PS::RegisterHandler("cancelScan", [](const json&) -> json {
+        return SC::RequestCancelForOwner(SC::CurrentToken().OwnerPid());
+    });
+}
+
+// Starts this executable again in a child mode.
+class ChildProcess {
+public:
+    explicit ChildProcess(const wchar_t* mode) {
+        wchar_t exe[MAX_PATH * 2] = {};
+        ::GetModuleFileNameW(nullptr, exe, _countof(exe));
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" " + mode;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        if (::CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            ::CloseHandle(pi.hThread);
+            process_ = pi.hProcess;
+        }
+    }
+    ~ChildProcess() {
+        if (process_ == nullptr) return;
+        Kill();
+        ::CloseHandle(process_);
+    }
+    ChildProcess(const ChildProcess&)            = delete;
+    ChildProcess& operator=(const ChildProcess&) = delete;
+
+    bool Started() const { return process_ != nullptr; }
+    void Kill() { ::TerminateProcess(process_, 99); }
+    DWORD WaitExitCode(DWORD timeoutMs) {
+        DWORD code = STILL_ACTIVE;
+        if (::WaitForSingleObject(process_, timeoutMs) == WAIT_OBJECT_0) {
+            ::GetExitCodeProcess(process_, &code);
+        }
+        return code;
+    }
+
+private:
+    HANDLE process_ = nullptr;
+};
+
+HANDLE CreateForeignInstance(const std::wstring& name) {
+    return ::CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                              PIPE_TYPE_BYTE, 4, 4096, 4096, 0, nullptr);
+}
+
+void Test_StartStopAndDispatchErrors(const std::wstring& name) {
+    CHECK(!PS::IsRunning());
+    PS::Stop();   // stopping a stopped server is a no-op
+    for (int round = 0; round < 3; ++round) {
+        CHECK(PS::Start());
+        CHECK(PS::IsRunning());
+        CHECK(!PS::Start());
+        TestClient c;
+        CHECK(c.Connect(name, 5000));
+        CHECK(IsEcho(c.Call("echo")));
+        PS::Stop();
+        CHECK(!PS::IsRunning());
+        CHECK(PS::ActiveClientCount() == 0);
+        CHECK(c.ReadLine(2000).empty());
+    }
+
+    CHECK(PS::Start());
+    TestClient c;
+    CHECK(c.Connect(name, 5000));
+    CHECK(ErrorCode(c.Call("nonexistent")) == -32601);
+    CHECK(c.Send("{not json") && ErrorCode(TestClient::Parse(c.ReadLine())) == -32700);
+    CHECK(c.Send("[1,2]") && ErrorCode(TestClient::Parse(c.ReadLine())) == -32600);
+    CHECK(ErrorCode(c.Call("throwStd")) == -32000);
+    // An exception that is not a std::exception costs the request, not more.
+    CHECK(ErrorCode(c.Call("throwOther")) == -32000);
+    CHECK(IsEcho(c.Call("echo")));
+    PS::Stop();
+}
+
+// Another owner of the pipe name delays the server, nothing else.
+void Test_PipeNameConflict(const std::wstring& name) {
+    HANDLE foreign = CreateForeignInstance(name);
+    CHECK(foreign != INVALID_HANDLE_VALUE);
+
+    CHECK(PS::Start());
+    ::Sleep(700);
+    CHECK(PS::IsRunning());
+    CHECK(!PS::Start());   // the enable script's second StartPipe
+
+    // Stopping while it waits for the name is prompt, and so is a restart.
+    const ULONGLONG t0 = ::GetTickCount64();
+    PS::Stop();
+    CHECK(::GetTickCount64() - t0 < 1500);
+    CHECK(PS::Start());
+    ::Sleep(300);
+
+    ::CloseHandle(foreign);
+    TestClient c;
+    CHECK(c.Connect(name, 8000));
+    CHECK(IsEcho(c.Call("echo")));
+    PS::Stop();
+}
+
+// A client worker of the previous run still holds an instance.
+void Test_RestartWithLingeringClient(const std::wstring& name) {
+    g_blockEntered.store(0);
+    g_blockRelease.store(false);
+    CHECK(PS::Start());
+    TestClient lingering;
+    CHECK(lingering.Connect(name, 5000));
+    CHECK(lingering.Send(json{{"id", 9}, {"cmd", "block"}}.dump()));
+    CHECK(WaitFor(g_blockEntered, 1));
+
+    PS::Stop();
+    CHECK(PS::ActiveClientCount() == 1);
+
+    CHECK(PS::Start());
+    TestClient fresh;
+    CHECK(fresh.Connect(name, 5000));
+    CHECK(IsEcho(fresh.Call("echo")));
+
+    // The old worker finishes its request and carries on.
+    g_blockRelease.store(true);
+    const json reply = TestClient::Parse(lingering.ReadLine());
+    CHECK(reply.is_object() && reply.value("id", 0) == 9 && reply["result"] == "unblocked");
+    CHECK(IsEcho(lingering.Call("echo")));
+    PS::Stop();
+    CHECK(PS::ActiveClientCount() == 0);
+}
+
+// An exception out of the request loop, next to the live monitor thread.
+void Test_WorkerExceptionDropsOneClient(const std::wstring& name) {
+    CHECK(PS::Start());
+    TestClient victim;
+    TestClient other;
+    CHECK(victim.Connect(name, 5000));
+    CHECK(IsEcho(victim.Call("echo")));
+    CHECK(other.Connect(name, 5000));
+    CHECK(IsEcho(other.Call("echo")));
+
+    PS::Testing::SetBeforeDispatch([]() { throw std::bad_alloc(); });
+    CHECK(victim.Send(json{{"id", 1}, {"cmd", "echo"}}.dump()));
+    CHECK(victim.ReadLine(5000).empty());
+    PS::Testing::SetBeforeDispatch(nullptr);
+
+    CHECK(IsEcho(other.Call("echo")));
+    TestClient again;
+    CHECK(again.Connect(name, 5000));
+    CHECK(IsEcho(again.Call("echo")));
+    PS::Stop();
+}
+
+// An oversized request gets its answer and the connection survives.
+void Test_OversizedRequestIsAnswered(const std::wstring& name) {
+    CHECK(PS::Start());
+    TestClient c;
+    CHECK(c.Connect(name, 5000));
+    const std::string big =
+        "{\"id\":5,\"cmd\":\"echo\",\"args\":{\"hex\":\"" + std::string(5u * 1024u * 1024u / 2u, '0') + "\"}}";
+    CHECK(c.Send(big));
+    const json reply = TestClient::Parse(c.ReadLine());
+    CHECK(ErrorCode(reply) == -32600);
+    CHECK(reply.is_object() && reply.contains("id") && reply["id"].is_null());
+    CHECK(IsEcho(c.Call("echo")));
+    PS::Stop();
+}
+
+// cancelScan reaches the caller's own scans, a disconnect only its own.
+void Test_CancelIsPerClient(const std::wstring& name) {
+    g_scanEntered.store(0);
+    g_scanCancelled.store(0);
+    g_scanRelease.store(false);
+    CHECK(PS::Start());
+
+    ChildProcess otherProgram(L"scan-client");
+    CHECK(otherProgram.Started());
+    CHECK(WaitFor(g_scanEntered, 1));
+
+    TestClient bulk;
+    CHECK(bulk.Connect(name, 5000));
+    CHECK(bulk.Send(json{{"id", 1}, {"cmd", "scan"}}.dump()));
+    CHECK(WaitFor(g_scanEntered, 2));
+
+    // Sent on a second connection of the same program, as the UI does.
+    TestClient interactive;
+    CHECK(interactive.Connect(name, 5000));
+    json reply = interactive.Call("cancelScan");
+    CHECK(reply.is_object() && reply["result"] == 1);
+    reply = TestClient::Parse(bulk.ReadLine());
+    CHECK(reply.is_object() && reply["result"]["cancelled"] == true);
+    CHECK(g_scanCancelled.load() == 1);   // the other program still scans
+
+    // The other program dies: its scan is cancelled, this one's is not.
+    CHECK(bulk.Send(json{{"id", 2}, {"cmd", "scan"}}.dump()));
+    CHECK(WaitFor(g_scanEntered, 3));
+    otherProgram.Kill();
+    CHECK(WaitFor(g_scanCancelled, 2));
+    ::Sleep(400);
+    CHECK(g_scanCancelled.load() == 2);
+
+    // Nor does one connection's disconnect cancel the same program's other scan.
+    {
+        TestClient second;
+        CHECK(second.Connect(name, 5000));
+        CHECK(second.Send(json{{"id", 3}, {"cmd", "scan"}}.dump()));
+        CHECK(WaitFor(g_scanEntered, 4));
+    }
+    CHECK(WaitFor(g_scanCancelled, 3));
+    ::Sleep(400);
+    CHECK(g_scanCancelled.load() == 3);
+
+    g_scanRelease.store(true);
+    reply = TestClient::Parse(bulk.ReadLine());
+    CHECK(reply.is_object() && reply["result"]["cancelled"] == false);
+    PS::Stop();
+}
+
+// A process may end while the server runs.
+void Test_ProcessExitWithServerRunning() {
+    ChildProcess child(L"exit-with-server");
+    CHECK(child.Started());
+    CHECK(child.WaitExitCode(20000) == static_cast<DWORD>(kChildExitCode));
+}
+
+std::wstring PipeNameFromEnv() {
+    wchar_t buf[256] = {};
+    const DWORD n = ::GetEnvironmentVariableW(kPipeNameEnv, buf, _countof(buf));
+    return (n > 0 && n < _countof(buf)) ? std::wstring(buf) : std::wstring();
+}
+
+// The server keeps a pointer to the name.
+std::wstring g_name;
+
+}  // namespace
+
+int RunPipeServerChildMode(const char* mode) {
+    ::SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    const std::string which = mode;
+    g_name = PipeNameFromEnv();
+    if (g_name.empty()) return 2;
+
+    if (which == "exit-with-server") {
+        g_name += L"_exit";
+        PS::Testing::SetPipeName(g_name.c_str());
+        RegisterTestHandlers();
+        TestClient c;
+        if (!PS::Start() || !c.Connect(g_name, 5000) || !IsEcho(c.Call("echo"))) return 3;
+        return kChildExitCode;
+    }
+    if (which == "scan-client") {
+        TestClient c;
+        if (!c.Connect(g_name, 5000)) return 4;
+        c.Call("scan", 60000);
+        return 0;
+    }
+    return 5;
+}
+
+void RunPipeServerTests() {
+    g_name = L"\\\\.\\pipe\\DiscreteServerTest_" + std::to_wstring(::GetCurrentProcessId()) +
+             L"_" + std::to_wstring(::GetTickCount64());
+    ::SetEnvironmentVariableW(kPipeNameEnv, g_name.c_str());
+    PS::Testing::SetPipeName(g_name.c_str());
+    RegisterTestHandlers();
+
+    Test_StartStopAndDispatchErrors(g_name);
+    Test_PipeNameConflict(g_name);
+    Test_RestartWithLingeringClient(g_name);
+    Test_WorkerExceptionDropsOneClient(g_name);
+    Test_OversizedRequestIsAnswered(g_name);
+    Test_CancelIsPerClient(g_name);
+    Test_ProcessExitWithServerRunning();
+}

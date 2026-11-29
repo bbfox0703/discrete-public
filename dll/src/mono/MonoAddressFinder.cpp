@@ -1112,10 +1112,11 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
 
 namespace {
 
-// Strict SEH-leaf region sweeper (B-M6): copies 64 KiB windows through
-// SehCopyRegionWindow into a local stack buffer, then filters and pushes
-// candidates strictly outside __try so std::bad_alloc / vector growth never
-// executes inside an SEH frame.
+// SEH-leaf region sweeper: copies 64 KiB windows through SehCopyRegionWindow
+// into a local stack buffer, then filters and pushes candidates outside __try,
+// so vector growth never runs inside an SEH frame. Throws std::bad_alloc when a
+// candidate cannot be stored: dropping the rest of a region would turn into a
+// truncated snapshot or index that looks complete.
 void SehSweepRegionLoad(const std::uint8_t* base, std::size_t size,
                          std::vector<std::uintptr_t>& outQwords,
                          std::vector<const std::uint8_t*>& outAddrs)
@@ -1130,27 +1131,27 @@ void SehSweepRegionLoad(const std::uint8_t* base, std::size_t size,
     try {
         outQwords.reserve(outQwords.size() + want);
         outAddrs.reserve(outAddrs.size() + want);
-
-        std::uintptr_t windowBuf[kWindowWords];
-        std::size_t off = 0;
-        while (off + kWordBytes <= size) {
-            const std::size_t avail = size - off;
-            const std::size_t chunkBytes = (avail < kWindowBytes ? avail : kWindowBytes) & ~(kWordBytes - 1u);
-            if (chunkBytes == 0) break;
-            if (!SehCopyRegionWindow(base + off, windowBuf, chunkBytes)) {
-                break;  // unreadable page partway through region
-            }
-            const std::size_t words = chunkBytes / kWordBytes;
-            for (std::size_t i = 0; i < words; ++i) {
-                const std::uintptr_t qw = windowBuf[i];
-                if (!IsPlausibleMonoVtableCandidate(qw)) continue;
-                outQwords.push_back(qw);
-                outAddrs.push_back(base + off + i * kWordBytes);
-            }
-            off += chunkBytes;
-        }
     } catch (const std::bad_alloc&) {
-        // Keep whatever was collected so far rather than crashing/terminating.
+        // A hint only: far fewer words than this are plausible candidates.
+    }
+
+    std::uintptr_t windowBuf[kWindowWords];
+    std::size_t off = 0;
+    while (off + kWordBytes <= size) {
+        const std::size_t avail = size - off;
+        const std::size_t chunkBytes = (avail < kWindowBytes ? avail : kWindowBytes) & ~(kWordBytes - 1u);
+        if (chunkBytes == 0) break;
+        if (!SehCopyRegionWindow(base + off, windowBuf, chunkBytes)) {
+            break;  // unreadable page partway through region
+        }
+        const std::size_t words = chunkBytes / kWordBytes;
+        for (std::size_t i = 0; i < words; ++i) {
+            const std::uintptr_t qw = windowBuf[i];
+            if (!IsPlausibleMonoVtableCandidate(qw)) continue;
+            outQwords.push_back(qw);
+            outAddrs.push_back(base + off + i * kWordBytes);
+        }
+        off += chunkBytes;
     }
 }
 

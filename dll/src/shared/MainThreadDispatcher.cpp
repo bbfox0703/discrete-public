@@ -238,6 +238,10 @@ void Shutdown() {
     AbortPendingLocked();
 }
 
+void AbandonForProcessExit() noexcept {
+    g_initialized.store(false);
+}
+
 bool IsInitialized() {
     return g_initialized.load();
 }

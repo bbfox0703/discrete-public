@@ -94,7 +94,7 @@ public sealed class PingResult
     [JsonPropertyName("error")] public string? Error { get; set; }
 }
 
-/// <summary>`cancelScan` ack — arms the DLL's cooperative scan-cancel flag.</summary>
+/// <summary>`cancelScan` ack. <see cref="Cancelled"/>: a scan of this program was running.</summary>
 public sealed class CancelScanResult
 {
     [JsonPropertyName("ok")]        public bool    Ok        { get; set; }

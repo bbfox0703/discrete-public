@@ -58,7 +58,7 @@ constexpr std::size_t kMaxQueuedItems = 256;
 // frames without false-alarming while still detecting paused/frozen games.
 constexpr std::int64_t kHealthyWindowMs = 1000;
 
-// Bounds for client-supplied `main_thread_timeout_ms` on pipe RPCs (C-M3).
+// Bounds for client-supplied `main_thread_timeout_ms` on pipe RPCs.
 // Clamping prevents negative values from turning SubmitAndWait into INFINITE
 // or oversized values from wedging a pipe worker indefinitely.
 constexpr std::int32_t kMinMainThreadTimeoutMs     = 1;
@@ -73,9 +73,8 @@ constexpr std::int32_t ClampMainThreadTimeoutMs(std::int32_t raw) noexcept {
 
 /// Poll `counter` until it reaches <= 0 or `timeoutMs` of real wall-clock time
 /// (GetTickCount64) has elapsed. Returns true iff the counter drained to <= 0.
-/// Shared by MainThreadHook::Uninstall (A-M7) and PipeServer::Stop so neither
-/// relies on iteration-counted Sleep(1) loops (which stretch ~15x under the
-/// default 15.6 ms system timer tick).
+/// A wall-clock deadline, because an iteration-counted Sleep(1) loop stretches
+/// ~15x under the default 15.6 ms system timer tick.
 bool WaitUntilZeroWithDeadline(const std::atomic<int>& counter,
                                std::uint64_t timeoutMs,
                                std::uint32_t pollSleepMs = 1) noexcept;
@@ -103,11 +102,14 @@ using WorkFn = std::function<void()>;
 bool Init();
 
 /// Wake and abort all currently queued Pending work items without disabling
-/// the dispatcher (A-M8). Called by PipeServer::Stop() before draining worker
-/// threads so workers blocked in SubmitAndWait wake promptly.
+/// the dispatcher, so workers blocked in SubmitAndWait wake promptly.
 void AbortPending();
 
-/// Mark the dispatcher uninitialized and abort all pending work (A-M8).
+/// Make the main-thread tick a no-op for the rest of the process. Takes no lock
+/// and touches no container, so it is safe from DLL_PROCESS_DETACH.
+void AbandonForProcessExit() noexcept;
+
+/// Mark the dispatcher uninitialized and abort all pending work.
 /// Does not uninstall backend MinHook detours (caller runs MainThreadHook::Uninstall).
 void Shutdown();
 

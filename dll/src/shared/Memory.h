@@ -76,7 +76,7 @@ std::vector<ThreadStackRange> CollectThreadStackRanges();
 // walk (IL2CPPAddressFinder::FindAllInstances).
 unsigned int ScanThreadCount() noexcept;
 
-// Per-scan thread cap (2026-06-08; thread-local since A-L15). The Value Search
+// Per-scan thread cap. The Value Search
 // "Parallel" toggle lets the user force single-threaded scanning on games whose
 // anti-tamper reacts to many threads hammering memory in parallel, without
 // touching the hardware default everywhere else. A scan handler opens a
@@ -177,10 +177,11 @@ struct ValueScanStats {
 // Returns at most `req.limit` matches.
 //
 // The scan runs in-process across a bounded worker pool (or single-threaded
-// when capped / on thread-creation fallback), with SEH protection covering each
-// 1 MB chunk so AC-stripped pages don't crash the host. Failed chunks count
-// toward `stats->readFailureBytes` without aborting the scan.
-// May throw std::bad_alloc under severe memory pressure (caught by PipeServer).
+// when capped / on thread-creation fallback); memory is read through an SEH
+// leaf, so AC-stripped pages don't crash the host. A chunk that could not be
+// read counts toward `stats->readFailureBytes` without aborting the scan.
+// Throws when the scan could not be completed (out of memory): it never returns
+// a partial list for that reason.
 //
 // For float / double, comparison uses `std::fabs(value - target) <= tolerance`.
 // For integers, exact bitwise comparison.
@@ -236,7 +237,7 @@ struct StringScanCandidate {
 
 // Scans committed RW pages (with the same MEM_IMAGE + thread-stack
 // filtering as ScanForValue) for the needle byte sequence at the
-// requested alignment. May throw std::bad_alloc under severe memory pressure.
+// requested alignment. Throws when the scan could not be completed.
 std::vector<StringScanCandidate> ScanForString(const StringScanRequest& req,
                                                 ValueScanStats* stats = nullptr);
 

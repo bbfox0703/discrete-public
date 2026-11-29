@@ -2465,15 +2465,15 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Cooperative cancel of an in-flight value scan. The UI sends this on a
-    // SECOND pipe connection (the scanning connection is mid-scan and can't
-    // service a request); the long scan loops poll the flag and bail, freeing
-    // their work via RAII. No-op if nothing is scanning (RequestCancel is gated
-    // on g_scanActive). Registered once — backend-agnostic.
+    // Cooperative cancel of the calling program's in-flight scans. A connection
+    // that is mid-scan cannot service a request, so a client sends this on
+    // another connection; the owner is the client process, so a scan another
+    // program runs is left alone. A no-op when nothing of the caller's scans.
     PipeServer::RegisterHandler(MagicStrings::CmdCancelScan,
         [](const json& /*args*/) -> json {
-        Discrete::ScanCancel::RequestCancel();
-        return json{{"ok", true}, {"cancelled", true}};
+        const std::size_t cancelled = ScanCancel::RequestCancelForOwner(
+            ScanCancel::CurrentToken().OwnerPid());
+        return json{{"ok", true}, {"cancelled", cancelled > 0}};
     });
 
     // ----------------------------------------------------------------------
@@ -10618,10 +10618,10 @@ int Discrete_Init() {
 
 void Discrete_Shutdown() {
     if (!g_initialized.exchange(false)) return;
-    // A-M8: disable the main-thread dispatcher and abort all pending queued
+    // Disable the main-thread dispatcher and abort all pending queued
     // work BEFORE PipeServer::Stop() drains client workers. Otherwise a worker
     // blocked in SubmitAndWait (e.g. paused/loading game) cannot wake up until
-    // its RPC timeout, forcing PipeServer::Stop() to time out and leak g_stopEvent.
+    // its RPC timeout, and PipeServer::Stop() times out.
     // Backend MinHook detours stay armed until after Stop() so any work item
     // already Running on the main thread finishes and signals its event cleanly.
     Discrete::MainThreadDispatcher::Shutdown();
