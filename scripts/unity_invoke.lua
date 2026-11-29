@@ -117,7 +117,7 @@ local function parseValue(s, i)
                 elseif nx == 'b' then out[#out + 1] = '\b'
                 elseif nx == 'f' then out[#out + 1] = '\f'
                 elseif nx == 'u' then
-                    -- E-L7: Decode \uXXXX (and UTF-16 surrogate pairs \uD800-\uDBFF
+                    -- Decode \uXXXX (and UTF-16 surrogate pairs \uD800-\uDBFF
                     -- + \uDC00-\uDFFF) to valid UTF-8 (never CESU-8).
                     local hex = s:sub(j + 2, j + 5)
                     local cp = tonumber(hex, 16) or 0xFFFD
@@ -223,6 +223,28 @@ end
 
 local serialize  -- fwd-decl
 
+-- A table with this metatable is an already-rendered JSON token: serialize()
+-- emits its `token` verbatim. It carries values a Lua number cannot hold, such
+-- as the upper half of the UInt64 range.
+local RAW_JSON = {}
+local function rawJson(token) return setmetatable({ token = token }, RAW_JSON) end
+
+-- Render a Lua number as a JSON number that reads back bit-identical: integers
+-- through %d, floats through %.17g (tostring keeps 14 digits only). NaN and
+-- Infinity have no JSON number form and raise, so a caller never sends a value
+-- the DLL would read as something else.
+local function numberToJson(v)
+    if math.type(v) == "integer" then return string.format("%d", v) end
+    if v ~= v or v == math.huge or v == -math.huge then
+        error(TAG .. " cannot serialize a non-finite number (" .. tostring(v) .. ")")
+    end
+    if v == 0 and 1 / v < 0 then return "-0.0" end
+    if v == math.floor(v) and math.abs(v) < 1e15 then
+        return string.format("%d", v)
+    end
+    return string.format("%.17g", v)
+end
+
 -- Detect "array-shaped" Lua tables: 1..#t with no string keys. Empty
 -- table is treated as object {}; callers needing an empty array build
 -- it explicitly via `{ [0]=true }` workaround — but in practice we never
@@ -240,23 +262,10 @@ serialize = function(v)
     local ty = type(v)
     if v == nil           then return "null" end
     if ty == "boolean"    then return v and "true" or "false" end
-    if ty == "number"     then
-        -- E-L7: JSON RFC 8259 forbids NaN / Infinity (Lua tostring emits "inf"
-        -- / "-nan", which breaks downstream JSON parsers). Encode as null.
-        if v ~= v or v == math.huge or v == -math.huge then
-            return "null"
-        end
-        -- Avoid scientific notation for integer-valued numbers — keeps the
-        -- wire output readable when the user inspects the request line in
-        -- a log file. Lua's default tostring(1e6) → "1000000" but tostring
-        -- of large ints can lose precision; %d for integers, %g for floats.
-        if v == math.floor(v) and math.abs(v) < 1e15 then
-            return string.format("%d", v)
-        end
-        return tostring(v)
-    end
+    if ty == "number"     then return numberToJson(v) end
     if ty == "string"     then return escapeStr(v) end
     if ty == "table" then
+        if getmetatable(v) == RAW_JSON then return v.token end
         if next(v) == nil then return "{}" end
         if isArray(v) then
             local parts = {}
@@ -308,13 +317,25 @@ local function _elapsedMs(startMs, fallbackMs)
     return fallbackMs
 end
 
+-- Poll interval while a worker owns the pipe. Most RPCs answer within a few
+-- milliseconds, so the first 50 ms poll at 1 ms and a batch of hundreds of RPCs
+-- is not paced by a fixed interval; a handler that takes longer is polled at
+-- 20 ms so a long wait does not spin CE's GUI thread.
+local kPollFastWindowMs = 50
+local kPollFastMs       = 1
+local kPollSlowMs       = 20
+local function _pollIntervalMs(elapsedMs)
+    if elapsedMs < kPollFastWindowMs then return kPollFastMs end
+    return kPollSlowMs
+end
+
 local function _closePipeOnce(state)
     local p = state.pipe
     state.pipe = nil
     if p ~= nil then pcall(function() p.destroy() end) end
 end
 
--- E-M4: Bounded-timeout pipe transaction. Uses CE's connectToPipe (native
+-- Bounded-timeout pipe transaction. Uses CE's connectToPipe (native
 -- overlapped timeout + CancelIo) inside createThread + GUI pump polling so
 -- callMethod (especially main_thread=true on a paused/minimized game) never
 -- freezes Cheat Engine indefinitely.
@@ -416,14 +437,16 @@ local function pipeTransact(line, timeoutMs)
             local totalDeadline = budget + kConnectRetryBudgetMs
             local tStart, tElapsed = _nowMs(), 0
             while not state.done do
-                if _elapsedMs(tStart, tElapsed) >= totalDeadline then
+                local waited = _elapsedMs(tStart, tElapsed)
+                if waited >= totalDeadline then
                     state.aborted = true
                     _closePipeOnce(state)
                     pcall(function() th.terminate() end)
                     return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
                 end
-                ceSleep(20)
-                tElapsed = tElapsed + 20
+                local step = _pollIntervalMs(waited)
+                ceSleep(step)
+                tElapsed = tElapsed + step
                 pump()
             end
             return state.resp, state.err
@@ -456,6 +479,98 @@ end
 -- hand-typing `{type="int32", value=...}` for every arg — both clearer at
 -- the call site and harder to typo.
 
+-- 64-bit integers must reach the wire exactly. A Lua 5.3 integer is signed 64
+-- bit, and a decimal literal or tonumber() beyond its range does not keep its
+-- value (it wraps or becomes a float, depending on the 5.3 release), so these
+-- range-check decimal strings as text. They accept an integer (for uint64 a negative one is the two's-complement bit
+-- pattern of a hex literal such as 0xFFFFFFFFFFFFFFFF), a decimal or 0x string,
+-- or a float that holds an exact integer, and raise on anything else.
+local kU64MaxText    = "18446744073709551615"
+local kI64MaxText    = "9223372036854775807"
+local kI64MinAbsText = "9223372036854775808"
+
+-- True when the digit string is <= the limit, both without leading zeros.
+local function digitsWithin(s, limit)
+    return #s < #limit or (#s == #limit and s <= limit)
+end
+
+-- Decimal text of an integer's bit pattern read as unsigned.
+local function uint64Text(n)
+    if n >= 0 then return string.format("%d", n) end
+    local tens = (n >> 1) // 5      -- unsigned n // 10
+    return string.format("%d%d", tens, n - tens * 10)
+end
+
+local function hexStringToInt(s)
+    local hex = s:match("^0[xX](%x+)$")
+    if hex == nil then return nil end
+    hex = hex:gsub("^0+", "")
+    if #hex > 16 then return nil end
+    return tonumber("0x" .. (hex == "" and "0" or hex))
+end
+
+local function int64Value(v, label)
+    local n = v
+    if type(v) == "string" then
+        local s = v:match("^%s*(.-)%s*$")
+        local sign, digits = s:match("^([+-]?)(%d+)$")
+        if digits ~= nil then
+            digits = digits:gsub("^0+(%d)", "%1")
+            if not digitsWithin(digits, sign == "-" and kI64MinAbsText or kI64MaxText) then
+                n = nil
+            elseif digits == kI64MinAbsText then
+                n = math.mininteger
+            else
+                n = tonumber(digits)
+                if sign == "-" then n = -n end
+            end
+        else
+            n = hexStringToInt(s)
+        end
+    end
+    if math.type(n) == "float" and n >= -2^63 and n < 2^63 then n = math.tointeger(n) end
+    if math.type(n) ~= "integer" then
+        error(TAG .. " " .. label .. ": not an exact 64-bit integer: " .. tostring(v))
+    end
+    return n
+end
+
+local function uint64Value(v, label)
+    local n = v
+    if type(v) == "string" then
+        local s = v:match("^%s*(.-)%s*$")
+        if s:match("^%d+$") then
+            s = s:gsub("^0+(%d)", "%1")
+            if digitsWithin(s, kU64MaxText) then return rawJson(s) end
+            n = nil
+        else
+            n = hexStringToInt(s)
+        end
+    end
+    if math.type(n) == "float" then
+        if n >= 0 and n < 2^63 then         n = math.tointeger(n)
+        elseif n >= 2^63 and n < 2^64 then  n = math.tointeger(n - 2^64)
+        end
+    end
+    if math.type(n) ~= "integer" then
+        error(TAG .. " " .. label .. ": not an exact unsigned 64-bit integer: " .. tostring(v))
+    end
+    if n >= 0 then return n end
+    return rawJson(uint64Text(n))
+end
+
+-- JSON has no NaN / Infinity; the DLL reads these tags for float / double args.
+local function floatValue(v, label)
+    local n = tonumber(v)
+    if n == nil then
+        error(TAG .. " " .. label .. ": expected a number, got " .. tostring(v))
+    end
+    if n ~= n then return "NaN" end
+    if n == math.huge then return "Infinity" end
+    if n == -math.huge then return "-Infinity" end
+    return n
+end
+
 function argNull()                  return { type = "null"   } end
 function argBool(v)                 return { type = "bool",   value = v and true or false } end
 function argByte(v)                 return { type = "byte",   value = v } end
@@ -465,10 +580,10 @@ function argInt16(v)                return { type = "int16",  value = v } end
 function argUInt16(v)               return { type = "uint16", value = v } end
 function argInt32(v)                return { type = "int32",  value = v } end
 function argUInt32(v)               return { type = "uint32", value = v } end
-function argInt64(v)                return { type = "int64",  value = v } end
-function argUInt64(v)               return { type = "uint64", value = v } end
-function argFloat(v)                return { type = "float",  value = v } end
-function argDouble(v)               return { type = "double", value = v } end
+function argInt64(v)                return { type = "int64",  value = int64Value(v, "argInt64") } end
+function argUInt64(v)               return { type = "uint64", value = uint64Value(v, "argUInt64") } end
+function argFloat(v)                return { type = "float",  value = floatValue(v, "argFloat") } end
+function argDouble(v)               return { type = "double", value = floatValue(v, "argDouble") } end
 function argChar(v)
     -- Accept either a 1-char string or a numeric code-unit. The DLL handler
     -- accepts both forms, but normalising on the Lua side keeps the JSON
@@ -735,7 +850,9 @@ function prettyPrint(r)
     if rv == nil then
         rendered = "(null)"
     elseif type(rv) == "number" then
-        if rv == math.floor(rv) and math.abs(rv) < 1e15 then
+        if rt == "System.UInt64" and math.type(rv) == "integer" then
+            rendered = uint64Text(rv)
+        elseif rv == math.floor(rv) and math.abs(rv) < 1e15 then
             rendered = string.format("%d", rv)
         else
             rendered = tostring(rv)
@@ -833,6 +950,12 @@ local function _wireValueFor(wireType, v)
         end
         error(TAG .. " setField: bad bool value: " .. tostring(v))
     end
+    if t == "int64"  or t == "long"   or t == "system.int64"  then
+        return int64Value(v, "setField")
+    end
+    if t == "uint64" or t == "ulong"  or t == "system.uint64" then
+        return uint64Value(v, "setField")
+    end
     -- Numeric primitives — pass the Lua number through; the DLL clamps
     -- to the type's range and returns a soft error if out-of-range.
     if t == "byte"   or t == "uint8"  or t == "system.byte"
@@ -841,8 +964,6 @@ local function _wireValueFor(wireType, v)
     or t == "uint16" or t == "ushort" or t == "system.uint16"
     or t == "int32"  or t == "int"    or t == "system.int32"
     or t == "uint32" or t == "uint"   or t == "system.uint32"
-    or t == "int64"  or t == "long"   or t == "system.int64"
-    or t == "uint64" or t == "ulong"  or t == "system.uint64"
     or t == "float"  or t == "single" or t == "system.single"
     or t == "double" or t == "system.double" then
         if type(v) ~= "number" then

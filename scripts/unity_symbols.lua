@@ -93,7 +93,7 @@ local function escapeStr(s)
     return '"' .. out .. '"'
 end
 
--- E-L7: Full JSON value parser with proper escape decoding (\n/\r/\t/\b/\f/
+-- Full JSON value parser with proper escape decoding (\n/\r/\t/\b/\f/
 -- \uXXXX including UTF-16 surrogate pairs to valid UTF-8) and strict error
 -- reporting on malformed tokens instead of `#m` on nil.
 local function parseValue(s, i)
@@ -199,13 +199,25 @@ local function _elapsedMs(startMs, fallbackMs)
     return fallbackMs
 end
 
+-- Poll interval while a worker owns the pipe. Most RPCs answer within a few
+-- milliseconds, so the first 50 ms poll at 1 ms and a batch of hundreds of RPCs
+-- is not paced by a fixed interval; a handler that takes longer is polled at
+-- 20 ms so a long wait does not spin CE's GUI thread.
+local kPollFastWindowMs = 50
+local kPollFastMs       = 1
+local kPollSlowMs       = 20
+local function _pollIntervalMs(elapsedMs)
+    if elapsedMs < kPollFastWindowMs then return kPollFastMs end
+    return kPollSlowMs
+end
+
 local function _closePipeOnce(state)
     local p = state.pipe
     state.pipe = nil
     if p ~= nil then pcall(function() p.destroy() end) end
 end
 
--- E-M4: Bounded-timeout pipe transaction. Prefers CE's connectToPipe (native
+-- Bounded-timeout pipe transaction. Prefers CE's connectToPipe (native
 -- overlapped timeout + CancelIo) inside createThread with GUI pump polling so
 -- a stalled DLL handler cannot freeze Cheat Engine indefinitely.
 local function pipeTransact(line, timeoutMs)
@@ -302,40 +314,45 @@ local function pipeTransact(line, timeoutMs)
             local totalDeadline = budget + kConnectRetryBudgetMs
             local tStart, tElapsed = _nowMs(), 0
             while not state.done do
-                if _elapsedMs(tStart, tElapsed) >= totalDeadline then
+                local waited = _elapsedMs(tStart, tElapsed)
+                if waited >= totalDeadline then
                     state.aborted = true
                     _closePipeOnce(state)
                     pcall(function() th.terminate() end)
                     return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
                 end
-                ceSleep(20)
-                tElapsed = tElapsed + 20
+                local step = _pollIntervalMs(waited)
+                ceSleep(step)
+                tElapsed = tElapsed + step
                 pump()
             end
             return state.resp, state.err
         end
     end
 
+    -- No worker thread: the transaction blocks this thread, so give CE's message
+    -- queue a timeslice to refill first (CE's `sleep` pumps nothing by itself).
+    if type(ceSleep) == "function" then ceSleep(1) end
     return runner({ done = false, aborted = false, inWorker = false, pipe = nil })
 end
 
 local function rpc(cmd, args, timeoutMs)
-    -- Yield to CE's Windows message pump every RPC. registerClassSymbols on
-    -- a 300+ method class issues that many back-to-back pipe round-trips on
-    -- CE's main thread; without this CE appears hung for the duration of
-    -- the loop. BOTH calls are needed and they do different jobs: pump()
-    -- drains the message queue, while sleep(1) yields the timeslice so the
-    -- queue actually refills. CE's `sleep` is a bare Win32 Sleep and pumps
-    -- nothing on its own. Per-method cost is ~1 ms, so 330 methods ~= +330 ms.
+    -- Drain CE's Windows message queue every RPC. registerClassSymbols on a
+    -- 300+ method class issues that many back-to-back pipe round-trips on CE's
+    -- main thread; without this CE appears hung for the duration of the loop.
+    -- The timeslice that lets the queue refill comes from pipeTransact's wait,
+    -- whose shortest poll is one sleep(1) -- up to one Windows timer tick.
     pump()
-    if sleep then sleep(1) end
     nextId = nextId + 1
     local parts = {}
     for k, v in pairs(args or {}) do
         local val
         if type(v) == "number" then
-            if v ~= v or v == math.huge or v == -math.huge then val = "null"
-            else val = tostring(v) end
+            if math.type(v) == "integer" then val = string.format("%d", v)
+            elseif v ~= v or v == math.huge or v == -math.huge then
+                error(TAG .. " rpc(" .. tostring(cmd) .. "): '" .. tostring(k) ..
+                      "' is a non-finite number")
+            else val = string.format("%.17g", v) end
         elseif type(v) == "boolean" then
             val = v and "true" or "false"
         else
@@ -589,10 +606,15 @@ function registerMethodSymbol(symbolName, assembly, ns, className, methodName, s
     }
     if sigFilter and sigFilter ~= "" then args.signatureMatch = sigFilter end
 
-    local resp = rpc("findMethodInstances", args)
+    local okRpc, resp = pcall(rpc, "findMethodInstances", args)
+    if not okRpc then
+        err("%s: %s", symbolName, tostring(resp))
+        return false
+    end
     if resp.error or (resp.result and resp.result.error) then
-        err("findMethodInstances failed for %s: %s",
-            symbolName, resp.error or resp.result.error)
+        local e = resp.error or resp.result.error
+        if type(e) == "table" then e = e.message or e.code end
+        err("findMethodInstances failed for %s: %s", symbolName, tostring(e))
         return false
     end
     local r = resp.result
@@ -601,35 +623,46 @@ function registerMethodSymbol(symbolName, assembly, ns, className, methodName, s
         return false
     end
 
-    -- E-L8: Multiple matches with a non-empty sigFilter means the filter was
-    -- ambiguous — always surface via err() (unconditional, sets
-    -- DISCRETE_HAD_ERROR) and refuse to silently pick the first overload.
-    -- With nil/empty filter, the first compiled match is by design.
-    if #r.matches > 1 and sigFilter and sigFilter ~= "" then
-        err("%s: sigFilter '%s' is ambiguous — matched %d overloads (refusing to pick first):",
-            symbolName, sigFilter, #r.matches)
-        for i, m in ipairs(r.matches) do
-            err("  [%d] %s%s  @ %s", i, methodName,
-                m.signature or "", tostring(m.address))
+    -- Only a compiled match has an address to register. Abstract methods and
+    -- open generic definitions come back with compiled=false (Foo<T>(string)
+    -- renders the same signature as its sibling Foo(string)), so they are not
+    -- candidates and cannot make the filter ambiguous.
+    local usable = {}
+    for _, m in ipairs(r.matches) do
+        local addr = m.address
+        if m.compiled and addr and addr ~= "" then
+            local addrInt = tonumber((addr:gsub("^0x", "")), 16)
+            if addrInt and addrInt ~= 0 then
+                usable[#usable + 1] = { match = m, address = addrInt }
+            end
         end
+    end
+    if #usable == 0 then
+        err("%s: all matched overloads were uncompiled/abstract", symbolName)
         return false
     end
 
-    for _, m in ipairs(r.matches) do
-        local addr = m.address
-        if m.compiled and addr and addr ~= "0x0" and addr ~= "" then
-            local addrInt = tonumber(addr:gsub("^0x", ""), 16)
-            if addrInt and addrInt ~= 0 then
-                registerSymbol(symbolName, addrInt, true)
-                log("%s = %X  // %s%s", symbolName, addrInt,
-                    methodName, m.signature or "")
-                return true
+    -- A non-empty sigFilter that leaves two addresses is ambiguous: refuse
+    -- instead of silently picking one. With no filter, the first compiled match
+    -- is by design.
+    if sigFilter and sigFilter ~= "" then
+        for i = 2, #usable do
+            if usable[i].address ~= usable[1].address then
+                err("%s: sigFilter '%s' is ambiguous — matched %d overloads (refusing to pick first):",
+                    symbolName, sigFilter, #usable)
+                for n, u in ipairs(usable) do
+                    err("  [%d] %s%s  @ %s", n, methodName,
+                        u.match.signature or "", tostring(u.match.address))
+                end
+                return false
             end
         end
     end
 
-    err("%s: all matched overloads were uncompiled/abstract", symbolName)
-    return false
+    local hit = usable[1]
+    registerSymbol(symbolName, hit.address, true)
+    log("%s = %X  // %s%s", symbolName, hit.address, methodName, hit.match.signature or "")
+    return true
 end
 
 log("Loaded. registerClassSymbols(asm, ns, cls) — bulk class symbols.")

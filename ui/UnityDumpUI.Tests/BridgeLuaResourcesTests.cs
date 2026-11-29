@@ -226,7 +226,7 @@ public class BridgeLuaResourcesTests
         Assert.Contains("[\"string\"]", content);
         Assert.Contains("_discrete_split_sig_params", content);
         Assert.Contains("ambiguous overload match", content);
-        Assert.Contains("ambiguous signature match", content);
+        Assert.Contains("_discrete_register_unique", content);
     }
 
     [Theory]

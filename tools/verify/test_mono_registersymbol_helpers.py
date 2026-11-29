@@ -20,6 +20,10 @@ on Cheat Engine's own Lua 5.3 VM (ce_lua53_host.py) to verify:
   7. Ambiguity rejection (`eprint`, `_G.DISCRETE_HAD_ERROR = true`, returns
      `false`, does NOT register any symbol) in BOTH `discrete_mono_registerSymbolEx`
      and `discrete_mono_registerSymbolBySignatureMatch`.
+  8. Generic instantiations and nested types match across Mono's two renderings
+     (`List<System.Int32>` <-> `List`1<int>`, `Outer.Inner` <-> `Outer/Inner`).
+  9. Open generic siblings and candidates without an address never make a match
+     ambiguous and are never handed to `mono_compile_method`.
 """
 
 from __future__ import annotations
@@ -71,9 +75,15 @@ _G.mono_method_getSignature = function(m)
   if type(s) == "function" then return s() end
   return s
 end
+local compiled = {}
 _G.mono_compile_method = function(m)
-  return currentAddrs[m] or 0
+  compiled[m] = true
+  local a = currentAddrs[m]
+  if type(a) == "function" then return a() end
+  return a or 0
 end
+local currentFull = {}
+_G.mono_method_getFullName = function(m) return currentFull[m] or "" end
 
 -- Load the real helper script
 dofile(helperPath)
@@ -86,12 +96,15 @@ local function reset(spec)
   currentParams = {}
   currentSigs = {}
   currentAddrs = {}
+  currentFull = {}
+  compiled = {}
   for idx, item in ipairs(spec) do
     local id = idx * 10
     currentMethods[#currentMethods + 1] = { name = item.name, method = id }
     currentParams[id] = item.params
     currentSigs[id] = item.sig
     currentAddrs[id] = item.addr
+    currentFull[id] = item.full
   end
 end
 
@@ -199,6 +212,73 @@ reset({
 })
 check(_G.discrete_mono_registerSymbolEx("sym_ord2", "", "Foo", "Ord", { "System.String", "System.Int32" }) == true, "typename order")
 check(registered["sym_ord2"] == 0x6002, "typename order addr")
+
+-- 7. Generic instantiations: the UI sends mono_type_get_name text, CE renders mono_signature_get_desc text
+reset({
+  { name = "Add", params = { parameters = { {} } }, sig = "System.Collections.Generic.List`1<int>", addr = 0x7001 },
+  { name = "Add", params = { parameters = { {} } }, sig = "System.Collections.Generic.List`1<uint>", addr = 0x7002 },
+  { name = "Add", params = { parameters = { {} } }, sig = "System.Collections.Generic.List`1<int>[]", addr = 0x7003 },
+  { name = "Add", params = { parameters = { {} } }, sig = "System.Collections.Generic.HashSet`1<int>", addr = 0x7004 },
+  { name = "Add", params = { parameters = { {} } },
+    sig = "System.Collections.Generic.Dictionary`2<string, System.Collections.Generic.List`1<Game.Outer/Inner>>", addr = 0x7005 },
+  { name = "Add", params = { parameters = { {} } }, sig = "Game.Outer/Inner&", addr = 0x7006 },
+})
+local function ex(sym, types)
+  return _G.discrete_mono_registerSymbolEx(sym, "", "Foo", "Add", types)
+end
+check(ex("g_int", { "System.Collections.Generic.List<System.Int32>" }) == true, "List<Int32> matches List`1<int>")
+check(registered["g_int"] == 0x7001, "List<int> addr")
+check(ex("g_il", { "System.Collections.Generic.List`1<System.UInt32>" }) == true, "IL-form arity matches too")
+check(registered["g_il"] == 0x7002, "List<uint> is not List<int>")
+check(ex("g_arr", { "System.Collections.Generic.List<System.Int32>[]" }) == true, "List<int>[]")
+check(registered["g_arr"] == 0x7003, "List<int>[] addr")
+check(ex("g_set", { "System.Collections.Generic.HashSet<System.Int32>" }) == true, "HashSet<int>")
+check(registered["g_set"] == 0x7004, "HashSet<int> addr")
+check(ex("g_dict", { "System.Collections.Generic.Dictionary<System.String,System.Collections.Generic.List<Game.Outer.Inner>>" }) == true,
+      "nested generic arguments")
+check(registered["g_dict"] == 0x7005, "Dictionary addr")
+check(ex("g_nested", { "Game.Outer.Inner&" }) == true, "nested type, byref")
+check(registered["g_nested"] == 0x7006, "nested type addr")
+check(rawget(_G, "DISCRETE_HAD_ERROR") == false, "no errors on generic matches")
+check(ex("g_none", { "System.Collections.Generic.List<System.Int64>" }) == false, "List<long> matches nothing")
+check(registered["g_none"] == nil, "and registers nothing")
+
+-- 8. Load(string) + Load<T>(string): the generic definition is no candidate and is never compiled
+local loadPair = {
+  { name = "Load", params = nil, sig = "string", addr = 0x8001, full = "UnityEngine.Resources:Load (string)" },
+  { name = "Load", params = nil, sig = "string", addr = 0x8002, full = "UnityEngine.Resources:Load<T> (string)" },
+}
+reset(loadPair)
+check(_G.discrete_mono_registerSymbolEx("s_load", "UnityEngine", "Resources", "Load", { "System.String" }) == true,
+      "an open generic sibling does not make Ex ambiguous")
+check(registered["s_load"] == 0x8001, "the non-generic overload is registered")
+check(compiled[20] == nil, "the generic definition is never compiled")
+reset(loadPair)
+check(_G.discrete_mono_registerSymbolBySignatureMatch("s_load2", "UnityEngine", "Resources", "Load", { "System.String" }, {}) == true,
+      "nor BySignatureMatch")
+check(registered["s_load2"] == 0x8001 and compiled[20] == nil, "same outcome")
+
+-- 9. A candidate that yields no address (0, nil, or a throw) drops out
+reset({
+  { name = "Run", params = nil, sig = "int", addr = 0 },
+  { name = "Run", params = nil, sig = "int", addr = 0x9001 },
+  { name = "Run", params = nil, sig = "int", addr = function() error("pipe gone") end },
+  { name = "Run", params = nil, sig = "int", addr = 0x9001 },
+})
+check(_G.discrete_mono_registerSymbolEx("s_run", "", "Foo", "Run", { "System.Int32" }) == true, "one distinct address")
+check(registered["s_run"] == 0x9001, "its address")
+
+-- 10. Only generic definitions match, or nothing compiles: refuse with an error
+reset({ { name = "Gen", params = nil, sig = "int", addr = 0xA001, full = "Foo:Gen<T> (int)" } })
+check(_G.discrete_mono_registerSymbolEx("s_gen", "", "Foo", "Gen", { "System.Int32" }) == false, "only generic")
+check(registered["s_gen"] == nil and rawget(_G, "DISCRETE_HAD_ERROR") == true, "refused with an error")
+reset({ { name = "Abs", params = nil, sig = "int", addr = 0 } })
+check(_G.discrete_mono_registerSymbolEx("s_abs", "", "Foo", "Abs", { "System.Int32" }) == false, "abstract")
+check(registered["s_abs"] == nil and rawget(_G, "DISCRETE_HAD_ERROR") == true, "refused with an error")
+
+-- 11. A compiler-generated name that starts with '<' is not an argument list
+reset({ { name = "Cg", params = nil, sig = "Foo/<Bar>d__1", addr = 0xB001 } })
+check(_G.discrete_mono_registerSymbolEx("s_cg", "", "Foo", "Cg", { "Foo.<Bar>d__1" }) == true, "compiler-generated name")
 
 _origPrint(string.format("OK: %d Lua checks passed", passed))
 '''

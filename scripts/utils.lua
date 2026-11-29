@@ -37,7 +37,7 @@ M.debugOn = debugOn
 -- See M.callDLL for why this must never be nil.
 local kDllCallTimeoutMs = 10000
 
--- Named-pipe RPC defaults (E-M4). Same finite-timeout discipline as callDLL:
+-- Named-pipe RPC defaults. Same finite-timeout discipline as callDLL:
 -- AA {$lua} blocks run on CE's GUI thread, so pipe I/O must never block
 -- indefinitely if the DLL handler stalls.
 local PIPE_NAME             = "DiscreteBfx"
@@ -180,26 +180,25 @@ function M.callDLL(funcName, retType, ...)
     --     PipeServer::Stop waits up to ~2 s for the acceptor and ~2 s more to
     --     drain in-flight clients.
     local ret, why = executeCodeEx(1, kDllCallTimeoutMs, fn, ...)
-    if retType == "void" then return nil end
     if ret == nil then
-        -- CE hands back `nil, reason` and the reason distinguishes six quite
-        -- different problems ('Execution timeout', 'Failure launching thread',
-        -- 'Failure reading the result address', …). Report what CE already
-        -- worked out rather than guessing at it.
+        -- CE hands back `nil, reason` whatever the export's return type is (a
+        -- void call that ran still yields the result register), so this check
+        -- comes before the "void" exit: a void call that timed out is a failure.
         error(TAG .. " " .. funcName .. " call failed: " .. tostring(why))
     end
+    if retType == "void" then return nil end
     if retType == "bool" then return ret ~= 0 end
     return ret
 end
 
--- ---------- Bounded-timeout named-pipe RPC (E-M4) ----------------------
+-- ---------- Bounded-timeout named-pipe RPC ------------------------------
 --
 -- Sends one NDJSON request line to `\\.\pipe\DiscreteBfx` and reads back one
 -- newline-terminated JSON response line with a finite wall-clock ceiling.
 --
 -- Prefers CE's built-in `connectToPipe(name, timeoutMs)` (LuaPipeClient:
 -- FILE_FLAG_OVERLAPPED + WaitForSingleObject + CancelIo + OnTimeout) inside
--- `createThread`, while the calling GUI thread polls with `sleep(20); pump()`
+-- `createThread`, while the calling GUI thread polls with `sleep` + `pump()`
 -- so Cheat Engine stays responsive and never freezes indefinitely if the DLL
 -- handler stalls. Falls back to `io.open` only when `connectToPipe` is absent.
 local function _nowMs()
@@ -215,6 +214,18 @@ local function _elapsedMs(startMs, fallbackMs)
     local cur = _nowMs()
     if cur >= startMs then return cur - startMs end
     return fallbackMs
+end
+
+-- Poll interval while a worker owns the pipe. Most RPCs answer within a few
+-- milliseconds, so the first 50 ms poll at 1 ms and a batch of hundreds of RPCs
+-- is not paced by a fixed interval; a handler that takes longer is polled at
+-- 20 ms so a long wait does not spin CE's GUI thread.
+local kPollFastWindowMs = 50
+local kPollFastMs       = 1
+local kPollSlowMs       = 20
+local function _pollIntervalMs(elapsedMs)
+    if elapsedMs < kPollFastWindowMs then return kPollFastMs end
+    return kPollSlowMs
 end
 
 local function _closePipeOnce(state)
@@ -353,14 +364,16 @@ function M.pipeRpcRaw(line, timeoutMs)
             local tStart = _nowMs()
             local tElapsed = 0
             while not state.done do
-                if _elapsedMs(tStart, tElapsed) >= totalDeadline then
+                local waited = _elapsedMs(tStart, tElapsed)
+                if waited >= totalDeadline then
                     state.aborted = true
                     _closePipeOnce(state)
                     pcall(function() th.terminate() end)
                     return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
                 end
-                ceSleep(20)
-                tElapsed = tElapsed + 20
+                local step = _pollIntervalMs(waited)
+                ceSleep(step)
+                tElapsed = tElapsed + step
                 M.pump()
             end
             return state.resp, state.err
