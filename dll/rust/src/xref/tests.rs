@@ -71,6 +71,66 @@ fn rip_rex_hit_is_not_reported_again_as_six_byte_form() {
     assert_eq!(rip(&m, &[DcXrefSection { va: BASE, size: 0x80 }], t), vec![(0x08, 0x8B)]);
 }
 
+/// `head` bytes, then `mov eax, [rip+x]` (6-byte form) to `target`, then
+/// `ret`. Returns the code and the offset of the `mov`.
+fn six_byte_mov_after(head: &str, target: usize) -> (Vec<u8>, usize) {
+    let head = hex(head);
+    let at = head.len();
+    let mut b = vec![0xC3u8; 0x40];
+    b[..at].copy_from_slice(&head);
+    put_rip(&mut b, at, &[0x8B, 0x05], target);
+    (b, at)
+}
+
+#[test]
+fn rip_hit_start_rejects_a_rex_byte_that_ends_the_previous_instruction() {
+    let t = BASE + 0x9000;
+    let start = |b: &[u8], func: usize, hit: usize| {
+        let m = mem(b.to_vec(), vec![]);
+        // SAFETY: fake_read honours the dc_read_fn contract; `m` outlives the call.
+        let ip = unsafe {
+            dc_xref_rip_hit_start(BASE.wrapping_add(func), BASE + hit, Some(fake_read), &m as *const FakeMem as *mut c_void)
+        };
+        ip - BASE
+    };
+    // mov [rbx+48h], rax / mov eax, [rip+x]: the disp8 0x48 reads as REX.W.
+    let (b, at) = six_byte_mov_after("48 89 43 48", t);
+    let m = mem(b.clone(), vec![]);
+    let hits = rip(&m, &[DcXrefSection { va: BASE, size: b.len() }], t);
+    assert_eq!(hits, vec![(at - 1, 0x8B)], "the scan itself cannot tell");
+    assert_eq!(start(&b, 0, at - 1), at);
+    // A whole function before it, and a start in the middle of it.
+    let (b, at) = six_byte_mov_after("55 48 8B EC 83 F8 48 74 02 33 C0 83 C0 41", t);
+    assert_eq!(start(&b, 0, at - 1), at);
+    assert_eq!(start(&b, 4, at - 1), at);
+
+    // A real REX prefix stays.
+    let mut b = vec![0x90u8; 0x40];
+    put_rip(&mut b, 0x10, &[0x48, 0x8B, 0x05], t);
+    assert_eq!(start(&b, 0, 0x10), 0x10);
+    // So does a hit on a non-REX byte, whatever precedes it.
+    put_rip(&mut b, 0x20, &[0x8B, 0x05], t);
+    assert_eq!(start(&b, 0, 0x20), 0x20);
+
+    // Undecidable: unchanged. The function start is the hit, after it, unknown
+    // (0), or the decode runs over both addresses / into an invalid opcode.
+    let (b, at) = six_byte_mov_after("48 89 43 48", t);
+    assert_eq!(start(&b, at - 1, at - 1), at - 1);
+    assert_eq!(start(&b, at, at - 1), at - 1);
+    assert_eq!(start(&b, 0usize.wrapping_sub(BASE), at - 1), at - 1);
+    let (b, at) = six_byte_mov_after("48 B8 01 02 03 48", t);
+    assert_eq!(start(&b, 0, at - 1), at - 1);
+    let (b, at) = six_byte_mov_after("06 48", t);
+    assert_eq!(start(&b, 0, at - 1), at - 1);
+    // Unreadable code between the start and the hit; no reader.
+    let (b, at) = six_byte_mov_after("90 90 48 89 43 48", t);
+    let m = mem(b, vec![(BASE, BASE + 2)]);
+    assert_eq!(rip_hit_start(&reader(&m), BASE, BASE + at - 1), BASE + at - 1);
+    // SAFETY: no reader is called.
+    let ip = unsafe { dc_xref_rip_hit_start(BASE, BASE + 5, None, std::ptr::null_mut()) };
+    assert_eq!(ip, BASE + 5);
+}
+
 #[test]
 fn rip_chunk_boundary_and_overlap() {
     // Two chunks: candidates starting in the last 6 bytes of chunk 1 are
@@ -88,7 +148,7 @@ fn rip_chunk_boundary_and_overlap() {
 
 #[test]
 fn rip_rex_at_chunk_boundary_is_not_duplicated_in_next_chunk() {
-    // D-L5: When a 7-byte REX instruction starts on the very last byte of chunk 0
+    // When a 7-byte REX instruction starts on the very last byte of chunk 0
     // (CHUNK_SIZE - 1), chunk 0 emits it via overlap, and chunk 1 (p == 0) must
     // remember the preceding contiguous REX byte and NOT re-emit the 6-byte form.
     let size = CHUNK_SIZE + 0x100;
@@ -102,7 +162,7 @@ fn rip_rex_at_chunk_boundary_is_not_duplicated_in_next_chunk() {
 
 #[test]
 fn rip_and_inst_support_cooperative_cancellation() {
-    // D-L6: cancel callback polled across chunks (scan_rip) and methods (scan_inst).
+    // Cancel callback polled across chunks (scan_rip) and methods (scan_inst).
     unsafe extern "C" fn cancel_after_first(ctx: *mut c_void) -> i32 {
         // SAFETY: points to a local AtomicUsize below.
         let n = unsafe { &*(ctx as *const std::sync::atomic::AtomicUsize) };
@@ -185,7 +245,7 @@ fn rip_section_end_cuts_the_tail() {
 
 #[test]
 fn rip_unreadable_page_preserves_preceding_and_following_readable_pages() {
-    // D-M1: A hole in page 1 (0x1000..0x2000) must NOT drop readable page 0
+    // A hole in page 1 (0x1000..0x2000) must NOT drop readable page 0
     // before it — page-by-page fallback preserves 0x0800 AND 0x2800 / 0x5800,
     // skipping only the unreadable page 1 (0x1200).
     let size = 0x6000;

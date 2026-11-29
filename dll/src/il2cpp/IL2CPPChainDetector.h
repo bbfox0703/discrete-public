@@ -95,13 +95,16 @@ struct ChainScanStats {
 /// Returns 0-N matches. Caps internally at `matchLimit`. The `stats`
 /// out-param (optional) reports diagnostic counters for the log line.
 /// When `cancelled` is non-null, receives true iff cooperative cancellation
-/// stopped the scan early (D-L6).
+/// stopped the scan early. When `truncated` is non-null, receives true iff more
+/// chains may exist than were returned: the scan stopped at `matchLimit`, or
+/// memory ran out.
 std::vector<ChainMatch> DetectFieldAccessChains(
     const std::vector<ClassPointerSlot>& classPointerSlots,
     std::size_t                          staticFieldsOffset,
     std::size_t                          targetFieldOffset,
     std::size_t                          matchLimit,
     ChainScanStats*                      stats,
-    bool*                                cancelled = nullptr);
+    bool*                                cancelled = nullptr,
+    bool*                                truncated = nullptr);
 
 }  // namespace Discrete::IL2CPP

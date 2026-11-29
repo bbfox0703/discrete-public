@@ -790,6 +790,11 @@ accessors are missed; prefer Mono for exactness).
 | `kind`      | string | optional; `"any"` (default) / `"read"` / `"write"`. |
 | `limit`     | int    | optional; cap on returned rows. Default 200, hard cap 5000. |
 
+`truncated: true` means references may be missing: the scan stopped at `limit`,
+or memory ran out. On IL2CPP the class-pointer chain scan stops at `limit` chains
+before the `kind` filter and the assembly attribution, so fewer rows than `limit`,
+even none, can be truncated; scan again with a larger `limit`.
+
 ```jsonc
 // Mono response shape (instance field PLY_WORK.HP)
 // → {

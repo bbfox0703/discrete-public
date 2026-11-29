@@ -130,20 +130,21 @@ fn u32_at(b: &[u8], off: usize) -> u32 {
 /// C++ `Memory::SafeRead<T>` calls read, at the same addresses, so a header
 /// that faults faults identically. Address arithmetic wraps like the C++
 /// pointer arithmetic does on the target (e_lfanew is a signed LONG).
-fn executable_sections(base: usize, reader: &Reader) -> Vec<(usize, usize)> {
+/// `None` only when the list cannot be allocated.
+fn executable_sections(base: usize, reader: &Reader) -> Option<Vec<(usize, usize)>> {
     let mut out = Vec::new();
     if base == 0 {
-        return out;
+        return Some(out);
     }
     let mut dos = [0u8; DOS_HEADER_SIZE];
     if !reader.read(base, &mut dos) || u16_at(&dos, 0) != DOS_SIGNATURE {
-        return out;
+        return Some(out);
     }
     let e_lfanew = u32_at(&dos, DOS_E_LFANEW) as i32;
     let nt_addr = base.wrapping_add(e_lfanew as isize as usize);
     let mut nt = [0u8; NT_HEADERS64_SIZE];
     if !reader.read(nt_addr, &mut nt) || u32_at(&nt, 0) != NT_SIGNATURE {
-        return out;
+        return Some(out);
     }
     let sections_addr = nt_addr
         .wrapping_add(NT_OPTIONAL_HEADER)
@@ -159,10 +160,10 @@ fn executable_sections(base: usize, reader: &Reader) -> Vec<(usize, usize)> {
         }
         let va = base.wrapping_add(u32_at(&sh, SECTION_VIRTUAL_ADDRESS) as usize);
         if !try_push(&mut out, (va, u32_at(&sh, SECTION_VIRTUAL_SIZE) as usize)) {
-            break;
+            return None;
         }
     }
-    out
+    Some(out)
 }
 
 // --- hop matchers (MatchHopTwo / MatchHopThreeRead / MatchHopThreeWrite) ----
@@ -387,7 +388,7 @@ pub(crate) fn detect_cancellable(
         return Some(result);
     }
     let Some(reader) = reader else { return Some(result) };
-    let sections = executable_sections(module_base, reader);
+    let sections = executable_sections(module_base, reader)?;
     if sections.is_empty() {
         return Some(result);
     }
@@ -571,7 +572,7 @@ pub unsafe extern "C" fn dc_chain_detect(
     }
 }
 
-/// D-L6: Runs the chain detector with an optional cooperative cancel callback.
+/// Runs the chain detector with an optional cooperative cancel callback.
 ///
 /// # Safety
 /// Same as [`dc_chain_detect`], plus `cancel` / `cancel_ctx` must stay valid
@@ -665,7 +666,7 @@ pub unsafe extern "C" fn dc_chain_result_stats(r: *const DcChainResult, out: *mu
     })
 }
 
-/// D-L6: returns 1 when the chain scan stopped early due to cancellation (0 for NULL).
+/// Returns 1 when the chain scan stopped early due to cancellation (0 for NULL).
 ///
 /// # Safety
 /// `r` must be NULL or a live handle.
@@ -677,7 +678,7 @@ pub unsafe extern "C" fn dc_chain_result_cancelled(r: *const DcChainResult) -> i
     })
 }
 
-/// D-L3: returns 1 when the chain scan stopped at `match_limit` or truncated due to OOM (0 for NULL).
+/// Returns 1 when the chain scan stopped at `match_limit` or truncated due to OOM (0 for NULL).
 ///
 /// # Safety
 /// `r` must be NULL or a live handle.

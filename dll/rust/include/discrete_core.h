@@ -298,7 +298,7 @@ DcChainResult* dc_chain_detect(uintptr_t module_base, dc_read_fn read, void* rea
                                const uintptr_t* slots, size_t n_slots,
                                size_t static_fields_offset, size_t target_field_offset,
                                size_t match_limit);
-// D-L6: Same as dc_chain_detect with an optional cooperative cancel callback.
+// Same as dc_chain_detect with an optional cooperative cancel callback.
 DcChainResult* dc_chain_detect_cancellable(uintptr_t module_base, dc_read_fn read, void* read_ctx,
                                            const uintptr_t* slots, size_t n_slots,
                                            size_t static_fields_offset, size_t target_field_offset,
@@ -307,8 +307,8 @@ DcChainResult* dc_chain_detect_cancellable(uintptr_t module_base, dc_read_fn rea
 size_t  dc_chain_result_len(const DcChainResult* r);                // 0 for NULL
 int32_t dc_chain_result_get(const DcChainResult* r, size_t i, DcChainMatch* out);  // 1 / 0
 void    dc_chain_result_stats(const DcChainResult* r, DcChainStats* out);         // zeroes for NULL
-int32_t dc_chain_result_cancelled(const DcChainResult* r);          // 0 / 1 (D-L6)
-int32_t dc_chain_result_truncated(const DcChainResult* r);          // 0 / 1 (D-L3)
+int32_t dc_chain_result_cancelled(const DcChainResult* r);          // 0 / 1
+int32_t dc_chain_result_truncated(const DcChainResult* r);          // 0 / 1
 void    dc_chain_result_free(DcChainResult* r);                                    // NULL ok
 
 // --- Phase R2: IL2CPP field-xref scan kernels ---------------------------------
@@ -351,16 +351,23 @@ typedef struct DcXrefInstResult DcXrefInstResult;
 // overlap; an unreadable page is skipped via 4 KiB fallback).
 DcXrefRipResult* dc_xref_rip_scan(const DcXrefSection* sections, size_t n, uintptr_t target,
                                   dc_read_fn read, void* read_ctx);
-// D-L6: Same as dc_xref_rip_scan with an optional cooperative cancel callback.
+// Same as dc_xref_rip_scan with an optional cooperative cancel callback.
 DcXrefRipResult* dc_xref_rip_scan_cancellable(const DcXrefSection* sections, size_t n,
                                               uintptr_t target,
                                               dc_read_fn read, void* read_ctx,
                                               dc_cancel_fn cancel, void* cancel_ctx);
 size_t  dc_xref_rip_result_len(const DcXrefRipResult* r);                        // 0 for NULL
 int32_t dc_xref_rip_result_get(const DcXrefRipResult* r, size_t i, DcXrefRipHit* out);  // 1 / 0
-int32_t dc_xref_rip_result_cancelled(const DcXrefRipResult* r);                  // 0 / 1 (D-L6)
-int32_t dc_xref_rip_result_truncated(const DcXrefRipResult* r);                  // 0 / 1 (D-L3)
+int32_t dc_xref_rip_result_cancelled(const DcXrefRipResult* r);                  // 0 / 1
+int32_t dc_xref_rip_result_truncated(const DcXrefRipResult* r);                  // 0 / 1
 void    dc_xref_rip_result_free(DcXrefRipResult* r);                             // NULL ok
+// The real instruction start of a dc_xref_rip_scan hit: `ip`, or `ip + 1` when a
+// linear decode from func_start (a known instruction boundary at or before `ip`)
+// shows that the byte at `ip` ends the previous instruction instead of being a
+// REX prefix. `ip` whenever that cannot be told (0 func_start, unreadable code,
+// NULL `read`, internal panic).
+uintptr_t dc_xref_rip_hit_start(uintptr_t func_start, uintptr_t ip,
+                                dc_read_fn read, void* read_ctx);
 
 // ScanInstanceAccesses: linear-decodes each range (stops at the first 0xCC or
 // decode failure; an unreadable range is skipped) and reports every visible
@@ -369,15 +376,15 @@ void    dc_xref_rip_result_free(DcXrefRipResult* r);                            
 // operand.
 DcXrefInstResult* dc_xref_inst_scan(const DcXrefRange* ranges, size_t n, size_t field_offset,
                                     dc_read_fn read, void* read_ctx);
-// D-L6: Same as dc_xref_inst_scan with an optional cooperative cancel callback.
+// Same as dc_xref_inst_scan with an optional cooperative cancel callback.
 DcXrefInstResult* dc_xref_inst_scan_cancellable(const DcXrefRange* ranges, size_t n,
                                                 size_t field_offset,
                                                 dc_read_fn read, void* read_ctx,
                                                 dc_cancel_fn cancel, void* cancel_ctx);
 size_t  dc_xref_inst_result_len(const DcXrefInstResult* r);                         // 0 for NULL
 int32_t dc_xref_inst_result_get(const DcXrefInstResult* r, size_t i, DcXrefInstHit* out);  // 1 / 0
-int32_t dc_xref_inst_result_cancelled(const DcXrefInstResult* r);                   // 0 / 1 (D-L6)
-int32_t dc_xref_inst_result_truncated(const DcXrefInstResult* r);                   // 0 / 1 (D-L3)
+int32_t dc_xref_inst_result_cancelled(const DcXrefInstResult* r);                   // 0 / 1
+int32_t dc_xref_inst_result_truncated(const DcXrefInstResult* r);                   // 0 / 1
 void    dc_xref_inst_result_free(DcXrefInstResult* r);                              // NULL ok
 
 #ifdef __cplusplus

@@ -1,17 +1,17 @@
-// IL2CPPFieldXrefScan.h — the two pure scan kernels behind IL2CPPFieldXref.
+// IL2CPPFieldXrefScan.h — the pure scan kernels behind IL2CPPFieldXref,
+// implemented in Rust (dll/rust/src/xref; regression driver
+// tools/r2-diff/xref_dump.cpp).
 //
-// Split out of IL2CPPFieldXref.cpp for the Rust port (IL2CPPFieldXrefScanRs.cpp
-// over dll/rust/src/xref; regression driver tools/r2-diff/xref_dump.cpp, Phase
-// R2 follow-up). The legacy Zydis implementation was proven byte-identical
-// and removed (git history: IL2CPPFieldXrefScan.cpp, last in 987b20d).
-// Everything
-// that talks to the IL2CPP runtime (resolver, domain + thread attach, class /
-// method / field enumeration, static data, method index, logging) stays in
-// IL2CPPFieldXref.cpp; these functions only read GameAssembly.dll code through
+// Everything that talks to the IL2CPP runtime (resolver, domain + thread attach,
+// class / method / field enumeration, static data, method index, logging) stays
+// in IL2CPPFieldXref.cpp; these functions only read GameAssembly.dll code through
 // the SEH read shim (RustCore::SafeReadShim over Memory::SafeReadBytes) and return
 // raw candidates in scan order. Kind filtering, method attribution and the
-// `limit` cut-off are applied by the caller, in that order, exactly as the
-// original single-function loops did.
+// `limit` cut-off are applied by the caller, in that order.
+//
+// `cancelled`, when non-null, receives whether cooperative cancellation stopped
+// the scan early; `truncated` whether candidates are missing because memory ran
+// out.
 //
 // x64 only (IL2CPP backend).
 
@@ -39,11 +39,19 @@ struct RipCandidate {
 
 // Scans every section in order (1 MiB chunks + 16-byte overlap; an unreadable
 // chunk skips 4 KiB) for REX? + {8B,8D,89} + ModRM(mod=00,rm=101) + disp32
-// whose RIP-relative target == `target`. Returns ALL candidates, in the order
-// the legacy loop met them (the caller stops at its own limit).
+// whose RIP-relative target == `target`. Returns ALL candidates, in scan order
+// (the caller stops at its own limit).
 std::vector<RipCandidate> ScanRipRelative(const std::vector<ExecSection>& sections,
                                           std::uintptr_t target,
-                                          bool* cancelled = nullptr);
+                                          bool* cancelled = nullptr,
+                                          bool* truncated = nullptr);
+
+// The real instruction start of a ScanRipRelative candidate. The scan knows no
+// instruction boundaries, so a 0x40..0x4F byte that ends the previous
+// instruction reads as a REX prefix and puts `ip` one byte early. Decodes
+// linearly from the start of the function holding `ip` (its .pdata entry, else
+// `functionStart`) and returns `ip` or `ip + 1`; `ip` when that cannot be told.
+std::uintptr_t ResolveRipHitStart(std::uintptr_t ip, std::uintptr_t functionStart);
 
 // Instance path. One method body to decode: [start, start + len), len already
 // clamped by the caller (next method, 8 KiB cap, section end) and > 0.
@@ -68,6 +76,7 @@ struct InstanceHit {
 // IP after its limit cut-off).
 std::vector<InstanceHit> ScanInstanceAccesses(const std::vector<MethodRange>& methods,
                                               std::size_t fieldOffset,
-                                              bool* cancelled = nullptr);
+                                              bool* cancelled = nullptr,
+                                              bool* truncated = nullptr);
 
 }  // namespace Discrete::IL2CPP::XrefScan

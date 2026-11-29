@@ -550,7 +550,8 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
         hit.methodFlags    = enc->methodFlags;
         hit.isMethodStatic = enc->isMethodStatic;
         hit.methodAddress  = reinterpret_cast<void*>(enc->address);
-        hit.hitAddress     = reinterpret_cast<void*>(startIP);
+        hit.hitAddress     = reinterpret_cast<void*>(
+            XrefScan::ResolveRipHitStart(startIP, enc->address));
         hit.isStatic       = true;
         hit.refKind        = k;
         hit.confidence     = "exact";
@@ -563,7 +564,9 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
     // cut-off are applied here in that same order, so the result (and the
     // counters logged below) match the original inline loop exactly.
     bool ripCancelled = false;
-    for (const auto& c : XrefScan::ScanRipRelative(sections, targetAddr, &ripCancelled)) {
+    bool ripTruncated = false;
+    for (const auto& c : XrefScan::ScanRipRelative(sections, targetAddr,
+                                                   &ripCancelled, &ripTruncated)) {
         if (ripCancelled || ScanCancel::IsCancelRequested()) {
             result.cancelled = true;
             result.ok = false;
@@ -581,6 +584,8 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
         result.matches.clear();
         return result;
     }
+
+    if (ripTruncated) result.truncated = true;
 
     Log::Write(MagicStrings::LogCategoryWalk,
                "FieldXref: scan complete — candidateHits=" + std::to_string(candidateHits) +
@@ -717,14 +722,20 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                     }
                     ChainScanStats v2stats{};
                     bool chainCancelled = false;
+                    bool chainTruncated = false;
                     auto chains = DetectFieldAccessChains(
-                        slots, sfo, target.offset, limit, &v2stats, &chainCancelled);
+                        slots, sfo, target.offset, limit, &v2stats, &chainCancelled,
+                        &chainTruncated);
                     if (chainCancelled || ScanCancel::IsCancelRequested()) {
                         result.cancelled = true;
                         result.ok = false;
                         result.matches.clear();
                         return result;
                     }
+                    // The detector stops at `limit` chains before the kind filter
+                    // and the assembly attribution below, so even an empty result
+                    // is incomplete then.
+                    if (chainTruncated) result.truncated = true;
                     Log::Write(MagicStrings::LogCategoryWalk,
                         "FieldXref: v2 scan complete — hopOneCandidates=" +
                         std::to_string(v2stats.hopOneCandidates) +
@@ -826,7 +837,7 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
     // when IL2CPP baked the static into .data, which AFAICT modern Unity
     // never does for user code), the scan IS authoritative and 0 matches
     // means the field really is unused; no note needed.
-    if (result.matches.empty()) {
+    if (result.matches.empty() && !result.truncated) {
         std::size_t gaSize = ModuleHelper::GetModuleSize(MagicStrings::ModuleIL2CPP);
         std::uintptr_t gaLo = reinterpret_cast<std::uintptr_t>(gaBase);
         std::uintptr_t gaHi = gaLo + gaSize;
@@ -1041,7 +1052,9 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
     // operand in those ranges, in decode order. Kind filter and limit apply
     // here in the same order as the original inline loop.
     bool instCancelled = false;
-    for (const auto& h : XrefScan::ScanInstanceAccesses(ranges, fieldOffset, &instCancelled)) {
+    bool instTruncated = false;
+    for (const auto& h : XrefScan::ScanInstanceAccesses(ranges, fieldOffset,
+                                                        &instCancelled, &instTruncated)) {
         if (instCancelled || ScanCancel::IsCancelRequested()) {
             result.cancelled = true;
             result.ok = false;
@@ -1077,6 +1090,8 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
             break;
         }
     }
+
+    if (instTruncated) result.truncated = true;
 
     // Dedup by hitAddress (one instruction can in principle be emitted once
     // per matching memory operand; collapse to one row per IP). Matches the

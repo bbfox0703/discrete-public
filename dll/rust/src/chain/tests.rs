@@ -459,7 +459,7 @@ fn unreadable_chunk_counts_failed_read_and_skips_a_page() {
 
 #[test]
 fn unreadable_middle_page_preserves_preceding_and_following_chains() {
-    // D-M1: A bad page in the middle of a chunk (page 1 = 0x1000..0x2000) must
+    // A bad page in the middle of a chunk (page 1 = 0x1000..0x2000) must
     // NOT wipe out readable chains on page 0 before it or page 2 after it.
     let mut code = vec![0x90u8; 0x3000];
     let mut a0 = Asm { code: vec![0x90; 0x100] };
@@ -528,6 +528,18 @@ fn ffi_round_trip() {
         assert_eq!((st.valid, st.chains_emitted, st.hop_one_candidates), (1, 1, 2));
         dc_chain_result_free(r);
 
+        // Every chain fits: complete. Stopped at the limit: truncated.
+        let limited = |limit: usize| {
+            let r = dc_chain_detect(
+                BASE, Some(fake_read), &m.mem as *const FakeMem as *mut c_void,
+                slots.as_ptr(), slots.len(), SFO, 0x10, limit,
+            );
+            let truncated = dc_chain_result_truncated(r);
+            dc_chain_result_free(r);
+            truncated
+        };
+        assert_eq!((limited(100), limited(1)), (0, 1));
+
         // NULL handles.
         assert_eq!(dc_chain_result_len(std::ptr::null()), 0);
         assert_eq!(dc_chain_result_get(std::ptr::null(), 0, &mut out), 0);
@@ -545,7 +557,7 @@ fn ffi_round_trip() {
         assert_eq!(dc_chain_result_truncated(r), 0);
         dc_chain_result_free(r);
 
-        // D-L6: cooperative cancellation stops a multi-chunk scan early and sets cancelled = 1.
+        // Cooperative cancellation stops a multi-chunk scan early and sets cancelled = 1.
         assert_eq!(dc_chain_result_cancelled(std::ptr::null()), 0);
         assert_eq!(dc_chain_result_truncated(std::ptr::null()), 0);
         unsafe extern "C" fn cancel_after_first(ctx: *mut c_void) -> i32 {
