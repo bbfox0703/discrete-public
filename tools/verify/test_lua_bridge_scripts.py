@@ -25,6 +25,9 @@ Covers:
   8. What injectDLL returned is checked against the module list.
   9. ce_table_bootstrap extracts and injects nothing when the DLL is mapped, and raises
      when the bridge did not start.
+ 10. A request goes to the opened process's own pipe. The legacy name is used only when a
+     handshake on the same connection shows that it leads to that process, and the three
+     copies of the transport are one text.
 
 The generated AA scripts run on the same VM in CeLuaVmTests (C#).
 
@@ -66,8 +69,11 @@ end
 local clock = 0
 getTickCount = function() return clock end
 
+-- Every name is served unless pipeServed says otherwise.
 local sent, reply = {}, '{"id":1,"result":{}}'
-connectToPipe = function()
+local pipeServed = nil
+connectToPipe = function(name)
+  if pipeServed and not pipeServed(name) then return nil end
   local resp, pos = reply .. "\n", 0
   return {
     writeString = function(s) sent[#sent + 1] = s; return #s end,
@@ -104,6 +110,9 @@ executeCodeEx = function() return nil, "Execution timeout" end
 eq(discreteShutdown(), false, "discreteShutdown reports a timeout")
 executeCodeEx = function() return 0 end
 eq(discreteShutdown(), true, "discreteShutdown succeeds when the call ran")
+check(select(2, U.pipeRpcRaw('{"id":1}')):find("no process", 1, true) ~= nil, "nothing is sent without a process")
+eq(#sent, 0, "at all")
+getOpenedProcessID = function() return 4242 end
 check(package.loaded["discrete_utils"] ~= nil and package.loaded["utils"] == nil,
       "unity_dump registers its module under its own name")
 
@@ -247,6 +256,7 @@ enumModules = function()
 end
 local ADDR = { Discrete_StartPipe = 1, Discrete_GetBuildNumber = 2, Discrete_IsPipeListening = 3,
                Discrete_Shutdown = 4 }
+local OLD_DLL = { [4242] = true }   -- no pipe of its own, so no Discrete_IsLegacyPipeListening
 local HANDSHAKE = '{"id":0,"result":{"backend":"IL2CPP","build":1590,"commands":["handshake"],' ..
                   '"game_module":"GameAssembly.dll","game_pointer_size":8}}'
 
@@ -258,6 +268,10 @@ local function runDump(answers, hasExport, debug)
   printed, DISCRETE_HAD_ERROR, DISCRETE_DEBUG = {}, false, debug
   getAddress = function(n)
     if n == "Discrete_IsPipeListening" and not hasExport then error("unknown symbol " .. n) end
+    if n == "Discrete_IsLegacyPipeListening" then
+      if OLD_DLL[getOpenedProcessID()] then error("unknown symbol " .. n) end
+      return 5
+    end
     return ADDR[n]
   end
   executeCodeEx = function(_, _, addr)
@@ -298,6 +312,14 @@ check(slept <= 300 + 1000, "for about a second at most")
 eq(lastOutcome.ok, false, "the outcome is a failure")
 eq(lastOutcome.started, false, "a server that waits for the name may be somebody else's")
 check(lastOutcome.reason:find("Pipe name conflict", 1, true) ~= nil, "with the reason")
+
+OLD_DLL[4242] = nil
+text = runDump({ 0 }, true)
+check(text:find("DiscreteBfx_4242", 1, true) ~= nil, "a newer DLL's refused pipe is named: " .. text)
+check(text:find("conflict", 1, true) == nil, "and is no conflict over the legacy name")
+eq(lastOutcome.ok, false, "but a failure")
+check(runDump({ 1 }, true, 1):find("pipe\\DiscreteBfx_4242", 1, true) ~= nil, "a debug run names the pipe that answered")
+OLD_DLL[4242] = true
 
 startRet = 1
 text = runDump({ 0 }, true)
@@ -406,7 +428,7 @@ end
 
 local asked6, pid6, backend6 = 0, 1, "Mono"
 local realConnect6 = connectToPipe
-connectToPipe = function()
+connectToPipe = function(name)
   local p
   return {
     writeString = function(line)
@@ -416,7 +438,7 @@ connectToPipe = function()
       else
         reply = '{"id":1,"result":{"fields":[],"methods":[{"name":"M"}],"address":"0x10"}}'
       end
-      p = realConnect6()
+      p = realConnect6(name)
       return p.writeString(line)
     end,
     readByte = function() return p.readByte() end,
@@ -680,7 +702,8 @@ check(lines:find("LoadLibraryA", 1, true) ~= nil and lines:find("DiscreteUI", 1,
 
 -- unity_dump reports every place when there is no DLL.
 files, mapped, mapAfter = {}, false, nil
-io.open, os.getenv = realOpen, realGetenv
+io.open = realOpen
+os.getenv = function(n) return n == "LOCALAPPDATA" and "C:\no such folder" or realGetenv(n) end
 local realFind = U.findDll
 text = runDump({ 1 }, true)
 eq(lastOutcome.ok, false, "no DLL is a failure")
@@ -742,11 +765,136 @@ eq(boot({ ok = true }, false), false, "a missing embedded DLL raises")
 eq(boot({ ok = true }, true), true, "unless it is not needed")
 io.open, os.getenv, os.remove, dofile = realOpen, realGetenv, realRemove, realDofile
 
+-- ---------------------------------------------------------------- 10. pipe names
+enumModules = function() return { { Name = "Game.exe", Address = 1 }, { Name = "GameAssembly.dll", Address = 2 } } end
+targetIs64Bit = function() return true end
+sleep, createThread = nil, nil
+getOpenedProcessID = function() return 77 end
+
+-- What each name leads to: a function from a request line to an answer.
+local servers, opened, log = {}, {}, {}
+connectToPipe = function(name)
+  local answer = servers[name]
+  if answer == nil then clock = clock + 500; return nil end
+  opened[name] = (opened[name] or 0) + 1
+  local resp, pos, closed = "", 0, false
+  return {
+    writeString = function(line)
+      if closed then return nil end
+      log[#log + 1] = name .. ":" .. line:match('"cmd":"([^"]+)"')
+      resp, pos = answer(line), 0
+      return #line
+    end,
+    readByte = function()
+      pos = pos + 1
+      if pos > #resp then return nil end
+      return resp:byte(pos)
+    end,
+    destroy = function() closed = true end,
+  }
+end
+local function game(handshake)
+  return function(line)
+    if line:find('"handshake"', 1, true) then return '{"id":0,"result":' .. handshake .. '}\n' end
+    return '{"id":1,"result":{"matches":[{"compiled":true,"address":"0x10"}],"ok":true}}\n'
+  end
+end
+local OURS   = '{"backend":"IL2CPP","build":1500,"pid":77,"game_module":"Game.exe","game_pointer_size":8}'
+local OTHERS = '{"backend":"IL2CPP","build":1500,"pid":78,"game_module":"Game.exe","game_pointer_size":8}'
+local senders = {
+  utils   = function() return (select(2, pcall(U.pipeRpcRaw, '{"id":1,"cmd":"ping"}'))) ~= nil end,
+  invoke  = function() return (pcall(callUnityMethod, "A", "N", "C", "M", {})) end,
+  symbols = function() return registerMethodSymbol("s", "A", "", "C", "M") end,
+}
+for name, send in pairs(senders) do
+  local function try(what, serve, want)
+    servers, opened, log, printed = serve, {}, {}, {}
+    eq(send(), want, name .. ", " .. what)
+  end
+  -- Nothing but handshakes may ever reach a pipe that is not this game's.
+  local function onlyHandshakes(pipe)
+    for _, l in ipairs(log) do
+      if l:sub(1, #pipe + 1) == pipe .. ":" then eq(l, pipe .. ":handshake", name .. ": leaked to " .. pipe) end
+    end
+  end
+
+  try("the own pipe", { DiscreteBfx_77 = game(OURS), DiscreteBfx = game(OTHERS) }, true)
+  eq(opened.DiscreteBfx, nil, name .. ": the legacy pipe is not even opened")
+  eq(#log, 1, name .. ": one request, no handshake")
+
+  try("an older DLL that sends its pid", { DiscreteBfx = game(OURS), DiscreteBfx_78 = game(OTHERS) }, true)
+  eq(log[1], "DiscreteBfx:handshake", name .. ": proven first")
+  eq(opened.DiscreteBfx, 1, name .. ": on the connection the request uses")
+  eq(#log, 2, name .. ": then the request")
+
+  try("an older DLL without one", { DiscreteBfx = game((OURS:gsub('"pid":77,', ""))) }, true)
+
+  try("another game on the legacy name", { DiscreteBfx = game(OTHERS) }, false)
+  onlyHandshakes("DiscreteBfx")
+  eq(opened.DiscreteBfx, 1, name .. ": asked once")
+  for what, odd in pairs({ module = OURS:gsub('"pid":77,', ""):gsub("Game.exe", "Other.exe"),
+                           bitness = OURS:gsub('"pid":77,', ""):gsub("size\":8", 'size":4'),
+                           rubbish = '{"hello":1}' }) do
+    try("another " .. what, { DiscreteBfx = game(odd) }, false)
+    onlyHandshakes("DiscreteBfx")
+  end
+  try("a legacy pipe that hangs up", { DiscreteBfx = function() return "" end }, false)
+  onlyHandshakes("DiscreteBfx")
+
+  try("no pipe at all", {}, false)
+end
+-- An own pipe that comes up while another game holds the legacy name.
+servers, opened, log = { DiscreteBfx = game(OTHERS) }, {}, {}
+sleep = function(ms) clock = clock + ms; servers.DiscreteBfx_77 = game(OURS) end
+local line10, _, name10 = U.pipeRpcRaw('{"id":1,"cmd":"ping"}')
+check(line10 ~= nil, "is waited for")
+eq(name10, "DiscreteBfx_77", "and is the one that answers")
+sleep = nil
+-- verifyHandshake says which pipe it was.
+servers = { DiscreteBfx_77 = game(OURS) }
+eq(select(2, U.verifyHandshake({})).pipe, "DiscreteBfx_77", "the own pipe")
+servers = { DiscreteBfx = game(OURS) }
+eq(select(2, U.verifyHandshake({})).pipe, "DiscreteBfx", "the legacy pipe")
+servers = { DiscreteBfx = game(OTHERS) }
+local ok10, why10 = U.verifyHandshake({})
+check(not ok10 and why10:find("another process", 1, true) ~= nil, "another game's: " .. tostring(why10))
+-- A program that created this game's name first does not pass for the game.
+servers = { DiscreteBfx_77 = game(OTHERS) }
+eq((U.verifyHandshake({})), false, "a foreign server on the own name")
+eq(U.pipeNameFor(77), "DiscreteBfx_77", "the name of a process")
+
+-- io.open without CE's pipe client follows the same rules.
+connectToPipe = nil
+local opens = {}
+io.open = function(path) opens[#opens + 1] = path; clock = clock + 1000; return nil, "no such file" end
+eq((U.pipeRpcRaw('{"id":1,"cmd":"ping"}')), nil, "no pipe through io.open")
+eq(opens[1], [[\\.\pipe\DiscreteBfx_77]], "the own name first")
+eq(opens[2], [[\\.\pipe\DiscreteBfx]], "then the legacy one")
+io.open = realOpen
+
 out(string.format("OK: %d Lua checks passed", passed))
 '''
 
 
+def transport_of(name: str) -> str:
+    text = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+    begin, end = text.index("-- ---------- Pipe transport: BEGIN"), text.index("-- ---------- Pipe transport: END")
+    return text[begin:end]
+
+
+def transports_differ() -> bool:
+    copies = {name: transport_of(name) for name in ("discrete_utils.lua", "unity_invoke.lua", "unity_symbols.lua")}
+    reference = copies["discrete_utils.lua"]
+    for name, text in copies.items():
+        if text != reference:
+            print(f"FAIL: the pipe transport in {name} differs from discrete_utils.lua's", file=sys.stderr)
+            return True
+    return False
+
+
 def main() -> int:
+    if transports_differ():
+        return 1
     lua_bin = ce_lua53_host.ready_host()
     if lua_bin is None:
         print("SKIP: no Cheat Engine install found, so there is no Lua 5.3 VM to run on", file=sys.stderr)

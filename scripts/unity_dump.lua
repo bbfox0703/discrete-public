@@ -14,8 +14,9 @@
 --
 -- Banner output appears in CE's Lua console:
 --   [Discrete] Backend: IL2CPP — DLL injected (build 99)
---   [Discrete] Pipe ready: \\.\pipe\DiscreteBfx
--- or, when another process owns that name, an error naming the conflict.
+--   [Discrete] Pipe ready: \\.\pipe\DiscreteBfx_<pid>
+-- Each game has a pipe of its own. A DLL from before that serves the legacy name
+-- \\.\pipe\DiscreteBfx, and an error names the conflict when another process owns it.
 --
 -- The chunk RETURNS its outcome, for a caller that has to refuse a failed run:
 --   { ok = bool, reason = string|nil, pid = int, backend = string|nil,
@@ -146,8 +147,8 @@ local function isListening()
     return listening ~= 0
 end
 
---- The same, once settled: a name held by a process on its way out is free again
---- within a second, so a "no" is asked again before it is believed.
+--- The same, once settled: a legacy name held by a process on its way out is free
+--- again within a second, so a "no" is asked again before it is believed.
 local function pipeIsOurs()
     for attempt = 1, 4 do
         local listening = isListening()
@@ -158,6 +159,13 @@ local function pipeIsOurs()
         end
     end
     return false
+end
+
+-- Does this DLL serve a pipe of the process's own? An older one has only the legacy
+-- name, and Discrete_IsPipeListening then speaks of that one.
+local function servesOwnPipe()
+    local ok, addr = pcall(getAddress, "Discrete_IsLegacyPipeListening")
+    return ok and addr ~= nil and addr ~= 0
 end
 
 -- CE resolves the DLL's exports only after it scanned the module; before that
@@ -278,8 +286,8 @@ local function main()
         U.log("Backend: %s — DLL injected (build unknown — symbol not yet resolvable)", backend)
     end
 
-    -- 5. Does the pipe name really lead to this game? false = another process owns
-    --    it, nil = this DLL is too old to say. The DLL keeps trying on its own.
+    -- 5. Does the pipe really lead to this game? false = another process owns the
+    --    name, nil = this DLL is too old to say. The DLL keeps trying on its own.
     local ours = pipeIsOurs()
     if parked()[pid] and (startRet == 0 or ours) then
         parked()[pid] = nil
@@ -291,11 +299,16 @@ local function main()
                                   tostring(startRet)),
                     "Check %LOCALAPPDATA%\\discrete\\Logs\\<pid>\\init\\current.log, then restart the game and re-run.")
     end
+    if ours == false and servesOwnPipe() then
+        return fail(string.format("This game's own pipe, \\\\.\\pipe\\%s, is held by another process.",
+                                  U.pipeNameFor(pid)),
+                    "Close the program that created it; the DLL takes the name over by itself.")
+    end
     if ours == false then
         return fail("Pipe name conflict: \\\\.\\pipe\\DiscreteBfx belongs to another process " ..
                     "(another game with Discrete loaded, or a previous run still exiting).",
-                    "Close that process; this game takes the name over by itself. Until then " ..
-                    "DiscreteUI and the CE scripts talk to the OTHER process.")
+                    "The DLL in this game is an older one that has no pipe of its own: update it and restart " ..
+                    "the game, or close the other process (this game takes the name over by itself).")
     end
     -- 6. And does it answer as this game?
     local answered, detail = U.verifyHandshake({ backend = backend, build = outcome.build })
@@ -306,7 +319,7 @@ local function main()
     if detail.note then U.warn("%s", detail.note) end
     outcome.build = detail.build
     outcome.ok = true
-    U.log("Pipe ready: \\\\.\\pipe\\DiscreteBfx")
+    U.log("Pipe ready: \\\\.\\pipe\\%s", tostring(detail.pipe))
     U.log("Launch DiscreteUI.exe and click Connect.")
 end
 

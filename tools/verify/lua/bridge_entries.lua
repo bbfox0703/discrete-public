@@ -62,14 +62,18 @@ end
 
 -- One opened process and what its DLL and the pipe say.
 local ADDR = { Discrete_StartPipe = 1, Discrete_GetBuildNumber = 2, Discrete_IsPipeListening = 3,
-               Discrete_Shutdown = 4 }
+               Discrete_Shutdown = 4, Discrete_IsLegacyPipeListening = 5 }
 local P          -- the opened process
-local pipeOwner  -- the process the pipe name leads to, or nil
+local procs = {} -- every process of a test, by id
+local pipeOwner  -- the process the legacy pipe name leads to, or nil
 local injected, injectResult
+-- `old`: a DLL that has no pipe of its own and sends no process id.
+-- `ownTaken`: another program created this process's own pipe name first.
 local function process(pid, opts)
   local p = { pid = pid, exe = "Game" .. pid .. ".exe", backend = "IL2CPP", build = 1600, ptr = 8,
               mapped = false, running = false, shutdowns = 0 }
   for k, v in pairs(opts or {}) do p[k] = v end
+  procs[pid] = procs[pid] or p
   return p
 end
 getOpenedProcessID = function() return P and P.pid or 0 end
@@ -93,6 +97,7 @@ injectDLL = function()
 end
 getAddress = function(n)
   if not (P and P.mapped) then error("unknown symbol " .. n) end
+  if n == "Discrete_IsLegacyPipeListening" and P.old then error("unknown symbol " .. n) end
   return ADDR[n]
 end
 executeCodeEx = function(_, _, addr)
@@ -101,7 +106,10 @@ executeCodeEx = function(_, _, addr)
     if pipeOwner == nil then pipeOwner = P end
     return 0
   elseif addr == 2 then return P.build
-  elseif addr == 3 then return (P.running and pipeOwner == P) and 1 or 0
+  elseif addr == 3 then
+    if P.old then return (P.running and pipeOwner == P) and 1 or 0 end
+    return (P.running and not P.ownTaken) and 1 or 0
+  elseif addr == 5 then return (P.running and pipeOwner == P) and 1 or 0
   elseif addr == 4 then
     P.shutdowns = P.shutdowns + 1
     P.running = false
@@ -110,14 +118,23 @@ executeCodeEx = function(_, _, addr)
   end
 end
 local deafPipe = false
-connectToPipe = function()
-  local q = pipeOwner
+local legacyOpened = 0
+connectToPipe = function(name)
+  local q = nil
+  if name == "DiscreteBfx" then
+    q = pipeOwner
+  else
+    q = procs[tonumber(name:match("^DiscreteBfx_(%d+)$"))]
+    if q ~= nil and (q.old or not q.running or q.ownTaken) then q = nil end
+  end
   if q == nil or deafPipe then clock = clock + 4000; return nil end
+  if name == "DiscreteBfx" then legacyOpened = legacyOpened + 1 end
   local pos = 0
   local resp = string.format('{"id":0,"result":{"assemblies_count":5,"backend":"%s","build":%d,"commands":["a"],' ..
-    '"game_build_id":"x","game_module":"%s","game_pointer_size":%d,"protocol":1}}\n', q.backend, q.build, q.exe, q.ptr)
+    '"game_build_id":"x","game_module":"%s","game_pointer_size":%d,%s"protocol":1}}\n', q.backend, q.build, q.exe, q.ptr,
+    q.old and "" or '"pid":' .. q.pid .. ',')
   return {
-    writeString = function(s) return #s end,
+    writeString = function(s) pos = 0; return #s end,
     readByte = function() pos = pos + 1; if pos > #resp then return nil end; return resp:byte(pos) end,
     destroy = function() end,
   }
@@ -145,6 +162,7 @@ local function fresh()
   tableFiles = { ["discrete_utils.lua"] = readFile(scriptsDir .. "/discrete_utils.lua"),
                  ["unity_dump.lua"]     = readFile(scriptsDir .. "/unity_dump.lua") }
   P, pipeOwner, injected, injectResult, deafPipe = nil, nil, 0, true, false
+  procs, legacyOpened = {}, 0
 end
 local function refused(why, ...)
   local ok, e, text = run("bootstrap.enable.lua")
@@ -268,8 +286,9 @@ eq(gameB.shutdowns, 1, "untick in game B: its own")
 for what, isRunning in pairs({ ["still starting"] = false, ["waiting for the name"] = true }) do
   fresh()
   P = process(28, { mapped = true, running = isRunning })
+  P.old = true
   if isRunning then
-    local other, exec, asked = process(98), executeCodeEx, 0
+    local other, exec, asked = process(98, { old = true }), executeCodeEx, 0
     pipeOwner = other
     executeCodeEx = function(a, b, addr)
       if addr == 3 then
@@ -304,9 +323,33 @@ refused("injection failed", "injectDLL failed")
 check(not owned(30), "injection failed: nothing is owned")
 
 fresh()
-P = process(31)
-pipeOwner = process(99)
+P = process(31, { old = true })
+pipeOwner = process(99, { old = true, running = true })
 refused("another game owns the pipe", "Pipe name conflict")
+
+-- With a pipe of its own, a game does not care who has the legacy name.
+for what, opts in pairs({ ["an older game"] = { old = true }, ["a newer game"] = {} }) do
+  fresh()
+  P = process(35)
+  opts.running = true
+  pipeOwner = process(99, opts)
+  enabled(what .. " owns the legacy name")
+  eq(legacyOpened, 0, what .. " owns the legacy name: which is not opened")
+  check(owned(35), what .. " owns the legacy name: the entry owns its pipe")
+  check((run("bootstrap.disable.lua")), "untick")
+  eq(P.shutdowns, 1, "untick: its own pipe is stopped")
+  eq(pipeOwner.shutdowns, 0, "untick: not the other game's")
+end
+
+fresh()
+P = process(36, { ownTaken = true })
+refused("a foreign server on the own name", "DiscreteBfx_36", "held by another process")
+
+-- An old DLL from before the pipe per process keeps working alone.
+fresh()
+P = process(37, { old = true })
+enabled("an older DLL alone")
+check(legacyOpened > 0, "an older DLL alone: over the legacy name")
 
 -- The DLL cannot say whose pipe it is: the handshake has to.
 for what, other in pairs({ ["another game"]    = { exe = "Other.exe" },
@@ -314,8 +357,8 @@ for what, other in pairs({ ["another game"]    = { exe = "Other.exe" },
                            ["another bitness"] = { ptr = 4 },
                            ["another build"]   = { build = 1500 } }) do
   fresh()
-  P = process(32)
-  local q = process(32)
+  P = process(32, { old = true })
+  local q = process(32, { old = true })
   for k, v in pairs(other) do q[k] = v end
   pipeOwner = q
   local realExec = executeCodeEx

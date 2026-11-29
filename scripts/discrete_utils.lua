@@ -38,34 +38,6 @@ M.debugOn = debugOn
 -- See M.callDLL for why this must never be nil.
 local kDllCallTimeoutMs = 10000
 
--- Named-pipe RPC defaults. Same finite-timeout discipline as callDLL:
--- AA {$lua} blocks run on CE's GUI thread, so pipe I/O must never block
--- indefinitely if the DLL handler stalls.
-local PIPE_NAME             = "DiscreteBfx"
-local PIPE_PATH             = [[\\.\pipe\DiscreteBfx]]
-local kDefaultRpcTimeoutMs  = 10000
-local kConnectRetryBudgetMs = 3000
-M.PIPE_NAME            = PIPE_NAME
-M.PIPE_PATH            = PIPE_PATH
-M.kDefaultRpcTimeoutMs = kDefaultRpcTimeoutMs
-
---- Keep CE's window responsive while we block.
----
---- CE's Lua `sleep` is a bare Win32 Sleep — it pumps NOTHING. Any retry loop
---- that just sleeps freezes Cheat Engine for its whole duration, so every such
---- loop must call this alongside the sleep.
----
---- Prefers `processMessagesPaintOnly`: CE's own docs (celua.txt) label plain
---- `processMessages` "Warning, not recommended" because other Lua scripts and
---- timers run during it and can modify locals underneath us — and paint-only
---- ignores mouse/keyboard, so it cannot re-enter our own handlers. Feature-
---- tested rather than version-gated, since an undefined global is simply nil
---- in Lua rather than an error.
-function M.pump()
-    local f = rawget(_G, "processMessagesPaintOnly") or rawget(_G, "processMessages")
-    if type(f) == "function" then pcall(f) end
-end
-
 -- Sticky per-session error flag. err() sets it; guard()/closeLuaEngineIfQuiet()
 -- read it to decide whether to close the Lua Engine. resetError() clears it at
 -- the start of a guarded run. It is ALSO mirrored to the global
@@ -192,16 +164,43 @@ function M.callDLL(funcName, retType, ...)
     return ret
 end
 
--- ---------- Bounded-timeout named-pipe RPC ------------------------------
+-- ---------- Pipe transport: BEGIN --------------------------------------
 --
--- Sends one NDJSON request line to `\\.\pipe\DiscreteBfx` and reads back one
--- newline-terminated JSON response line with a finite wall-clock ceiling.
+-- The same text in every bridge file that talks to the pipe, so that each stays a
+-- drop-in file of its own (tools/verify/test_lua_bridge_scripts.py compares them).
 --
--- Prefers CE's built-in `connectToPipe(name, timeoutMs)` (LuaPipeClient:
--- FILE_FLAG_OVERLAPPED + WaitForSingleObject + CancelIo + OnTimeout) inside
--- `createThread`, while the calling GUI thread polls with `sleep` + `pump()`
--- so Cheat Engine stays responsive and never freezes indefinitely if the DLL
--- handler stalls. Falls back to `io.open` only when `connectToPipe` is absent.
+-- Each game serves a pipe named after its process id. An older DLL serves only the
+-- legacy name, which one game at a time can own, so there a request goes out only
+-- after a handshake ON THE SAME CONNECTION has shown that it leads to the process
+-- opened in CE. A connection never changes the process it leads to.
+
+local kPipeRoot             = [[\\.\pipe\]]
+local kOwnPipePrefix        = "DiscreteBfx_"
+local kLegacyPipe           = "DiscreteBfx"
+local kHandshakeRequest     = '{"id":0,"cmd":"handshake","args":{}}\n'
+
+-- AA {$lua} blocks run on CE's GUI thread, so pipe I/O must never block for good
+-- when the DLL's handler stalls.
+local kDefaultRpcTimeoutMs  = 10000
+local kConnectRetryBudgetMs = 3000
+local kProofTimeoutMs       = 3000
+
+-- Keep CE's window responsive while we block.
+--
+-- CE's Lua `sleep` is a bare Win32 Sleep and pumps NOTHING, so every sleep in a
+-- retry loop must be paired with this or Cheat Engine freezes for the loop's whole
+-- duration.
+--
+-- Prefers processMessagesPaintOnly: celua.txt labels plain processMessages
+-- "Warning, not recommended" (other Lua scripts and timers run during it and can
+-- modify locals underneath us), and paint-only ignores mouse/keyboard so it cannot
+-- re-enter our own handlers. Feature-tested, not version-gated: an undefined global
+-- is nil in Lua, not an error.
+local function pump()
+    local f = rawget(_G, "processMessagesPaintOnly") or rawget(_G, "processMessages")
+    if type(f) == "function" then pcall(f) end
+end
+
 local function _nowMs()
     local tc = rawget(_G, "getTickCount")
     if type(tc) == "function" then
@@ -229,161 +228,221 @@ local function _pollIntervalMs(elapsedMs)
     return kPollSlowMs
 end
 
-local function _closePipeOnce(state)
-    local p = state.pipe
-    state.pipe = nil
-    if p ~= nil then
-        pcall(function() p.destroy() end)
-    end
+local function _openedPid()
+    local f = rawget(_G, "getOpenedProcessID")
+    local pid = type(f) == "function" and f() or 0
+    return math.tointeger(pid) or 0
 end
 
---- Send one raw JSON line over the Discrete pipe and return `(respLine, nil)`
---- or `(nil, errMsg)` on connect failure, timeout, or truncated read.
---- @param line      string
---- @param timeoutMs number|nil  Finite timeout in ms (default 10000, clamped [500, 120000])
-function M.pipeRpcRaw(line, timeoutMs)
-    local budget = tonumber(timeoutMs) or kDefaultRpcTimeoutMs
-    if budget < 500 then budget = 500 elseif budget > 120000 then budget = 120000 end
-    local payload = tostring(line) .. "\n"
+-- Is an executable of this name loaded in the opened process? nil = unknown.
+local function _hasModule(exe)
+    if enumModules == nil then return nil end
+    local ok, mods = pcall(enumModules)
+    if not ok or type(mods) ~= "table" or #mods == 0 then return nil end
+    for _, m in ipairs(mods) do
+        local raw = m.Name or m.name or ""
+        if (raw:match("([^\\/]+)$") or raw):lower() == exe:lower() then return true end
+    end
+    return false
+end
 
-    local ceConnect = rawget(_G, "connectToPipe")
-    local ceThread  = rawget(_G, "createThread")
-    local ceSleep   = rawget(_G, "sleep")
+-- Does this handshake answer come from the opened process? `true`, or `false, why`.
+-- A process id settles it. A DLL too old to send one is believed unless something
+-- it does send belongs to another process.
+local function _answersFor(resp, pid)
+    local function int(key)
+        return math.tointeger(tonumber(resp:match('"' .. key .. '"%s*:%s*(%d+)')))
+    end
+    if int("build") == nil or resp:match('"backend"%s*:%s*"([^"]+)"') == nil then
+        return false, "unexpected handshake answer: " .. resp:sub(1, 200)
+    end
+    local function other(what, got, want)
+        return false, string.format("the pipe answers for another process (%s is %s there, %s here)",
+                                    what, tostring(got), tostring(want))
+    end
+    local itsPid = int("pid")
+    if itsPid ~= nil then
+        if itsPid ~= pid then return other("the process id", itsPid, pid) end
+        return true
+    end
+    local ptr = int("game_pointer_size")
+    if ptr ~= nil and targetIs64Bit then
+        local want = targetIs64Bit() and 8 or 4
+        if ptr ~= want then return other("the pointer size", ptr, want) end
+    end
+    -- A JSON escape or a non-ASCII name is spelled differently by the two sides.
+    local exe = resp:match('"game_module"%s*:%s*"([^"]+)"')
+    if exe ~= nil and not exe:find("[\\\128-\255]") and _hasModule(exe) == false then
+        return false, "the pipe answers for another process (" .. exe .. ")"
+    end
+    return true
+end
 
-    local function transactCePipe(state)
-        local pipe = nil
-        local cStart = _nowMs()
-        local cElapsed = 0
-        while not state.aborted do
-            local okC, p = pcall(ceConnect, PIPE_NAME, budget)
-            if okC and p ~= nil then
-                pipe = p
-                break
-            end
-            if _elapsedMs(cStart, cElapsed) >= kConnectRetryBudgetMs then break end
-            if type(ceSleep) == "function" then ceSleep(200) end
-            cElapsed = cElapsed + 200
-            if not state.inWorker then M.pump() end
-        end
-        if pipe == nil then
-            return nil, "cannot open pipe " .. PIPE_PATH
-        end
-        state.pipe = pipe
-        if state.aborted then
-            _closePipeOnce(state)
-            return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
-        end
-
-        local timedOut = false
-        pcall(function()
-            pipe.OnTimeout = function() timedOut = true end
-        end)
-
-        local okW, written = pcall(function() return pipe.writeString(payload, false) end)
-        if not okW or written == nil then
-            _closePipeOnce(state)
+-- One connection: request(payload, timeoutMs, state) -> line | nil, why, and close().
+-- CE's connectToPipe does overlapped I/O with a timeout of its own.
+local function _connectCe(name, timeoutMs)
+    local ok, pipe = pcall(rawget(_G, "connectToPipe"), name, timeoutMs)
+    if not ok or pipe == nil then return nil end
+    local conn, timedOut = {}, false
+    pcall(function() pipe.OnTimeout = function() timedOut = true end end)
+    function conn.close()
+        local p = pipe
+        pipe = nil
+        if p ~= nil then pcall(function() p.destroy() end) end
+    end
+    function conn.request(payload, ms, state)
+        local function failed(why)
             if timedOut or state.aborted then
-                return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
+                return nil, "pipe RPC timed out after " .. tostring(ms) .. " ms"
             end
-            return nil, "pipe write failed"
+            return nil, why
         end
-
-        local bytes = {}
-        local n = 0
-        local gotNewline = false
+        pcall(function() pipe.Timeout = ms end)
+        local okW, written = pcall(function() return pipe.writeString(payload, false) end)
+        if not okW or written == nil then return failed("pipe write failed") end
+        local bytes, n, gotNewline = {}, 0, false
         while not state.aborted do
             local okR, b = pcall(function() return pipe.readByte() end)
-            if not okR or b == nil then
-                break
-            end
-            if b == 10 then
-                gotNewline = true
-                break
-            end
+            if not okR or b == nil then break end
+            if b == 10 then gotNewline = true; break end
             if b ~= 13 then
                 n = n + 1
                 bytes[n] = string.char(b)
             end
         end
-
-        _closePipeOnce(state)
-        if timedOut or state.aborted then
-            return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
+        if timedOut or state.aborted or not gotNewline or n == 0 then
+            return failed("empty or truncated pipe response")
         end
-        if not gotNewline or n == 0 then
-            return nil, "empty or truncated pipe response"
-        end
-        return table.concat(bytes), nil
+        return table.concat(bytes)
     end
+    return conn
+end
 
-    local function transactStdIo(state)
-        local f, fe
-        local cStart = _nowMs()
-        local cElapsed = 0
-        while not state.aborted do
-            f, fe = io.open(PIPE_PATH, "r+b")
-            if f ~= nil then break end
-            if _elapsedMs(cStart, cElapsed) >= kConnectRetryBudgetMs then break end
-            if type(ceSleep) == "function" then ceSleep(200) end
-            cElapsed = cElapsed + 200
-            if not state.inWorker then M.pump() end
-        end
-        if f == nil then
-            return nil, "cannot open pipe " .. PIPE_PATH .. ": " .. tostring(fe)
-        end
-        local okW, wErr = f:write(payload)
-        if not okW then
-            pcall(function() f:close() end)
-            return nil, "pipe write failed: " .. tostring(wErr)
-        end
+-- Without connectToPipe (a very old CE). No timeout there.
+local function _connectStdIo(name)
+    local f = io.open(kPipeRoot .. name, "r+b")
+    if f == nil then return nil end
+    local conn = {}
+    function conn.close() pcall(function() f:close() end) end
+    function conn.request(payload)
+        local okW, why = f:write(payload)
+        if not okW then return nil, "pipe write failed: " .. tostring(why) end
         f:flush()
         local resp = f:read("*l")
-        pcall(function() f:close() end)
-        if resp == nil then
-            return nil, "empty pipe response"
-        end
-        return resp, nil
+        if resp == nil then return nil, "empty pipe response" end
+        return resp
     end
+    return conn
+end
 
-    local runner = (type(ceConnect) == "function") and transactCePipe or transactStdIo
+-- A connection that leads to process `pid`, and its pipe name; else `nil, why`.
+-- Called in a loop: `state.legacyRefused` keeps a legacy pipe that belongs to another
+-- process from being asked twice.
+local function _connectTo(pid, timeoutMs, state)
+    local connect = type(rawget(_G, "connectToPipe")) == "function" and _connectCe or _connectStdIo
+    local own = kOwnPipePrefix .. tostring(pid)
+    local conn = connect(own, timeoutMs)
+    if conn ~= nil then
+        state.conn = conn
+        return conn, own
+    end
+    local why = "cannot open pipe " .. kPipeRoot .. own
+    if state.legacyRefused then return nil, why .. "; " .. state.legacyRefused end
+    conn = connect(kLegacyPipe, timeoutMs)
+    if conn == nil then return nil, why end
+    state.conn = conn
+    local proofMs = timeoutMs < kProofTimeoutMs and timeoutMs or kProofTimeoutMs
+    local resp, problem = conn.request(kHandshakeRequest, proofMs, state)
+    local proven = false
+    if resp ~= nil then proven, problem = _answersFor(resp, pid) end
+    if proven then return conn, kLegacyPipe end
+    conn.close()
+    state.legacyRefused = kPipeRoot .. kLegacyPipe .. ": " .. tostring(problem)
+    return nil, why .. "; " .. state.legacyRefused
+end
 
-    if type(ceThread) == "function" and type(ceSleep) == "function" then
-        local state = { done = false, aborted = false, inWorker = true,
-                        resp = nil, err = nil, pipe = nil }
-        local okT, th = pcall(ceThread, function()
-            local okCall, r, e = pcall(runner, state)
+local function _transact(payload, pid, timeoutMs, state)
+    local start, slept = _nowMs(), 0
+    local conn, name
+    while not state.aborted do
+        conn, name = _connectTo(pid, timeoutMs, state)
+        if conn ~= nil or _elapsedMs(start, slept) >= kConnectRetryBudgetMs then break end
+        if type(sleep) == "function" then sleep(200) end
+        slept = slept + 200
+        if not state.inWorker then pump() end
+    end
+    if state.aborted or conn == nil then
+        if conn ~= nil then conn.close() end
+        return nil, name or "pipe RPC aborted"
+    end
+    local resp, why = conn.request(payload, timeoutMs, state)
+    conn.close()
+    return resp, why, name
+end
+
+-- Send one NDJSON request line to the opened process's pipe. Returns the answer's
+-- line, nil and the name of the pipe that gave it; or `nil, why`. The wait is bounded
+-- (default 10000 ms, clamped to [500, 120000]).
+--
+-- The exchange runs in a worker thread while the calling GUI thread polls with
+-- `sleep` + pump(), so CE never freezes on a stalled DLL handler.
+local function pipeTransact(line, timeoutMs)
+    local budget = tonumber(timeoutMs) or kDefaultRpcTimeoutMs
+    if budget < 500 then budget = 500 elseif budget > 120000 then budget = 120000 end
+    local payload = tostring(line) .. "\n"
+    local pid = _openedPid()
+    if pid == 0 then return nil, "no process is opened in Cheat Engine" end
+
+    if type(createThread) == "function" and type(sleep) == "function" then
+        local state = { done = false, aborted = false, inWorker = true }
+        local okT, th = pcall(createThread, function()
+            local okCall, r, e, n = pcall(_transact, payload, pid, budget, state)
             if okCall then
-                state.resp = r
-                state.err  = e
+                state.resp, state.err, state.name = r, e, n
             else
-                state.err  = tostring(r)
+                state.err = tostring(r)
             end
             state.done = true
         end)
         if okT and th ~= nil then
             local totalDeadline = budget + kConnectRetryBudgetMs
-            local tStart = _nowMs()
-            local tElapsed = 0
+            local tStart, tElapsed = _nowMs(), 0
             while not state.done do
                 local waited = _elapsedMs(tStart, tElapsed)
                 if waited >= totalDeadline then
                     state.aborted = true
-                    _closePipeOnce(state)
+                    if state.conn ~= nil then state.conn.close() end
                     pcall(function() th.terminate() end)
                     return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
                 end
                 local step = _pollIntervalMs(waited)
-                ceSleep(step)
+                sleep(step)
                 tElapsed = tElapsed + step
-                M.pump()
+                pump()
             end
-            return state.resp, state.err
+            return state.resp, state.err, state.name
         end
     end
 
-    local state = { done = false, aborted = false, inWorker = false, pipe = nil }
-    return runner(state)
+    -- No worker thread: the transaction blocks this thread, so give CE's message
+    -- queue a timeslice to refill first.
+    if type(sleep) == "function" then sleep(1) end
+    return _transact(payload, pid, budget, { done = false, aborted = false, inWorker = false })
 end
+-- ---------- Pipe transport: END ----------------------------------------
+
+M.pump = pump
+M.kDefaultRpcTimeoutMs = kDefaultRpcTimeoutMs
+M.LEGACY_PIPE = kLegacyPipe
+
+--- Pipe name of a process, without the \\.\pipe\ in front.
+function M.pipeNameFor(pid) return kOwnPipePrefix .. tostring(pid) end
+
+--- Send one raw JSON line to the opened process's pipe. Returns `line, nil, pipeName`
+--- or `nil, why` on connect failure, timeout, or truncated read.
+--- @param line      string
+--- @param timeoutMs number|nil  Finite timeout in ms (default 10000, clamped [500, 120000])
+M.pipeRpcRaw = pipeTransact
 
 -- ---------- Backend detection (which DLL to inject) -------------------
 
@@ -857,70 +916,31 @@ end
 
 local kHandshakeTimeoutMs = 5000
 
--- Is an executable of this name loaded in the opened process? nil = unknown.
-local function _hasModule(exe)
-    if enumModules == nil then return nil end
-    local ok, mods = pcall(enumModules)
-    if not ok or type(mods) ~= "table" or #mods == 0 then return nil end
-    for _, m in ipairs(mods) do
-        local raw = m.Name or m.name or ""
-        if (raw:match("([^\\/]+)$") or raw):lower() == exe:lower() then return true end
-    end
-    return false
-end
-
 --- Ask the pipe who it is and compare the answer with the opened process.
 --- `expect`: { backend = "Mono"|"IL2CPP"|nil, build = integer|nil }.
---- Returns `true, { build, backend, note }` or `false, reason`. The pipe name is
---- global, so an answer alone proves nothing: it may come from another game. A
---- process id in the answer settles whose it is, and `note` then says what else
---- differs; without one (an older DLL) every difference counts.
+--- Returns `true, { build, backend, note, pipe }` or `false, reason`. A process id in
+--- the answer settles whose it is, and `note` then says what else differs; without
+--- one (an older DLL) every difference counts.
 function M.verifyHandshake(expect)
-    local resp, why = M.pipeRpcRaw('{"id":0,"cmd":"handshake","args":{}}', kHandshakeTimeoutMs)
+    local resp, why, name = pipeTransact('{"id":0,"cmd":"handshake","args":{}}', kHandshakeTimeoutMs)
     if resp == nil then return false, "the pipe does not answer (" .. tostring(why) .. ")" end
-    local function int(key)
-        return math.tointeger(tonumber(resp:match('"' .. key .. '"%s*:%s*(%d+)')))
-    end
-    local build   = int("build")
+    local ours, problem = _answersFor(resp, _openedPid())
+    if not ours then return false, problem end
+    local build   = math.tointeger(tonumber(resp:match('"build"%s*:%s*(%d+)')))
     local backend = resp:match('"backend"%s*:%s*"([^"]+)"')
-    if build == nil or backend == nil then
-        return false, "unexpected handshake answer: " .. resp:sub(1, 200)
-    end
+    local saysPid = resp:match('"pid"%s*:%s*%d') ~= nil
 
-    local function other(what, got, want)
-        return false, string.format("the pipe answers for another process (%s is %s there, %s here)",
-                                    what, tostring(got), tostring(want))
-    end
-    local pid = getOpenedProcessID and getOpenedProcessID() or 0
-    local itsPid = int("pid")
-    if itsPid ~= nil then
-        if itsPid ~= pid then return other("the process id", itsPid, pid) end
-        local note = nil
-        if expect.backend ~= nil and backend ~= expect.backend then
-            note = string.format("the DLL says %s, the module list says %s", backend, expect.backend)
-        elseif expect.build ~= nil and build ~= expect.build then
-            note = string.format("the pipe is served by build %d, the export says %d", build, expect.build)
-        end
-        return true, { build = build, backend = backend, note = note }
-    end
-    local ptr = int("game_pointer_size")
-    if ptr ~= nil and targetIs64Bit then
-        local want = targetIs64Bit() and 8 or 4
-        if ptr ~= want then return other("the pointer size", ptr, want) end
-    end
+    local note = nil
     if expect.backend ~= nil and backend ~= expect.backend
-       and (backend == "Mono" or backend == "IL2CPP") then
-        return other("the backend", backend, expect.backend)
+       and (saysPid or backend == "Mono" or backend == "IL2CPP") then
+        note = string.format("the DLL says %s, the module list says %s", backend, expect.backend)
+    elseif expect.build ~= nil and build ~= expect.build then
+        note = string.format("the pipe is served by build %d, the export says %d", build, expect.build)
     end
-    if expect.build ~= nil and build ~= expect.build then
-        return other("the DLL build", build, expect.build)
+    if note ~= nil and not saysPid then
+        return false, "the pipe answers for another process (" .. note .. ")"
     end
-    -- A JSON escape or a non-ASCII name is spelled differently by the two sides.
-    local exe = resp:match('"game_module"%s*:%s*"([^"]+)"')
-    if exe ~= nil and not exe:find("[\\\128-\255]") and _hasModule(exe) == false then
-        return false, "the pipe answers for another process (" .. exe .. ")"
-    end
-    return true, { build = build, backend = backend }
+    return true, { build = build, backend = backend, note = note, pipe = name }
 end
 
 return M
