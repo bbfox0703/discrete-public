@@ -92,8 +92,20 @@ public sealed record ExportOptions(
     // read-only drop-down list (CeXmlExporter.StringRecordReadOnlyList), because
     // CE writes a typed string whole whatever <Length> says and a managed string
     // has no spare room after its last character.
-    bool EditableStringRecords  = false)
+    bool EditableStringRecords  = false,
+
+    // Enum records carry a drop-down list of the enum's members (value : name), where the
+    // lookup can list them. The record stays editable.
+    bool EnumDropDowns          = true,
+
+    // Characters a render may produce before it stops with a note: a bound on this process's
+    // memory, not on what Cheat Engine takes. The builder, the finished string and the
+    // clipboard each hold that much UTF-16.
+    int  MaxOutputChars         = ExportOptions.DefaultMaxOutputChars)
 {
+    /// <summary>Several hundred thousand entries; a quarter of the longest .NET string.</summary>
+    public const int DefaultMaxOutputChars = 256 * 1024 * 1024;
+
     public static ExportOptions Defaults { get; } = new();
 
     /// <summary>Effective minimum CE String character length to floor emitted

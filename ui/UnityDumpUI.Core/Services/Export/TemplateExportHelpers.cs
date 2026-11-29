@@ -421,6 +421,16 @@ internal static class TemplateExportHelpers
         return name.Length > 0;
     }
 
+    /// <summary>The (namespace, name) pairs a non-generic class may be known by, most likely
+    /// first: a nested class reads as a namespace segment in a type name.</summary>
+    public static IEnumerable<(string Ns, string Name)> ClassSpellings(string type)
+    {
+        if (!TrySplitClassName(type, out string ns, out string name, out int arity) || arity > 0) yield break;
+        yield return (ns, name);
+        for (int depth = 1; depth <= 4 && TryNestedSpelling(ns, name, depth, out string ons, out string oname); ++depth)
+            yield return (ons, oname);
+    }
+
     // Move the last `depth` segments of ns into the name: "N.A.B" + "C" -> "N" + "A/B/C".
     private static bool TryNestedSpelling(string ns, string name, int depth, out string outerNs, out string nested)
     {
@@ -578,6 +588,26 @@ internal static class TemplateExportHelpers
         return next == int.MaxValue ? int.MaxValue : next - offset;
     }
 
+    /// <summary>Longest string the DLL decodes; a longer reported length is not a string's.</summary>
+    public const int MaxCeStringChars = 65536;
+
+    /// <summary>Characters reserved for a string whose length is unknown.</summary>
+    public const int UnknownStringChars = 64;
+
+    /// <summary>
+    /// CE <c>&lt;Length&gt;</c> of a UTF-16 string record, in CHARACTERS: CE doubles it for a Unicode
+    /// string and adds the terminator itself (cheat-engine 7.5 MemoryRecordUnit.pas,
+    /// <c>getByteSize</c> / <c>GetValue</c>), so the decoded length reads exactly the string's own
+    /// buffer. A longer one may run past the end of a mapped region, where CE shows <c>??</c>, and
+    /// 0 makes CE read nothing even after the game puts text there. An empty string's object is
+    /// padded, so 1 character and its terminator are still inside it.
+    /// </summary>
+    public static int CeStringLength(int? charLength, int minChars)
+    {
+        int len = charLength is int n && n >= 0 && n <= MaxCeStringChars ? n : UnknownStringChars;
+        return Math.Max(1, Math.Max(len, Math.Min(minChars, MaxCeStringChars)));
+    }
+
     /// <summary>The widest scalar of at most <paramref name="max"/> bytes.</summary>
     public static int ScalarWidth(int max) => max >= 8 ? 8 : max >= 4 ? 4 : max >= 2 ? 2 : 1;
 
@@ -619,11 +649,20 @@ internal static class TemplateExportHelpers
     public static ILiveExportSource Memoize(ILiveExportSource live)
         => live is MemoizingLive ? live : new MemoizingLive(live);
 
+    /// <summary>The batch walks of a memoized live source; null for any other.</summary>
+    public static WalkPrefetch? PrefetchOf(ILiveExportSource live) => (live as MemoizingLive)?.Prefetch;
+
     private sealed class MemoizingLive : MemoizingLookup, ILiveExportSource
     {
         private readonly ILiveExportSource _live;
 
-        public MemoizingLive(ILiveExportSource live) : base(live) => _live = live;
+        public MemoizingLive(ILiveExportSource live) : base(live)
+        {
+            _live = live;
+            Prefetch = new WalkPrefetch(live as IBatchWalkSource);
+        }
+
+        public WalkPrefetch Prefetch { get; }
 
         public Task<ReadMemoryResult> ReadMemoryAsync(string address, int size, CancellationToken ct = default)
             => _live.ReadMemoryAsync(address, size, ct);
@@ -637,10 +676,14 @@ internal static class TemplateExportHelpers
 
         public Task<WalkInstanceResult> WalkInstanceAsync(
             string address, string assembly, string? @namespace, string name, CancellationToken ct = default)
-            => _live.WalkInstanceAsync(address, assembly, @namespace, name, ct);
+            => Prefetch.TryTake(new WalkRequest(address, assembly, @namespace, name), out WalkInstanceResult ready)
+                ? Task.FromResult(ready)
+                : _live.WalkInstanceAsync(address, assembly, @namespace, name, ct);
 
         public Task<WalkInstanceResult> WalkInstanceFromHeaderAsync(string address, CancellationToken ct = default)
-            => _live.WalkInstanceFromHeaderAsync(address, ct);
+            => Prefetch.TryTake(WalkRequest.FromHeader(address), out WalkInstanceResult ready)
+                ? Task.FromResult(ready)
+                : _live.WalkInstanceFromHeaderAsync(address, ct);
     }
 
     private class MemoizingLookup : IClassInfoLookup
