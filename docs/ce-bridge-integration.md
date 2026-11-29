@@ -16,7 +16,7 @@ table, click DiscreteUI buttons, save the table — done.
 | Component | Where | Notes |
 |---|---|---|
 | Cheat Engine 7.6+ | [cheatengine.org](https://www.cheatengine.org) | 7.5 also works for Phase 17/18/19; Phase 22 verified on 7.6. |
-| AOBMaker CE plugin | [github.com/.../AOBMaker](https://github.com/) — `plugins/CEPlugin/` | DLL must be in CE's `autorun/` or `plugin/` folder. Confirm "AOBMaker" appears in CE's plugin list. |
+| AOBMaker CE plugin | [github.com/.../AOBMaker](https://github.com/) — `plugins/CEPlugin/` | DLL must be in CE's `autorun/` or `plugin/` folder. Confirm "AOBMaker" appears in CE's plugin list. Versions: see [What each AOBMaker version gives](#what-each-aobmaker-version-gives). |
 | DiscreteUI | This repo, `dist/DiscreteUI.exe` | Single-file AOT build. |
 | `Discrete-{IL2CPP,Mono}.dll` | This repo, `dist/` | Inject into the target Unity game via DiscreteUI's **Pick & inject…** button. |
 | A Unity game | Your choice | Mono or IL2CPP, x64. See [test-matrix.md](test-matrix.md) for verified targets. |
@@ -24,8 +24,8 @@ table, click DiscreteUI buttons, save the table — done.
 The AOBMaker **CE plugin** opens a named pipe at `\\.\pipe\AOBMakerCEBridge`
 on every CE launch. DiscreteUI's connection-bar shows a green
 **"AOBMaker DLL plugin: connected"** chip when the pipe is reachable; grey
-**"not connected"** otherwise. The chip refreshes on every successful
-or failed bridge call (no polling).
+**"not connected"** otherwise. The chip refreshes on every bridge call (no
+polling); a plugin that is busy with another client counts as connected.
 
 > **Two separate AOBMaker integrations.** This chip is the **CE plugin**
 > (`\\.\pipe\AOBMakerCEBridge`) — it pushes AA scripts / records into CE. A
@@ -34,6 +34,46 @@ or failed bridge call (no polling).
 > **"AOBMaker App: connected/disconnected"** chip + ↻ refresh button. See
 > [AOBMaker app integration](#aobmaker-app-integration--unique-aob-via-generateaob)
 > below. Either, both, or neither may be running.
+
+### What each AOBMaker version gives
+
+The CE plugin DLL and the standalone app are separate files; update both.
+
+| Needs | Minimum | With an older one |
+|---|---|---|
+| Pushing scripts and records, embedding Lua, HEX / Disasm navigation | any | — |
+| Sending a `System.String` field to CE (the plugin's record tree) | CE plugin **v20260813** | DiscreteUI says nothing was created and puts the table on the clipboard as CE XML |
+| Knowing whether CE enabled a pushed script, and why not (`activated` + reason) | CE plugin **v20260930** | the status says the plugin does not report it; check the tick in CE |
+| `GenerateAob` refusing a data address (`Not code:`) | app **v20260930** | a data address can return an AOB of other code |
+
+From **v20260910** the app answers `GenerateAob` only for a caller at its own
+integrity level or higher, under the same Windows user.
+
+### What a push reports
+
+`AobMakerBridge` returns an `AobMakerResult`; every button shows its sentence.
+Nothing is ever sent a second time automatically.
+
+| Outcome | Status says | In CE |
+|---|---|---|
+| Ok, unticked (the default) | created, not enabled | the record, unticked |
+| Ok, Auto-activate | enabled / *did not enable it: reason* / not reported | the record; on "did not enable" it stays, unticked |
+| Unreachable, access denied, busy | that, and the remedy | nothing |
+| Refused | the plugin's own text | nothing, or a partial tree with its count |
+| Timed out, no reply, cancelled after sending | *it may exist — check CE before retrying* | unknown |
+
+Deadlines: 5 s for navigation, 15 s for a create or a table file, 60 s for a
+create with **Auto-activate**, because CE runs the whole script before it
+answers. The wait is async, and **Cancel push** in the Method Overloads window
+ends it without interrupting CE.
+
+**Auto-activate** is off until the user ticks it, and the choice is kept in
+`settings.json` (`push_auto_activate`). The plugin has one worker: a ticked
+script that opens a dialog in CE blocks every client until it is closed.
+
+Requests of one DiscreteUI never overlap: `AobMakerPipe` only exchanges through
+a lease on its gate, and each exchange owns its stream. An availability check
+during a push waits for it.
 
 ---
 
@@ -203,11 +243,8 @@ hex address, no other fields:
 ```
 
 The address goes out as **bare hex**: `AobMakerBridge.StripHexPrefix` trims
-a leading `0x`, so callers may pass either form. An empty address
-short-circuits to `false` without touching the pipe.
-
-Both use the standard 5 s `ResponseTimeoutMs`, not the 15 s
-`InjectResponseTimeoutMs` that `InjectTableFile` needs.
+a leading `0x`, so callers may pass either form. An empty address is
+`NotSent` without touching the pipe. The reply deadline is 5 s.
 
 Two failure modes are distinct and the UI reports them differently:
 
@@ -216,11 +253,10 @@ Two failure modes are distinct and the UI reports them differently:
   native entry — the caller says so ("no compiled body to jump to") and
   never sends a request. For Mono this is expected on first sight of a
   method; JIT it and the address appears.
-- **CE not reachable.** `IsAvailable` is false, or the exchange fails.
-  Every caller falls back to the same phrasing — "open CE with the AOBMaker
-  plugin loaded, then retry". Note that `IsAvailable` is a *cached* result
-  of the last exchange, so a stale true is possible; the request failing is
-  what flips it back.
+- **The exchange did not succeed.** The caller shows the outcome's own
+  sentence (not running, busy, access denied, refused with the plugin's text,
+  timed out). `IsAvailable` is a *cached* result of the last exchange and is
+  never used to skip one.
 
 ---
 
@@ -281,16 +317,9 @@ prettyPrint(r)
 
 ### Address Lookup → "Send to CE Table…" (Phase 22e)
 
-Parent AA script:
+Parent AA script (no bridge needed):
 ```
 [ENABLE]
-{$lua}
-if syntaxcheck then return end
-if not _G.discrete_bridgeLoaded then
-  print('[Discrete] Enable "Load Discrete Bridge" first')
-  return
-end
-
 {$asm}
 alloc(DiscreteAt_PLY_WORK_000002201761E3D0, 8)
 registersymbol(DiscreteAt_PLY_WORK_000002201761E3D0)
@@ -306,6 +335,17 @@ dealloc(DiscreteAt_PLY_WORK_000002201761E3D0)
 …with one child memory record per resolved field, e.g.:
 - `HP @+0x10  (System.Int32, 4B)` — Address `DiscreteAt_PLY_WORK_…`,
   Offsets `[0x10]`, type `Dword`, signed.
+- `name @+0x28  (System.String, 8B)` — Offsets `[0x14, 0x28]` (x64; `0x0C` on
+  x86), type `String`, Unicode, zero-terminated, Length 64 **characters**.
+
+`CreateAAScriptWithRecords` has no string length, and a string record without
+one shows nothing, so a table with a string goes through
+`CreateRecordTreeBegin` / `Chunk` / `End` (parent script + child, one chunk,
+`End` sent once on every path). A plugin that answers `Unknown type` gets no
+request after that; the same table goes to the clipboard as CE XML. The record
+tree has no read-only form, so the row's description warns that CE writes a
+longer typed text past the end of the string; the CE XML form carries a locked
+drop-down list instead, which leaves CE's value editor nothing to write.
 
 ---
 
@@ -334,10 +374,14 @@ probed once at startup; click ↻ after starting `AOBMaker.exe` to re-check.
   Expect a **few seconds** per overload (Mode D scans the whole module). On
   success the AA carries the unique AOB and the front banner becomes the
   *"verified unique via AOBMaker app"* note.
-- When **disconnected** (or a generate fails, e.g. game unreadable / no unique
-  pattern within the extend cap), it **falls back** to the DLL prologue pattern
-  + the loud "NOT unique — verify/adjust" warning. Mono-JIT overloads always
-  keep the bridge-resolve path (no module to AOB-scan).
+- When **disconnected**, it uses the DLL prologue pattern + the loud "NOT unique
+  — verify/adjust" warning. Mono-JIT overloads always keep the bridge-resolve
+  path (no module to AOB-scan).
+- When a request **fails** (refused caller, `Not code:`, game unreadable, no
+  unique pattern, busy, timed out), the prologue pattern is used as well, and
+  both the status line and one `// WARNING: no unique AOB for …` line per
+  overload above `[ENABLE]` say why. A failure of the app itself is not asked
+  for again for the remaining overloads.
 - **Process targeting.** The app needs to know which process to scan; DiscreteUI
   resolves the **game PID** from the connected `\\.\pipe\DiscreteBfx` pipe's
   *server* end (`GetNamedPipeServerProcessId` — our backend DLL lives inside the
@@ -349,8 +393,10 @@ Overloads window is now hidden unless **experimental features** are enabled
 (footer checkbox). Its `Push register to CE ★` sibling is unaffected.
 
 Client: [`AobMakerAppClient.cs`](../ui/UnityDumpUI.Core/Services/AobMakerAppClient.cs)
-(same length-prefixed JSON wire format as the CE-plugin bridge; 30 s response
-timeout for the Mode-D scan).
+(same transport as the CE-plugin bridge, [`AobMakerPipe.cs`](../ui/UnityDumpUI.Core/Services/AobMakerPipe.cs);
+30 s response timeout for the Mode-D scan). The chip says the app is running,
+not that it will serve a request: the pipe is open to every user, and the
+caller check comes later.
 
 ---
 
@@ -365,9 +411,9 @@ timeout for the Mode-D scan).
   - Click *Tools → Inject Discrete Bridge*; the very first step is a
     fresh `CheckAvailability` that flips the chip green if the pipe
     is now reachable.
-  - Or click any AOBMaker-driven button (HEX/Disasm in Inspector;
-    Create AA in CE in Methods); each successful or failed call
-    updates the chip.
+  - Or click any AOBMaker-driven button (HEX in Inspector, a Push
+    button in Method Overloads); each call updates the chip. The
+    chip's own **↻** does the same.
 
 ### "AOBMaker App: disconnected" stays grey
 
@@ -378,11 +424,46 @@ timeout for the Mode-D scan).
 
 ### `Copy: aobscan` produced the DLL pattern even though the App chip is green
 
-- The app couldn't generate a unique AOB for that overload (game memory
+- The status line and the top of the script name the reason; it is also logged
+  under the `view` category. Besides a refused caller (next entry): game memory
   unreadable under usermode RPM for a strongly-protected target, or no unique
-  pattern within Mode D's extend cap) and DiscreteUI fell back. The reason is
-  logged under the `view` category. Mono-JIT overloads always use the
-  bridge-resolve path (no module to AOB-scan) regardless of the app.
+  pattern within Mode D's extend cap.
+- Mono-JIT overloads always use the bridge-resolve path (no module to AOB-scan)
+  regardless of the app.
+
+### "the AOBMaker app refused this caller (Rejected: …)"
+
+- AOBMaker runs as administrator and DiscreteUI does not, or they run under
+  different Windows users. The App chip stays green in this state. Run both at
+  the **same elevation** (both as administrator, or neither) under the same
+  user. If CE is elevated, AOBMaker and DiscreteUI have to be as well.
+
+### "Windows refused the connection to AOBMaker's CE plugin"
+
+- The same mismatch between DiscreteUI and Cheat Engine. Run both at the same
+  elevation, under the same Windows user.
+
+### "AOBMaker's CE plugin is busy"
+
+- The plugin serves one request at a time. Look for a dialog open in CE (a
+  ticked script's message box holds the plugin until it is closed), or for
+  another tool that is talking to it. Nothing was sent; try again afterwards.
+
+### "It may exist in CE … check CE before retrying"
+
+- CE did not answer before the deadline, or the push was cancelled after it was
+  sent. CE may still be running the script. Look in CE's address list first: a
+  second push creates a second record.
+
+### "Created '…', but CE did not enable it: …"
+
+- The record is in CE, unticked, and the text after the colon is CE's own
+  reason. Fix the cause and tick the record; pushing again adds a second one.
+
+### "Copy failed: the clipboard still holds the previous content"
+
+- Another program (a clipboard manager, a remote-desktop session) held the
+  clipboard through three attempts. Copy again before pasting.
 
 ### Inject step succeeds but `Load Discrete Bridge` enable does nothing
 
@@ -456,16 +537,18 @@ Run after any Phase 22 code change:
    console prints `[Discrete] Load Discrete Bridge: ready — DLL build N`.
 7. Inject the DLL via DiscreteUI's *Pick & inject…* (or skip if step 6
    already injected via the bootstrap). Browse a class.
-8. Methods grid → right-click an overload → *Create AA in CE*. New
-   memory record appears; enable it; CE Lua console prints `[discrete]
-   <symbol> = <addr>`.
+8. Methods grid → *Find overloads…* → tick one → *Push aobscan to CE*. A new
+   **unticked** record appears; enable it; CE Lua console prints `[discrete]
+   <symbol> = <addr>`. Repeat with *Auto-activate* ticked: the status says CE
+   enabled it.
 9. Methods grid → right-click → *Call method…* → fill an arg → *Send to
    CE Table*. New entry appears; enable it; Lua console prints the
    return value.
 10. Address Lookup tab → paste a known instance address (typically from
     Inspector right-click → "Find what's at this address") → run lookup
     → *Send to CE Table*. New parent + child entries appear; enable
-    parent; child shows the field's live value in CE's grid.
+    parent; child shows the field's live value in CE's grid. Repeat for a
+    `System.String` field: the child shows the text.
 11. *File → Save* the table. Close CE entirely. Re-open the saved
     `.CT`. Re-enable *Load Discrete Bridge*. Verify all entries from
     steps 8–10 still enable cleanly without re-running the inject.
@@ -502,7 +585,11 @@ not an exact replica of the current inject set.)
 - Phase 22 plan + sub-phases: [`plan.md` § Phase 22](plan.md#phase-22--live-ct-population-via-aobmaker)
 - AOBMaker plugin protocol: `D:\Github\AOBMaker\plugins\CEPlugin\src\protocol.h`
 - AOBMaker app `GenerateAob` pipe spec: `D:\Github\AOBMaker\docs\GenerateAob-Pipe-Command.md`
-- Discrete CE-plugin bridge client: [`AobMakerBridge.cs`](../ui/UnityDumpUI.Core/Services/AobMakerBridge.cs)
+- Discrete CE-plugin bridge client: [`AobMakerBridge.cs`](../ui/UnityDumpUI.Core/Services/AobMakerBridge.cs),
+  outcomes [`AobMakerResult.cs`](../ui/UnityDumpUI.Core/Services/AobMakerResult.cs),
+  transport [`AobMakerPipe.cs`](../ui/UnityDumpUI.Core/Services/AobMakerPipe.cs)
+- AOBMaker's client contract: `D:\Github\AOBMaker\docs\API-CEPlugin.md`,
+  `API-AOBMaker-UI.md`, `Bulk-Records-Protocol-Spec.md`
 - Discrete AOBMaker-app client (GenerateAob): [`AobMakerAppClient.cs`](../ui/UnityDumpUI.Core/Services/AobMakerAppClient.cs)
 - Embedded lua manifest: [`BridgeLuaResources.cs`](../ui/UnityDumpUI.Core/Services/BridgeLuaResources.cs)
 - Bootstrap AA template: [`BootstrapAaScriptGenerator.cs`](../ui/UnityDumpUI.Core/Services/Export/BootstrapAaScriptGenerator.cs)

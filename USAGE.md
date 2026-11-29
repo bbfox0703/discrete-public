@@ -47,9 +47,15 @@ patterns survive most updates.
    AOB (a few seconds per overload) instead of the method-prologue
    pattern, which can otherwise match the wrong site. When the app
    isn't running it falls back to the prologue pattern and the script
-   carries a "verify/adjust — not unique" warning at the top.
+   carries a "verify/adjust — not unique" warning at the top. When it is
+   running but refuses (it needs DiscreteUI at the same elevation), the
+   status line and the script say why.
 4. Your CT's address list now contains a ready-to-activate AA
-   script with the AOB pattern + `registersymbol` lines pre-filled.
+   script with the AOB pattern + `registersymbol` lines pre-filled. It
+   arrives **unticked**: tick it in CE. With **Auto-activate** on, CE
+   ticks it, and the status says whether that worked (AOBMaker plugin
+   v20260930 or later). If the status says the record *may exist*, look
+   in CE before pushing again.
    The symbol becomes available in CE under
    `Unity:{Asm}:{Ns}.{Cls}.m_{Method}__{ParamSuffix}`.
 
