@@ -249,3 +249,15 @@
 | `E-M4` | 遊戲暫停時的 main-thread call | 未實機 |
 | `E-M5` | Mono 簽章字串的實際格式 | 未實機 |
 | `E-L5` | CE 載入含 Vector3 的 template `.CT` | 未實機 |
+| `A-R1 / A-R2 / A-R14` | 兩個遊戲同時開：第二個在第一個關閉後接手 pipe，`unity_dump.lua` 說明衝突 | 未實機 |
+| `A-R4` | 遊戲正常結束的 exit code 不是 0xC0000409 | 未實機 |
+| `A-R5` | callMethod 除以零：回報例外，遊戲不崩 | 未實機 |
+| `A-R11` | 裝 winmm proxy 的 x86 遊戲（pre-CRT 呼叫；本機沒有 32-bit 直譯器） | 未實機 |
+| `A-R15` | OwnMemory：假 instance 消失、32-bit 遊戲的記憶體用量 | 未實機 |
+| `B-R1 / D-R8` | IL2CPP field xref 的命中與 hitAddress | 未實機 |
+| `B-R4` | snapshot 的 generic 列：內容、雜訊、額外掃描成本 | 未實機 |
+| `B-R8` | Mono `int?`／`byte*` 參數 | 未實機 |
+| `C-R1 / C-R2` | 含 `[ThreadStatic]` 的 snapshot、v29+ 的 byte／負值 enum | 未實機 |
+| `D-R1` | 32-bit Mono AOB 重開後仍找得到 | 未實機 |
+| `E-R4 / E-R6 / E-R7 / E-R12` | CE 內：NaN 參數、generic 參數註冊、失敗的註冊 AA 不打勾 | 未實機 |
+| `E-R15` | x86 `struct { long; int; }[]` 的 template 匯出位址 | 未實機 |
