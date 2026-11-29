@@ -1,4 +1,4 @@
-//! IL2CPP field-xref scan kernels (Phase R2 follow-up) — port of
+//! IL2CPP field-xref scan kernels — port of
 //! `dll/src/il2cpp/IL2CPPFieldXrefScan.cpp`, with Zydis replaced by the
 //! chain detector's iced-x86 adapter (`crate::chain::decode`).
 //!
@@ -41,9 +41,11 @@ const CHUNK_SIZE: usize = 1024 * 1024;
 /// ... plus a 16-byte overlap so a 7-byte candidate starting near the end of
 /// a chunk is still complete (candidates only *start* in the owned part).
 const OVERLAP: usize = 16;
-/// Zydis never looks past 15 bytes; the decoder adapter is verified on
-/// windows of up to 16, so longer remainders are cut to that.
+/// No x86 instruction is longer than 15 bytes; the decoder adapter is verified
+/// on windows of up to 16, so longer remainders are cut to that.
 const DECODE_WINDOW: usize = 16;
+/// REX + opcode + ModRM + disp32.
+const RIP_REX_FORM_LEN: usize = 7;
 
 /// An executable section of the mapped module (absolute VA + VirtualSize) —
 /// C++ `XrefScan::ExecSection`.
@@ -166,7 +168,7 @@ pub(crate) fn scan_rip_cancellable(
             break;
         }
         let mut failed_pages = 0usize;
-        // D-L5: carry the last owned byte of the preceding contiguous span so
+        // Carry the last owned byte of the preceding contiguous span so
         // `p == 0` at a chunk boundary still sees a trailing REX prefix from
         // the prior chunk and never re-emits the 6-byte duplicate.
         let mut prev_owned_end: Option<(usize, u8)> = None;
@@ -218,7 +220,7 @@ pub(crate) fn scan_rip_cancellable(
 
                     // 6-byte form, skipped right after a REX byte (that would be
                     // the 7-byte form starting one byte earlier — including across
-                    // a contiguous chunk boundary, D-L5).
+                    // a contiguous chunk boundary).
                     let prev_is_rex = if p > 0 {
                         is_rex(span[p - 1])
                     } else {
@@ -246,6 +248,37 @@ pub(crate) fn scan_rip_cancellable(
         );
     }
     Some(RipScanOutput { hits: out, cancelled, truncated })
+}
+
+/// The real start of the instruction a `scan_rip` hit at `ip` belongs to.
+///
+/// The scan matches bytes, so a 0x40..0x4F byte that ends the previous
+/// instruction (a disp8, an imm8) reads as a REX prefix of the 6-byte form that
+/// follows and the hit is one byte early. Decodes linearly from `func_start`, a
+/// known instruction boundary, up to the hit: landing on `ip + 1` gives
+/// `ip + 1`. Anything else gives `ip` unchanged: no REX byte there, no usable
+/// `func_start`, unreadable code, or a decode that lands on neither address.
+pub(crate) fn rip_hit_start(reader: &Reader, func_start: usize, ip: usize) -> usize {
+    let mut first = [0u8; 1];
+    if func_start == 0 || func_start >= ip || !reader.read(ip, &mut first) || !is_rex(first[0]) {
+        return ip;
+    }
+    let hit = ip - func_start;
+    if hit > CHUNK_SIZE {
+        return ip;
+    }
+    let Some(mut code) = try_buffer(hit + RIP_REX_FORM_LEN) else { return ip };
+    if !reader.read(func_start, &mut code) {
+        return ip;
+    }
+    let mut dec = InsnDecoder::new();
+    let mut at = 0usize;
+    while at < hit {
+        let window = &code[at..code.len().min(at + DECODE_WINDOW)];
+        let Some((len, _)) = dec.decode_mem(window) else { return ip };
+        at += len;
+    }
+    if at == hit + 1 { ip.wrapping_add(1) } else { ip }
 }
 
 /// C++ `ScanInstanceAccesses`. Linear-decodes each range (stops at the first
@@ -366,7 +399,7 @@ pub unsafe extern "C" fn dc_xref_rip_scan(
     unsafe { dc_xref_rip_scan_cancellable(sections, n, target, read, read_ctx, None, std::ptr::null_mut()) }
 }
 
-/// D-L6: Runs `scan_rip` with an optional cooperative cancellation callback.
+/// Runs `scan_rip` with an optional cooperative cancellation callback.
 ///
 /// # Safety
 /// Same as [`dc_xref_rip_scan`], plus `cancel` / `cancel_ctx` must remain valid
@@ -397,6 +430,26 @@ pub unsafe extern "C" fn dc_xref_rip_scan_cancellable(
             })),
             None => std::ptr::null_mut(),
         }
+    })
+}
+
+/// Runs `rip_hit_start`. Returns `ip` on an internal panic or a NULL `read`.
+///
+/// # Safety
+/// `read` / `read_ctx` must honour the `dc_read_fn` contract for the duration
+/// of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dc_xref_rip_hit_start(
+    func_start: usize,
+    ip: usize,
+    read: Option<ReadFn>,
+    read_ctx: *mut c_void,
+) -> usize {
+    guard("dc_xref_rip_hit_start", ip, || {
+        let Some(read) = read else { return ip };
+        // SAFETY: caller contract on `read` / `read_ctx`.
+        let reader = unsafe { Reader::new(read, read_ctx) };
+        rip_hit_start(&reader, func_start, ip)
     })
 }
 
@@ -433,7 +486,7 @@ pub unsafe extern "C" fn dc_xref_rip_result_get(r: *const DcXrefRipResult, i: us
     })
 }
 
-/// D-L6: returns 1 when the RIP scan stopped early due to cancellation (0 for NULL).
+/// Returns 1 when the RIP scan stopped early due to cancellation (0 for NULL).
 ///
 /// # Safety
 /// `r` must be NULL or a live handle.
@@ -445,7 +498,7 @@ pub unsafe extern "C" fn dc_xref_rip_result_cancelled(r: *const DcXrefRipResult)
     })
 }
 
-/// D-L3: returns 1 when the RIP scan truncated hits due to OOM (0 for NULL).
+/// Returns 1 when the RIP scan truncated hits due to OOM (0 for NULL).
 ///
 /// # Safety
 /// `r` must be NULL or a live handle.
@@ -491,7 +544,7 @@ pub unsafe extern "C" fn dc_xref_inst_scan(
     unsafe { dc_xref_inst_scan_cancellable(ranges, n, field_offset, read, read_ctx, None, std::ptr::null_mut()) }
 }
 
-/// D-L6: Runs `scan_inst` with an optional cooperative cancellation callback.
+/// Runs `scan_inst` with an optional cooperative cancellation callback.
 ///
 /// # Safety
 /// Same as [`dc_xref_inst_scan`], plus `cancel` / `cancel_ctx` must remain valid
@@ -558,7 +611,7 @@ pub unsafe extern "C" fn dc_xref_inst_result_get(r: *const DcXrefInstResult, i: 
     })
 }
 
-/// D-L6: returns 1 when the instance scan stopped early due to cancellation (0 for NULL).
+/// Returns 1 when the instance scan stopped early due to cancellation (0 for NULL).
 ///
 /// # Safety
 /// `r` must be NULL or a live handle.
@@ -570,7 +623,7 @@ pub unsafe extern "C" fn dc_xref_inst_result_cancelled(r: *const DcXrefInstResul
     })
 }
 
-/// D-L3: returns 1 when the instance scan truncated hits due to OOM (0 for NULL).
+/// Returns 1 when the instance scan truncated hits due to OOM (0 for NULL).
 ///
 /// # Safety
 /// `r` must be NULL or a live handle.

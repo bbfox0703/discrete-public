@@ -1,12 +1,12 @@
-// IL2CPPFieldXref.h — Phase 28b findFieldReferences backend (IL2CPP).
+// IL2CPPFieldXref.h — findFieldReferences backend (IL2CPP).
 //
 // Static fields: resolves the field's static-storage address via
 // `il2cpp_class_get_static_data(klass) + field.offset`, then scans the
 // executable sections of `GameAssembly.dll` via three paths:
-//   - v1 direct RIP-relative loads (`mov reg, [rip+disp32]`, `lea reg, [rip+disp32]`)
+//   - direct RIP-relative loads (`mov reg, [rip+disp32]`, `lea reg, [rip+disp32]`)
 //     and stores (`mov [rip+disp32], reg` / `0x89`) targeting that address;
-//   - v2 indirect class-pointer chains (`klass -> static_fields -> +offset`);
-//   - v3 lazy-init TypeInfo slot accesses (`slot -> klass -> static_fields`).
+//   - indirect class-pointer chains (`klass -> static_fields -> +offset`);
+//   - lazy-init TypeInfo slot accesses (`slot -> klass -> static_fields`).
 // Each hit is attributed to its enclosing method via `.pdata` function-start
 // lookup (x64) + binary search against a sorted method-pointer index.
 //
@@ -58,18 +58,10 @@ struct FindFieldRefsResult {
     std::size_t   scannedMethods = 0;
     bool          truncated = false;
 
-    // Build #555 follow-up. A user-facing advisory string set when the scan
-    // completed cleanly but returned 0 matches AND the static-storage
-    // address sits OUTSIDE the GameAssembly.dll module (heap-allocated by
-    // IL2CPP runtime at class-init time, which covers ~every IL2CPP static
-    // in practice). In that case there is NO RIP-relative immediate in the
-    // entire .text section that can possibly reference the storage, so
-    // returning "0 matches" is technically correct but misleading — the
-    // user infers "field has no readers/writers" when really "this scanner
-    // can't see them". The note documents the structural limitation and
-    // points at the Mono backend as the working alternative. Empty
-    // otherwise (any error path / nonzero matches / RIP-addressable
-    // storage). See lessons-learned.md.
+    // User-facing advisory for a scan that completed but whose result is known
+    // to be incomplete for a structural reason: heap-allocated static storage
+    // that no slot references yet, or an instance offset the scanner cannot
+    // match. Empty otherwise.
     std::string   note;
 };
 
@@ -79,7 +71,7 @@ struct FindFieldRefsResult {
 // method-pointer index built from the image's classes.
 //
 // Returns ok=false + an `error` message when:
-//   - field not found / not static  (instance-field v2)
+//   - field not found / not static (FindInstanceFieldReferences takes those)
 //   - GameAssembly.dll not loaded
 //   - il2cpp_class_get_static_data unbound
 FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
@@ -89,12 +81,11 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                                               FieldRefKind       kindFilter,
                                               std::size_t        limit);
 
-// Phase 28b instance path — scans the declaring class's own AOT methods for
+// Instance path — scans the declaring class's own AOT methods for
 // `[gpReg + fieldOffset]` accesses (base != rip/rsp/rbp, no index), emitting
 // each as a confidence="heuristic" match classified read/write by the memory
-// operand's action. See the .cpp header comment for the v1 recall gaps
-// (external-class access / cross-method inlining missed; rbp-spilled `this`
-// still matched by displacement). Returns ok=false + `error` when the field
+// operand's action. Recall gaps: external-class access and cross-method
+// inlining are missed; an rbp-spilled `this` is still matched by displacement. Returns ok=false + `error` when the field
 // isn't found, is static (route to FindStaticFieldReferences), or the runtime
 // isn't resolved.
 FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,

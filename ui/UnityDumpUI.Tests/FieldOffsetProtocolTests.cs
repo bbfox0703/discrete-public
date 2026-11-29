@@ -1,10 +1,9 @@
-// FieldOffsetProtocolTests.cs — regression tests for C-H1:
+// FieldOffsetProtocolTests.cs — [ThreadStatic] field offsets.
 // [ThreadStatic] fields carry THREAD_STATIC_FIELD_OFFSET = (size_t)-1 on
-// IL2CPP (18446744073709551615 on x64, 4294967295 on x86). Before C-H1,
-// System.Text.Json threw JsonException when deserializing getClassInfo /
+// IL2CPP (18446744073709551615 on x64, 4294967295 on x86). getClassInfo /
 // dumpClassInfo / searchSymbols / whatIsAt / getStaticFieldData /
-// findFieldReferences payloads containing such fields, and PipeClient let
-// JsonException escape unwrapped instead of PipeProtocolException.
+// findFieldReferences payloads holding one must deserialize, and PipeClient
+// must wrap a JsonException as PipeProtocolException.
 
 using System;
 using System.IO;
@@ -20,6 +19,29 @@ namespace UnityDumpUI.Tests;
 
 public class FieldOffsetProtocolTests
 {
+    [Fact]
+    public void ClassInfo_AndWalk_CarryTheRuntimesShapeOfAFieldType()
+    {
+        GetClassInfoResult c = JsonSerializer.Deserialize("""
+            { "namespace": "Game", "name": "Packed", "value_size": 5, "methods": [], "fields": [
+              { "name": "k", "type": "UnityEngine.KeyCode", "offset": 16, "flags": 1, "static": false,
+                "is_enum": true, "is_value_type": true, "underlying_type": "System.Int32", "value_size": 4 },
+              { "name": "r", "type": "Game.Ref", "offset": 24, "flags": 1, "static": false } ] }
+            """, ProtocolJsonContext.Default.GetClassInfoResult)!;
+        Assert.Equal(5, c.ValueSize);
+        FieldEntry k = c.Fields![0], r = c.Fields[1];
+        Assert.True(k.IsEnum && k.IsValueType);
+        Assert.Equal("System.Int32", k.UnderlyingType);
+        Assert.Equal(4, k.ValueSize);
+        Assert.False(r.IsEnum || r.IsValueType);
+        Assert.Null(r.ValueSize);
+
+        WalkInstanceResult w = JsonSerializer.Deserialize("""
+            { "fields": [ { "name": "p", "type": "Game.Packed", "offset": 16, "is_value_type": true, "value_size": 5 } ] }
+            """, ProtocolJsonContext.Default.WalkInstanceResult)!;
+        Assert.Equal(5, w.Fields![0].ValueSize);
+    }
+
     [Fact]
     public void GetClassInfo_DeserializesThreadStaticUnsignedSentinels_AsMinusOne()
     {
@@ -241,5 +263,98 @@ public class FieldOffsetProtocolTests
         Assert.False(supported.Result.TablesDegraded);
         Assert.False(stringsOnly!.Result!.TypeTablesSupported);
         Assert.Null(legacy!.Result!.TypeTablesSupported);
+    }
+
+    // ─── Snapshot statics and schema ───────────────────────────────────
+
+    // -1 from the DLL; the two unsigned sentinels from older DLLs and stored snapshots.
+    private const string ThreadStaticSnapshotClassJson = """
+        {
+          "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Pool",
+          "statics": [
+            { "name": "t_now",  "type": "System.Int32", "offset": -1,                   "error": "thread_static" },
+            { "name": "t_x64",  "type": "System.Int32", "offset": 18446744073709551615, "error": "thread_static" },
+            { "name": "t_x86",  "type": "System.Int32", "offset": 4294967295,           "error": "thread_static" },
+            { "name": "s_ok",   "type": "System.Int32", "offset": 24,                   "value": 7 }
+          ],
+          "schema":    [ { "name": "hp", "type": "System.Int32", "offset": 16, "from": "Pool" },
+                         { "name": "bad", "type": "System.Int32", "offset": -1, "from": "Pool" } ],
+          "instances": [ { "address": "0x1000", "v": [ { "value": 5 }, { "value": 6 } ] } ]
+        }
+        """;
+
+    private static void AssertThreadStaticOffsets(SnapshotClassEntry c)
+    {
+        Assert.Equal(new[] { -1, -1, -1, 24 }, c.Statics!.ConvertAll(f => f.Offset));
+        Assert.Equal(new[] { 16, -1 }, c.Instances![0].Fields.ConvertAll(f => f.Offset));
+    }
+
+    [Fact]
+    public void SnapshotChunk_ThreadStaticOffsets_DeserializeAsMinusOne()
+    {
+        string json = $$"""
+            { "id": 1, "result": { "ok": true, "snapshotId": "s", "cursor": 0, "nextCursor": 1,
+              "done": true, "classes": [ {{ThreadStaticSnapshotClassJson}} ] } }
+            """;
+        var env = JsonSerializer.Deserialize(json, ProtocolJsonContext.Default.RpcEnvelopeSnapshotChunkResult);
+        SnapshotChunkResult chunk = env!.Result!;
+        chunk.NormalizeDeduped();
+        SnapshotClassEntry c = Assert.Single(chunk.Classes);
+        AssertThreadStaticOffsets(c);
+
+        // The stored form is the same JSON, so a second round trip must be stable.
+        string stored = JsonSerializer.Serialize(c, ProtocolJsonContext.Default.SnapshotClassEntry);
+        Assert.DoesNotContain("18446744073709551615", stored);
+        AssertThreadStaticOffsets(JsonSerializer.Deserialize(stored, ProtocolJsonContext.Default.SnapshotClassEntry)!);
+    }
+
+    [Fact]
+    public async Task SnapshotStore_RoundTripsThreadStaticOffsets()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var chunk = new SnapshotChunkResult
+        {
+            Classes = { JsonSerializer.Deserialize(ThreadStaticSnapshotClassJson,
+                                                   ProtocolJsonContext.Default.SnapshotClassEntry)! },
+        };
+        chunk.NormalizeDeduped();
+        string path = Path.Combine(Path.GetTempPath(), $"FieldOffsetStore_{Guid.NewGuid():N}.db");
+        try
+        {
+            await using (var store = await SnapshotStore.OpenAsync(path, "build1", "Game.exe", ct: ct))
+            {
+                long id = await store.SaveSnapshotAsync(new SnapshotPersistRequest
+                {
+                    Label = "x", CapturedAtUtc = "2026-01-01T00:00:00Z", GameBuildId = "build1",
+                    GameSessionId = "s", TargetProcess = "Game.exe", Backend = "il2cpp",
+                    TotalClasses = 1, TotalInstances = 1, FieldValueCount = 6,
+                    Classes = chunk.Classes,
+                }, ct);
+                AssertThreadStaticOffsets(Assert.Single(await store.LoadClassesAsync(id, ct)));
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { File.Delete(path); } catch { /* best-effort */ }
+        }
+    }
+
+    [Fact]
+    public void SnapshotFieldIndex_ThreadStaticShowsNoOffset()
+    {
+        var chunk = new SnapshotChunkResult
+        {
+            Classes = { JsonSerializer.Deserialize(ThreadStaticSnapshotClassJson,
+                                                   ProtocolJsonContext.Default.SnapshotClassEntry)! },
+        };
+        chunk.NormalizeDeduped();
+        var env = new UnityDumpUI.ViewModels.SnapshotEnvelope
+        {
+            Classes = chunk.Classes, ClassesLoaded = true,
+        };
+        env.BuildFieldIndex();
+        Assert.Equal(-1, env.FieldIndex["Assembly-CSharp|Game.Pool|static|-1|t_x64"].FieldOffset);
+        Assert.Equal(24, env.FieldIndex["Assembly-CSharp|Game.Pool|static|24|s_ok"].FieldOffset);
     }
 }

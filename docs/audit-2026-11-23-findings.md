@@ -1,5 +1,7 @@
 # Code Audit Report
 
+> **狀態的唯一來源是 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)**；下文標題的 FIXED 是原修正者的註記，複檢結果以 control table 為準。
+
 ## Block A — 行程內基礎設施與注入鏈（static review，2026-11-23，基準 `dev` @ `6bea633`）
 
 > 範圍：`dll/src/main.cpp`、`dll/src/proxy/*`、`dll/src/shared/{BackendDetector,ModuleHelper,Logger,PipeServer,MainThreadDispatcher,ForegroundHook,Memory,RustCore,ScanCancel}`、`dll/src/{mono,il2cpp}/*MainThreadHook.*`、`tools/inject-x86/main.cpp`、`ui/.../Platform/{WindowsDllInjector,WindowsProxyInstaller}.cs`、`Core/Platform/{IDllInjector,IProxyInstaller}.cs`、`ProxyDeployViewModel.cs`、`tools/verify/proxy_precrt_gate.py`、`tools/check_no_local_paths.py`（+ `.githooks/pre-commit`、`build.ps1` 呼叫端）。

@@ -1,4 +1,4 @@
-// AddressLookupViewModel.cs — Phase 17c.
+// AddressLookupViewModel.cs — Address Lookup tab.
 //
 // Drives the *Address Lookup* tab on MainWindow. Wraps the BackendAdapter's
 // `whatIsAt` RPC and surfaces the resolved instance + class + declared field
@@ -19,6 +19,7 @@ using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -57,6 +58,10 @@ public sealed partial class AddressLookupViewModel : ObservableObject
 
     [ObservableProperty]
     private string? _errorMessage;
+
+    /// <summary>What the last "Send to CE Table" did. Null until one succeeds.</summary>
+    [ObservableProperty]
+    private string? _sendStatus;
 
     /// <summary>Most recent <see cref="WhatIsAtResult"/>. Null until first lookup.</summary>
     [ObservableProperty]
@@ -177,6 +182,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
 
         IsBusy       = true;
         ErrorMessage = null;
+        SendStatus   = null;
         try
         {
             int? scan = MaxBackwardScan > 0 ? MaxBackwardScan : null;
@@ -211,6 +217,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
         AddressInput = string.Empty;
         Result       = null;
         ErrorMessage = null;
+        SendStatus   = null;
     }
 
     /// <summary>
@@ -241,18 +248,18 @@ public sealed partial class AddressLookupViewModel : ObservableObject
     /// View-supplied clipboard write — wired by MainWindow code-behind, same
     /// pattern as <see cref="LiveInspectionViewModel.CopyToClipboardAsync"/>.
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand(CanExecute = nameof(CanCopyInstanceAddr))]
     private Task CopyInstanceAddrAsync() =>
         (CopyToClipboardAsync is { } f && Result?.Instance is { Length: > 0 } addr)
-            ? f(addr)
+            ? ClipboardCopy.ReportAsync(f, addr, () => ErrorMessage, e => ErrorMessage = e)
             : Task.CompletedTask;
 
     private bool CanCopyInstanceAddr() => !string.IsNullOrEmpty(Result?.Instance);
 
     /// <summary>
-    /// Phase 22e — optional AOBMaker bridge. Wired post-construction by
+    /// Optional AOBMaker bridge. Wired post-construction by
     /// MainWindowViewModel (matches the
     /// <see cref="CopyToClipboardAsync"/> pattern). Bridge no-ops cleanly
     /// when AOBMaker / CE aren't running.
@@ -272,6 +279,9 @@ public sealed partial class AddressLookupViewModel : ObservableObject
 
     public bool HasAobMaker => _aobMaker is not null;
 
+    /// <summary>Holds a push while CE is not on the connected game; null = no check.</summary>
+    public CePushGuard? PushGuard { get; set; }
+
     /// <summary>
     /// Target game pointer width in bytes (8 for x64, 4 for x86; 0 when unknown,
     /// which defaults to 8). Set by <c>MainWindowViewModel</c> from handshake so
@@ -280,7 +290,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
     public int GamePointerSize { get; set; }
 
     /// <summary>
-    /// Phase 22e — push the current lookup result to CE's address list
+    /// Push the current lookup result to CE's address list
     /// as a parent AA-script (registers the instance pointer as a
     /// CE symbol) plus child memory records (one per resolved field
     /// at its offset). Generated via
@@ -296,11 +306,24 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             ErrorMessage = "Send to CE: lookup result has no instance/class to register.";
             return;
         }
+        await PushToCeAsync(r).ConfigureAwait(true);
+    }
 
+    private async Task PushToCeAsync(WhatIsAtResult r, bool anyway = false)
+    {
+        if (_aobMaker is null) return;
         IsBusy = true;
         ErrorMessage = null;
+        SendStatus = null;
         try
         {
+            if (!anyway && PushGuard is { } guard
+                && !await guard.AllowsAsync(() => PushToCeAsync(r, anyway: true), () => IsBusy).ConfigureAwait(true))
+            {
+                SendStatus = CePushGuard.HeldText;
+                return;
+            }
+
             var req = new AddressLookupRequest
             {
                 Instance     = r.Instance!,
@@ -313,19 +336,34 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             };
 
             AddressLookupAaPayload payload = AddressLookupAaScriptGenerator.Build(req);
-            bool ok = await _aobMaker.CreateAAScriptWithRecordsAsync(
-                description:  payload.ParentDescription,
-                script:       payload.ParentScript,
-                records:      payload.ChildRecords,
-                autoActivate: false,
-                hideChildren: true).ConfigureAwait(true);
+            AobMakerResult? tree = payload.PrefersRecordTree
+                ? await _aobMaker.CreateRecordTreeAsync(
+                    payload.ParentDescription, payload.ToRecordTree()).ConfigureAwait(true)
+                : null;
+            AobMakerResult sent = tree is not null
+                                  && (payload.NeedsRecordTree || tree.Outcome != AobMakerOutcome.NotSupported)
+                ? tree
+                : await _aobMaker.CreateAAScriptWithRecordsAsync(
+                    description:  payload.ParentDescription,
+                    script:       payload.ParentScript,
+                    records:      payload.ChildRecords,
+                    autoActivate: false,
+                    hideChildren: true).ConfigureAwait(true);
 
-            if (!ok)
+            if (sent.Outcome == AobMakerOutcome.NotSupported && payload.NeedsRecordTree)
             {
-                ErrorMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded, then retry.";
+                await CopyStringRecordXmlAsync(payload).ConfigureAwait(true);
+            }
+            else if (!sent.Ok)
+            {
+                ErrorMessage = $"Send to CE: {sent.DescribeFailure()}";
             }
             else
             {
+                SendStatus = sent.DescribeCreated(payload.ParentDescription, autoActivate: false);
+                if (ReferenceEquals(sent, tree) && !string.IsNullOrWhiteSpace(_aobMaker.PushFolder))
+                    SendStatus += $" It is at the root of CE's address list, not in '{_aobMaker.PushFolder}': "
+                                + "AOBMaker cannot put a record tree into a folder.";
                 _logger.Write(Constants.LogCategoryView,
                     $"AddressLookupViewModel: sent '{payload.ParentDescription}' to CE ({payload.ChildRecords.Count} child record(s))");
             }
@@ -342,6 +380,20 @@ public sealed partial class AddressLookupViewModel : ObservableObject
         }
     }
 
+    /// <summary>The plugin cannot build a string record: hand the same table over as
+    /// CE XML, and say that nothing is in CE yet. The AOBMaker app imports CE XML
+    /// through the very command this plugin lacks, so it cannot help here.</summary>
+    private async Task CopyStringRecordXmlAsync(AddressLookupAaPayload payload)
+    {
+        const string why = "Send to CE: nothing was created — this AOBMaker CE plugin cannot build a string record "
+                         + "(" + AobMakerResult.RecordTreeMinimumVersion + " or later can). ";
+        bool copied = CopyToClipboardAsync is { } copy
+            && await copy(payload.ToCeXml()).ConfigureAwait(true);
+        ErrorMessage = why + (copied
+            ? "The table is on the clipboard as CE XML instead: paste it into CE's address list."
+            : CopyToClipboardAsync is null ? "Update AOBMaker." : ClipboardCopy.FailedText);
+    }
+
     private bool CanSendToCeTable() =>
         !IsBusy && _aobMaker is not null
         && Result is { Found: true, Class.Length: > 0, Instance.Length: > 0 };
@@ -352,6 +404,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
         Type           = f.Type ?? "System.Object",
         Offset         = f.Offset,
         Size           = f.Size,
+        IsValueType    = f.IsValueType,
         IsEnum         = f.IsEnum,
         UnderlyingType = f.UnderlyingType,
     };

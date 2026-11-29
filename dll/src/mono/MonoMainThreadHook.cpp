@@ -1,4 +1,4 @@
-// MonoMainThreadHook.cpp — Phase 20-MT (Mono backend).
+// MonoMainThreadHook.cpp — main-thread hook, Mono backend.
 //
 // Installs a MinHook trampoline on `mono_runtime_invoke`. Mechanism:
 //   1. MinHook's `MH_CreateHook(target, detour, &orig)` redirects target →
@@ -55,28 +55,26 @@ std::atomic<bool>  g_minhook_initialized{false};
 // Mono is C, and Mono's exports use __cdecl on x86 (Microsoft's default
 // for unmarked C functions). On x64 Windows there's only one calling
 // convention so the keyword is irrelevant — but on x86, a stdcall
-// (WINAPI) detour against a cdecl target causes a stack double-pop and
-// the game crashes the next time Unity touches the runtime. Drop the
-// WINAPI keyword on the hook function below so it stays cdecl across
-// both bitnesses. (Verified live 2026-05-20: LEAVES / Unity 5.4 x86
-// crashed after exactly one hook fire under the stdcall variant.)
+// (WINAPI) detour against a cdecl target double-pops the stack and the game
+// crashes the next time Unity touches the runtime. The hook function below
+// therefore has no WINAPI keyword, so it is cdecl on both bitnesses.
 using fn_runtime_invoke_t = Discrete::Mono::MonoObject* (*)(
     Discrete::Mono::MonoMethod*,
     void*,
     void**,
     Discrete::Mono::MonoObject**);
 // Atomic so HookedRuntimeInvoke and Install never race, and NEVER cleared back
-// to nullptr once created (A-M7): a thread that jumped into the detour just
-// before MH_DisableHook patched the prologue can still enter before hitting
-// g_inDetour.fetch_add(1). Keeping the trampoline intact (the DLL is pinned
-// via ModuleLifecycle::PinModuleContaining anyway) guarantees that straggler
-// threads always forward safely to Unity instead of crashing or returning NULL.
+// to nullptr once created: a thread that jumped into the detour just before
+// MH_DisableHook patched the prologue can still enter before hitting
+// g_inDetour.fetch_add(1). Keeping the trampoline intact (the DLL is pinned via
+// ModuleLifecycle::PinModuleContaining anyway) guarantees that straggler threads
+// always forward safely to Unity instead of crashing or returning NULL.
 std::atomic<fn_runtime_invoke_t> g_orig_runtime_invoke{nullptr};
 void* g_hookTarget = nullptr;  // target pointer already registered with MH_CreateHook
 
 // Threads currently executing inside HookedRuntimeInvoke. Uninstall() drains
 // this to zero (after MH_DisableHook stops new entries) with a real wall-clock
-// deadline via GetTickCount64() (A-M7).
+// deadline via GetTickCount64().
 std::atomic<int> g_inDetour{0};
 
 constexpr std::uint64_t kUninstallDrainTimeoutMs = 2000;
@@ -181,10 +179,10 @@ void Uninstall() {
         // 1. Stop NEW calls reaching the detour (restores original bytes).
         ::MH_DisableHook(target);
         // 2. Drain threads still inside HookedRuntimeInvoke using a real
-        //    wall-clock deadline (A-M7 — 2000 x Sleep(1) took up to ~31 s on
-        //    the 15.6 ms timer tick). Never call MH_RemoveHook or null
-        //    g_orig_runtime_invoke: the DLL is pinned and retaining the
-        //    trampoline closes the pre-fetch_add entry race completely.
+        //    wall-clock deadline (N x Sleep(1) overshoots: a tick can be 15.6 ms).
+        //    Never call MH_RemoveHook or null g_orig_runtime_invoke: the DLL is
+        //    pinned and retaining the trampoline closes the pre-fetch_add entry
+        //    race completely.
         const std::uint64_t startMs = ::GetTickCount64();
         const bool drained = Discrete::MainThreadDispatcher::WaitUntilZeroWithDeadline(
             g_inDetour, kUninstallDrainTimeoutMs, /*pollSleepMs=*/1);

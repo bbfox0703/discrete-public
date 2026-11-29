@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 6 segment B — walk an instance and decode each field.
+    Walk an instance and decode each field.
 
 .DESCRIPTION
     Given an instance address and a class spec (assembly / namespace / name),

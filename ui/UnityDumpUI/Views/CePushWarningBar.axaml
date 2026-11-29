@@ -1,0 +1,20 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:UnityDumpUI.ViewModels"
+             x:Class="UnityDumpUI.Views.CePushWarningBar"
+             x:DataType="vm:CePushGuard"
+             IsVisible="{Binding Warning, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+  <!-- A push held because CE is not on the connected game. Never modal. -->
+  <Border Background="#33D4A017" BorderBrush="#88D4A017"
+          BorderThickness="1" Padding="12,6">
+    <Grid ColumnDefinitions="*,Auto,Auto">
+      <TextBlock Text="{Binding Warning}" Foreground="#FFD4A017"
+                 TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center" />
+      <Button Grid.Column="1" Content="{StaticResource Push.Anyway}" Margin="8,0,0,0"
+              Command="{Binding PushAnywayCommand}"
+              ToolTip.Tip="{StaticResource Push.AnywayTooltip}" />
+      <Button Grid.Column="2" Content="{StaticResource Push.Drop}" Margin="8,0,0,0"
+              Command="{Binding DismissCommand}" />
+    </Grid>
+  </Border>
+</UserControl>

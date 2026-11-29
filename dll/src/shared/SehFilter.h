@@ -1,17 +1,25 @@
-// SehFilter.h — targeted Win32 SEH exception filter for memory probes (A-M6, A-L14).
+// SehFilter.h — Win32 SEH exception filters for the SEH leaf shims.
 //
-// Using raw `__except(EXCEPTION_EXECUTE_HANDLER)` has two hazards:
-//   1. It swallows MSVC C++ exceptions (0xE06D7363, e.g. std::bad_alloc on x86)
-//      as if they were memory read failures, leaking exception objects and
-//      silently truncating scan results (A-M6).
-//   2. It swallows one-shot STATUS_GUARD_PAGE_VIOLATION (0x80000001) after the
-//      OS clears PAGE_GUARD — if a TOCTOU or cached-readability probe touched
-//      another thread's stack guard page, that thread can no longer grow its
-//      stack (A-L14).
+// Two filters, because the two kinds of leaf can fault in different ways:
 //
-// This filter handles ONLY memory-fault codes, restores PAGE_GUARD on the exact
-// faulted page before handling STATUS_GUARD_PAGE_VIOLATION, and returns
-// EXCEPTION_CONTINUE_SEARCH for all other exceptions (including C++ throws).
+//   * MemoryAccessExceptionFilter — leaves that do one raw memory access. It
+//     handles memory faults and nothing else. A C++ exception (std::bad_alloc)
+//     must not be mistaken for an unreadable page: that would truncate a scan
+//     without a trace.
+//   * RuntimeCallExceptionFilter — leaves that call into the Mono / IL2CPP
+//     runtime or the game's own code. Those can also raise CPU traps (IL2CPP
+//     emits no divide checks, so a managed division by zero is a hardware trap),
+//     run a garbage pointer as code, or throw a C++ exception (IL2CPP's
+//     Il2CppExceptionWrapper). The shim is noexcept and nothing above it handles
+//     SEH, so whatever the filter lets through ends the game.
+//
+// Neither handles STATUS_STACK_OVERFLOW (the guard page would have to be reset
+// before the thread can continue) nor breakpoints and single steps (they belong
+// to a debugger).
+//
+// The OS clears PAGE_GUARD before it raises STATUS_GUARD_PAGE_VIOLATION. Both
+// filters put it back on the faulting page: it may be another thread's stack
+// guard, and a thread without one cannot grow its stack.
 #pragma once
 
 #ifndef NOMINMAX
@@ -21,14 +29,15 @@
 
 namespace Discrete::Seh {
 
+// The code MSVC raises a C++ exception with.
+inline constexpr unsigned long kCppExceptionCode = 0xE06D7363ul;
+
 inline int MemoryAccessExceptionFilter(unsigned long code,
                                        const EXCEPTION_POINTERS* ep) noexcept {
     if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR) {
         return EXCEPTION_EXECUTE_HANDLER;
     }
     if (code == STATUS_GUARD_PAGE_VIOLATION) {
-        // Restore PAGE_GUARD on the exact faulted page so we never strip a
-        // guard page (e.g. another thread's stack guard) on a TOCTOU hit.
         if (ep != nullptr && ep->ExceptionRecord != nullptr &&
             ep->ExceptionRecord->NumberParameters >= 2) {
             void* faultAddr = reinterpret_cast<void*>(
@@ -46,6 +55,29 @@ inline int MemoryAccessExceptionFilter(unsigned long code,
         return EXCEPTION_EXECUTE_HANDLER;
     }
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+inline int RuntimeCallExceptionFilter(unsigned long code,
+                                      const EXCEPTION_POINTERS* ep) noexcept {
+    switch (code) {
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:
+        case EXCEPTION_INT_OVERFLOW:
+        case EXCEPTION_ILLEGAL_INSTRUCTION:
+        case EXCEPTION_PRIV_INSTRUCTION:
+        case EXCEPTION_DATATYPE_MISALIGNMENT:
+        case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+        case EXCEPTION_FLT_DENORMAL_OPERAND:
+        case EXCEPTION_FLT_DIVIDE_BY_ZERO:
+        case EXCEPTION_FLT_INEXACT_RESULT:
+        case EXCEPTION_FLT_INVALID_OPERATION:
+        case EXCEPTION_FLT_OVERFLOW:
+        case EXCEPTION_FLT_STACK_CHECK:
+        case EXCEPTION_FLT_UNDERFLOW:
+        case kCppExceptionCode:
+            return EXCEPTION_EXECUTE_HANDLER;
+        default:
+            return MemoryAccessExceptionFilter(code, ep);
+    }
 }
 
 }  // namespace Discrete::Seh

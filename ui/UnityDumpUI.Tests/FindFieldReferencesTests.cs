@@ -1,4 +1,4 @@
-// FindFieldReferencesTests.cs — Phase 28 fake-pipe smoke.
+// FindFieldReferencesTests.cs — findFieldReferences fake-pipe smoke.
 //
 // Verifies the wire shape that BackendAdapter.FindFieldReferencesAsync
 // emits against the DLL, and that the source-gen deserializer round-trips
@@ -231,9 +231,9 @@ public class FindFieldReferencesTests
     public async Task FindFieldReferences_IL2CPPInstanceShape_DecodesHeuristicConfidence()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        // Phase 28b instance path: the DLL now decodes the declaring
+        // Instance path: the DLL decodes the declaring
         // class's own methods for `[reg+fieldOffset]` accesses and returns
-        // confidence="heuristic" rows (instead of the old v1 error). The
+        // confidence="heuristic" rows. The
         // field header carries isStatic=false and NO staticAddress (instance
         // fields have no single storage address); rows carry address (method
         // AOT entry) + hitAddress (exact insn IP) but NO ilOffset (native

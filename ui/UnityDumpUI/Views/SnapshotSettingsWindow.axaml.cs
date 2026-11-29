@@ -1,4 +1,4 @@
-// SnapshotSettingsWindow — Phase 29c-7.
+// SnapshotSettingsWindow — snapshot store settings.
 //
 // Modal dialog backing the Snapshot tab's "⚙ Settings…" button. Edits a
 // CLONE of UserSettings so Cancel really cancels; OK returns the updated

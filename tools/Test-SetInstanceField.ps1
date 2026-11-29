@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    Phase 21a smoke — write a primitive field via setInstanceField and verify
+    Write a primitive field via setInstanceField and verify
     via readMemory roundtrip.
 
 .DESCRIPTION
-    Backend-agnostic smoke for the new setInstanceField pipe RPC. Saves the
+    Backend-agnostic smoke for the setInstanceField pipe RPC. Saves the
     current bytes at instance+offset via readMemory, calls setInstanceField
     with the supplied type+value, reads the field back, then (unless
     -NoRestore) writes the original bytes back so the smoke is non-destructive.

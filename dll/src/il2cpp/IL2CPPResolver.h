@@ -25,6 +25,7 @@ using fn_class_get_namespace    = const char*     (*)(Il2CppClass*);
 using fn_class_get_parent       = Il2CppClass*    (*)(Il2CppClass*);
 using fn_class_get_image        = const Il2CppImage* (*)(Il2CppClass*);
 using fn_class_get_declaring    = Il2CppClass*    (*)(Il2CppClass*);
+using fn_class_get_type_token   = std::uint32_t   (*)(Il2CppClass*);
 using fn_class_get_nested_types = Il2CppClass*    (*)(Il2CppClass*, void** /*iter*/);
 using fn_class_get_fields       = FieldInfo*      (*)(Il2CppClass*, void** /*iter*/);
 using fn_class_get_methods      = const MethodInfo* (*)(Il2CppClass*, void** /*iter*/);
@@ -37,6 +38,9 @@ using fn_object_get_size        = std::uint32_t   (*)(Il2CppObject*);
 using fn_class_is_valuetype     = int             (*)(Il2CppClass*);
 using fn_class_is_enum          = bool            (*)(const Il2CppClass*);
 using fn_class_enum_basetype    = const Il2CppType* (*)(Il2CppClass*);
+using fn_class_get_type         = const Il2CppType* (*)(Il2CppClass*);
+using fn_class_is_generic       = bool            (*)(const Il2CppClass*);
+using fn_method_is_generic      = bool            (*)(const MethodInfo*);
 using fn_field_get_name         = const char*     (*)(FieldInfo*);
 using fn_field_get_type         = const Il2CppType* (*)(FieldInfo*);
 using fn_field_get_offset       = std::size_t     (*)(FieldInfo*);
@@ -45,9 +49,9 @@ using fn_method_get_name        = const char*     (*)(const MethodInfo*);
 using fn_method_get_token       = std::uint32_t   (*)(const MethodInfo*);
 using fn_method_get_flags       = std::uint32_t   (*)(const MethodInfo*, std::uint32_t* /*iflags*/);
 using fn_method_get_pointer     = void*           (*)(const MethodInfo*);
-// Phase 18 — method signature decoding for findMethodInstances. All four
-// are optional: missing on a given runtime just means the response carries
-// no signature breakdown, the address still ships.
+// Method signature decoding for findMethodInstances. All four are optional:
+// missing on a given runtime just means the response carries no signature
+// breakdown, the address still ships.
 using fn_method_get_param_count = std::uint32_t   (*)(const MethodInfo*);
 using fn_method_get_param       = const Il2CppType* (*)(const MethodInfo*, std::uint32_t /*idx*/);
 using fn_method_get_param_name  = const char*     (*)(const MethodInfo*, std::uint32_t /*idx*/);
@@ -59,32 +63,26 @@ using fn_free                   = void            (*)(void*);
 // Optional — falls back to the catch-all decode when unbound.
 using fn_class_from_il2cpp_type = Il2CppClass*    (*)(const Il2CppType*);
 
-// Phase 19 — managed-method invocation. `il2cpp_runtime_invoke` boxes the
+// Managed-method invocation. `il2cpp_runtime_invoke` boxes the
 // return value (or returns NULL for void), captures any managed exception
 // in `*exc`. `il2cpp_object_unbox` returns a pointer to the unboxed bytes
-// for value-type returns. `il2cpp_object_get_class` is the bridge from a
-// boxed object to its class — used to resolve the exception's type name.
-// String-related entries are bound now even though 19a doesn't use them
-// (19c needs them for string args / string return UTF-16 → UTF-8 decode).
+// for value-type returns. `il2cpp_object_get_class` bridges a boxed object to
+// its class, which names the exception's type.
 using fn_runtime_invoke         = Il2CppObject*  (*)(const MethodInfo*, void* /*obj*/, void** /*params*/, Il2CppException** /*exc*/);
 using fn_object_unbox           = void*          (*)(Il2CppObject*);
 using fn_object_get_class       = Il2CppClass*   (*)(Il2CppObject*);
 using fn_string_new             = Il2CppString*  (*)(const char* /*utf8*/);
-using fn_string_chars           = std::uint16_t* (*)(Il2CppString*);
-using fn_string_length          = std::int32_t   (*)(Il2CppString*);
-// B-M2 — GC handle pinning for managed objects allocated during callMethod
-// argument marshaling (e.g. il2cpp_string_new). Using std::uintptr_t is ABI-
-// compatible with both legacy uint32_t handles (zero-extended in RAX / low 32
-// bits in ECX) and Unity 2023+/6.0 pointer-sized Il2CppGCHandle (void*).
+// GC handle pinning for managed objects allocated during callMethod argument
+// marshaling (e.g. il2cpp_string_new). std::uintptr_t is ABI-compatible with both
+// legacy uint32_t handles (zero-extended in RAX / low 32 bits in ECX) and Unity
+// 2023+/6.0 pointer-sized Il2CppGCHandle (void*).
 using fn_gchandle_new           = std::uintptr_t (*)(Il2CppObject*, bool /*pinned*/);
 using fn_gchandle_free          = void           (*)(std::uintptr_t /*gchandle*/);
 
-// Disconnect-time GC drain (build #547 follow-up). `il2cpp_gc_collect`
-// takes a generation arg; passing 0 means "any generation". Used by the
-// PipeServer disconnect hook so finalizers queued during a long RPC drain
-// while DiscreteUI is still attached, instead of all-at-once at game
-// shutdown. Mirror of `mono_gc_collect`. Optional — older Unity IL2CPP
-// builds may not export it; hook silently no-ops when unbound.
+// GC drain. `il2cpp_gc_collect` takes a generation arg. Collecting after a heavy
+// RPC runs the finalizers it queued instead of leaving them all to game shutdown.
+// Mirror of `mono_gc_collect`. Optional — a no-op when the runtime does not
+// export it.
 using fn_gc_collect             = void           (*)(int /*generation*/);
 
 struct Resolver {
@@ -106,6 +104,7 @@ struct Resolver {
     fn_class_get_parent       class_get_parent       = nullptr;
     fn_class_get_image        class_get_image        = nullptr;
     fn_class_get_declaring    class_get_declaring    = nullptr;
+    fn_class_get_type_token   class_get_type_token   = nullptr;
     fn_class_get_nested_types class_get_nested_types = nullptr;
     fn_class_get_fields       class_get_fields       = nullptr;
     fn_class_get_methods      class_get_methods      = nullptr;
@@ -117,6 +116,9 @@ struct Resolver {
     fn_object_get_size        object_get_size        = nullptr;
     fn_class_is_valuetype     class_is_valuetype     = nullptr;
     fn_class_is_enum          class_is_enum          = nullptr;
+    fn_class_get_type         class_get_type         = nullptr;
+    fn_class_is_generic       class_is_generic       = nullptr;
+    fn_method_is_generic      method_is_generic      = nullptr;
     fn_class_enum_basetype    class_enum_basetype    = nullptr;
     fn_field_get_name         field_get_name         = nullptr;
     fn_field_get_type         field_get_type         = nullptr;
@@ -126,7 +128,7 @@ struct Resolver {
     fn_method_get_token       method_get_token       = nullptr;
     fn_method_get_flags       method_get_flags       = nullptr;
     fn_method_get_pointer     method_get_pointer     = nullptr;
-    // Phase 18 — method signature decoding.
+    // Method signature decoding.
     fn_method_get_param_count method_get_param_count = nullptr;
     fn_method_get_param       method_get_param       = nullptr;
     fn_method_get_param_name  method_get_param_name  = nullptr;
@@ -134,13 +136,11 @@ struct Resolver {
     fn_type_get_name          type_get_name          = nullptr;
     fn_free                   free                   = nullptr;
     fn_class_from_il2cpp_type class_from_il2cpp_type = nullptr;
-    // Phase 19 — managed-method invocation.
+    // Managed-method invocation.
     fn_runtime_invoke         runtime_invoke         = nullptr;
     fn_object_unbox           object_unbox           = nullptr;
     fn_object_get_class       object_get_class       = nullptr;
     fn_string_new             string_new             = nullptr;
-    fn_string_chars           string_chars           = nullptr;
-    fn_string_length          string_length          = nullptr;
     fn_gchandle_new           gchandle_new           = nullptr;
     fn_gchandle_free          gchandle_free          = nullptr;
 

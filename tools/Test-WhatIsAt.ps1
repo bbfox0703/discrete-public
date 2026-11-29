@@ -1,14 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Phase 17a + 17b — reverse address lookup smoke test.
+    Reverse address lookup smoke test.
 
 .DESCRIPTION
     Strategy A backward scan: given any address, walk backwards in 8-byte
     strides looking for a managed object header (first qword == valid
     runtime class pointer / Mono vtable). Reports the containing instance
-    + class + raw offset, plus (Phase 17b) the declared field whose
-    [offset, offset+size) range contains the queried offset.
-
+    runtime class pointer / Mono vtable). Reports the containing instance
+    + class + raw offset, plus the declared field whose
     The script first calls findInstances on a target class to obtain a
     real instance address, then probes a series of offsets within that
     instance (the base, +0x8, +0x10, ...) to verify the lookup correctly
@@ -167,7 +166,7 @@ try {
                 $off, $hit.instance, $instMatch, $cls, $hit.fieldOffset, $hit.scannedSteps, $elapsed
             $color = if ($instMatch -eq 'OK') { 'Cyan' } else { 'Yellow' }
             Write-Host $line -ForegroundColor $color
-            # Phase 17b — surface the resolved field (or nearest) on a follow-up line.
+            # Surface the resolved field (or nearest) on a follow-up line.
             if ($hit.field) {
                 $f = $hit.field
                 $extra = ''

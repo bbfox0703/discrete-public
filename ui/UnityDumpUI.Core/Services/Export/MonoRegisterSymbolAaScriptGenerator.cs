@@ -21,11 +21,9 @@
 // against discrete_* keeps our generator independent of whatever's in
 // the user's autorun.
 //
-// The helper file is bundled into the cheat table by Tools → Inject
-// Discrete Bridge (BridgeLuaResources.LoadOrder includes it). The
-// generated AA's [ENABLE] pulls it out of the CT via findTableFile
-// + chunk-load with idempotency guard — so re-enabling, or running
-// multiple register AAs from the same cheat table, only loads once.
+// The helper file is embedded in the cheat table by the action that pushes
+// the script. The generated AA's [ENABLE] loads it from there
+// (AaLuaLoader.AppendSelfLoad).
 //
 // Why a separate generator from AobAaScriptGenerator:
 //   * Different runtime model — register-by-name vs AOB-scan
@@ -91,19 +89,11 @@ public static class MonoRegisterSymbolAaScriptGenerator
         AaLuaLoader.AppendHadErrorReset(sb);
         sb.AppendLine();
 
-        // Lazy-load the helpers from the CT. Idempotency keys off the
-        // discrete-namespaced symbol — the user-facing `mono_*` names
-        // share a namespace with hand-written autorun scripts (CE forums
-        // pattern), which would override my version's attach + robust
-        // class-lookup logic. Checking the discrete-namespaced symbol
-        // guarantees my helper code is what runs.
-        // If the helper file is missing — user hasn't run "Inject Discrete
-        // Bridge" yet — print a clear instruction and bail. No silent
-        // no-op (the worst failure mode from Phase 22 live smoke).
-        // E-L11: delegate to the shared AaLuaLoader helper instead of keeping a
-        // hand-inlined copy that can drift from the other AA generators.
-        sb.AppendLine("-- Lazy-load DLL-free Mono helpers from the cheat table.");
-        sb.AppendLine("-- Idempotent across multiple register AAs on the same CT.");
+        // The loader's sentinel is a discrete-namespaced symbol: the user-facing
+        // `mono_*` names share a namespace with hand-written autorun scripts (CE
+        // forums pattern), which lack the attach + robust class-lookup logic.
+        sb.AppendLine("-- Load the DLL-free Mono helpers from the cheat table.");
+        sb.AppendLine("-- Runs once per version of the file.");
         AaLuaLoader.AppendSelfLoad(
             sb,
             HelpersFileName,
@@ -120,6 +110,7 @@ public static class MonoRegisterSymbolAaScriptGenerator
         // vs (String, Int32), repeated-type overloads like (Int32) vs
         // (Int32, Int32), and array suffixes like Int32 vs Int32[].
         sb.AppendLine("-- Register one symbol per overload (JIT-resolved at enable, relaunch-safe).");
+        sb.AppendLine("local registered = true");
         for (int i = 0; i < overloads.Count; ++i)
         {
             var ov = overloads[i];
@@ -128,17 +119,18 @@ public static class MonoRegisterSymbolAaScriptGenerator
             // to according to our last live scan. Reading this in the
             // generated AA tells the user which overload is which.
             sb.Append("-- ")
-              .Append(ClassDisplay(ov)).Append('.').Append(ov.MethodName)
-              .Append(ov.Signature)
-              .Append("   (last-seen address ").Append(ov.Address ?? "?").AppendLine(")");
+              .Append(LuaText.Comment($"{ClassDisplay(ov)}.{ov.MethodName}{ov.Signature}"))
+              .Append("   (last-seen address ").Append(LuaText.Comment(ov.Address ?? "?")).AppendLine(")");
 
-            sb.Append("_G.discrete_mono_registerSymbolEx('").Append(LuaSqEscape(symbols[i])).Append("', ")
-              .Append('\'').Append(LuaSqEscape(ov.Namespace ?? "")).Append("', ")
-              .Append('\'').Append(LuaSqEscape(ov.ClassName)).Append("', ")
-              .Append('\'').Append(LuaSqEscape(ov.MethodName)).Append("', ")
-              .Append(RenderParamTypesTable(ov.ParamTypes)).AppendLine(")");
+            sb.Append("registered = _G.discrete_mono_registerSymbolEx('").Append(LuaText.Quoted(symbols[i])).Append("', ")
+              .Append('\'').Append(LuaText.Quoted(ov.Namespace ?? "")).Append("', ")
+              .Append('\'').Append(LuaText.Quoted(ov.ClassName)).Append("', ")
+              .Append('\'').Append(LuaText.Quoted(ov.MethodName)).Append("', ")
+              .Append(RenderParamTypesTable(ov.ParamTypes)).AppendLine(") and registered");
             sb.AppendLine();
         }
+        AaLuaLoader.AppendRegistrationCheck(sb, symbols.Select(LuaText.Quoted));
+        sb.AppendLine();
 
         // Quiet success closes CE's Lua Engine; a helper failure set
         // _G.DISCRETE_HAD_ERROR (via its eprint) so the window stays up.
@@ -158,14 +150,7 @@ public static class MonoRegisterSymbolAaScriptGenerator
         // EVERY [ENABLE]/[DISABLE] block clears the flag so the close-tail
         // judges this run, not an earlier one.
         AaLuaLoader.AppendHadErrorReset(sb);
-        // unregisterSymbol may not exist if [ENABLE] bailed before
-        // registering anything (helper file missing, etc.). pcall keeps
-        // the disable path harmless in that case.
-        for (int i = 0; i < overloads.Count; ++i)
-        {
-            sb.Append("pcall(unregisterSymbol, '")
-              .Append(LuaSqEscape(symbols[i])).AppendLine("')");
-        }
+        AaLuaLoader.AppendReleaseSymbols(sb, symbols.Select(LuaText.Quoted));
 
         // Close the Lua Engine on a clean disable too. The unregister failures
         // above are swallowed by pcall, so this run is always quiet — and the
@@ -191,25 +176,10 @@ public static class MonoRegisterSymbolAaScriptGenerator
         for (int i = 0; i < types.Count; ++i)
         {
             if (i > 0) sb.Append(", ");
-            sb.Append('\'').Append(LuaSqEscape(types[i] ?? string.Empty)).Append('\'');
+            sb.Append('\'').Append(LuaText.Quoted(types[i] ?? string.Empty)).Append('\'');
         }
         sb.Append(" }");
         return sb.ToString();
-    }
-
-    /// <summary>
-    /// Escape a string for a Lua single-quoted literal. Same shape as
-    /// <c>AobAaScriptGenerator.LuaSqEscape</c> — kept duplicated rather
-    /// than exposing the AOB generator's private helper so each
-    /// generator stays self-contained.
-    /// </summary>
-    private static string LuaSqEscape(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return string.Empty;
-        return s.Replace("\\", "\\\\")
-                .Replace("'",  "\\'")
-                .Replace("\n", "\\n")
-                .Replace("\r", "\\r");
     }
 
     private static string ClassDisplay(AaScriptOverload ov) =>

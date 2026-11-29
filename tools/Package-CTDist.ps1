@@ -2,7 +2,7 @@
 .SYNOPSIS
     Assemble a Cheat Engine .CT distribution folder — copy the backend
     DLLs (renaming the 32-bit Mono build) next to a .CT so the Discrete
-    bridge's M.dllPath can resolve them at runtime.
+    bridge's M.findDll can resolve them at runtime.
 
 .DESCRIPTION
     The "Inject Discrete Bridge into CE Table" flow does NOT embed the

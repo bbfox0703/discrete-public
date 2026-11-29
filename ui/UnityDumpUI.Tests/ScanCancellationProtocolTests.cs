@@ -1,4 +1,4 @@
-// ScanCancellationProtocolTests.cs — C-M1 regression tests.
+// ScanCancellationProtocolTests.cs — scan cancellation.
 //
 // Verifies the cooperative scan-cancellation contract across:
 //   * AOT source-generated ProtocolJsonContext deserialization of

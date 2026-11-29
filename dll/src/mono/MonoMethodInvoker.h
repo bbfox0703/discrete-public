@@ -1,10 +1,9 @@
-// MonoMethodInvoker.h — Phase 19b/c callMethod backend (Mono).
+// MonoMethodInvoker.h — callMethod backend (Mono).
 //
 // Mirror of IL2CPPMethodInvoker. Resolves a method by class + name (+ optional
 // signatureMatch substring), marshals typed CallArgs into Mono's `void**`
-// params array, invokes `mono_runtime_invoke`, captures managed exceptions,
-// and unboxes the return value into a typed CallReturn. 19b delivered
-// static-only; 19c added instance dispatch + string in/out marshaling.
+// params array, invokes `mono_runtime_invoke` (static or instance), captures
+// managed exceptions, and unboxes the return value into a typed CallReturn.
 //
 // CallArg / CallReturn / CallMethodResult are intentionally namespace-local
 // (Mono::) duplicates of the IL2CPP::* types — both backends compile into
@@ -35,7 +34,7 @@ enum class CallArgKind {
     Float,
     Double,
     Char,
-    String,    // 19c — alloc MonoString* via mono_string_new(domain, utf8).
+    String,    // alloc MonoString* via mono_string_new(domain, utf8).
     Address,
     ValueStruct,  // value-type-by-value arg (Vector3/Quaternion/…) — raw
                   // little-endian struct bytes carried in `bytes`. params[i]
@@ -83,10 +82,8 @@ struct CallMethodResult {
     std::int64_t  elapsedMs       = 0;
 };
 
-// 19c: pass `instance == 0` for static methods (silently ignored if the
-// resolved method is non-static); pass the managed object pointer
-// (typically from findInstances / whatIsAt) for instance dispatch. Method
-// resolution validates and routes accordingly.
+// `instance` is the managed object for an instance method (an error when it is
+// 0) and is ignored for a static one.
 // `wantStructReturn` opts into decoding a value-type-by-value return
 // (Vector3/Quaternion/…) into CallReturn::bytes: the boxed return is unboxed
 // and `class_value_size` (or `structReturnSizeHint` when the export is

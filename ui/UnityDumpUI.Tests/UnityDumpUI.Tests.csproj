@@ -42,7 +42,7 @@
     <PackageReference Include="HarfBuzzSharp.NativeAssets.macOS" Version="$(HarfBuzzSharpVersion)" />
     <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="$(HarfBuzzSharpVersion)" />
     <PackageReference Include="HarfBuzzSharp.NativeAssets.Win32" Version="$(HarfBuzzSharpVersion)" />
-    <PackageReference Include="MicroCom.Runtime" Version="0.11.6" />
+    <PackageReference Include="MicroCom.Runtime" Version="$(MicroComVersion)" />
     <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.11" />
     <!-- Newtonsoft.Json kept explicit — bumped to a non-vulnerable
          version above the transitive default. -->
@@ -58,32 +58,22 @@
          (A `_FailOnExplicitMtpPin` guard target below hard-fails the build if
          you do — including via a NuGet "update all" bump, the usual culprit.)
 
-         Why: xunit.v3 3.2.2 is an MTP **v1** runner — it pulls
-         xunit.v3.core.mtp-v1 / xunit.v3.mtp-v1 and is compiled against the MTP
-         1.x API. Pinning the MTP **v2** packages
-         (Microsoft.Testing.Platform / .MSBuild / .Extensions.Telemetry /
-         .Extensions.TrxReport.Abstractions = 2.2.x) forces the runtime to 2.2.x,
-         whose IOutputDevice.DisplayAsync signature changed. Symptoms (verbatim,
-         for future grep):
+         Why: xunit.v3 bundles its own Microsoft.Testing.Platform bridge
+         (xunit.v3.core.mtp-v2), compiled against a specific MTP API surface. An
+         explicit pin overrides the version xunit.v3 was tested with, and the run
+         dies at startup (verbatim, for grep):
 
-           error : Testing with VSTest target is no longer supported by
-             Microsoft.Testing.Platform on .NET 10 SDK and later.   (MSBuild, at build)
            System.MissingMethodException: Method not found: 'System.Threading.
              Tasks.Task Microsoft.Testing.Platform.OutputDevice.IOutputDevice.
-             DisplayAsync(...IOutputDeviceDataProducer, ...IOutputDeviceData)'  (at run)
-           -> "已執行零項測試 / Zero tests ran", exit code -532462766.
+             DisplayAsync(...IOutputDeviceDataProducer, ...IOutputDeviceData)'
+           -> "Zero tests ran", exit code -532462766.
 
-         Leave these UNPINNED. xunit.v3 then resolves the transitive MTP 1.9.1
-         (>= 1.7.0, which the new `dotnet test` MTP mode requires — opted in via
-         ../global.json `test.runner`). The Azure / OpenTelemetry / Identity
-         packages an earlier bump dragged in via the v2 Telemetry extension were
-         removed too; the test code uses none of them. Only re-pin the 2.2.x MTP
-         packages once xunit.v3 ships an mtp-v2 integration (then delete the
-         guard below). See docs/lessons-learned.md (UPDATE 2026-06-11).
+         Leave these UNPINNED and let xunit.v3's graph resolve the whole set.
+         See docs/lessons-learned.md.
          =================================================================== -->
     <PackageReference Include="xunit.v3" Version="$(XunitV3Version)" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -95,16 +85,11 @@
     <ProjectReference Include="..\UnityDumpUI\UnityDumpUI.csproj" />
   </ItemGroup>
 
-  <!-- Guard rail for the package-list comment above. xunit.v3 3.2.2 is an MTP
-       v1 runner; an MTP 2.2.x runtime breaks it at run time
-       (MissingMethodException on IOutputDevice.DisplayAsync, "Zero tests ran",
-       exit -532462766). A NuGet "update all" loves to re-add these as explicit
-       pins, which silently forces the v2 runtime — so fail the build the
-       instant any Microsoft.Testing.* package is pinned here, instead of
-       letting it reach a test run. Batches over PackageReference, so it also
-       catches MTP packages we did not enumerate (e.g. CrashDump). Delete this
-       target only when moving to an mtp-v2-capable xunit.v3. -->
+  <!-- Guard rail for the package-list comment above: an "update all" pass loves
+       to re-add these as explicit pins, so fail the build the instant any
+       Microsoft.Testing.* package is pinned here, instead of letting it reach a
+       test run. -->
   <Target Name="_FailOnExplicitMtpPin" BeforeTargets="CollectPackageReferences">
-    <Error Condition="'%(PackageReference.Identity)' != '' and $([System.String]::Copy('%(PackageReference.Identity)').StartsWith('Microsoft.Testing.'))" Text="Do NOT pin %(PackageReference.Identity) explicitly in UnityDumpUI.Tests.csproj. xunit.v3 3.2.2 is mtp-v1; an MTP 2.2.x runtime breaks it at run time (System.MissingMethodException on IOutputDevice.DisplayAsync -&gt; 'Zero tests ran', exit -532462766). Remove the pin and let xunit.v3 resolve the transitive MTP 1.x version. See the package-list comment above + docs/lessons-learned.md (2026-06-11)." />
+    <Error Condition="'%(PackageReference.Identity)' != '' and $([System.String]::Copy('%(PackageReference.Identity)').StartsWith('Microsoft.Testing.'))" Text="Do NOT pin %(PackageReference.Identity) explicitly in UnityDumpUI.Tests.csproj. xunit.v3 is compiled against one MTP version; another one breaks it at run time (System.MissingMethodException on IOutputDevice.DisplayAsync -&gt; 'Zero tests ran', exit -532462766). Remove the pin and let xunit.v3 resolve it. See the package-list comment above + docs/lessons-learned.md." />
   </Target>
 </Project>

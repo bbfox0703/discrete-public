@@ -38,6 +38,7 @@ public static class PipeCommands
     // Instance discovery, walking, mutation, invocation
     public const string FindInstances                = "findInstances";
     public const string WalkInstance                 = "walkInstance";
+    public const string WalkInstances                = "walkInstances";
     public const string WalkArray                    = "walkArray";
     public const string SetInstanceField             = "setInstanceField";
     public const string ListFieldValuesAcrossInstances = "listFieldValuesAcrossInstances";

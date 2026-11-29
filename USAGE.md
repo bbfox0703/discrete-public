@@ -28,7 +28,10 @@ silent bridge (Mode B from the README).
 4. **Inspector** tab → click **Find instances** → pick the live
    instance from the list.
 5. Right-click any decoded field row → **Copy CE field** (single
-   field) or **Copy CE XML rooted here** (the whole sub-tree).
+   field) or **Copy CE XML rooted here** (the whole sub-tree). With the
+   AOBMaker app running, **Send CE field to CE** (and **⋯ Send → Send CE
+   XML to CE** for the whole instance) builds it in CE without a paste;
+   the status strip says what arrived and what could not be carried.
 6. In CE, paste into the address list. Save the CT.
 
 ---
@@ -47,9 +50,18 @@ patterns survive most updates.
    AOB (a few seconds per overload) instead of the method-prologue
    pattern, which can otherwise match the wrong site. When the app
    isn't running it falls back to the prologue pattern and the script
-   carries a "verify/adjust — not unique" warning at the top.
+   carries a "verify/adjust — not unique" warning at the top. When it is
+   running but refuses (it needs DiscreteUI at the same elevation), the
+   status line and the script say why.
 4. Your CT's address list now contains a ready-to-activate AA
-   script with the AOB pattern + `registersymbol` lines pre-filled.
+   script with the AOB pattern + `registersymbol` lines pre-filled. It
+   arrives **unticked**: tick it in CE. With **Auto-activate** on, CE
+   ticks it, and the status says whether that worked (AOBMaker plugin
+   v20260930 or later). If the status says the record *may exist*, look
+   in CE before pushing again. Pushed scripts go into the CE folder
+   *Discrete (pushed)* (⚙ next to the AOBMaker chip renames it or turns it
+   off). When CE is attached to another process, the push is held and a
+   strip offers **Push anyway**.
    The symbol becomes available in CE under
    `Unity:{Asm}:{Ns}.{Cls}.m_{Method}__{ParamSuffix}`.
 
@@ -199,6 +211,8 @@ Quick checks specific to common workflow issues:
   folder ships next to `DiscreteUI.exe`.
 - **AOBMaker says "not connected"** — open CE first, confirm the
   plugin is loaded under CE → Edit → Settings → Plugins.
+- **"Cheat Engine has … open, not …"** — CE is on another process, or
+  on a game that has ended. Open the game in CE and push again.
 - **Scene tab is empty** — Unity stripped the enumeration APIs on
   that build (`FindObjectsOfType` / `FindObjectsByType`). Use Symbol
   Finder for a class-based starting point instead.

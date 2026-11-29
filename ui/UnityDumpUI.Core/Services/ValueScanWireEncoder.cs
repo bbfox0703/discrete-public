@@ -1,14 +1,11 @@
-// ValueScanWireEncoder.cs — C-M8 lossless numeric encoding for value / group scans.
+// ValueScanWireEncoder.cs — lossless numeric encoding for value / group scans.
 //
-// Previously the UI parsed every scan input as `double`, silently losing low
-// bits on Int64 / UInt64 values > 2^53 (e.g. DateTime.Ticks, Steam IDs) and
-// silently truncating fractional numbers (e.g. "3.7") on integer scans.
-//
-// This helper parses integer widths directly as `long` / `ulong` (with exact
-// bit-width range checks and optional `0x` hex prefix) and serializes them via
-// ProtocolJsonContext.Default.Int64 / UInt64 so the full 64-bit value crosses
-// the pipe losslessly as a JSON integer. Floating-point widths serialize as
-// JSON double (rejecting NaN / Infinity). All calls are Native AOT safe.
+// Integers never pass through `double`, so the full 64-bit value crosses the
+// pipe as a JSON integer (integer widths are range-checked and accept a `0x`
+// hex prefix). Floating-point widths serialize as a finite JSON double. The
+// group-scan aggregate keywords carry one operand for several widths: the
+// integer form when the text is an integer, else the double; the DLL packs it
+// per width and skips the widths it does not fit. Native AOT safe.
 
 using System;
 using System.Globalization;
@@ -18,6 +15,11 @@ namespace UnityDumpUI.Core.Services;
 
 public static class ValueScanWireEncoder
 {
+    /// <summary>Group-slot wire keyword: every numeric width except the 1-byte ones.</summary>
+    public const string AggregateNoByte = "aggregateNoByte";
+    /// <summary>Group-slot wire keyword: every numeric width.</summary>
+    public const string AggregateAll = "aggregateAll";
+
     public static bool IsIntegerDataType(string? dataType) =>
         Normalize(dataType) is "int8" or "uint8" or "int16" or "uint16"
                             or "int32" or "uint32" or "int64" or "uint64";
@@ -79,6 +81,22 @@ public static class ValueScanWireEncoder
                     return false;
                 }
                 element = JsonSerializer.SerializeToElement(dv, ProtocolJsonContext.Default.Double);
+                return true;
+
+            case AggregateNoByte:
+            case AggregateAll:
+                if (TryParseInt64(s, out long al))
+                    element = JsonSerializer.SerializeToElement(al, ProtocolJsonContext.Default.Int64);
+                else if (TryParseUInt64(s, out ulong aul))
+                    element = JsonSerializer.SerializeToElement(aul, ProtocolJsonContext.Default.UInt64);
+                else if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double ad)
+                         && double.IsFinite(ad))
+                    element = JsonSerializer.SerializeToElement(ad, ProtocolJsonContext.Default.Double);
+                else
+                {
+                    error = $"Value '{s}' is not a valid number.";
+                    return false;
+                }
                 return true;
 
             default:
@@ -177,6 +195,8 @@ public static class ValueScanWireEncoder
         "uint64" or "ulong" or "system.uint64" => "uint64",
         "float" or "single" or "system.single" => "float",
         "double" or "system.double"           => "double",
+        "aggregatenobyte"                     => AggregateNoByte,
+        "aggregateall"                        => AggregateAll,
         _                                     => string.Empty,
     };
 }

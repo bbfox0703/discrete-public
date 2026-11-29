@@ -8,7 +8,7 @@
 // Synchronous internally; the async wrapper just shoves the work onto a
 // thread-pool thread so the UI doesn't block on WaitForSingleObject.
 //
-// Phase 12d-5: x64 → x86 cross-bitness inject. The in-process injector can't
+// x64 → x86 cross-bitness inject. The in-process injector can't
 // usefully target a 32-bit process from x64 (LoadLibraryW lives in WOW64's
 // kernel32, not the x64 one, and the HMODULE return can't round-trip through
 // the x64 thread API). When the target is WOW64, we shell out to a tiny x86
@@ -22,13 +22,14 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 using UnityDumpUI.Core.Platform;
 
 namespace UnityDumpUI.Platform;
 
 public sealed partial class WindowsDllInjector : IDllInjector
 {
-    // A-L8: Least-privilege process access mask matching inject-x86's kAccess
+    // Least-privilege process access mask matching inject-x86's kAccess
     // (avoiding legacy XP-era PROCESS_ALL_ACCESS = 0x1F0FFF).
     private const uint PROCESS_CREATE_THREAD     = 0x0002;
     private const uint PROCESS_VM_OPERATION      = 0x0008;
@@ -55,7 +56,7 @@ public sealed partial class WindowsDllInjector : IDllInjector
     }
 
     /// <summary>
-    /// A-L8: Read the PE COFF Machine field from <paramref name="path"/> so
+    /// Read the PE COFF Machine field from <paramref name="path"/> so
     /// injection can reject x86/x64 bitness mismatches before spawning a remote
     /// thread or helper process. Returns null if the file is unreadable or not
     /// a valid PE image.
@@ -83,7 +84,7 @@ public sealed partial class WindowsDllInjector : IDllInjector
     }
 
     /// <summary>
-    /// A-L8: Validate that a DLL's PE Machine matches the target process bitness.
+    /// Validate that a DLL's PE Machine matches the target process bitness.
     /// Returns null when valid, or an actionable error message on mismatch.
     /// </summary>
     internal static string? ValidateDllMachineForTarget(ushort? peMachine, bool targetIsWow64)
@@ -119,12 +120,12 @@ public sealed partial class WindowsDllInjector : IDllInjector
                 return InjectResult.Failure($"IsWow64Process failed (Win32 {err}).");
             }
 
-            // A-L8: Verify DLL PE architecture matches the target process before
+            // Verify DLL PE architecture matches the target process before
             // touching remote memory or spawning inject-x86.exe.
             if (ValidateDllMachineForTarget(dllMachine, wow64) is string archError)
                 return InjectResult.Failure(archError);
 
-            // Phase 12d-5: cross-bitness inject. WOW64 = target is 32-bit; shell out
+            // Cross-bitness inject. WOW64 = target is 32-bit; shell out
             // to dist/x86/inject-x86.exe so the LoadLibraryW call runs from a
             // same-bitness world. The caller is expected to have supplied an x86
             // DLL path (MainWindowViewModel routes through dist/x86/ on row.IsWow64).
@@ -185,8 +186,8 @@ public sealed partial class WindowsDllInjector : IDllInjector
 
                     if (exitCode == 0)
                     {
-                        // A-L8: On x64, GetExitCodeThread truncates HMODULE to its low
-                        // 32 bits; under 64 KB ASLR alignment there is a ~1/65536 chance
+                        // On x64, GetExitCodeThread truncates HMODULE to its low 32
+                        // bits; under 64 KB ASLR alignment there is a ~1/65536 chance
                         // a valid 64-bit HMODULE ends in 0x00000000. Double-check the
                         // target's loaded module list before declaring failure.
                         if (TryVerifyModuleLoaded(hProc, dllPath))
@@ -217,16 +218,14 @@ public sealed partial class WindowsDllInjector : IDllInjector
     }
 
     /// <summary>
-    /// A-L8: Enumerate loaded modules in <paramref name="hProc"/> to check
-    /// whether <paramref name="dllPath"/> actually loaded despite a zero low
-    /// 32-bit thread exit code.
+    /// Enumerate loaded modules in <paramref name="hProc"/> to check whether
+    /// <paramref name="dllPath"/> actually loaded despite a zero low 32-bit
+    /// thread exit code.
     /// </summary>
     private static bool TryVerifyModuleLoaded(IntPtr hProc, string dllPath)
     {
         try
         {
-            string fullTarget = Path.GetFullPath(dllPath);
-            string targetFileName = Path.GetFileName(fullTarget);
             var modules = new IntPtr[1024];
             if (!EnumProcessModulesEx(
                     hProc, modules, (uint)(modules.Length * IntPtr.Size),
@@ -252,23 +251,41 @@ public sealed partial class WindowsDllInjector : IDllInjector
                 uint chars = GetModuleFileNameExW(hProc, modules[i], nameBuf, (uint)nameBuf.Length);
                 if (chars == 0 || chars >= nameBuf.Length) continue;
                 string loaded = new string(MemoryMarshal.Cast<ushort, char>(nameBuf.AsSpan(0, (int)chars)));
-                if (string.Equals(loaded, fullTarget, StringComparison.OrdinalIgnoreCase))
-                    return true;
-                try
-                {
-                    if (string.Equals(Path.GetFullPath(loaded), fullTarget, StringComparison.OrdinalIgnoreCase))
-                        return true;
-                }
-                catch { /* ignore malformed device path */ }
-                if (!string.IsNullOrEmpty(targetFileName) &&
-                    string.Equals(Path.GetFileName(loaded), targetFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
+                if (ExplainsZeroExitCode(modules[i], loaded, dllPath)) return true;
             }
         }
         catch { /* best-effort */ }
         return false;
+    }
+
+    /// <summary>
+    /// True when a loaded module accounts for a LoadLibraryW thread that returned 0:
+    /// its handle really does truncate to 0, and it is the very file that was to be
+    /// injected. The name alone proves nothing: a proxy-loaded copy of the same DLL
+    /// sits in many a game folder.
+    /// </summary>
+    internal static bool ExplainsZeroExitCode(IntPtr module, string loadedPath, string dllPath)
+        => module != IntPtr.Zero
+           && unchecked((uint)module.ToInt64()) == 0u
+           && string.Equals(ResolvePath(loadedPath), ResolvePath(dllPath), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The path with links and short names resolved, or the plain full path when the file cannot be opened.</summary>
+    private static string ResolvePath(string path)
+    {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch { return path; }   // a device path from the module list
+        try
+        {
+            using SafeFileHandle h = File.OpenHandle(
+                full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var buf = new ushort[2048];
+            uint chars = GetFinalPathNameByHandleW(h, buf, (uint)buf.Length, 0);
+            if (chars > 0 && chars < buf.Length)
+                return new string(MemoryMarshal.Cast<ushort, char>(buf.AsSpan(0, (int)chars)));
+        }
+        catch { /* fall back to the unresolved path */ }
+        return full;
     }
 
     /// <summary>
@@ -440,6 +457,10 @@ public sealed partial class WindowsDllInjector : IDllInjector
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool EnumProcessModulesEx(
         IntPtr hProcess, [Out] IntPtr[] lphModule, uint cb, out uint lpcbNeeded, uint dwFilterFlag);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial uint GetFinalPathNameByHandleW(
+        SafeFileHandle hFile, [Out] ushort[] lpszFilePath, uint cchFilePath, uint dwFlags);
 
     [LibraryImport("psapi.dll", EntryPoint = "GetModuleFileNameExW", SetLastError = true)]
     private static partial uint GetModuleFileNameExW(

@@ -1,4 +1,4 @@
-// PivotQueryWindow.axaml.cs — Class Pivot UI/UX overhaul Wave B.
+// PivotQueryWindow.axaml.cs — Class Pivot dialog code-behind.
 // The core pivot query (class · key · value · Run) extracted into a dialog.
 // DataContext is the shared MainWindowViewModel so the existing
 // {Binding ClassPivot.*} bindings + RelayCommands work unchanged; Run populates

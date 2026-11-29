@@ -9,7 +9,7 @@ namespace UnityDumpUI;
 
 internal static class Program
 {
-    // Single-instance guard per Rule "Single Instance" in Architecture.md.
+    // Single-instance guard per Rule "Single Instance" in Archiutecture.md.
     // Held for the lifetime of the process; released by GC + Mutex finalizer on exit.
     private static Mutex? _singleInstanceMutex;
 
@@ -25,7 +25,7 @@ internal static class Program
                 return 1;
             }
 
-            // Phase 29c — initialise the SQLitePCLRaw provider so
+            // Initialise the SQLitePCLRaw provider so
             // Microsoft.Data.Sqlite finds the bundled native sqlite3
             // implementation. Idempotent; safe to call multiple times.
             // Must happen BEFORE any SnapshotStore.OpenAsync — putting it
@@ -36,6 +36,9 @@ internal static class Program
             // state files BEFORE any store reads them. Renames only, never throws;
             // MainWindowViewModel writes the report to the init log.
             AppDataMigration.Run();
+
+            // Cheat Engine's scripts look for the backend DLLs where this says.
+            DllDirBreadcrumb.Write(DllDirBreadcrumb.ExecutableDirectory());
 
             return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
@@ -109,7 +112,7 @@ internal static class Program
         AppBuilder.Configure<App>()
             // Windows-only build (see UnityDumpUI.csproj — Avalonia.Desktop
             // metapackage is intentionally NOT referenced). The three pieces
-            // UsePlatformDetect used to wire up automatically:
+            // UsePlatformDetect would wire up:
             //   * UseWin32     — windowing / input (Avalonia.Win32)
             //   * UseSkia      — rendering backend (Avalonia.Skia)
             //   * UseHarfBuzz  — text shaping (without this, AppBuilder.Setup

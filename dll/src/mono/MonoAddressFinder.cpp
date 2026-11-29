@@ -1,15 +1,19 @@
-// MonoAddressFinder.cpp — Phase 17a implementation.
+// MonoAddressFinder.cpp — implementation.
 
 #include "MonoAddressFinder.h"
 
 #include "../shared/AddressBounds.h"
+#include "../shared/DynamicKlassMemo.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
 #include "../shared/Memory.h"
+#include "../shared/OwnMemory.h"
+#include "../shared/PagedSweep.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/ScanCancel.h"
 #include "../shared/SehFilter.h"
+#include "../shared/ThrottledRetry.h"
 #include "MonoClassWalker.h"
 #include "MonoDomain.h"
 #include "MonoResolver.h"
@@ -21,7 +25,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -30,16 +36,11 @@ namespace Discrete::Mono {
 
 namespace {
 
-// Phase 27 follow-up — the cache containers (vector + unordered_map)
-// previously sat as direct file-statics. At process termination their
-// destructors iterated 10-17K entries to free each one — observed live
-// to contribute to a >30s game-shutdown stall on 活俠傳 after a value
-// scan (each whatIsAt call grows the vtable memo by hundreds of entries;
-// the class set is 10-17K entries baseline). Wrapping them in a
-// heap-allocated leaked Cache lets Windows reclaim the whole heap in
-// one OS sweep at process exit instead of iterating destructors.
-//
-// POD scalars stay direct — their "destructor" is a no-op.
+using AddressBounds::DynamicKlassKind;
+using AddressBounds::KlassFieldOffsets;
+using AddressBounds::KlassSpan;
+using AddressBounds::ProbeEffort;
+
 struct ClassExtentInfo {
     bool        isArray       = false;
     bool        isString      = false;
@@ -48,133 +49,160 @@ struct ClassExtentInfo {
 };
 
 constexpr std::size_t kNotDynamicCap = (sizeof(void*) == 8) ? (1u << 19) : (1u << 16);
+constexpr std::size_t kDynamicCap    = (sizeof(void*) == 8) ? (1u << 17) : (1u << 14);
 constexpr std::size_t kExtentInfoCap = 262144u;
 
+// Immutable once published: a lookup copies the shared_ptr, never the vectors.
+struct KlassSets {
+    OwnMemory::Vector<std::uintptr_t> classSet;   // sorted TypeDef MonoClass*
+    OwnMemory::Vector<std::uintptr_t> imageSet;   // sorted loaded MonoImage*
+    std::uintptr_t              minKlass = 0;
+    std::uintptr_t              maxKlass = 0;
+
+    bool ContainsClass(std::uintptr_t p) const {
+        return p >= minKlass && p <= maxKlass &&
+               std::binary_search(classSet.begin(), classSet.end(), p);
+    }
+    bool ContainsImage(std::uintptr_t p) const {
+        return std::binary_search(imageSet.begin(), imageSet.end(), p);
+    }
+};
+using KlassSetsPtr = std::shared_ptr<const KlassSets>;
+
+// Intentionally leaked, like everything reachable from it: destroying the node
+// containers at process exit would stall the game's shutdown.
 struct Cache {
-    std::mutex                                          mu;
-    std::vector<std::uintptr_t>                         vtableSet;       // sorted
-    std::unordered_map<std::uintptr_t, std::uintptr_t>  vtableToKlass;   // vtable → klass
-    std::vector<std::uintptr_t>                         classSet;        // sorted (TypeDef)
-    std::vector<std::uintptr_t>                         imageSet;        // sorted (loaded MonoImage*)
-    std::unordered_set<std::uintptr_t>                  dynamicClassSet; // validated generic/array klasses
-    std::unordered_set<std::uintptr_t>                  notDynamicClass; // negative memo (capped)
-    std::unordered_map<std::uintptr_t, ClassExtentInfo> extentInfo;      // klass → static size info
+    std::mutex   mu;       // guards everything down to `extentInfo`
+    KlassSetsPtr sets;     // null until built
+    OwnMemory::Map<std::uintptr_t, std::uintptr_t>  vtableToKlass;  // verified vtables only
+    std::uintptr_t minVtable = 0;
+    std::uintptr_t maxVtable = 0;
+    OwnMemory::Map<std::uintptr_t, ClassExtentInfo> extentInfo;     // klass → static size info
+
+    std::mutex    buildMu;  // one builder at a time; never taken by lookups
+    std::uint64_t buildFailTickMs = 0;
+
+    AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
 };
 Cache& cache() {
-    static Cache* p = new Cache();  // intentional leak
+    static Cache* p = OwnMemory::NewLeaked<Cache>();
     return *p;
 }
-// Bound-scalar mirrors of the cache state stay in static storage —
-// trivially-destructible POD, no shutdown cost.
-std::uintptr_t                                   g_minKlass  = 0;
-std::uintptr_t                                   g_maxKlass  = 0;
-std::uintptr_t                                   g_minVtable = 0;
-std::uintptr_t                                   g_maxVtable = 0;
-bool                                             g_built     = false;
 
-std::once_flag                        g_klassOffsetsOnce;
-Discrete::AddressBounds::KlassFieldOffsets g_klassOffsets;
+KlassSetsPtr CurrentSets() {
+    std::lock_guard<std::mutex> lk(cache().mu);
+    return cache().sets;
+}
+
+// klass of a vtable some earlier lookup verified; 0 when unknown.
+std::uintptr_t KnownVtableKlass(std::uintptr_t vtable) {
+    std::lock_guard<std::mutex> lk(cache().mu);
+    auto it = cache().vtableToKlass.find(vtable);
+    return (it != cache().vtableToKlass.end()) ? it->second : 0u;
+}
+
+void RememberVtable(std::uintptr_t vtable, std::uintptr_t klass) {
+    std::lock_guard<std::mutex> lk(cache().mu);
+    if (!cache().vtableToKlass.emplace(vtable, klass).second) return;
+    if (cache().minVtable == 0 || vtable < cache().minVtable) cache().minVtable = vtable;
+    if (vtable > cache().maxVtable) cache().maxVtable = vtable;
+}
 
 #pragma warning(push)
 #pragma warning(disable: 4509)
 const char* SehClassNameProbe(fn_class_get_name fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassNamespaceProbe(fn_class_get_namespace fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoImage* SehClassImageProbe(fn_class_get_image fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehImageNameProbe(fn_image_get_name fn, MonoImage* img) {
     __try { return fn(img); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-MonoVTable* SehGetVtable(fn_class_vtable fn, MonoDomain* d, MonoClass* k) {
-    unsigned long code = 0;
-    __try { return fn(d, k); }
-    __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
-        RuntimeHealth::MarkRuntimeFault("mono_class_vtable", code);
-        return nullptr;
-    }
-}
-// Phase 17b — SEH-protected field-walk primitives.
+// SEH-protected field-walk primitives.
 MonoClass* SehParentLookup(fn_class_get_parent fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClassField* SehNextFieldProbe(fn_class_get_fields fn, MonoClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("mono_class_get_fields", code);
         return nullptr;
     }
 }
 const char* SehFieldNameProbe(fn_field_get_name fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehFieldOffsetProbe(fn_field_get_offset fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 std::uint32_t SehFieldFlagsProbe(fn_field_get_flags fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 MonoType* SehFieldTypeProbe(fn_field_get_type fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClass* SehClassFromMonoType(fn_class_from_mono_type fn, MonoType* t) {
     __try { return fn(t); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehIsValueTypeProbe(fn_class_is_valuetype fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 int SehIsEnumProbe(fn_class_is_enum fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 MonoType* SehEnumBasetypeProbe(fn_class_enum_basetype fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehValueSizeProbe(fn_class_value_size fn, MonoClass* k) {
     __try { std::uint32_t a = 0; return fn(k, &a); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 std::int32_t SehClassInstanceSizeProbe(fn_class_instance_size fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 std::uint32_t SehObjectGetSizeProbe(fn_object_get_size fn, MonoObject* o) {
     __try { return fn(o); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
-// Phase 27c — array element class lookup + B-L2 rank check (enums also have
+// Array element class lookup + rank check (enums also have
 // element_class != klass, pointing at their underlying integer type, so rank
 // or !is_enum is required to avoid misclassifying boxed enums as arrays).
 MonoClass* SehElementClassProbe(fn_class_get_element_class fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+MonoType* SehClassTypeProbe(fn_class_get_type fn, MonoClass* k) {
+    __try { return fn(k); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehClassRankProbe(fn_class_get_rank fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
-// Phase 27d follow-up — walk nesting chain for nested-class name resolution.
+// Walk nesting chain for nested-class name resolution.
 MonoClass* SehNestingProbe(fn_class_get_nesting_type fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // Leaf SEH for dereferencing a pointer-sized word (vtable[0] / vtable+2*ptr).
 bool SehReadKlassAt(std::uintptr_t addr, std::uintptr_t& outWord) noexcept {
@@ -196,19 +224,18 @@ bool SehCopyRegionWindow(const std::uint8_t* src, void* dst, std::size_t n) noex
 }
 #pragma warning(pop)
 
-// B-H2: calibrate MonoClass::{image, element_class, name} offsets from known
-// TypeDef classes so dynamic generic/array klasses can be validated purely via
-// SafeReadBytes (zero runtime API calls on unvalidated memory).
-void CalibrateMonoKlassOffsets() {
+// Calibrate MonoClass::{image, element_class, name} offsets from known TypeDef
+// classes, so dynamic klasses can be validated by reading memory alone.
+bool DiscoverKlassOffsets(KlassFieldOffsets& out) {
     const auto& r = GetResolver();
     if (!r.resolved || r.class_get_image == nullptr ||
         r.class_get_element_class == nullptr || r.class_get_name == nullptr) {
-        return;
+        return false;
     }
     MonoDomain* domain = GetRootDomain();
-    if (domain == nullptr) return;
+    if (domain == nullptr) return false;
     ThreadAttachGuard guard(domain);
-    if (!guard.Attached()) return;
+    if (!guard.Attached()) return false;
 
     constexpr std::size_t kScanLimit     = 512u;
     constexpr std::size_t kStep          = sizeof(void*);
@@ -254,38 +281,37 @@ void CalibrateMonoKlassOffsets() {
         if (sampled >= kSamplesWanted) break;
     }
 
-    if (!imgCand.empty())  { g_klassOffsets.imageOffset     = imgCand.front();  g_klassOffsets.hasImageOffset = true; }
-    if (!elemCand.empty()) { g_klassOffsets.elemClassOffset = elemCand.front(); g_klassOffsets.hasElemOffset  = true; }
-    if (!nameCand.empty()) { g_klassOffsets.nameOffset      = nameCand.front(); g_klassOffsets.hasNameOffset  = true; }
+    if (!imgCand.empty())  { out.imageOffset     = imgCand.front();  out.hasImageOffset = true; }
+    if (!elemCand.empty()) { out.elemClassOffset = elemCand.front(); out.hasElemOffset  = true; }
+    if (!nameCand.empty()) { out.nameOffset      = nameCand.front(); out.hasNameOffset  = true; }
 
-    if (g_klassOffsets.Ready()) {
+    if (!out.Ready()) {
         Log::Write(MagicStrings::LogCategoryWalk,
-            "AddrFinder(Mono): calibrated klass offsets image=" +
-            std::to_string(g_klassOffsets.imageOffset) +
-            " elem=" + std::to_string(g_klassOffsets.elemClassOffset) +
-            " name=" + std::to_string(g_klassOffsets.nameOffset) +
-            " (from " + std::to_string(sampled) + " samples)");
-    } else {
-        Log::Write(MagicStrings::LogCategoryWalk,
-            "AddrFinder(Mono): klass offset calibration incomplete — dynamic generic/array discovery disabled");
+            "AddrFinder(Mono): klass offset calibration incomplete — will retry");
+        return false;
     }
+    Log::Write(MagicStrings::LogCategoryWalk,
+        "AddrFinder(Mono): calibrated klass offsets image=" +
+        std::to_string(out.imageOffset) +
+        " elem=" + std::to_string(out.elemClassOffset) +
+        " name=" + std::to_string(out.nameOffset) +
+        " (from " + std::to_string(sampled) + " samples)");
+    return true;
 }
 
-void EnsureMonoKlassOffsetsCalibrated() {
-    std::call_once(g_klassOffsetsOnce, CalibrateMonoKlassOffsets);
+// Published once; null until a calibration succeeded. A failed one is retried on
+// a throttle, since its usual cause (runtime not ready) goes away.
+RetryPolicy::PublishOnce<KlassFieldOffsets> g_klassOffsets;
+
+const KlassFieldOffsets* KlassOffsets() {
+    return g_klassOffsets.Get(::GetTickCount64, DiscoverKlassOffsets);
 }
 
-bool TryAcceptDynamicMonoKlass(
-    std::uintptr_t candidate,
-    const std::vector<std::uintptr_t>& imageSetSnap,
-    const std::vector<std::uintptr_t>& classSetSnap)
-{
-    if (!g_klassOffsets.Ready() || imageSetSnap.empty()) return false;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        if (cache().dynamicClassSet.find(candidate) != cache().dynamicClassSet.end()) return true;
-        if (cache().notDynamicClass.find(candidate) != cache().notDynamicClass.end()) return false;
-    }
+// Classify the klass of a structurally valid vtable that is not a TypeDef class.
+// Reads memory only.
+DynamicKlassKind ClassifyDynamicKlass(std::uintptr_t candidate, const KlassSets& sets) {
+    const KlassFieldOffsets* offsets = KlassOffsets();
+    if (offsets == nullptr || sets.imageSet.empty()) return DynamicKlassKind::NotAKlass;
 
     auto readPtr = [](std::uintptr_t addr, std::uintptr_t& out) -> bool {
         return Memory::SafeReadBytes(reinterpret_cast<const void*>(addr), &out, sizeof(out));
@@ -293,31 +319,24 @@ bool TryAcceptDynamicMonoKlass(
     auto readBytes = [](std::uintptr_t addr, void* dst, std::size_t n) -> bool {
         return Memory::SafeReadBytes(reinterpret_cast<const void*>(addr), dst, n);
     };
-    auto containsImage = [&imageSetSnap](std::uintptr_t img) -> bool {
-        return std::binary_search(imageSetSnap.begin(), imageSetSnap.end(), img);
+    auto validate = [&](std::uintptr_t k) -> DynamicKlassKind {
+        bool isArray = false;
+        std::uintptr_t elemClass = 0u;
+        const bool ok = AddressBounds::ValidateDynamicKlassMemory(
+            k, *offsets, readPtr, readBytes,
+            [&sets](std::uintptr_t img) { return sets.ContainsImage(img); },
+            [&sets](std::uintptr_t c) { return sets.ContainsClass(c); },
+            isArray, elemClass);
+        if (!ok) return DynamicKlassKind::NotAKlass;
+        return isArray ? DynamicKlassKind::Array : DynamicKlassKind::Instance;
     };
-    auto containsClass = [&classSetSnap](std::uintptr_t k) -> bool {
-        return std::binary_search(classSetSnap.begin(), classSetSnap.end(), k);
-    };
-
-    bool isArray = false;
-    std::uintptr_t elemClass = 0u;
-    const bool ok = Discrete::AddressBounds::ValidateDynamicKlassMemory(
-        candidate, g_klassOffsets, readPtr, readBytes,
-        containsImage, containsClass, isArray, elemClass);
-
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        if (ok) {
-            cache().dynamicClassSet.insert(candidate);
-        } else if (cache().notDynamicClass.size() < kNotDynamicCap) {
-            cache().notDynamicClass.insert(candidate);
-        }
-    }
-    return ok;
+    // The vtable check already rejects nearly every heap word, so a candidate
+    // that gets here is worth a probe wherever it lies.
+    const KlassSpan anywhere{0u, UINTPTR_MAX};
+    return cache().dynamic.Classify(candidate, anywhere, ProbeEffort::Exact, validate);
 }
 
-// B-L2: Distinguish genuine managed arrays from enums (Mono sets an enum's
+// Distinguish genuine managed arrays from enums (Mono sets an enum's
 // element_class to its underlying integer type, so element_class != k alone
 // misclassifies boxed enums as arrays). Caller holds a ThreadAttachGuard.
 bool IsMonoArrayClass(MonoClass* k, MonoClass*& outElemClass) {
@@ -417,18 +436,6 @@ std::size_t ComputeMonoInstanceExtent(std::uintptr_t instanceAddr, MonoClass* k)
     return Discrete::AddressBounds::ComputeObjectExtent(spec);
 }
 
-bool ContainsKlass(std::uintptr_t p) {
-    if (cache().classSet.empty()) return false;
-    if (p < g_minKlass || p > g_maxKlass) return false;
-    return std::binary_search(cache().classSet.begin(), cache().classSet.end(), p);
-}
-
-bool ContainsVtable(std::uintptr_t p) {
-    if (cache().vtableSet.empty()) return false;
-    if (p < g_minVtable || p > g_maxVtable) return false;
-    return std::binary_search(cache().vtableSet.begin(), cache().vtableSet.end(), p);
-}
-
 std::string StripDllSuffix(const std::string& s) {
     if (s.size() >= 4) {
         const std::string tail = s.substr(s.size() - 4);
@@ -437,9 +444,9 @@ std::string StripDllSuffix(const std::string& s) {
     return s;
 }
 
-// Phase 17b — see il2cpp/IL2CPPAddressFinder.cpp for the design rationale
-// (the two implementations are kept symmetric except where the Mono and
-// IL2CPP runtime APIs diverge).
+// See il2cpp/IL2CPPAddressFinder.cpp for the design rationale (the two
+// implementations are kept symmetric except where the Mono and IL2CPP runtime
+// APIs diverge).
 struct ResolvedField {
     std::string   name;
     std::string   typeName;
@@ -450,9 +457,9 @@ struct ResolvedField {
     bool          isEnum      = false;
     std::string   underlyingTypeName;
     std::string   declaredIn;
-    // Phase 31-5 — for an inline value-type STRUCT field (isValueType &&
-    // !isEnum, not a primitive), the field's struct class, so a hit landing
-    // INSIDE the struct can be named to the specific component (`_position.y`).
+    // For an inline value-type STRUCT field (isValueType && !isEnum, not a
+    // primitive), the field's struct class, so a hit landing INSIDE the struct can
+    // be named to the specific component (`_position.y`).
     MonoClass*    valueTypeClass = nullptr;
 };
 
@@ -539,13 +546,13 @@ std::vector<ResolvedField> EnumerateInstanceFields(MonoClass* klass) {
                         int s = SehValueSizeProbe(r.class_value_size, fc);
                         if (s > 0) sz = static_cast<std::size_t>(s);
                     }
-                    // Phase 31-5 — remember the struct class for value-type
-                    // (non-enum, NON-primitive) fields so an interior hit can be
-                    // named to its component. Primitives MUST stay null: their
-                    // single internal field (e.g. System.Single.m_value) is of
-                    // their own type, so storing the class would make
-                    // NameStructComponent recurse into a self-referential field
-                    // with an unchanged interior offset → infinite recursion.
+                    // Remember the struct class for value-type (non-enum,
+                    // NON-primitive) fields so an interior hit can be named to its
+                    // component. Primitives MUST stay null: their single internal
+                    // field (e.g. System.Single.m_value) is of their own type, so
+                    // storing the class would make NameStructComponent recurse
+                    // into a self-referential field with an unchanged interior
+                    // offset → infinite recursion.
                     if (rf.isValueType && !rf.isEnum && !TypeNameIsPrimitive(rf.typeName))
                         rf.valueTypeClass = fc;
                 }
@@ -580,16 +587,16 @@ std::string ClassifyKind(const ResolvedField& rf, std::ptrdiff_t fieldOffset) {
     return "pointer";
 }
 
-// Phase 31-5 — when the queried offset lands INSIDE an inline value-type struct
-// field (e.g. a Vector3 `_position` at +0x14C, hit at +0x150 = the `.y` float),
-// name the specific component (`_position.y`) instead of reporting a generic
-// "interior" hit on the whole struct. The struct's own member offsets are
-// header-inclusive (boxed convention — Vector3.x = 0x10), so the struct-relative
-// offset is `member.offset - kObjectHeader`, which matches the queried interior
-// offset. Rewrites `fh` in place (name → parent.member, type/offset/size → the
-// member). Recurses for nested struct members (Bounds.center.y), depth-capped
-// as a belt-and-suspenders guard against any repeating-class / zero-progress
-// chain. Caller holds the ThreadAttachGuard (EnumerateInstanceFields needs it).
+// When the queried offset lands INSIDE an inline value-type struct field (e.g. a
+// Vector3 `_position` at +0x14C, hit at +0x150 = the `.y` float), name the
+// specific component (`_position.y`) instead of reporting a generic "interior" hit
+// on the whole struct. The struct's own member offsets are header-inclusive (boxed
+// convention — Vector3.x = 0x10), so the struct-relative offset is
+// `member.offset - kObjectHeader`, which matches the queried interior offset.
+// Rewrites `fh` in place (name → parent.member, type/offset/size → the member).
+// Recurses for nested struct members (Bounds.center.y), depth-capped against any
+// repeating-class / zero-progress chain. Caller holds the ThreadAttachGuard
+// (EnumerateInstanceFields needs it).
 void NameStructComponent(const ResolvedField& parent, std::ptrdiff_t fieldOffset,
                          FieldHit& fh, int depthLeft = 4) {
     if (depthLeft <= 0) return;
@@ -646,9 +653,8 @@ FieldHit MakeFieldHit(const ResolvedField& rf, std::ptrdiff_t fieldOffset, bool 
     fh.interiorOffset = (fh.kind == "interior")
         ? (fieldOffset - static_cast<std::ptrdiff_t>(rf.offset))
         : 0;
-    // Phase 31-5 — promote an interior hit on a value-type struct to the
-    // specific component (`_position.y`). No-op for primitives / pointers /
-    // base-of-struct hits.
+    // Promote an interior hit on a value-type struct to the specific component
+    // (`_position.y`). No-op for primitives / pointers / base-of-struct hits.
     if (exact) NameStructComponent(rf, fieldOffset, fh);
     return fh;
 }
@@ -685,10 +691,9 @@ void ResolveFieldAt(MonoClass* klass, std::ptrdiff_t fieldOffset,
 
 }  // namespace
 
-// Phase 30 P2 (Mono port) — shared tail of WhatIsAt (steps 5-8: declaring/
-// nesting chain + namespace/image + array-element / declared-field resolution),
-// extracted so the backward-scan path and the interval-tree path produce
-// byte-identical answers. PRECONDITION: caller holds a ThreadAttachGuard.
+// Field/identity resolution for a confirmed instance. Every lookup path ends
+// here, so they agree on the answer. PRECONDITION: caller holds a
+// ThreadAttachGuard.
 void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
                            std::uintptr_t vtablePtr, std::uintptr_t klassPtr,
                            AddressLookup& out) {
@@ -702,9 +707,9 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
     out.klassPtr    = klassPtr;
     out.fieldOffset = static_cast<std::ptrdiff_t>(addr - p);
 
-    // Phase 27d follow-up — walk nesting chain so nested classes round-trip
-    // via walkInstance / FindClass. Mono uses `mono_class_get_nesting_type`
-    // (counterpart of IL2CPP's class_get_declaring).
+    // Walk the nesting chain so nested classes round-trip via walkInstance /
+    // FindClass. Mono uses `mono_class_get_nesting_type` (counterpart of IL2CPP's
+    // class_get_declaring).
     const char* name = (r.class_get_name != nullptr)
         ? SehClassNameProbe(r.class_get_name, k) : nullptr;
     std::string leaf = (name != nullptr) ? name : "";
@@ -735,9 +740,9 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Phase 27c — array element resolution. If klass is an array type (T[] /
-    // List<T>'s _items), compute element index from the offset instead of
-    // falling through to per-field resolution.
+    // Array element resolution. If klass is an array type (T[] / List<T>'s
+    // _items), compute element index from the offset instead of falling through to
+    // per-field resolution.
     //
     // GUARD: mono_class_get_element_class returns the class ITSELF for a
     // NON-array class (element_class == klass), so `elemClass != nullptr` alone
@@ -745,8 +750,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
     // fields as "[N]" elements with a bogus pointer-size element stride, and
     // (via field.present being set unconditionally below) defeating the group
     // scan's droppedNoField prune. Only treat it as an array when the element
-    // class is genuinely a DIFFERENT class. This mirrors the IL2CPP idiom at
-    // IL2CPPAddressFinder.cpp (`SehElementClassProbe(...) != ce.klass`).
+    // class is genuinely a DIFFERENT class.
     bool resolvedAsArray = false;
     MonoClass* elemClass = nullptr;
     if (IsMonoArrayClass(k, elemClass)) {
@@ -792,7 +796,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Phase 17b — resolve which declared field contains the queried offset.
+    // Resolve which declared field contains the queried offset.
     if (!resolvedAsArray) {
         ResolveFieldAt(k, out.fieldOffset, out.field, out.nearestField,
                        out.nearestFieldDelta);
@@ -800,125 +804,116 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
 }
 
 bool BuildClassRangeCache() {
-    bool ok = false;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        if (g_built) return !cache().classSet.empty();
+    if (CurrentSets()) {
+        KlassOffsets();   // retries a calibration that failed earlier
+        return true;
+    }
 
-        if (!IsResolved()) {
-            Log::Write(MagicStrings::LogCategoryWalk,
-                       "AddrFinder: BuildClassRangeCache: mono not resolved");
-            return false;
-        }
+    std::lock_guard<std::mutex> build(cache().buildMu);
+    if (CurrentSets()) return true;
+    if (!RetryPolicy::CanRetryNow(cache().buildFailTickMs, ::GetTickCount64())) return false;
 
-        cache().classSet.clear();
-        cache().imageSet.clear();
-        cache().dynamicClassSet.clear();
-        cache().notDynamicClass.clear();
-        cache().extentInfo.clear();
-        cache().vtableSet.clear();
-        cache().vtableToKlass.clear();
-        g_minKlass  = static_cast<std::uintptr_t>(-1);
-        g_maxKlass  = 0;
-        // B-L3: Match InvalidateClassRangeCache's 0 sentinel (all min updates
-        // check `g_minVtable == 0 || vt < g_minVtable`).
-        g_minVtable = 0;
-        g_maxVtable = 0;
-
-        auto assemblies = EnumerateAssemblies();
-        for (const auto& a : assemblies) {
+    auto sets = std::allocate_shared<KlassSets>(OwnMemory::Allocator<KlassSets>());
+    if (!IsResolved()) {
+        Log::Write(MagicStrings::LogCategoryWalk,
+                   "AddrFinder: BuildClassRangeCache: mono not resolved");
+    } else {
+        for (const auto& a : EnumerateAssemblies()) {
             if (a.image == nullptr) continue;
-            cache().imageSet.push_back(reinterpret_cast<std::uintptr_t>(a.image));
-            auto cs = EnumerateClasses(a.image);
-            for (const auto& c : cs) {
-                if (c.klass == nullptr) continue;
-                auto kp = reinterpret_cast<std::uintptr_t>(c.klass);
-                cache().classSet.push_back(kp);
-                if (kp < g_minKlass) g_minKlass = kp;
-                if (kp > g_maxKlass) g_maxKlass = kp;
+            sets->imageSet.push_back(reinterpret_cast<std::uintptr_t>(a.image));
+            for (const auto& c : EnumerateClasses(a.image)) {
+                if (c.klass != nullptr) {
+                    sets->classSet.push_back(reinterpret_cast<std::uintptr_t>(c.klass));
+                }
             }
         }
-
-        std::sort(cache().classSet.begin(), cache().classSet.end());
-        cache().classSet.erase(std::unique(cache().classSet.begin(), cache().classSet.end()),
-                         cache().classSet.end());
-        std::sort(cache().imageSet.begin(), cache().imageSet.end());
-        cache().imageSet.erase(std::unique(cache().imageSet.begin(), cache().imageSet.end()),
-                         cache().imageSet.end());
-
-        if (cache().classSet.empty()) { g_minKlass = 0; g_maxKlass = 0; }
-        g_built = true;
-        ok = !cache().classSet.empty();
-
-        Log::Write(MagicStrings::LogCategoryWalk,
-                   "AddrFinder: cached " + std::to_string(cache().classSet.size()) +
-                   " MonoClass* across " + std::to_string(cache().imageSet.size()) +
-                   " images (root domain, lazy vtable)");
     }
-    if (ok) EnsureMonoKlassOffsetsCalibrated();
-    return ok;
+    // An empty walk is not published: it means the runtime was not ready.
+    if (sets->classSet.empty()) {
+        cache().buildFailTickMs = RetryPolicy::NonZeroTick(::GetTickCount64());
+        return false;
+    }
+    auto seal = [](OwnMemory::Vector<std::uintptr_t>& v) {
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+        v.shrink_to_fit();
+    };
+    seal(sets->classSet);
+    seal(sets->imageSet);
+    sets->minKlass = sets->classSet.front();
+    sets->maxKlass = sets->classSet.back();
+
+    Log::Write(MagicStrings::LogCategoryWalk,
+               "AddrFinder: cached " + std::to_string(sets->classSet.size()) +
+               " MonoClass* across " + std::to_string(sets->imageSet.size()) +
+               " images (root domain, lazy vtable)");
+    {
+        std::lock_guard<std::mutex> lk(cache().mu);
+        cache().sets = std::move(sets);
+    }
+    KlassOffsets();
+    return true;
 }
 
 void InvalidateClassRangeCache() {
-    std::lock_guard<std::mutex> lk(cache().mu);
-    cache().classSet.clear();
-    cache().imageSet.clear();
-    cache().dynamicClassSet.clear();
-    cache().notDynamicClass.clear();
-    cache().extentInfo.clear();
-    cache().vtableSet.clear();
-    cache().vtableToKlass.clear();
-    g_minKlass  = 0; g_maxKlass  = 0;
-    g_minVtable = 0; g_maxVtable = 0;
-    g_built     = false;
+    {
+        std::lock_guard<std::mutex> lk(cache().mu);
+        cache().sets.reset();
+        cache().extentInfo.clear();
+        cache().vtableToKlass.clear();
+        cache().minVtable = 0;
+        cache().maxVtable = 0;
+    }
+    cache().dynamic.Clear();
 }
 
 ClassRangeStats GetClassRangeStats() {
     std::lock_guard<std::mutex> lk(cache().mu);
     ClassRangeStats s;
-    s.built       = g_built;
-    s.classCount  = cache().classSet.size();
-    s.vtableCount = cache().vtableSet.size();
-    s.minKlass    = g_minKlass;
-    s.maxKlass    = g_maxKlass;
-    s.minVtable   = g_minVtable;
-    s.maxVtable   = g_maxVtable;
+    if (cache().sets) {
+        s.built      = true;
+        s.classCount = cache().sets->classSet.size();
+        s.minKlass   = cache().sets->minKlass;
+        s.maxKlass   = cache().sets->maxKlass;
+    }
+    s.vtableCount = cache().vtableToKlass.size();
+    s.minVtable   = cache().minVtable;
+    s.maxVtable   = cache().maxVtable;
     return s;
 }
 
-// B-M11 — unified MonoVTable structural + class validation shared across
-// WhatIsAt, FindAllInstances, and ReverseLookupIndex::Build so all three paths
-// enforce identical rules (including MonoVTable::domain == rootDomainAddr on
-// BOTH static classSet hits and dynamic generic/array klasses) and the global
-// vtableToKlass memo never caches unvalidated non-vtable structs (MonoType,
-// RuntimeTypeHandle, etc.).
-bool IsPlausibleVTable(std::uintptr_t vtCandidate,
-                       std::uintptr_t rootDomainAddr,
-                       const std::vector<std::uintptr_t>& classSet,
-                       std::uintptr_t minKlass,
-                       std::uintptr_t maxKlass,
-                       const std::vector<std::uintptr_t>& imageSet,
-                       std::uintptr_t& outKlass) {
-    if (!IsPlausibleMonoVtableCandidate(vtCandidate)) return false;
+// The verdict on a header word.
+struct VtableVerdict {
+    std::uintptr_t   klass = 0;                             // 0 = not a vtable
+    bool             isDynamic = false;                     // klass names no TypeDef
+    DynamicKlassKind dynamicKind = DynamicKlassKind::NotAKlass;
+};
+
+// MonoVTable structural + class validation. One rule for every lookup and heap
+// walk, including MonoVTable::domain == rootDomainAddr for both TypeDef classes
+// and dynamic klasses, so the global memo never caches a struct that merely
+// starts with a class pointer (MonoType, RuntimeTypeHandle, ...).
+VtableVerdict InspectVTable(std::uintptr_t vtCandidate,
+                            std::uintptr_t rootDomainAddr,
+                            const KlassSets& sets) {
+    VtableVerdict v;
+    if (!IsPlausibleMonoVtableCandidate(vtCandidate)) return v;
 
     std::uintptr_t klassMaybe = 0;
-    if (!SehReadKlassAt(vtCandidate, klassMaybe)) return false;
+    if (!SehReadKlassAt(vtCandidate, klassMaybe)) return v;
 
     std::uintptr_t domainAt = 0;
-    if (!SehReadKlassAt(vtCandidate + kMonoVtableDomainOffset, domainAt)) return false;
+    if (!SehReadKlassAt(vtCandidate + kMonoVtableDomainOffset, domainAt)) return v;
 
-    if (!ValidateMonoVtableHeader(vtCandidate, klassMaybe, domainAt, rootDomainAddr)) {
-        return false;
+    if (!ValidateMonoVtableHeader(vtCandidate, klassMaybe, domainAt, rootDomainAddr)) return v;
+
+    if (!sets.ContainsClass(klassMaybe)) {
+        v.dynamicKind = ClassifyDynamicKlass(klassMaybe, sets);
+        if (v.dynamicKind == DynamicKlassKind::NotAKlass) return v;
+        v.isDynamic = true;
     }
-
-    const bool inClassSet = (klassMaybe >= minKlass && klassMaybe <= maxKlass) &&
-        std::binary_search(classSet.begin(), classSet.end(), klassMaybe);
-    if (!inClassSet && !TryAcceptDynamicMonoKlass(klassMaybe, imageSet, classSet)) {
-        return false;
-    }
-
-    outKlass = klassMaybe;
-    return true;
+    v.klass = klassMaybe;
+    return v;
 }
 
 AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
@@ -937,7 +932,7 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
     if (maxBackwardScan > 16 * 1024) maxBackwardScan = 16 * 1024;
 
     constexpr std::size_t kStride = 8;
-    // B-L11: unified near-zero clamp so scannedFrom == rangeStart and
+    // Clamped near zero, so scannedFrom == rangeStart and
     // bufIdx == (p - rangeStart) for every step i in [0, maxSteps).
     const auto scanRange = Discrete::AddressBounds::ComputeBackwardScanRange(
         addr, maxBackwardScan, kStride);
@@ -960,40 +955,17 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         return out;
     }
 
-    // Phase 27a follow-up: lazy vtable resolution. Snapshot the class set
-    // and the (incrementally-populated) vtable→klass memo so the scan loop
-    // doesn't hold cache().mu while doing SEH-protected probes. Any new
-    // (vtable, klass) pair we discover gets written back at the end of
-    // the call under the mutex so future scans skip the deref+lookup.
     const std::uintptr_t rootDomainAddr = reinterpret_cast<std::uintptr_t>(domain);
-    std::vector<std::uintptr_t>                        classSetSnap;
-    std::vector<std::uintptr_t>                        imageSetSnap;
-    std::unordered_map<std::uintptr_t, std::uintptr_t> vtMemoSnap;
-    std::uintptr_t minK = 0, maxK = 0;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        classSetSnap = cache().classSet;
-        imageSetSnap = cache().imageSet;
-        vtMemoSnap   = cache().vtableToKlass;
-        minK = g_minKlass;
-        maxK = g_maxKlass;
-    }
-    if (classSetSnap.empty()) {
-        out.reason = "class_set_empty";
+    const KlassSetsPtr sets = CurrentSets();
+    if (!sets) {
+        out.reason = "class_range_cache_unavailable";
         return out;
     }
 
-    // Track newly-discovered (vtable, klass) pairs to merge into the
-    // global memo at the end of this WhatIsAt call.
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> newlyMemoized;
-
-    // Phase 27 perf: bulk-read the entire backward range in one shot
-    // instead of paying per-8-byte SafeReadBytes (each does a VirtualQuery
-    // ~µs). For a 16 KB scan, that's 2048 → 4 syscalls. On 活俠傳 a 500-
-    // result scan dropped from 16 s to ~4-5 s. Pages that AV are zero-
-    // filled so the inner loop sees "no candidate" — same effective
-    // behavior as the old per-step code.
-    std::vector<std::uint8_t> bulkBuf(bulkBytes, 0);
+    // Bulk-read the entire backward range in 4KB chunks: one SafeReadBytes per
+    // pointer-sized step would cost a VirtualQuery each. Pages that AV are
+    // zero-filled, so the inner loop sees "no candidate" there.
+    OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
     {
         constexpr std::size_t kPageBytes = 4096;
         std::size_t off = 0;
@@ -1016,24 +988,11 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         std::memcpy(&vtCandidate, bulkBuf.data() + bufIdx, sizeof(vtCandidate));
         if (!IsAlignedMonoVtablePtr(vtCandidate)) continue;
 
-        // Fast path: already-seen domain-verified vtable.
-        std::uintptr_t klassCandidate = 0;
-        auto memoIt = vtMemoSnap.find(vtCandidate);
-        if (memoIt != vtMemoSnap.end()) {
-            klassCandidate = memoIt->second;
-        } else {
-            // Slow path (B-M11): shared IsPlausibleVTable enforces vtable[0]
-            // klass alignment, vtable+2*ptr == rootDomain, and classSet /
-            // dynamic-klass membership — byte-identical to FindAllInstances
-            // and ReverseLookupIndex::Build.
-            if (!IsPlausibleVTable(vtCandidate, rootDomainAddr,
-                                   classSetSnap, minK, maxK, imageSetSnap,
-                                   klassCandidate)) {
-                continue;
-            }
-            // Memoize only fully verified (vtable, klass) pairs.
-            vtMemoSnap[vtCandidate] = klassCandidate;
-            newlyMemoized.emplace_back(vtCandidate, klassCandidate);
+        std::uintptr_t klassCandidate = KnownVtableKlass(vtCandidate);
+        if (klassCandidate == 0) {
+            klassCandidate = InspectVTable(vtCandidate, rootDomainAddr, *sets).klass;
+            if (klassCandidate == 0) continue;
+            RememberVtable(vtCandidate, klassCandidate);
         }
 
         MonoClass* k = reinterpret_cast<MonoClass*>(klassCandidate);
@@ -1041,54 +1000,18 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
             ? SehClassNameProbe(r.class_get_name, k) : nullptr;
         if (name == nullptr || *name == '\0') continue;
 
-        // B-H2: enforce object byte-extent so an address sitting past the end
-        // of an earlier neighbor object (e.g. inside an unmanaged gap or a
-        // subsequent object) is never misattributed to that neighbor.
+        // An address past the end of an earlier neighbor object must not be
+        // attributed to that neighbor.
         const std::size_t objExtent = ComputeMonoInstanceExtent(p, k);
         if (!Discrete::AddressBounds::IsOffsetWithinExtent(
                 static_cast<std::ptrdiff_t>(addr - p), objExtent)) {
             continue;
         }
 
-        // Got it — instance base `p`, vtable `vtCandidate`, validated klass
-        // `klassCandidate`. Identity + field/array resolution (steps 5-8) is
-        // shared with the Phase 30 P2 interval-tree path so both produce
-        // identical answers. We already hold the ThreadAttachGuard.
+        // We already hold the ThreadAttachGuard (the helper's precondition).
         ResolveInstanceLookup(addr, p, vtCandidate, klassCandidate, out);
 
-        // Merge newly-discovered (vtable, klass) pairs into the global
-        // memo so subsequent calls hit the fast path.
-        if (!newlyMemoized.empty()) {
-            std::lock_guard<std::mutex> lk(cache().mu);
-            for (const auto& kv : newlyMemoized) {
-                cache().vtableToKlass[kv.first] = kv.second;
-                cache().vtableSet.push_back(kv.first);
-                if (g_minVtable == 0 || kv.first < g_minVtable) g_minVtable = kv.first;
-                if (kv.first > g_maxVtable) g_maxVtable = kv.first;
-            }
-            // Keep the set sorted+deduped for the (mostly unused by the
-            // new code) range-rejection path in legacy callers.
-            std::sort(cache().vtableSet.begin(), cache().vtableSet.end());
-            cache().vtableSet.erase(std::unique(cache().vtableSet.begin(), cache().vtableSet.end()),
-                              cache().vtableSet.end());
-        }
         return out;
-    }
-
-    // No managed instance found in scan window. Still merge any vtables we
-    // ruled in mid-scan (for partial matches that failed the name probe)
-    // so we don't repeat the deref next time.
-    if (!newlyMemoized.empty()) {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        for (const auto& kv : newlyMemoized) {
-            cache().vtableToKlass[kv.first] = kv.second;
-            cache().vtableSet.push_back(kv.first);
-            if (g_minVtable == 0 || kv.first < g_minVtable) g_minVtable = kv.first;
-            if (kv.first > g_maxVtable) g_maxVtable = kv.first;
-        }
-        std::sort(cache().vtableSet.begin(), cache().vtableSet.end());
-        cache().vtableSet.erase(std::unique(cache().vtableSet.begin(), cache().vtableSet.end()),
-                          cache().vtableSet.end());
     }
 
     out.reason = "no_klass_in_range";
@@ -1096,61 +1019,50 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 29 — wide-heap "every instance of every known class" scan (Mono).
+// Wide-heap "every instance of every known class" scan (Mono).
 // ---------------------------------------------------------------------------
 //
-// Mono difference vs IL2CPP: an object's first qword is a MonoVTable*,
-// not a MonoClass*. We can't binary-search the qword against `classSet`
-// directly. Instead, we read the qword as a vtable pointer, lazily
-// dereference vtable→klass (vtable[0] is `MonoClass *klass`), and check
-// THAT against `classSet`. A per-scan vtable→klass memo absorbs the
-// cost: a class with N instances triggers ONE deref (the first), then
-// (N-1) cache hits.
-//
-// The memo also persists into the global `cache().vtableToKlass` map so
-// follow-up WhatIsAt calls don't have to re-derive the same vtables.
+// Mono difference vs IL2CPP: an object's first word is a MonoVTable*, not a
+// MonoClass*, so it cannot be searched in `classSet` directly. The word is read
+// as a vtable pointer, dereferenced to its klass, and THAT is checked. A per-scan
+// vtable→klass memo absorbs the cost: a class with N instances pays one deref.
 
 namespace {
 
-// Strict SEH-leaf region sweeper (B-M6): copies 64 KiB windows through
-// SehCopyRegionWindow into a local stack buffer, then filters and pushes
-// candidates strictly outside __try so std::bad_alloc / vector growth never
-// executes inside an SEH frame.
-void SehSweepRegionLoad(const std::uint8_t* base, std::size_t size,
-                         std::vector<std::uintptr_t>& outQwords,
-                         std::vector<const std::uint8_t*>& outAddrs)
+// Bytes that are unreadable from `addr` on: to the end of a non-readable region,
+// else just the page.
+std::size_t UnreadableBytesFrom(std::uintptr_t addr) noexcept {
+    const std::size_t toPageEnd =
+        PagedSweep::kPageBytes - static_cast<std::size_t>(addr & (PagedSweep::kPageBytes - 1u));
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (::VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)) == 0) return toPageEnd;
+    if (mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0) return toPageEnd;
+    return reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize - addr;
+}
+
+// Collect the vtable-shaped words of one region. Growth happens outside any SEH
+// frame. False when memory ran out: the output then misses part of the region.
+bool SweepRegionLoad(const std::uint8_t* base, std::size_t size,
+                     std::pmr::vector<std::uintptr_t>& outQwords,
+                     std::vector<const std::uint8_t*>& outAddrs)
 {
     constexpr std::size_t kWindowBytes = 64u * 1024u;
-    constexpr std::size_t kWordBytes   = sizeof(std::uintptr_t);
-    constexpr std::size_t kWindowWords = kWindowBytes / kWordBytes;
-    const std::size_t totalWords = size / kWordBytes;
-    constexpr std::size_t kMaxReservePerRegion = 1u << 20;
-    const std::size_t want = totalWords < kMaxReservePerRegion ? totalWords : kMaxReservePerRegion;
-
+    std::uintptr_t window[kWindowBytes / sizeof(std::uintptr_t)];
+    auto copy = [](std::uintptr_t* dst, const std::uint8_t* src, std::size_t n) {
+        return SehCopyRegionWindow(src, dst, n);
+    };
     try {
-        outQwords.reserve(outQwords.size() + want);
-        outAddrs.reserve(outAddrs.size() + want);
-
-        std::uintptr_t windowBuf[kWindowWords];
-        std::size_t off = 0;
-        while (off + kWordBytes <= size) {
-            const std::size_t avail = size - off;
-            const std::size_t chunkBytes = (avail < kWindowBytes ? avail : kWindowBytes) & ~(kWordBytes - 1u);
-            if (chunkBytes == 0) break;
-            if (!SehCopyRegionWindow(base + off, windowBuf, chunkBytes)) {
-                break;  // unreadable page partway through region
-            }
-            const std::size_t words = chunkBytes / kWordBytes;
-            for (std::size_t i = 0; i < words; ++i) {
-                const std::uintptr_t qw = windowBuf[i];
-                if (!IsPlausibleMonoVtableCandidate(qw)) continue;
-                outQwords.push_back(qw);
-                outAddrs.push_back(base + off + i * kWordBytes);
-            }
-            off += chunkBytes;
-        }
+        PagedSweep::SweepWords(base, size, window, kWindowBytes, copy, UnreadableBytesFrom,
+            [&](std::uintptr_t addr, std::uintptr_t word) {
+                if (!IsPlausibleMonoVtableCandidate(word)) return;
+                outQwords.push_back(word);
+                outAddrs.push_back(reinterpret_cast<const std::uint8_t*>(addr));
+            });
+        return true;
     } catch (const std::bad_alloc&) {
-        // Keep whatever was collected so far rather than crashing/terminating.
+        // The second push_back of a pair may be the one that failed.
+        outQwords.resize(outAddrs.size());
+        return false;
     }
 }
 
@@ -1173,12 +1085,10 @@ constexpr std::size_t kMaxMemoEntries =
 
 }  // namespace
 
-BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
+BulkInstancesResult FindAllInstances(std::size_t perClassCap,
+                                     const DynamicKlassScope* dynamicScope) {
     BulkInstancesResult out;
     if (perClassCap == 0) perClassCap = 100;
-    // Raised 4096 → 8192 on 2026-05-27 to match ExportAPI snapshotBegin
-    // hard-cap. Dense-population classes (UnityEngine.Transform, custom
-    // game state containers) can legitimately exceed 4096 live instances.
     if (perClassCap > 8192) perClassCap = 8192;
 
     if (!BuildClassRangeCache()) {
@@ -1187,44 +1097,44 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
         return out;
     }
 
-    // 2026-05-28 vtable structural check — read the MonoDomain* field at
-    // MonoVTable+2*ptr and require it to equal the known root domain.
-    // Real vtables ALWAYS have this field pointing to their domain;
-    // false-positive "vtables" (random structures whose first qword
-    // happens to be a class pointer, e.g. MonoMethod entries in some
-    // RGCTX caches, internal lookup tables that store vtable pointers
-    // as values rather than at object headers) almost never have the
-    // domain pointer at that offset. Live-smoke on Mortal: cuts false
-    // positives from ~100/class to near zero. See lessons-learned for
-    // the MonoVTable layout reference.
     const std::uintptr_t rootDomainAddr =
         reinterpret_cast<std::uintptr_t>(GetRootDomain());
 
-    // Snapshot class set + cache pointers under lock, then release. We
-    // intentionally do NOT carry the prior vtableToKlass cache into this
-    // walk — older walks that pre-date the domain check would have
-    // memoised some non-vtable structures as vtables. Start fresh so
-    // the validation runs on every qw value we encounter.
-    std::vector<std::uintptr_t> classSet;
-    std::vector<std::uintptr_t> imageSet;
-    std::uintptr_t minKlass = 0, maxKlass = 0;
-    std::unordered_map<std::uintptr_t, std::uintptr_t> vtMemo;
+    const KlassSetsPtr sets = CurrentSets();
+    if (!sets) return out;
+    const KlassFieldOffsets* offsets = KlassOffsets();
 
-    // Negative memo entries are the unbounded ones — see kMaxMemoEntries above,
-    // which the comment "most qwords are repeat vtables" only holds for the
-    // positives.
+    // klass to record instances under, or null for a vtable that is not recorded
+    // (not a vtable at all, an array, or a generic outside the scope).
+    OwnMemory::Arena walkMemory;   // vtable words of this walk; released at its end
+    std::pmr::unordered_map<std::uintptr_t, MonoClass*> vtMemo(&walkMemory);
     auto memoNegative = [&vtMemo](std::uintptr_t key) {
-        if (vtMemo.size() < kMaxMemoEntries) vtMemo[key] = 0;
+        if (vtMemo.size() < kMaxMemoEntries) vtMemo[key] = nullptr;
     };
+    OwnMemory::Set<std::uintptr_t> dynamicSeen;
 
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        classSet = cache().classSet;
-        imageSet = cache().imageSet;
-        minKlass = g_minKlass;
-        maxKlass = g_maxKlass;
-    }
-    if (classSet.empty()) return out;
+    // A dynamic klass is recorded only when it is a generic instantiation of an
+    // image in scope. Deciding here keeps addresses the caller would throw away
+    // out of a 32-bit game's address space.
+    auto recordsDynamic = [&](const VtableVerdict& v) -> bool {
+        if (dynamicScope == nullptr || offsets == nullptr ||
+            v.dynamicKind != DynamicKlassKind::Instance) {
+            return false;
+        }
+        if (dynamicSeen.find(v.klass) != dynamicSeen.end()) return true;
+        std::uintptr_t image = 0;
+        if (!Memory::SafeReadBytes(reinterpret_cast<const void*>(v.klass + offsets->imageOffset),
+                                   &image, sizeof(image)) ||
+            dynamicScope->images.find(image) == dynamicScope->images.end()) {
+            return false;
+        }
+        if (dynamicSeen.size() >= dynamicScope->maxKlasses) {
+            out.dynamicTruncated = true;
+            return false;
+        }
+        dynamicSeen.insert(v.klass);
+        return true;
+    };
 
     constexpr DWORD kRW =
         PAGE_READWRITE | PAGE_WRITECOPY |
@@ -1233,31 +1143,17 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
     auto regions = Memory::EnumerateCommittedRegions();
     auto stacks  = Memory::CollectThreadStackRanges();
 
-    // Per-region: collect all qwords + slot addrs (SEH-safe), then walk
-    // them outside __try doing the deref + classSet membership check.
-    std::vector<std::uintptr_t>     qwords;
+    std::pmr::vector<std::uintptr_t> qwords(&walkMemory);
     std::vector<const std::uint8_t*> slots;
     qwords.reserve(1024);
     slots.reserve(1024);
 
-    // Phase 29a-v4 — yield every N bytes scanned (running tally
-    // across regions). Live-smoke on 活俠傳 (Mono x86 / Unity
-    // 2020.3) build #627 showed the heap walk freezing the game
-    // even though the decode loop already yields per batch: the
-    // walk reads ~1.1 GB of process memory in a tight inner loop,
-    // saturating memory bandwidth + polluting CPU cache, starving
-    // the game's main thread regardless of attach state (walk does
-    // not hold an attach). Sleep(0) every ~16 MB scanned gives the
-    // game's main thread scheduling slices without meaningfully
-    // slowing the walk (Sleep(0) returns in microseconds when no
-    // other thread is ready). 16 MB on a 1 GB heap = ~64 yields.
-    // Sleep(1) instead of Sleep(0). Sleep(0) only yields if another
-    // thread is ready; Sleep(1) forcibly gives up >=1ms of timeslice
-    // regardless. For 活俠傳-class targets the game's main thread may
-    // not be "ready" by Windows scheduler accounting (waiting on
-    // page-ins after our scan cleared its working set from L3), so
-    // Sleep(0) returned immediately and yielded nothing. Sleep(1)
-    // gives the kernel time to page the game's working set back in.
+    // Yield every N bytes scanned (running tally across regions). The walk reads
+    // the whole heap in a tight loop, which saturates memory bandwidth and the
+    // CPU cache and can starve the game's main thread, whatever the attach state
+    // (the walk holds no attach). Sleep(1), not Sleep(0): Sleep(0) yields only to
+    // a thread that is ready, and the main thread may be waiting on page-ins after
+    // the scan evicted its working set. Sleep(1) always gives up the timeslice.
     constexpr std::size_t kYieldEveryBytes = 16ull * 1024ull * 1024ull;
     std::size_t bytesSinceYield = 0;
 
@@ -1270,17 +1166,11 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
         out.regionsTotal++;
 
         if (r.type == MEM_IMAGE) { out.regionsSkipImage++; continue; }
-        // 2026-05-28: skip MEM_MAPPED too. Mono BDWGC heap is always
-        // MEM_PRIVATE (VirtualAlloc/HeapAlloc backed), so file-backed
-        // mappings (asset files, save data, memory-mapped resources)
-        // are pure noise for the snapshot. Live-smoke on Mortal
-        // (活俠傳) build #647 showed ~100 false positives per snapshot
-        // coming from MEM_MAPPED regions where game data happened to
-        // contain values matching known Mono vtable pointers. Each
-        // false positive eats one slot of the per-class cap, pushing
-        // real instances past the limit. Counted in regionsSkipImage
-        // for now (didn't add a separate counter to avoid touching
-        // BulkInstancesResult layout — same family of skip).
+        // Skip MEM_MAPPED too. Mono's BDWGC heap is always MEM_PRIVATE
+        // (VirtualAlloc/HeapAlloc backed), so file-backed mappings (asset files,
+        // save data) only contribute data that happens to look like a known
+        // vtable pointer, and each such false positive eats one slot of the
+        // per-class cap. Counted in regionsSkipImage: same family of skip.
         if (r.type == MEM_MAPPED) { out.regionsSkipImage++; continue; }
 
         const std::uint8_t* regionEnd = r.base + r.size;
@@ -1301,7 +1191,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
 
         qwords.clear();
         slots.clear();
-        SehSweepRegionLoad(r.base, r.size, qwords, slots);
+        if (!SweepRegionLoad(r.base, r.size, qwords, slots)) out.incomplete = true;
         out.totalQwordsScanned += (r.size / sizeof(std::uintptr_t));
 
         // Phase: classify each qword as a vtable → instance.
@@ -1312,40 +1202,30 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
             }
             std::uintptr_t qw = qwords[i];
 
-            // Cache hit path. Most qwords after the first few thousand
-            // are repeat vtables; the memo skips the deref entirely.
-            auto memoIt = vtMemo.find(qw);
-            std::uintptr_t klass = 0;
-            if (memoIt != vtMemo.end()) {
-                klass = memoIt->second;
-                if (klass == 0) continue;   // memoised negative (not a vtable)
+            MonoClass* k = nullptr;
+            if (auto memoIt = vtMemo.find(qw); memoIt != vtMemo.end()) {
+                k = memoIt->second;
             } else {
-                if (!IsPlausibleVTable(qw, rootDomainAddr,
-                                       classSet, minKlass, maxKlass, imageSet,
-                                       klass)) {
-                    memoNegative(qw);
-                    continue;
+                const VtableVerdict v = InspectVTable(qw, rootDomainAddr, *sets);
+                if (v.klass != 0 && (!v.isDynamic || recordsDynamic(v))) {
+                    k = reinterpret_cast<MonoClass*>(v.klass);
                 }
-                vtMemo[qw] = klass;
-                out.vtablesResolved++;
+                if (v.klass != 0) {
+                    RememberVtable(qw, v.klass);
+                    vtMemo[qw] = k;
+                    out.vtablesResolved++;
+                } else {
+                    memoNegative(qw);
+                }
             }
+            if (k == nullptr) continue;
 
-            // 2026-05-28 — false-positive filter on the instance slot.
-            // Real Mono BDWGC objects are 8-byte aligned (matches the
-            // already-required alignment of the vtable pointer they
-            // start with). Random memory locations that happen to
-            // contain a vtable pointer value (locals, captured ptrs,
-            // ad-hoc fields) typically aren't aligned to 8 bytes.
-            // Live-smoke on Mortal: this single check filters out
-            // ~30-50% of false positives per class on the 活俠傳
-            // snapshot path. Without it the per-class cap on 32-bit
-            // Mono targets fills with noise before reaching the real
-            // money / HP / etc. instances.
+            // Real Mono objects are 8-byte aligned; random locations that hold a
+            // vtable pointer value often are not, and would fill the per-class cap.
             const std::uintptr_t instAddr =
                 reinterpret_cast<std::uintptr_t>(slots[i]);
             if ((instAddr & 7u) != 0) continue;
 
-            auto* k = reinterpret_cast<MonoClass*>(klass);
             auto& list = out.byClass[k];
             if (list.size() < perClassCap) {
                 list.push_back(instAddr);
@@ -1364,41 +1244,54 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
         return out;
     }
 
-    // Merge new discoveries back into the global vtable→klass cache so
-    // follow-up WhatIsAt calls don't pay the deref again.
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        // B-L3: Deduplicate via vtableToKlass.emplace().second in O(1) instead
-        // of calling std::binary_search on vtableSet while mutating it unsorted.
-        bool addedAny = false;
-        for (const auto& [vt, kl] : vtMemo) {
-            if (kl == 0) continue;
-            if (cache().vtableToKlass.emplace(vt, kl).second) {
-                cache().vtableSet.push_back(vt);
-                if (g_minVtable == 0 || vt < g_minVtable) g_minVtable = vt;
-                if (vt > g_maxVtable) g_maxVtable = vt;
-                addedAny = true;
-            }
-        }
-        if (addedAny) {
-            std::sort(cache().vtableSet.begin(), cache().vtableSet.end());
-            cache().vtableSet.erase(
-                std::unique(cache().vtableSet.begin(), cache().vtableSet.end()),
-                cache().vtableSet.end());
-        }
+    for (std::uintptr_t k : dynamicSeen) {
+        auto* klass = reinterpret_cast<MonoClass*>(k);
+        if (out.byClass.find(klass) != out.byClass.end()) out.dynamicKlasses.push_back(klass);
     }
 
     Log::Write(MagicStrings::LogCategoryScan,
                "Snapshot: FindAllInstances(Mono) classes=" + std::to_string(out.byClass.size()) +
                " instances=" + std::to_string(out.totalInstances) +
+               " dynamicKlasses=" + std::to_string(out.dynamicKlasses.size()) +
                " vtablesResolved=" + std::to_string(out.vtablesResolved) +
                " regionsScanned=" + std::to_string(out.regionsScanned) +
-               " bytes=" + std::to_string(out.bytesScanned));
+               " bytes=" + std::to_string(out.bytesScanned) +
+               (out.incomplete ? " INCOMPLETE" : ""));
     return out;
 }
 
+MonoImage* ImageOfClass(MonoClass* klass) {
+    const auto& r = GetResolver();
+    return (klass != nullptr && r.class_get_image != nullptr)
+        ? SehClassImageProbe(r.class_get_image, klass) : nullptr;
+}
+
+bool DescribeDynamicKlass(MonoClass* klass, std::string& ns, std::string& name) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_name == nullptr || r.class_get_type == nullptr) return false;
+    const char* leaf = SehClassNameProbe(r.class_get_name, klass);
+    if (leaf == nullptr || *leaf == '\0') return false;
+    std::string chain = leaf;
+    MonoClass* outer = klass;
+    for (int depth = 0; r.class_get_nesting_type != nullptr && depth < 16; ++depth) {
+        MonoClass* d = SehNestingProbe(r.class_get_nesting_type, outer);
+        if (d == nullptr) break;
+        const char* dn = SehClassNameProbe(r.class_get_name, d);
+        if (dn != nullptr && *dn != '\0') chain = std::string(dn) + "/" + chain;
+        outer = d;
+    }
+    ns.clear();
+    if (r.class_get_namespace != nullptr) {
+        if (const char* n = SehClassNamespaceProbe(r.class_get_namespace, outer)) ns = n;
+    }
+    MonoType* type = SehClassTypeProbe(r.class_get_type, klass);
+    if (type == nullptr) return false;
+    name = AddressBounds::ComposeClosedGenericName(chain, TypeName(type));
+    return !name.empty();
+}
+
 // ---------------------------------------------------------------------------
-// Phase 30 P2 (Mono port) — ReverseLookupIndex
+// ReverseLookupIndex
 // ---------------------------------------------------------------------------
 
 // Process-wide reuse cache for the sorted base list. The aggregate "any
@@ -1412,7 +1305,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
 // process exit doesn't run the vector destructor.
 struct RevIndexCache {
     std::mutex                 mu;
-    std::vector<ReverseLookupIndex::Entry> bases;
+    OwnMemory::Vector<ReverseLookupIndex::Entry> bases;
     DWORD                      builtAtTick = 0;   // GetTickCount() at last build
     bool                       valid       = false;
 };
@@ -1452,17 +1345,8 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     const std::uintptr_t rootDomainAddr =
         reinterpret_cast<std::uintptr_t>(GetRootDomain());
 
-    std::vector<std::uintptr_t> classSet;
-    std::vector<std::uintptr_t> imageSet;
-    std::uintptr_t minKlass = 0, maxKlass = 0;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        classSet = cache().classSet;
-        imageSet = cache().imageSet;
-        minKlass = g_minKlass;
-        maxKlass = g_maxKlass;
-    }
-    if (classSet.empty()) return false;
+    const KlassSetsPtr sets = CurrentSets();
+    if (!sets) return false;
 
     constexpr DWORD kRW =
         PAGE_READWRITE | PAGE_WRITECOPY |
@@ -1476,19 +1360,20 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     // this is a throwaway index. Negatives are capped exactly as in
     // FindAllInstances: this walk covers the same multi-GB heap, so an
     // uncapped negative memo grows just as far inside the game's address space.
-    std::unordered_map<std::uintptr_t, std::uintptr_t> vtMemo;
+    OwnMemory::Arena walkMemory;
+    std::pmr::unordered_map<std::uintptr_t, std::uintptr_t> vtMemo(&walkMemory);
     auto memoNegative = [&vtMemo](std::uintptr_t key) {
         if (vtMemo.size() < kMaxMemoEntries) vtMemo[key] = 0;
     };
 
-    // Single-threaded by design (see header): the Mono heap walk carries the
-    // 活俠傳 BDWGC-freeze risk, so we reuse FindAllInstances' Sleep(1)-yield
-    // pacing rather than the IL2CPP index's parallel sweep.
+    // Single-threaded by design (see header): a Mono heap walk can starve the
+    // game's main thread, so it keeps FindAllInstances' Sleep(1)-yield pacing
+    // rather than the IL2CPP index's parallel sweep.
     constexpr std::size_t kYieldEveryBytes = 16ull * 1024ull * 1024ull;
     std::size_t bytesSinceYield = 0;
     std::size_t qtotal = 0;
 
-    std::vector<std::uintptr_t>      qwords;
+    std::pmr::vector<std::uintptr_t> qwords(&walkMemory);
     std::vector<const std::uint8_t*> slots;
     qwords.reserve(1024);
     slots.reserve(1024);
@@ -1513,7 +1398,14 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
 
         qwords.clear();
         slots.clear();
-        SehSweepRegionLoad(r.base, r.size, qwords, slots);
+        if (!SweepRegionLoad(r.base, r.size, qwords, slots)) {
+            // A truncated index would silently miss; the caller's direct backward
+            // scan stays correct.
+            Log::Write(MagicStrings::LogCategoryScan,
+                       "ReverseLookupIndex(Mono): out of memory — partial index discarded, cache untouched");
+            bases_.clear();
+            return false;
+        }
         qtotal += (r.size / sizeof(std::uintptr_t));
 
         for (std::size_t i = 0; i < qwords.size(); ++i) {
@@ -1525,9 +1417,8 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
                 klass = memoIt->second;
                 if (klass == 0) continue;   // memoised negative
             } else {
-                if (!IsPlausibleVTable(qw, rootDomainAddr,
-                                       classSet, minKlass, maxKlass, imageSet,
-                                       klass)) {
+                klass = InspectVTable(qw, rootDomainAddr, *sets).klass;
+                if (klass == 0) {
                     memoNegative(qw);
                     continue;
                 }
@@ -1592,7 +1483,7 @@ AddressLookup ReverseLookupIndex::Lookup(std::uintptr_t addr, std::size_t maxBac
     out.scannedTo   = start + kStride;
 
     // Locality fast-path: when `start` lies in [lastBase_, lastNextBase_) AND
-    // `addr` lies inside lastBase_'s cached byte extent (B-H2), lastBase_ is
+    // `addr` lies inside lastBase_'s cached byte extent, lastBase_ is
     // provably the containing instance — skip the binary search.
     if (lastBase_ != 0 && start >= lastBase_ &&
         (lastNextBase_ == 0 || start < lastNextBase_) &&
@@ -1610,8 +1501,7 @@ AddressLookup ReverseLookupIndex::Lookup(std::uintptr_t addr, std::size_t maxBac
     }
 
     // Binary search for the nearest entry ≤ start whose object byte-extent
-    // actually contains `addr` (B-H2: prevents neighbor-object misattribution
-    // while backtracking over embedded klass/vtable pointers).
+    // actually contains `addr`, backtracking over embedded klass/vtable pointers.
     auto sel = Discrete::AddressBounds::SelectContainingEntry(
         bases_, addr, start, lowest,
         [](const Entry& e) -> std::size_t {

@@ -1,4 +1,4 @@
-// SystemAssemblyFilterTests.cs — Phase 25 multi-assembly helper unit tests.
+// SystemAssemblyFilterTests.cs — system vs user assembly names.
 //
 // The Symbol Finder's "Search all user assemblies" toggle relies on
 // SystemAssemblyFilter to draw the line between BCL / Unity engine
@@ -51,8 +51,7 @@ public class SystemAssemblyFilterTests
     // Canonical user assemblies — the targets the multi-assembly toggle exists for.
     [InlineData("Assembly-CSharp")]
     [InlineData("Assembly-CSharp-firstpass")]
-    // Third-party libs the user explicitly chose to keep in the user set
-    // during the Phase 25 multi-assembly design Q&A (Conservative option).
+    // Third-party libs stay in the user set (conservative on purpose).
     [InlineData("DOTween")]
     [InlineData("Newtonsoft.Json")]
     [InlineData("Cinemachine")]

@@ -26,10 +26,21 @@ DISCRETE_API int Discrete_Init();
 // Tears everything down. Idempotent.
 DISCRETE_API void Discrete_Shutdown();
 
-// Starts the named pipe server thread. Returns 0 on success or already running, non-zero on failure.
+// Starts the named pipe server threads. Returns 0 on success or already running, non-zero on failure.
+// Waits a moment for the first attempt to get this process's pipe name; not for DllMain.
 DISCRETE_API int Discrete_StartPipe();
 
-// Stops the named pipe server thread.
+// 1 while clients that open this process's own pipe (\\.\pipe\DiscreteBfx_<pid>)
+// reach it, 0 otherwise: the server is stopped, or another process took that name
+// first (the server keeps trying). Meaningful once Discrete_StartPipe has returned.
+DISCRETE_API std::int32_t Discrete_IsPipeListening();
+
+// The same for the legacy name, which one game at a time can own. A DLL without
+// this export serves the legacy name only, and its Discrete_IsPipeListening speaks
+// of that one.
+DISCRETE_API std::int32_t Discrete_IsLegacyPipeListening();
+
+// Stops the named pipe server threads.
 DISCRETE_API void Discrete_StopPipe();
 
 // Returns which backend variant is loaded.

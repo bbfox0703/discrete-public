@@ -13,7 +13,7 @@
 //   Transform.set_position(Vector3)                   (value-struct arg)
 //   Transform.set_eulerAngles(Vector3)
 // Every call runs main_thread:true — Transform APIs touch the scene graph and
-// deadlock / misbehave off the Unity main thread (Phase 20-MT dispatcher).
+// deadlock / misbehave off the Unity main thread.
 //
 // Transform position lives in the NATIVE C++ transform, not managed fields, so
 // this MUST go through the property setter — a managed-field write wouldn't
@@ -399,7 +399,7 @@ public sealed class TeleportService
     {
         if (_ccTypeResolved) return _ccTypeAddress;
         // Latch the cache ONLY on a clean (non-throwing) finish. Setting the flag
-        // up-front would poison the cache on a transient failure (pipe
+        // up-front would leave a wrong entry in the cache on a transient failure (pipe
         // disconnect / cancellation mid-probe): the flag would stay latched with
         // a null address, permanently disabling CharacterController detection for
         // the life of this service. On a throw we leave it unresolved so the next

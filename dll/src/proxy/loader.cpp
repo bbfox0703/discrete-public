@@ -1,14 +1,17 @@
 // loader.cpp — shared proxy-DLL helpers (real-DLL forwarding + backend
 // detection + sibling-DLL load). See loader.h for the contract.
 //
-// Phase 12a. Reuses BackendDetector + ModuleHelper from the main DLL tree
-// to avoid duplicating module-probing logic. The proxy compiles those .cpp
-// files into the same target so we don't need a separate static lib.
+// Reuses BackendDetector + ModuleHelper from the main DLL tree to avoid
+// duplicating module-probing logic. The proxy compiles those .cpp files into the
+// same target so we don't need a separate static lib.
 
 #include "loader.h"
 
+#include "HostFilter.h"
+
 #include "../shared/BackendDetector.h"
 #include "../shared/Logger.h"
+#include "../shared/ModuleLifecycle.h"
 
 #include <windows.h>
 #include <psapi.h>
@@ -47,7 +50,7 @@ CachedRealDll  g_cache[kMaxCachedDlls] = {};
 int            g_cacheCount = 0;
 SRWLOCK        g_cacheLock = SRWLOCK_INIT;
 
-// Allocation-free system-DLL path builder (A-L10): called from noexcept
+// Allocation-free system-DLL path builder: called from noexcept
 // Proxy_LoadRealDll so it must never allocate via std::wstring / throw bad_alloc.
 bool BuildSystemDllPath(const wchar_t* dllName, wchar_t* out, std::size_t outCap) noexcept {
     if (dllName == nullptr || out == nullptr || outCap == 0) return false;
@@ -70,8 +73,8 @@ std::wstring DirOfSelf(HMODULE self) {
 }
 
 // Minimal ntdll DLL-load notification ABI (Vista+ stable) for event-driven
-// backend discovery (A-M5). Avoids polling timeouts when a game sits at a
-// Unity resolution dialog, launcher splash, or slow cold start for >5 s.
+// backend discovery: a game can sit at a Unity resolution dialog, a launcher
+// splash or a slow cold start for minutes before its runtime loads.
 constexpr ULONG kLdrDllNotificationReasonLoaded = 1;
 using fn_LdrDllNotification = VOID(CALLBACK*)(ULONG reason, const void* data, PVOID context);
 using fn_LdrRegisterDllNotification = LONG(NTAPI*)(
@@ -83,6 +86,14 @@ VOID CALLBACK OnDllLoadedNotify(ULONG reason, const void*, PVOID context) {
         // Pure kernel SetEvent — safe under loader lock, zero heap/CRT use.
         ::SetEvent(static_cast<HANDLE>(context));
     }
+}
+
+// A path that does not fit answers false: an unknown host is treated as a game.
+bool HostIsKnownNonGame() noexcept {
+    wchar_t path[MAX_PATH * 2] = {};
+    const DWORD cap = static_cast<DWORD>(std::size(path));
+    const DWORD n = ::GetModuleFileNameW(nullptr, path, cap);
+    return n != 0 && n < cap && IsKnownNonGameHost(path);
 }
 
 void LogProxyLine(const char* line) noexcept {
@@ -121,30 +132,10 @@ void ReportPreCrtCalls() {
     Discrete::Log::Init(msg);
 }
 
-// Worker-thread payload: detects backend, then LoadLibrary's the matching
-// Discrete-{Backend}.dll from the proxy's directory. Run from a dedicated
-// thread because DllMain holds the loader lock — calling LoadLibrary there
-// for a DLL with its own DllMain would deadlock.
-DWORD WINAPI BackendLoaderThread(LPVOID lpParam) {
-    ReportPreCrtCalls();
-
-    HMODULE proxySelf = reinterpret_cast<HMODULE>(lpParam);
-    std::wstring proxyDir = DirOfSelf(proxySelf);
-    if (proxyDir.empty()) {
-        char msg[160];
-        std::snprintf(msg, sizeof(msg),
-                      "[PROXY] ERROR: GetModuleFileNameW failed (GetLastError=%lu); "
-                      "cannot locate sibling backend DLL.",
-                      ::GetLastError());
-        LogProxyLine(msg);
-        return 1;
-    }
-
-    // A-M5: wait for Unity's runtime DLL (mono* / GameAssembly.dll /
-    // UserAssembly.dll) without a brittle 5-second cutoff. Register an ntdll
-    // DLL-load notification when available so we wake instantaneously the moment
-    // the engine loads (even after a multi-minute resolution dialog or splash
-    // screen), backed by capped exponential backoff so idle wait uses ~0% CPU.
+// Waits for Unity's runtime DLL without a deadline. The ntdll notification wakes
+// it the moment a module loads; the capped backoff covers a host where the
+// notification is unavailable, at next to no CPU.
+BackendDetector::Backend WaitForBackend() {
     HANDLE dllEvent = ::CreateEventW(nullptr, FALSE /*auto-reset*/, FALSE, nullptr);
     PVOID notifyCookie = nullptr;
     fn_LdrUnregisterDllNotification unregisterFn = nullptr;
@@ -167,11 +158,10 @@ DWORD WINAPI BackendLoaderThread(LPVOID lpParam) {
     DWORD waitMs = 100;
     BackendDetector::Backend backend = BackendDetector::Backend::Unknown;
     for (;;) {
-        auto d = BackendDetector::Detect();
-        if (d.backend != BackendDetector::Backend::Unknown) {
-            backend = d.backend;
-            break;
-        }
+        // The probe, not Detect(): in a process that never loads a Unity runtime
+        // this runs on every DLL load and timer tick for the process lifetime.
+        backend = BackendDetector::ProbeBackend();
+        if (backend != BackendDetector::Backend::Unknown) break;
         if (!loggedWaiting && (::GetTickCount64() - startMs) >= 5000ull) {
             loggedWaiting = true;
             LogProxyLine("[PROXY] INFO: still waiting for Unity runtime (mono / GameAssembly) to load...");
@@ -186,12 +176,33 @@ DWORD WINAPI BackendLoaderThread(LPVOID lpParam) {
         }
     }
 
-    if (notifyCookie != nullptr && unregisterFn != nullptr) {
-        unregisterFn(notifyCookie);
+    // The callback writes to the event, so it goes first.
+    if (notifyCookie != nullptr) unregisterFn(notifyCookie);
+    if (dllEvent != nullptr) ::CloseHandle(dllEvent);
+    return backend;
+}
+
+// Worker-thread payload: detects backend, then LoadLibrary's the matching
+// Discrete-{Backend}.dll from the proxy's directory. Run from a dedicated
+// thread because DllMain holds the loader lock — calling LoadLibrary there
+// for a DLL with its own DllMain would deadlock.
+DWORD LoadBackend(HMODULE proxySelf) {
+    ReportPreCrtCalls();
+
+    std::wstring proxyDir = DirOfSelf(proxySelf);
+    if (proxyDir.empty()) {
+        char msg[160];
+        std::snprintf(msg, sizeof(msg),
+                      "[PROXY] ERROR: GetModuleFileNameW failed (GetLastError=%lu); "
+                      "cannot locate sibling backend DLL.",
+                      ::GetLastError());
+        LogProxyLine(msg);
+        return 1;
     }
-    if (dllEvent != nullptr) {
-        ::CloseHandle(dllEvent);
-    }
+
+    // Detect() once the runtime is there, for its log line about the engine.
+    const BackendDetector::Backend backend = WaitForBackend();
+    BackendDetector::Detect();
 
     const wchar_t* backendLeafW = (backend == BackendDetector::Backend::IL2CPP)
         ? L"Discrete-IL2CPP.dll"
@@ -214,6 +225,16 @@ DWORD WINAPI BackendLoaderThread(LPVOID lpParam) {
         return 3;
     }
     return 0;
+}
+
+// A C++ exception escaping a raw thread proc ends the game.
+DWORD WINAPI BackendLoaderThread(LPVOID lpParam) {
+    try {
+        return LoadBackend(reinterpret_cast<HMODULE>(lpParam));
+    } catch (...) {
+        LogProxyLine("[PROXY] ERROR: the backend loader gave up on an exception (out of memory?).");
+        return 4;
+    }
 }
 
 }  // namespace
@@ -280,6 +301,18 @@ FARPROC Proxy_GetRealExport(HMODULE realDll, const char* exportName) noexcept {
 }
 
 void Proxy_StartBackendLoader(HMODULE proxySelf) noexcept {
+    // Silent: a log line would create a log folder for every run of such a program.
+    if (HostIsKnownNonGame()) return;
+
+    // The loader thread waits as long as the process lives, and ntdll calls back
+    // into this module meanwhile. A host that loads the proxy dynamically (a
+    // launcher) may free it again, so it has to stay mapped.
+    if (!ModuleLifecycle::PinModuleContaining(
+            reinterpret_cast<const void*>(&BackendLoaderThread))) {
+        LogProxyLine("[PROXY] ERROR: cannot pin the proxy module; no backend DLL will be loaded.");
+        return;
+    }
+
     // Spawn the loader thread DETACHED — we don't care about its result and
     // CloseHandle on the thread handle right after lets the OS reclaim it
     // when it exits.
@@ -290,19 +323,16 @@ void Proxy_StartBackendLoader(HMODULE proxySelf) noexcept {
         return;
     }
 
-    // This thread is the ONLY thing the proxy does. If it never starts, the
-    // proxy is an inert forwarder for the life of the process and every
-    // downstream symptom ("installed but nothing attaches") points somewhere
-    // else. Worth the one-off file I/O under the loader lock — we are already
-    // broken by the time we get here, and the normal path never reaches it.
-    DWORD err = ::GetLastError();
-    Discrete::Log::Init();
+    // Without this thread the proxy is an inert forwarder for the life of the
+    // process, and every downstream symptom ("installed but nothing attaches")
+    // points somewhere else. Worth the one-off file I/O under the loader lock: the
+    // normal path never reaches it.
     char msg[160];
     std::snprintf(msg, sizeof(msg),
                   "[PROXY] ERROR: CreateThread for the backend loader failed "
                   "(GetLastError=%lu). No backend DLL will be loaded.",
-                  err);
-    Discrete::Log::Init(msg);
+                  ::GetLastError());
+    LogProxyLine(msg);
 }
 
 }  // namespace Discrete::Proxy

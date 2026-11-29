@@ -1,4 +1,4 @@
-// SnapshotStore.cs — Phase 29c.
+// SnapshotStore.cs — snapshot persistence.
 //
 // Per-game SQLite-backed persistence for SnapshotEnvelope. One DB file per
 // game build (keyed by FNV-1a `game_build_id` already produced by the DLL),
@@ -48,7 +48,7 @@ public sealed class SnapshotStore : IAsyncDisposable
     /// changes + add a migrator branch in <see cref="MigrateAsync"/>.</summary>
     public const int CurrentSchemaVersion = 1;
 
-    /// <summary>Log category shared by every Phase 29c service so all
+    /// <summary>Log category shared by every snapshot service so all
     /// snapshot-persistence activity ends up in one rotating log file
     /// the user can inspect from %LOCALAPPDATA%\discrete\Logs\ui\snapshot\.</summary>
     public const string LogCategory = "snapshot";
@@ -71,7 +71,7 @@ public sealed class SnapshotStore : IAsyncDisposable
     /// DB path is known.</summary>
     public string TargetProcess { get; }
 
-    /// <summary>Phase 30d perf telemetry — wall-clock ms spent gzip-compressing
+    /// <summary>Wall-clock ms spent gzip-compressing
     /// per-class blobs (<see cref="SerializeAndGzip"/>) vs. executing the SQLite
     /// INSERTs, accumulated across the current streaming capture's
     /// <see cref="AppendClassesAsync"/> calls. Reset by
@@ -168,7 +168,7 @@ public sealed class SnapshotStore : IAsyncDisposable
 
             bool freshSchema = await MigrateAsync(conn, gameBuildId, targetProcess, ct).ConfigureAwait(false);
 
-            // Phase 30c — sweep any streaming capture (payload_bytes < 0 sentinel)
+            // Sweep any streaming capture (payload_bytes < 0 sentinel)
             // that crashed/aborted before FinishStreamingSaveAsync ran. ON DELETE
             // CASCADE drops its orphan class rows. No-op on a fresh DB.
             await ExecuteAsync(conn, "DELETE FROM snapshots WHERE payload_bytes < 0;", ct).ConfigureAwait(false);
@@ -303,7 +303,7 @@ public sealed class SnapshotStore : IAsyncDisposable
         }
     }
 
-    // ─── Phase 30c — streaming save ────────────────────────────────────
+    // ─── Streaming save ────────────────────────────────────────────────
     //
     // The UI capture loop streams each snapshotChunk straight to disk instead
     // of accumulating the whole snapshot in memory: Begin (insert the metadata
@@ -398,7 +398,7 @@ public sealed class SnapshotStore : IAsyncDisposable
                 var pStat = cmd.Parameters.Add("$stat", SqliteType.Integer);
                 var pBlob = cmd.Parameters.Add("$blob", SqliteType.Blob);
                 pSnap.Value = snapshotId;
-                // Phase 30d telemetry — split gzip vs SQLite-insert wall-time so the
+                // Split gzip vs SQLite-insert wall-time so the
                 // VM's capture summary shows which dominates. GetTimestamp deltas
                 // avoid allocating a Stopwatch per class.
                 long gzipTicks = 0, insTicks = 0;
@@ -617,7 +617,7 @@ public sealed class SnapshotStore : IAsyncDisposable
         }
     }
 
-    /// <summary>Phase 29c-6: enforce the size budget by deleting the
+    /// <summary>Enforce the size budget by deleting the
     /// oldest snapshots until total payload bytes fall at or under
     /// <paramref name="thresholdBytes"/>. Always leaves at least
     /// <paramref name="minRetain"/> snapshot(s) regardless of size, so
@@ -984,18 +984,18 @@ public sealed class SnapshotStreamBeginRequest
 /// in the snapshot tab status line so the user sees the prune fire.</summary>
 public readonly record struct PruneResult(int Removed, long FreedBytes);
 
-/// <summary>One row of the <c>snapshots</c> table — every column except
-/// the per-class blobs. Drives the Snapshot tab's lazy metadata list.</summary>
 /// <summary>A class identity (assembly + FQN) read straight from the
 /// <c>snapshot_classes</c> metadata columns — no gzipped blob load.
 /// Powers the Class Pivot tab's class / assembly autocomplete before
-/// any snapshot is hydrated (Phase 29e-7).</summary>
+/// any snapshot is hydrated.</summary>
 public sealed class PersistedClassRef
 {
     public required string Assembly { get; init; }
     public required string ClassFqn { get; init; }
 }
 
+/// <summary>One row of the <c>snapshots</c> table — every column except
+/// the per-class blobs. Drives the Snapshot tab's lazy metadata list.</summary>
 public sealed class PersistedSnapshotMeta
 {
     public required long    Id               { get; init; }

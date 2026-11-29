@@ -1,4 +1,4 @@
-// MethodCallViewModel.cs — Phase 19d.
+// MethodCallViewModel.cs — method call dialog.
 //
 // Drives the MethodCallWindow modal. Wraps `callMethod` with one input row
 // per declared parameter (typed by formal parameter type), validates user
@@ -27,7 +27,7 @@ using UnityDumpUI.Core.Services.Export;
 namespace UnityDumpUI.ViewModels;
 
 /// <summary>
-/// Phase 19d-3 — which kind of editor control to render in the
+/// Which kind of editor control to render in the
 /// MethodCallWindow's Value column for a given parameter row.
 /// </summary>
 public enum MethodCallEditorKind
@@ -82,6 +82,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     {
         _backend         = backend;
         _logger          = logger;
+        PushGuard        = new CePushGuard(() => _aobMaker, backend);
         Assembly         = assembly;
         Namespace        = @namespace;
         ClassName        = className;
@@ -121,7 +122,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     public bool HasNoParams => Params.Count == 0;
 
     /// <summary>
-    /// Phase 22e — optional AOBMaker bridge. Wired post-construction
+    /// Optional AOBMaker bridge. Wired post-construction
     /// from the spawning site (MethodOverloadsWindow / MainWindow code-
     /// behind) so the existing 2 ctor call sites don't need to change
     /// signature. Bridge no-ops cleanly when AOBMaker / CE aren't running.
@@ -138,6 +139,9 @@ public sealed partial class MethodCallViewModel : ObservableObject
         }
     }
     private IAobMakerBridge? _aobMaker;
+
+    /// <summary>Holds a push while CE is not on the connected game.</summary>
+    public CePushGuard PushGuard { get; }
 
     /// <summary>
     /// True once <see cref="AobMaker"/> has been wired. The Send-to-CE
@@ -161,11 +165,11 @@ public sealed partial class MethodCallViewModel : ObservableObject
     private string _instanceAddress = string.Empty;
 
     /// <summary>
-    /// Phase 20-MT toggle. When true, the call is queued onto the Unity
+    /// When true, the call is queued onto the Unity
     /// main thread (via the runtime_invoke hook in MainThreadDispatcher);
-    /// when false, it runs synchronously on the pipe worker thread (the
-    /// Phase 19 legacy path). Default false to preserve fast Phase 19
-    /// behaviour on pure-managed methods (Math.Abs / String.Concat).
+    /// when false, it runs synchronously on the pipe worker thread.
+    /// Default false: pure-managed methods (Math.Abs / String.Concat)
+    /// are faster there.
     /// User flips on for Unity engine APIs that touch the scene graph.
     /// </summary>
     [ObservableProperty]
@@ -280,7 +284,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     private bool CanCall() => !IsBusy;
 
     /// <summary>
-    /// Phase 19d-3 — async post-construction hook. Probes every parameter
+    /// Async post-construction hook. Probes every parameter
     /// whose CLR type isn't a recognized primitive against <c>getEnumValues</c>
     /// so enum-typed params can flip from TextBox to ComboBox. Soft failures
     /// (class not found, class isn't an enum, Mono missing the required
@@ -389,7 +393,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
 
     /// <summary>
     /// True for primitive CLR types <see cref="TryBuildArg"/> already handles
-    /// natively. Used to skip the <c>getEnumValues</c> probe for these — no
+    /// natively. Skips the <c>getEnumValues</c> probe for these — no
     /// point round-tripping the DLL for <c>System.Int32</c>.
     /// </summary>
     private static bool IsKnownPrimitive(string typeName) => typeName switch
@@ -405,12 +409,12 @@ public sealed partial class MethodCallViewModel : ObservableObject
     };
 
     /// <summary>
-    /// Phase 22e — push the current MethodCallWindow inputs to CE's
-    /// address list as an AA-script entry. End-user toggles the entry's
-    /// checkbox to repeat the call. Generates the script via
+    /// Push the current MethodCallWindow inputs to CE's
+    /// address list as an AA-script entry. End-user ticks the entry
+    /// (it unticks itself) to repeat the call. Generates the script via
     /// <see cref="CallMethodAaScriptGenerator"/> (which prepends the
-    /// _G.discrete_bridgeLoaded guard so the entry abort cleanly when
-    /// the user hasn't loaded the Phase 22c bootstrap yet).
+    /// _G.discrete_bridgeLoaded guard so the entry aborts cleanly when
+    /// the user hasn't loaded the bridge bootstrap yet).
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanSendToCeTable))]
     private async Task SendToCeTableAsync()
@@ -429,7 +433,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
         {
             args.Add(new CallMethodArg
             {
-                TypeName  = p.TypeName,
+                TypeName  = WireTypeName(p),
                 ValueText = p.ValueText ?? string.Empty,
                 IsNull    = p.IsNull,
             });
@@ -440,37 +444,48 @@ public sealed partial class MethodCallViewModel : ObservableObject
             : InstanceAddress.Trim();
         string? sigMatch = string.IsNullOrEmpty(SignatureMatch) ? null : SignatureMatch;
 
+        await PushToCeAsync(
+            () => (CallMethodAaScriptGenerator.SuggestDescription(ClassName, MethodName, sigMatch),
+                   CallMethodAaScriptGenerator.Build(
+                       Assembly, Namespace, ClassName, MethodName,
+                       signatureMatch:  sigMatch,
+                       instanceAddress: instance,
+                       args:            args))).ConfigureAwait(true);
+    }
+
+    private async Task PushToCeAsync(Func<(string Description, string Script)> build, bool anyway = false)
+    {
+        if (_aobMaker is null) return;
         IsBusy = true;
         StatusMessage = "Sending to CE…";
         try
         {
-            string script = CallMethodAaScriptGenerator.Build(
-                Assembly, Namespace, ClassName, MethodName,
-                signatureMatch:  sigMatch,
-                instanceAddress: instance,
-                args:            args);
-            string desc = CallMethodAaScriptGenerator.SuggestDescription(
-                ClassName, MethodName, sigMatch);
+            (string desc, string script) = build();
+            if (!anyway && !await PushGuard.AllowsAsync(() => PushToCeAsync(build, anyway: true), () => IsBusy)
+                                           .ConfigureAwait(true))
+            {
+                StatusMessage = CePushGuard.HeldText;
+                return;
+            }
 
             // Embed the lua the generated AA self-loads, so the CT carries
             // its own dependency (action-driven — no global bridge inject of
             // every helper needed). Idempotent on the plugin side.
-            var (luaOk, luaErr) = await _aobMaker.InjectTableFileAsync(
+            AobMakerResult lua = await _aobMaker.InjectTableFileAsync(
                 "unity_invoke.lua",
                 UnityDumpUI.Core.Services.BridgeLuaResources.Read("unity_invoke.lua"))
                 .ConfigureAwait(true);
-            if (!luaOk)
+            if (!lua.Ok)
             {
-                StatusMessage = $"Couldn't embed unity_invoke.lua: {luaErr ?? "AOBMaker pipe unavailable"}";
+                StatusMessage = $"Couldn't embed unity_invoke.lua: {lua.DescribeFailure()}";
                 return;
             }
 
-            bool ok = await _aobMaker.CreateAAScriptAsync(desc, script,
-                                                          autoActivate: false)
-                                     .ConfigureAwait(true);
-            StatusMessage = ok
-                ? $"Created '{desc}' in CE — toggle the entry to repeat the call."
-                : "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded, then retry.";
+            AobMakerResult sent = await _aobMaker.CreateAAScriptAsync(desc, script, autoActivate: false)
+                                                 .ConfigureAwait(true);
+            StatusMessage = sent.Ok
+                ? $"Created '{desc}' in CE{(sent.Folder is null ? string.Empty : $" (folder '{sent.Folder}')")} — tick the entry to make the call again."
+                : $"Send to CE: {sent.DescribeFailure()}";
         }
         catch (Exception ex)
         {
@@ -485,6 +500,16 @@ public sealed partial class MethodCallViewModel : ObservableObject
     }
 
     private bool CanSendToCeTable() => !IsBusy && _aobMaker is not null;
+
+    /// <summary>
+    /// The CLR type a row's value is sent as. An enum parameter's TypeName is the
+    /// enum class, but the DLL expects its underlying integer type; every path that
+    /// turns a row into an argument must go through here.
+    /// </summary>
+    internal static string WireTypeName(MethodCallParamRow p)
+        => p.EditorKind == MethodCallEditorKind.Enum && !string.IsNullOrEmpty(p.EnumUnderlyingType)
+            ? p.EnumUnderlyingType!
+            : p.TypeName;
 
     /// <summary>
     /// Convert a single param row's user input into a typed
@@ -508,15 +533,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
 
         string raw = p.ValueText ?? string.Empty;
 
-        // Phase 19d-3: enum params carry the CLR enum class name (e.g.
-        // "UnityEngine.CameraType") as TypeName, but on the wire the DLL
-        // expects the underlying integer type tag (`int32` / `uint64` /
-        // etc.). When the enum-probe populated EnumUnderlyingType, dispatch
-        // through that instead so the call lands with the right shape.
-        string typeName = (p.EditorKind == MethodCallEditorKind.Enum &&
-                           !string.IsNullOrEmpty(p.EnumUnderlyingType))
-                            ? p.EnumUnderlyingType!
-                            : p.TypeName;
+        string typeName = WireTypeName(p);
 
         switch (typeName)
         {
@@ -688,7 +705,7 @@ public sealed partial class MethodCallParamRow : ObservableObject
         IsReference = !IsValueType(typeName);
         ValueText   = DefaultValueFor(typeName);
 
-        // Phase 19d-3: pick the matching editor up front for primitive
+        // Pick the matching editor up front for primitive
         // integer types. Enum-typed params start out as Text; the VM's
         // async enum probe flips them to Enum once getEnumValues lands.
         (NumericMinimum, NumericMaximum, EditorKind) = NumericRangeFor(typeName);
@@ -717,7 +734,7 @@ public sealed partial class MethodCallParamRow : ObservableObject
     [ObservableProperty]
     private bool _isNull;
 
-    // ---- Phase 19d-3 — smart-typed editor wiring -----------------------------
+    // ---- Smart-typed editor wiring -----------------------------
 
     /// <summary>Which control to render in the Value column for this row.</summary>
     [ObservableProperty]
@@ -734,7 +751,7 @@ public sealed partial class MethodCallParamRow : ObservableObject
     public bool IsEditorBool    => EditorKind == MethodCallEditorKind.Bool;
 
     /// <summary>
-    /// Phase 19d-3 polish — suggestion list bound to the Boolean
+    /// Suggestion list bound to the Boolean
     /// AutoCompleteBox's <c>ItemsSource</c>. Two entries so the dropdown
     /// surfaces the common values, but the user can still type any text
     /// the existing <c>bool.TryParse</c> path accepts (case-insensitive

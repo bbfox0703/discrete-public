@@ -1,13 +1,12 @@
-// MonoFieldXref.h — Phase 28a findFieldReferences backend (Mono).
+// MonoFieldXref.h — findFieldReferences backend (Mono).
 //
-// Inverse of Phase 25 searchSymbols: given a Unity field, walk every method
-// in the target assembly's IL bytecode and return each one that touches the
-// field via ldfld/stfld/ldsfld/stsfld/ldflda/ldsflda.
+// Given a Unity field, walk every method in the target assembly's IL bytecode
+// and return each one that touches the field via
+// ldfld/stfld/ldsfld/stsfld/ldflda/ldsflda.
 //
 // Exact, no false positives — IL operand tokens uniquely identify the field
-// even across overloads. Handles both same-assembly FieldDef tokens (0x04)
-// and MemberRef tokens (0x0A, used for fields on generic types and
-// cross-assembly references) via mono_field_from_token when bound (B-M8).
+// even across overloads. Handles both FieldDef tokens (0x04) and MemberRef
+// tokens (0x0A, used for fields on generic types) without loading any type.
 // Generic methods are scanned once at the open-generic level; instantiated
 // versions share the same IL, so a token match at the open-generic level
 // counts for every instantiation (mirrors dnSpy).
@@ -51,16 +50,15 @@ struct FindFieldRefsResult {
     std::vector<FieldRefMatch> matches;
     std::size_t   scannedMethods = 0;
     bool          truncated = false;
-    // B-M8: optional advisory note (e.g. generic declaring class where open-
-    // generic MemberRef operands require a generic context or when
-    // mono_field_from_token is unbound).
+    // Set when some MemberRef operands could not be decided, i.e. `matches` may
+    // be incomplete.
     std::string   note;
 };
 
 // Resolves `image` + `ns` + `class` + `fieldName` to a MonoClassField, then
 // walks every class in `image` and every declared method's IL body looking
-// for `ld/stfld` ops matching the target field's FieldDef token (0x04) or
-// resolving via MemberRef (0x0A) through `mono_field_from_token` (B-M8).
+// for `ld/stfld` ops whose FieldDef (0x04) or MemberRef (0x0A) operand names the
+// target field.
 // Match cap: `limit` (caller validated against 5000).
 FindFieldRefsResult FindFieldReferences(MonoImage*         image,
                                         const std::string& ns,

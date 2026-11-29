@@ -108,7 +108,7 @@ public class BookmarkStoreTests : System.IDisposable
     public void Sanitize_MakesSafeFileFragment(string? key, string expected)
         => Assert.Equal(expected, BookmarkStore.Sanitize(key));
 
-    // ── Audit 2026-08-13 batch F (F28): read-failure must not become data loss ──
+    // ── Read-failure must not become data loss ─────────────────────────
 
     [Fact]
     public void Save_AfterUnreadableLoad_DoesNotWipeTheFile()

@@ -25,16 +25,24 @@ namespace {
 #pragma warning(push)
 #pragma warning(disable: 4509)
 void* SehStaticData(fn_class_get_static_data fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_fields", code);
         return nullptr;
     }
+}
+const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
+    __try { return fn(f); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+bool SehFieldOffset(fn_field_get_offset fn, FieldInfo* f, std::size_t* out) {
+    __try { *out = fn(f); return true; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 #pragma warning(pop)
 
@@ -142,17 +150,15 @@ void ScanRangeForPointer(std::uintptr_t base, std::size_t size,
     constexpr std::size_t kChunkSize = 1024u * 1024u;
     // Thread-local and reused across calls. This function runs once per
     // (target pointer x committed region), and EnumerateCommittedRegions
-    // returns thousands of regions in a Unity process — so a fresh
-    // `std::vector<std::uint8_t> buf(kChunkSize)` here meant a 1 MB allocation
-    // AND a 1 MB memset per call (vector's sized ctor value-initialises), i.e.
-    // gigabytes of pointless zeroing before a single byte was scanned. The
-    // buffer is fully overwritten by SafeReadBytes before it is read, so its
-    // prior contents never matter. thread_local keeps the parallel scan paths
-    // independent without a lock.
-    thread_local std::vector<std::uint8_t> buf;
+    // returns thousands of regions in a Unity process, so a fresh vector per
+    // call would allocate and zero 1 MB each time. The buffer is fully
+    // overwritten by SafeReadBytes before it is read, so its prior contents
+    // never matter. thread_local keeps the parallel scan paths independent
+    // without a lock.
+    thread_local OwnMemory::Vector<std::uint8_t> buf;
     if (buf.size() < kChunkSize) buf.resize(kChunkSize);
 
-    // B-L5: Use SafePeScan::ScanReadableSpans so an AC-stripped / guarded page
+    // Use SafePeScan::ScanReadableSpans so an AC-stripped / guarded page
     // inside a 1 MiB chunk falls back to 4 KiB page reads instead of dropping
     // up to ~1 MiB of readable pages ahead of it.
     SafePeScan::ScanReadableSpans(
@@ -174,6 +180,9 @@ void ScanRangeForPointer(std::uintptr_t base, std::size_t size,
                 std::uintptr_t val = 0;
                 std::memcpy(&val, localSpan + i, sizeof(val));
                 if (val != target) continue;
+                // `buf` is heap memory too, full of copies of what was scanned.
+                const std::uintptr_t bufAddr = reinterpret_cast<std::uintptr_t>(buf.data());
+                if (realAddr0 + i >= bufAddr && realAddr0 + i < bufAddr + buf.size()) continue;
                 if (outSlots->size() >= limit) {
                     if (outCapHit) *outCapHit = true;
                     *outBytesScanned += i;
@@ -225,12 +234,12 @@ DiagnosticResult DiagnoseClassReferences(Il2CppClass*       klass,
         for (;;) {
             FieldInfo* f = SehNextField(r.class_get_fields, klass, &iter);
             if (f == nullptr) break;
-            const char* n = r.field_get_name(f);
+            const char* n = SehFieldName(r.field_get_name, f);
             if (n == nullptr) continue;
             if (fieldName == n) {
                 out.targetFieldInfoPtr = reinterpret_cast<std::uintptr_t>(f);
                 if (r.field_get_offset != nullptr) {
-                    out.targetFieldOffset = r.field_get_offset(f);
+                    SehFieldOffset(r.field_get_offset, f, &out.targetFieldOffset);
                 }
                 break;
             }
@@ -369,9 +378,8 @@ DiagnosticResult DiagnoseClassReferences(Il2CppClass*       klass,
     // on `klass`, the methodPointer sits nearby in the same context
     // window).
     //
-    // Dedup + cap so the user sees a manageable list. These are the
-    // addresses to navigate to in CE Memory View to capture the AOT
-    // disasm that v3 needs to design around.
+    // Dedup + cap so the user sees a manageable list. These are the addresses to
+    // navigate to in CE Memory View to see the AOT code that references the class.
     // ------------------------------------------------------------------
     {
         const std::uintptr_t gaLo = out.moduleBase;

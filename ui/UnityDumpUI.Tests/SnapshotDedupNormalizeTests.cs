@@ -1,4 +1,4 @@
-// SnapshotDedupNormalizeTests — Phase 30a.
+// SnapshotDedupNormalizeTests — deduped snapshot wire.
 //
 // Verifies SnapshotChunkResult.NormalizeDeduped() re-expands the deduped wire
 // (per-class schema-once + per-instance value-only arrays) back into the inline
@@ -64,7 +64,7 @@ public class SnapshotDedupNormalizeTests
         var f0 = inst1.Fields[0];
         Assert.Equal("life_", f0.Name);
         Assert.Equal("System.Single", f0.Type);
-        Assert.Equal(64UL, f0.Offset);
+        Assert.Equal(64, f0.Offset);
         Assert.Equal("CharacterData", f0.From);
         Assert.True(f0.IsValueType);
         Assert.Equal(325.0, f0.Value!.Value.GetDouble());

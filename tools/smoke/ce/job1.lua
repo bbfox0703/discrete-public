@@ -1,6 +1,6 @@
--- job1 = C-2: Mode-B .CT bootstrap. The fix under test is _extractOne(), which
+-- job1 = Mode-B .CT bootstrap. Exercises _extractOne(), which
 -- has to cope with CE's Stream:read() returning a BYTETABLE rather than a string
--- (pre-fix it died on the very first embedded file with
+-- (writing it unconverted dies on the very first embedded file with
 -- "bad argument #1 to 'write' (string expected, got table)").
 --
 -- Embeds the real dist files INCLUDING the ~1 MB Discrete-Mono.dll, because the

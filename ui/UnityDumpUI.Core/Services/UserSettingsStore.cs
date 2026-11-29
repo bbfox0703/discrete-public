@@ -1,4 +1,4 @@
-// UserSettingsStore.cs — Phase 29c-2.
+// UserSettingsStore.cs — JSON persistence for UserSettings.
 //
 // Atomic JSON persistence for UserSettings. Lives at
 // %LOCALAPPDATA%\discrete\settings.json by default; callers can

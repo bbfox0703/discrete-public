@@ -1,4 +1,4 @@
-// CeXmlAndCsxTemplateExporterTests.cs — regression coverage for E-H2:
+// CeXmlAndCsxTemplateExporterTests.cs — regression coverage for
 // template-mode CE XML (CeXmlExporter.RenderAsync / RenderFieldsAsync) and
 // CE Structure Dissect (CsxExporter.RenderAsync).
 //
@@ -563,12 +563,12 @@ public class CeXmlAndCsxTemplateExporterTests
         });
     }
 
-    // ---- 6. E-L6: XML 1.0 control characters & unpaired surrogates
+    // ---- 6. XML 1.0 control characters & unpaired surrogates
 
     [Fact]
     public async Task CeXml_And_Csx_SanitizeInvalidXml10ControlCharsAndUnpairedSurrogates()
     {
-        // E-L6: obfuscated IL2CPP identifiers or live string previews may contain
+        // Obfuscated IL2CPP identifiers or live string previews may contain
         // XML-1.0-illegal chars (< 0x20 except TAB/LF/CR, lone surrogates, 0xFFFE/0xFFFF).
         // Both exporters must sanitize them so CE's XML parser (and XDocument.Parse)
         // accepts the output while preserving valid CJK, tabs, and emoji surrogate pairs.
@@ -608,12 +608,12 @@ public class CeXmlAndCsxTemplateExporterTests
         Assert.NotNull(csxDoc.Root);
     }
 
-    // ---- 7. E-L5 + E-L11: Math struct component expansion & multi-arg generics
+    // ---- 7. Math struct component expansion & multi-arg generics
 
     [Fact]
     public async Task CeXml_And_Csx_MathStructFieldsAndArrays_ExpandToValidCeTypes_Never12Or16Or24Bytes()
     {
-        // E-L5: Cheat Engine does not recognize "12 Bytes" / "16 Bytes" / "24 Bytes".
+        // Cheat Engine does not recognize "12 Bytes" / "16 Bytes" / "24 Bytes".
         // Known Unity math structs (Vector3, Bounds, Color32, ...) must expand into
         // valid Float/Byte sub-entries in both CE XML and CSX (fields and arrays).
         var root = new GetClassInfoResult
@@ -685,7 +685,7 @@ public class CeXmlAndCsxTemplateExporterTests
     [Fact]
     public void UnityTypeMap_ExtractElementClass_ReturnsNullForMultiParamGenerics()
     {
-        // E-L11: multi-parameter generics (Dictionary`2<K,V>) have no single element
+        // Multi-parameter generics (Dictionary`2<K,V>) have no single element
         // class and must return null rather than recursing on "K,V".
         Assert.Null(UnityTypeMap.ExtractElementClass(
             "System.Collections.Generic.Dictionary`2<System.String, Game.Enemy>"));

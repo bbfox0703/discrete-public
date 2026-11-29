@@ -1,11 +1,10 @@
-"""Is scanFieldValue cancellable now?
+"""Is scanFieldValue cancellable?
 
-Before the fix it owned no ScanCancel::Scope, so g_scanActive stayed false, so
-RequestCancel() was a no-op: neither the Cancel button nor a dead client could
-stop it. Measured symptom on a 4 GB heap - the client was force-killed 2 s into
-the scan and the sweep still ran its full 33 s, pinning a core inside the game.
+Without a ScanCancel::Scope around the sweep RequestCancel() is a no-op: neither
+the Cancel button nor a dead client can stop it, and it keeps a game core pinned
+until the whole heap is scanned.
 
-Three things have to hold now:
+Three things have to hold:
   1 an explicit cancelScan aborts it promptly, and it reports cancelled rather
     than handing back the truncated candidate list as a complete result
   2 a client that simply DIES mid-scan also stops it (the disconnect monitor)

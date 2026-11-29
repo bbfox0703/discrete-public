@@ -15,8 +15,8 @@
 #include <string>
 #include <string_view>
 
-// D-M2: Compile-time C ABI layout checks matching the Rust `const _: ()`
-// assertions in `dll/rust/src/lib.rs` for EVERY #[repr(C)] struct in
+// Compile-time C ABI layout checks matching the Rust `const _: ()`
+// assertions in `dll/rust/src/lib.rs` for every #[repr(C)] struct in
 // `discrete_core.h` on both x64 and x86. Any field drift breaks compilation.
 #if INTPTR_MAX == INT64_MAX
 static_assert(sizeof(DcBytes) == 16 && alignof(DcBytes) == 8);
@@ -72,16 +72,18 @@ static_assert(offsetof(DcFieldDefault, type_index) == 4);
 static_assert(offsetof(DcFieldDefault, data_index) == 8);
 static_assert(offsetof(DcFieldDefault, data) == 16);
 
-static_assert(sizeof(DcAobResult) == 64 && alignof(DcAobResult) == 8);
+static_assert(sizeof(DcAobResult) == 80 && alignof(DcAobResult) == 8);
 static_assert(offsetof(DcAobResult, length) == 0);
 static_assert(offsetof(DcAobResult, instruction_count) == 8);
 static_assert(offsetof(DcAobResult, rel_branch_count) == 16);
 static_assert(offsetof(DcAobResult, rip_rel_count) == 24);
-static_assert(offsetof(DcAobResult, bailed_at) == 32);
-static_assert(offsetof(DcAobResult, requested_length) == 40);
-static_assert(offsetof(DcAobResult, pattern_len) == 48);
-static_assert(offsetof(DcAobResult, decoder_bailed) == 56);
-static_assert(offsetof(DcAobResult, stopped_at_terminal) == 57);
+static_assert(offsetof(DcAobResult, abs_addr_count) == 32);
+static_assert(offsetof(DcAobResult, addr_candidate_count) == 40);
+static_assert(offsetof(DcAobResult, bailed_at) == 48);
+static_assert(offsetof(DcAobResult, requested_length) == 56);
+static_assert(offsetof(DcAobResult, pattern_len) == 64);
+static_assert(offsetof(DcAobResult, decoder_bailed) == 72);
+static_assert(offsetof(DcAobResult, stopped_at_terminal) == 73);
 
 static_assert(sizeof(DcChainMatch) == 24 && alignof(DcChainMatch) == 8);
 static_assert(offsetof(DcChainMatch, hit_ip) == 0);
@@ -163,16 +165,18 @@ static_assert(offsetof(DcFieldDefault, type_index) == 4);
 static_assert(offsetof(DcFieldDefault, data_index) == 8);
 static_assert(offsetof(DcFieldDefault, data) == 12);
 
-static_assert(sizeof(DcAobResult) == 32 && alignof(DcAobResult) == 4);
+static_assert(sizeof(DcAobResult) == 40 && alignof(DcAobResult) == 4);
 static_assert(offsetof(DcAobResult, length) == 0);
 static_assert(offsetof(DcAobResult, instruction_count) == 4);
 static_assert(offsetof(DcAobResult, rel_branch_count) == 8);
 static_assert(offsetof(DcAobResult, rip_rel_count) == 12);
-static_assert(offsetof(DcAobResult, bailed_at) == 16);
-static_assert(offsetof(DcAobResult, requested_length) == 20);
-static_assert(offsetof(DcAobResult, pattern_len) == 24);
-static_assert(offsetof(DcAobResult, decoder_bailed) == 28);
-static_assert(offsetof(DcAobResult, stopped_at_terminal) == 29);
+static_assert(offsetof(DcAobResult, abs_addr_count) == 16);
+static_assert(offsetof(DcAobResult, addr_candidate_count) == 20);
+static_assert(offsetof(DcAobResult, bailed_at) == 24);
+static_assert(offsetof(DcAobResult, requested_length) == 28);
+static_assert(offsetof(DcAobResult, pattern_len) == 32);
+static_assert(offsetof(DcAobResult, decoder_bailed) == 36);
+static_assert(offsetof(DcAobResult, stopped_at_terminal) == 37);
 
 static_assert(sizeof(DcChainMatch) == 12 && alignof(DcChainMatch) == 4);
 static_assert(offsetof(DcChainMatch, hit_ip) == 0);

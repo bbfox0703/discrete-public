@@ -1,20 +1,18 @@
-// AddressLookupAaScriptGenerator.cs — Phase 22e.
+// AddressLookupAaScriptGenerator.cs — Address Lookup result → CE table.
 //
-// Wraps a WhatIsAtResult into payloads for the AOBMaker plugin's
-// CreateAAScriptWithRecords command (Phase 22a). Pushed via
-// IAobMakerBridge.CreateAAScriptWithRecordsAsync — the user clicks
-// "Send to CE Table" on a successful Address-Lookup result, the parent
+// Wraps a WhatIsAtResult into a parent AA script plus child records. The user
+// clicks "Send to CE Table" on a successful Address-Lookup result, the parent
 // AA script registers the instance pointer as a CE symbol, and child
 // memory records expose the resolved field at its offset.
+//
+// A System.String child needs a length, which CreateAAScriptWithRecords cannot
+// carry: the record would be created and show nothing. Such a payload goes
+// through the plugin's record tree, or to the clipboard as CE XML.
 //
 // What lands in CE's address list:
 //
 //   parent: "Discrete: PLY_WORK at 0x000002201761E3D0"  (vtAutoAssembler)
 //     [ENABLE]
-//       {$lua} guard: aborts if discrete_bridgeLoaded is false (the
-//                     parent's AA itself works without the bridge, but
-//                     the bootstrap presence is a useful "did the user
-//                     actually set this up?" check).
 //       {$asm}  registersymbol(DiscreteAt_PLY_WORK_2201761E3D0)
 //                DiscreteAt_PLY_WORK_2201761E3D0:
 //                dq 2201761E3D0
@@ -46,6 +44,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 
 namespace UnityDumpUI.Core.Services.Export;
@@ -81,25 +80,140 @@ public sealed class AddressLookupField
     public required string  Type        { get; init; }   // CLR type name, e.g. "System.Int32"
     public          int     Offset      { get; init; }   // bytes from instance base
     public          int     Size        { get; init; }
+    /// <summary>Stored inline: <see cref="Size"/> is then the value's own.</summary>
+    public          bool    IsValueType { get; init; }
     public          bool    IsEnum      { get; init; }
     public          string? UnderlyingType { get; init; } // for enums
 }
 
 /// <summary>
-/// What <see cref="AddressLookupAaScriptGenerator.Build"/> returns. Hand
-/// the <see cref="ParentDescription"/> + <see cref="ParentScript"/> +
-/// <see cref="ChildRecords"/> straight into
-/// <c>IAobMakerBridge.CreateAAScriptWithRecordsAsync</c>.
+/// What <see cref="AddressLookupAaScriptGenerator.Build"/> returns.
 /// </summary>
 public sealed class AddressLookupAaPayload
 {
     public required string                            ParentDescription { get; init; }
     public required string                            ParentScript      { get; init; }
     public required IReadOnlyList<AaScriptChildRecord> ChildRecords      { get; init; }
+
+    /// <summary>True when a child needs a string length, so
+    /// <c>CreateAAScriptWithRecords</c> cannot build it.</summary>
+    public bool NeedsRecordTree => ChildRecords.Any(c => c.StringLength is not null);
+
+    /// <summary>True when the record tree shows a child whole, and
+    /// <c>CreateAAScriptWithRecords</c> only its first bytes.</summary>
+    public bool PrefersRecordTree => NeedsRecordTree || ChildRecords.Any(c => c.ByteLength is not null);
+
+    /// <summary>The same table as a record tree: the script, then its children.</summary>
+    public IReadOnlyList<CeRecordNode> ToRecordTree()
+    {
+        var nodes = new List<CeRecordNode>(ChildRecords.Count + 1)
+        {
+            new() { Description = ParentDescription, Script = ParentScript, Collapsed = true },
+        };
+        foreach (AaScriptChildRecord c in ChildRecords)
+        {
+            nodes.Add(new CeRecordNode
+            {
+                Parent      = 0,
+                Description = c.Description,
+                Address     = c.Address,
+                Offsets     = c.Offsets,
+                IsSigned    = c.IsSigned,
+                Type        = c.StringLength is not null ? "String"
+                            : c.ByteLength is not null ? "Array of byte" : CeTypeName(c.ValueType),
+                Length      = c.StringLength,
+                ByteLength  = c.ByteLength,
+                ScalarType  = c.ByteLength is null ? null : CeTypeName(c.ValueType),
+                Unicode     = c.StringLength is not null,
+            });
+        }
+        return nodes;
+    }
+
+    /// <summary>The same table as CE XML, for pasting into CE's address list.</summary>
+    public string ToCeXml()
+    {
+        var sb = new StringBuilder(1024);
+        sb.Append("<CheatTable>\n  <CheatEntries>\n    <CheatEntry>\n");
+        Element(sb, "      ", "ID", "0");
+        Element(sb, "      ", "Description", "\"" + ParentDescription + "\"");
+        sb.Append("      <Options moHideChildren=\"1\" moDeactivateChildrenAsWell=\"1\"/>\n");
+        Element(sb, "      ", "VariableType", "Auto Assembler Script");
+        Element(sb, "      ", "AssemblerScript", ParentScript);
+        sb.Append("      <CheatEntries>\n");
+        for (int i = 0; i < ChildRecords.Count; ++i) AppendChild(sb, ChildRecords[i], i + 1);
+        sb.Append("      </CheatEntries>\n    </CheatEntry>\n  </CheatEntries>\n</CheatTable>\n");
+        return sb.ToString();
+    }
+
+    private static void AppendChild(StringBuilder sb, AaScriptChildRecord c, int id)
+    {
+        const string pad = "          ";
+        sb.Append("        <CheatEntry>\n");
+        Element(sb, pad, "ID", id.ToString(CultureInfo.InvariantCulture));
+        Element(sb, pad, "Description", "\"" + c.Description + "\"");
+        if (c.ByteLength is not null) Element(sb, pad, "ShowAsHex", "1");
+        Element(sb, pad, "ShowAsSigned", c.IsSigned ? "1" : "0");
+        if (c.StringLength is { } chars)
+        {
+            Element(sb, pad, "VariableType", "String");
+            Element(sb, pad, "Length", chars.ToString(CultureInfo.InvariantCulture));
+            Element(sb, pad, "Unicode", "1");
+            Element(sb, pad, "CodePage", "0");
+            Element(sb, pad, "ZeroTerminate", "1");
+            // CE writes a typed value whole, plus its terminator, whatever Length
+            // says, and a managed string has no spare room behind it. A locked list
+            // whose one entry is CE's "*" leaves the value editor nothing to write.
+            sb.Append(pad).Append("<DropDownList ReadOnly=\"1\">")
+              .Append("*:read-only -- CE would write past the end of the string")
+              .Append("</DropDownList>\n");
+        }
+        else if (c.ByteLength is { } bytes)
+        {
+            Element(sb, pad, "VariableType", "Array of byte");
+            Element(sb, pad, "ByteLength", bytes.ToString(CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            Element(sb, pad, "VariableType", CeTypeName(c.ValueType));
+        }
+        Element(sb, pad, "Address", c.Address);
+        if (c.Offsets is { Count: > 0 })
+        {
+            sb.Append(pad).Append("<Offsets>\n");
+            foreach (int o in c.Offsets)
+                Element(sb, pad + "  ", "Offset", o.ToString("X", CultureInfo.InvariantCulture));
+            sb.Append(pad).Append("</Offsets>\n");
+        }
+        sb.Append("        </CheatEntry>\n");
+    }
+
+    private static string CeTypeName(CeValueType t) => t switch
+    {
+        CeValueType.Byte   => "Byte",
+        CeValueType.Word   => "2 Bytes",
+        CeValueType.Qword  => "8 Bytes",
+        CeValueType.Single => "Float",
+        CeValueType.Double => "Double",
+        _                  => "4 Bytes",
+    };
+
+    private static void Element(StringBuilder sb, string pad, string name, string text) =>
+        sb.Append(pad).Append('<').Append(name).Append('>')
+          .Append(TemplateExportHelpers.XmlEscape(text))
+          .Append("</").Append(name).Append(">\n");
 }
 
 public static class AddressLookupAaScriptGenerator
 {
+    /// <summary>Characters a string record reads. The lookup does not read the
+    /// string, so its own length is not known; CE stops at the terminator.</summary>
+    internal const int StringRecordLength = 64;
+
+    /// <summary>The record tree has no read-only form, so the row says it.</summary>
+    private const string StringWriteWarning =
+        "  [view only: CE writes a longer text past the end of the string]";
+
     public static AddressLookupAaPayload Build(AddressLookupRequest req)
     {
         if (req is null)                            throw new ArgumentNullException(nameof(req));
@@ -113,7 +227,7 @@ public static class AddressLookupAaScriptGenerator
         string symbol  = $"DiscreteAt_{Sanitize(req.ClassName)}_{bareHex}";
 
         // ----- Parent AA script ----------------------------------------
-        // E-L2: pure {$asm} (alloc / registersymbol / dq) does not depend on
+        // Pure {$asm} (alloc / registersymbol / dq) does not depend on
         // the Lua bridge, so omit any bridge-loaded {$lua} check — works even
         // before "Load Discrete Bridge" is enabled and never pops Lua Engine.
         var sb = new StringBuilder(512);
@@ -165,7 +279,7 @@ public static class AddressLookupAaScriptGenerator
                                                   bool exactMatch,
                                                   int pointerSize)
     {
-        CeValueType ce = MapClrToCe(f.Type, f.IsEnum, f.UnderlyingType, pointerSize);
+        (CeValueType ce, int? byteLength) = RecordShape(f, pointerSize);
         bool signed    = IsSignedClrType(f.IsEnum && f.UnderlyingType is { } u ? u : f.Type);
 
         // Description carries the offset + size + CLR type so the user
@@ -188,20 +302,44 @@ public static class AddressLookupAaScriptGenerator
 
         return new AaScriptChildRecord
         {
-            Description = desc,
-            Address     = parentSymbol,
-            ValueType   = ce,
-            IsSigned    = signed,
-            Offsets     = offsets,
+            Description  = isManagedString ? desc + StringWriteWarning : desc,
+            Address      = parentSymbol,
+            ValueType    = ce,
+            IsSigned     = signed,
+            Offsets      = offsets,
+            StringLength = isManagedString ? StringRecordLength : null,
+            ByteLength   = byteLength,
         };
     }
 
+    /// <summary>What a field's record is: a scalar of the field's own width, or an Array of
+    /// byte, with the widest scalar inside it for a command that has no length. A value of
+    /// unknown size is one byte. No record is wider than its field.</summary>
+    private static (CeValueType Type, int? ByteLength) RecordShape(AddressLookupField f, int pointerSize)
+    {
+        string t = f.IsEnum && !string.IsNullOrEmpty(f.UnderlyingType) ? f.UnderlyingType! : f.Type;
+        bool inline = f.IsEnum || f.IsValueType;
+        if (!inline || IsMappedClrType(t))
+            return (MapClrToCe(f.Type, f.IsEnum, f.UnderlyingType, pointerSize), null);
+
+        int size = Math.Max(f.Size, 1);
+        CeValueType scalar = TemplateExportHelpers.ScalarWidth(size) switch
+        {
+            8 => CeValueType.Qword,
+            4 => CeValueType.Dword,
+            2 => CeValueType.Word,
+            _ => CeValueType.Byte,
+        };
+        return (scalar, size is 1 or 2 or 4 or 8 ? null : size);
+    }
+
+    private static bool IsMappedClrType(string t)
+        => t is "System.Single" or "System.Double" or "System.String" || TemplateExportHelpers.IsIntegerType(t);
+
     /// <summary>
-    /// Map a CLR primitive type name to CE's TVariableType. Falls back
-    /// to <see cref="CeValueType.Qword"/> (x64) or <see cref="CeValueType.Dword"/>
-    /// (x86) for pointer-sized types and anything we don't recognise, so
-    /// the slot matches a managed pointer width and the user can re-classify
-    /// in CE if needed.
+    /// Map a CLR primitive type name to CE's TVariableType. Anything else is a
+    /// reference here: <see cref="CeValueType.Qword"/> (x64) or
+    /// <see cref="CeValueType.Dword"/> (x86), the width of a managed pointer.
     /// </summary>
     internal static CeValueType MapClrToCe(string clrType, bool isEnum, string? underlying, int pointerSize = 8)
     {

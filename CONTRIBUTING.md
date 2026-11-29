@@ -8,9 +8,9 @@
 
 ## Quick start
 
-Prerequisites: Visual Studio (C++ workload), .NET SDK 10, Rust via
+Prerequisites: Visual Studio (C++ workload), the exact .NET SDK 10 version in `ui/global.json`, Rust via
 [rustup](https://rustup.rs) (`rust-toolchain.toml` pins the toolchain and
-both targets) and Python 3 — see [README.md §Building from source](README.md#building-from-source).
+both targets) and [uv](https://docs.astral.sh/uv/), which brings its own Python 3.12 — see [README.md §Building from source](README.md#building-from-source).
 
 ```powershell
 # Clone + sync vendor (pinned nlohmann/json + MinHook; reference clones)
@@ -29,10 +29,16 @@ git config core.hooksPath .githooks
 If `.\build.cmd publish clean` succeeds with no `IL*` warnings, your
 toolchain is set up correctly.
 
+Bumping the .NET SDK: edit `ui/global.json`, then regenerate every
+`packages.lock.json` / `packages.aot.lock.json` with a local `.\build.cmd publish`
+and commit them together. The SDK decides the implied `Microsoft.DotNet.ILCompiler` /
+`Microsoft.NET.ILLink.Tasks` versions, and CI restores in locked mode, so one
+without the other fails the release build with `NU1004`.
+
 ### Git hooks
 
-The repo ships one pre-commit hook at [`.githooks/pre-commit`](.githooks/pre-commit)
-that rejects any staged `*.lua` whose working-tree state contains
+The repo ships one pre-commit hook at [`.githooks/pre-commit`](.githooks/pre-commit).
+It runs the identity guard over the staged content and rejects any staged `*.lua` whose working-tree state contains
 CRLF. The check exists because the UnityDumpUI.Core build embeds the
 working-tree lua bytes as `<EmbeddedResource>`s, and the Phase 22a
 AOBMaker CE-side `InjectTableFile` verification trips on CRLF (one
@@ -95,10 +101,9 @@ short version:
   doesn't need surrounding cleanup; a one-shot doesn't need a helper
   abstraction. Three similar lines is better than a premature
   abstraction.
-- **Comments explain WHY, not WHAT**. Default to no comments — the
-  identifiers should carry the WHAT. Reserve comments for non-obvious
-  invariants, hidden constraints, workarounds for specific bugs, or
-  surprising behaviour.
+- **Comments explain WHY, not WHAT**, and carry no history, no caller
+  lists, no phase numbers and no line numbers. The rules and the gates
+  that check them: [docs/comment-rules.md](docs/comment-rules.md).
 
 ### C# / UI
 

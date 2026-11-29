@@ -1,14 +1,10 @@
-// PipeClientLifecycleTests.cs — regression tests for the Connect → Disconnect
-// → Connect lifecycle. The original PipeClient.DisposeAsync was the only
-// teardown surface and it disposed the gate semaphore permanently, which
-// silently bricked the client for any future Connect (every subsequent
-// _gate.WaitAsync threw ObjectDisposedException). Spotted in the field as
-// "Cannot access a disposed object. Object name: 'System.Threading.SemaphoreSlim'."
-// after a game-exit + reconnect cycle once Phase 14a's retry loop made it
-// reachable.
+// PipeClientLifecycleTests.cs — the Connect → Disconnect → Connect
+// lifecycle.
 //
-// These tests pin the contract: DisconnectAsync is reusable, DisposeAsync
-// is terminal.
+// DisposeAsync disposes the gate semaphore, after which every
+// _gate.WaitAsync throws ObjectDisposedException, so a disconnect needs its
+// own teardown. These tests pin the contract: DisconnectAsync is reusable,
+// DisposeAsync is terminal.
 
 using System;
 using System.IO.Pipes;

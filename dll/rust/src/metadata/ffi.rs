@@ -1,4 +1,4 @@
-//! C ABI for the metadata parser — the "Phase R1" section of
+//! C ABI for the metadata parser — the "global-metadata.dat parser" section of
 //! `include/discrete_core.h`, implemented exactly:
 //!
 //! * every body runs inside [`crate::ffi::guard`] with a fallback equal to
@@ -333,9 +333,21 @@ pub unsafe extern "C" fn dc_md_loaded(md: *const DcMetadata) -> i32 {
     })
 }
 
-/// D-M3: returns 1 when any metadata table was zeroed/demoted due to stride or
+/// Returns 1 when any metadata table was zeroed/demoted due to stride or
 /// section-count validation failure, 0 otherwise.
 ///
+/// 1 when the file was read (accepted or not), 0 when it could not be.
+///
+/// # Safety
+/// `md` must be NULL or a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dc_md_file_read(md: *const DcMetadata) -> i32 {
+    guard("dc_md_file_read", 0, || {
+        // SAFETY: caller contract.
+        unsafe { parser(md) }.map_or(0, |p| i32::from(p.file_read()))
+    })
+}
+
 /// # Safety
 /// `md` must be NULL or a live handle.
 #[unsafe(no_mangle)]
@@ -346,7 +358,7 @@ pub unsafe extern "C" fn dc_md_tables_degraded(md: *const DcMetadata) -> i32 {
     })
 }
 
-/// D-L2: returns 1 when the loaded metadata version has a supported
+/// Returns 1 when the loaded metadata version has a supported
 /// TypeDefinition table layout (v24/27/29/31-39), 0 for strings-only versions
 /// (v16-23/25/26/28/30) or an unloaded/NULL handle.
 ///
@@ -547,7 +559,7 @@ pub unsafe extern "C" fn dc_md_try_decode_string_default(
                     if let Some(existing) = cache.get(&data_index) {
                         return Some(DcBytes::from_slice(existing));
                     }
-                    // D-L3: fallible reserve so OOM returns 0 instead of aborting the host.
+                    // Fallible reserve so OOM returns 0 instead of aborting the host.
                     if cache.try_reserve(1).is_err() {
                         return None;
                     }

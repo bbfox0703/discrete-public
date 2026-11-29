@@ -2,13 +2,13 @@
 // DLL named pipe.
 //
 // The protocol is line-delimited JSON over a duplex named pipe. The DLL pipe
-// server accepts up to kMaxPipeInstances (4) concurrent client connections on
+// server serves a few client connections at a time (kMaxClients) on
 // independent worker threads; each PipeClient instance owns one connection,
 // serializes concurrent callers on that connection with a SemaphoreSlim, and
 // correlates every response by `id` (mismatches tear down the connection so
 // subsequent callers reconnect cleanly instead of drifting out of sync).
 //
-// Phase 14a: surfaces pipe teardown to subscribers via the
+// Surfaces pipe teardown to subscribers via the
 // <see cref="Disconnected"/> event. When the target game exits, the next
 // SendAsync read returns null / throws IOException; the client catches it,
 // disposes streams, raises Disconnected, and rethrows as
@@ -26,14 +26,14 @@ using System.Threading.Tasks;
 
 namespace UnityDumpUI.Core.Services;
 
-/// <summary>C-L8: Per-call round-trip telemetry returned directly alongside
+/// <summary>Per-call round-trip telemetry returned directly alongside
 /// the RPC envelope so concurrent callers on a shared <see cref="PipeClient"/>
 /// never race on mutable instance properties.</summary>
 public readonly record struct RpcTelemetry(long ReadMs, long ParseMs, int ResponseChars);
 
 public sealed class PipeClient : IAsyncDisposable
 {
-    private readonly string         _pipeName;
+    private string                  _pipeName;
     private readonly SemaphoreSlim  _gate = new(1, 1);
     private NamedPipeClientStream?  _pipe;
     private StreamReader?           _reader;
@@ -64,17 +64,17 @@ public sealed class PipeClient : IAsyncDisposable
     /// </summary>
     public event EventHandler<PipeDisconnectedInfo>? Disconnected;
 
-    public PipeClient(string pipeName = Constants.PipeName)
+    public PipeClient(string pipeName = Constants.LegacyPipeName)
     {
         _pipeName = pipeName;
     }
 
     /// <summary>The named-pipe endpoint name this client connects to.</summary>
-    public string PipeName => _pipeName;
+    public string PipeName => Volatile.Read(ref _pipeName);
 
     public bool IsConnected => _pipe is { IsConnected: true };
 
-    /// <summary>Phase 30d telemetry — split of the most recent <see cref="SendAsync"/>
+    /// <summary>Split of the most recent <see cref="SendAsync"/>
     /// round-trip: <see cref="LastReadMs"/> = ReadLineAsync wall-time (it blocks until
     /// the DLL writes the WHOLE response, so it also covers the server-side handler +
     /// pipe transfer); <see cref="LastParseMs"/> = JSON deserialize; and
@@ -89,7 +89,7 @@ public sealed class PipeClient : IAsyncDisposable
     /// <summary>
     /// Resolve the PID of the process that owns the *server* end of this pipe.
     /// Our pipe server is the backend DLL running inside the target game, so
-    /// the server PID == the game's PID. Used to tell the AOBMaker app which
+    /// the server PID == the game's PID. Tells the AOBMaker app which
     /// process to scan for <c>GenerateAob</c>, without depending on the
     /// inject-time PID (works for plain Connect too). Returns false when not
     /// connected or the query fails — callers then fall back to letting the
@@ -123,12 +123,20 @@ public sealed class PipeClient : IAsyncDisposable
     private static extern bool GetNamedPipeServerProcessId(
         Microsoft.Win32.SafeHandles.SafePipeHandle handle, out uint serverProcessId);
 
-    public async Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
+    /// <summary>Connect to <paramref name="pipeName"/>, which later connects reuse.</summary>
+    public Task ConnectAsync(string pipeName, int timeoutMs, CancellationToken ct = default)
+        => ConnectCoreAsync(pipeName, timeoutMs, ct);
+
+    public Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
+        => ConnectCoreAsync(pipeName: null, timeoutMs, ct);
+
+    private async Task ConnectCoreAsync(string? pipeName, int timeoutMs, CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await DisposeStreamsAsync().ConfigureAwait(false);
+            if (pipeName is not null) Volatile.Write(ref _pipeName, pipeName);
             // Reset the one-shot Disconnected guard so the next teardown
             // fires the event exactly once (the subscriber may have
             // re-Connected after a previous disconnect).
@@ -184,7 +192,7 @@ public sealed class PipeClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// C-L8: Send a typed request and return both the parsed envelope and this
+    /// Send a typed request and return both the parsed envelope and this
     /// specific call's <see cref="RpcTelemetry"/> captured inside the
     /// single-flight <c>_gate</c>, avoiding any race with another caller
     /// interleaving before the properties are read.
@@ -277,7 +285,7 @@ public sealed class PipeClient : IAsyncDisposable
                 await DisposeStreamsAsync().ConfigureAwait(false);
                 throw new PipeDisconnectedException(disconnectInfo.Reason);
             }
-            // Phase 30d telemetry — record the read-wait (covers DLL handler + transfer)
+            // Record the read-wait (covers DLL handler + transfer)
             // and response size, then time the deserialize separately, so a caller can
             // split a slow round-trip into wire/server vs JSON-parse vs payload size.
             long readMs = readSw.ElapsedMilliseconds;
@@ -302,7 +310,7 @@ public sealed class PipeClient : IAsyncDisposable
             {
                 throw new PipeProtocolException("Empty response envelope.");
             }
-            // C-M2: JSON-RPC allows `"id": null` on parse / framing / fallback
+            // JSON-RPC allows `"id": null` on parse / framing / fallback
             // error envelopes (e.g. -32700 / -32600 / -32603). Surface the
             // server's real error instead of treating null id as a mismatch.
             if (envelope.Id is null && envelope.Error is not null)
@@ -312,7 +320,7 @@ public sealed class PipeClient : IAsyncDisposable
             }
             if (envelope.Id != id)
             {
-                // C-M2: an out-of-sync response id means the stream is desynchronized;
+                // An out-of-sync response id means the stream is desynchronized;
                 // tear down the pipe and fire Disconnected so callers reconnect cleanly
                 // instead of failing every subsequent request with id mismatch.
                 string got = envelope.Id?.ToString() ?? "null";
@@ -359,7 +367,7 @@ public sealed class PipeClient : IAsyncDisposable
     /// Aborts the underlying <see cref="NamedPipeClientStream"/> BEFORE
     /// acquiring <c>_gate</c> so any in-flight <see cref="SendAsync"/> blocked
     /// on a stalled server handler wakes up immediately instead of deadlocking
-    /// Disconnect / app shutdown (C-M3).
+    /// Disconnect / app shutdown.
     /// </summary>
     public async Task DisconnectAsync()
     {

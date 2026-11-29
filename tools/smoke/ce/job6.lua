@@ -49,7 +49,8 @@ DLOG("  callDLL(Discrete_GetBuildNumber) -> ok=%s value=%s (%d ms)",
 DLOG("  P1 verdict: %s", (okCall and tonumber(val) == 1408) and "PASS (build 1408)"
      or (okCall and ("value " .. tostring(val)) or "FAIL"))
 
-local f = io.open([[\\.\pipe\DiscreteBfx]], "r+b")
+local f = io.open([[\\.\pipe\DiscreteBfx_]] .. getOpenedProcessID(), "r+b")
+       or io.open([[\\.\pipe\DiscreteBfx]], "r+b")      -- an older DLL
 if f then
     f:write('{"id":1,"cmd":"handshake"}\n') f:flush()
     local resp = f:read("*l") f:close()

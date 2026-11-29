@@ -1,4 +1,4 @@
-// SnapshotViewModelPersistenceTests — Phase 29c-3 / 29c-4 / 29c-5 / 29c-6.
+// SnapshotViewModelPersistenceTests — Snapshot tab persistence.
 //
 // Covers the integration glue between SnapshotViewModel + SnapshotStore +
 // UserSettingsStore + UserSettings:
@@ -87,7 +87,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
                     {
                         Name   = $"field_{fi}",
                         Type   = "System.Int32",
-                        Offset = (ulong)(fi * 4),
+                        Offset = fi * 4,
                         Value  = System.Text.Json.JsonDocument.Parse($"\"{ii * 10 + fi}\"").RootElement,
                     });
                 }
@@ -173,7 +173,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
             await vm2.EnsureLoadedAsync(reloaded, Ct);
             Assert.True(reloaded.ClassesLoaded);
             Assert.NotEmpty(reloaded.Classes);
-            // Phase 29g-2: the FieldIndex is lazy — not built on load. The
+            // The FieldIndex is lazy — not built on load. The
             // cheap field-value count is refreshed though, and the index
             // builds on demand from the round-tripped Classes.
             Assert.False(reloaded.FieldIndexBuilt);
@@ -388,7 +388,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
 
     // ─── ApplySettingsAsync ────────────────────────────────────────────
 
-    // ─── Auto-eviction (Phase 29c-eviction) ────────────────────────────
+    // ─── Auto-eviction ─────────────────────────────────────────────────
 
     [Fact]
     public async Task DiffAsync_EvictsLoadedNonSelectedPersistedEnvelopes()
@@ -454,7 +454,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         await vm.DiffAsync();
 
         // Dirty envelope MUST stay loaded — there's no DB row to reload
-        // from, dropping it would lose the user's work. Phase 29g-2: its
+        // from, dropping it would lose the user's work. Its
         // FieldIndex IS released (rebuildable cache), but Classes — the
         // unsaved data — are preserved so it can still be saved/rebuilt.
         Assert.Null(dirty.PersistedId);

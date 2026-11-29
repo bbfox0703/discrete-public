@@ -1,6 +1,6 @@
-// SpcQueryEngineTests — Phase 29d-1.
+// SpcQueryEngineTests — SPC query engine.
 //
-// Detailed coverage as requested:
+// Coverage:
 //   * Every predicate kind (absolute + relative)
 //   * Per-snap predicate alignment (mismatched count throws)
 //   * Cross-session: instance-keyed rows drop when StaticsOnly set
@@ -70,7 +70,7 @@ public class SpcQueryEngineTests
 
     private static void InjectFieldIndex(SnapshotEnvelope env, Dictionary<string, SnapshotFieldValue> idx)
     {
-        // Phase 29g-2: FieldIndex is now lazy (no public setter). Use the
+        // FieldIndex is lazy (no public setter). Use the
         // dedicated test seam to inject a controlled fixture dict directly.
         env.SetFieldIndexForTest(idx);
     }

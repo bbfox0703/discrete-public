@@ -14,9 +14,9 @@
 //   queryGroupCandidates -> SessionManager::ViewWith pages the candidate view.
 //   endGroupScan     -> SessionManager::End drops the session immediately.
 //
-// Sessions auto-expire after kExpirySeconds of inactivity (5 min) so a
-// misbehaving client can't leak memory. The manager holds a coarse global mutex
-// (a refine re-reads a bounded candidate set via SafeReadBytes — fast enough).
+// A session dies with the connection that created it (DropForOwner); the
+// kExpirySeconds idle window only catches a client that stays connected and
+// never ends its session.
 #pragma once
 
 #include "Memory.h"
@@ -68,7 +68,7 @@ struct Candidate {
 
 struct Session {
     std::uint64_t                          id            = 0;
-    std::uint64_t                          ownerClientId = 0;  // C-L6: 0 = unowned/test
+    std::uint64_t                          ownerClientId = 0;  // 0 = unowned/test
     std::vector<SlotSpec>                  slots;       // 2..4
     std::vector<Candidate>                 candidates;
     std::chrono::steady_clock::time_point  lastUse;
@@ -85,7 +85,7 @@ public:
                         std::uint64_t ownerClientId = 0);
 
     // Run `fn(slots, candidates&)` under the manager's lock. Returns false if the
-    // session doesn't exist, expired, or belongs to a different client (C-L6).
+    // session doesn't exist, expired, or belongs to a different client.
     template <typename Fn>
     bool RefineWith(std::uint64_t sessionId, Fn&& fn, std::uint64_t callerClientId = 0) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -120,11 +120,16 @@ public:
     // Drop a specific session (enforces ownerClientId when both are non-zero).
     bool End(std::uint64_t sessionId, std::uint64_t callerClientId = 0);
 
-    // C-L6: Drop all sessions owned by a disconnecting client.
+    // Drop all sessions owned by a disconnecting client.
     std::size_t DropForOwner(std::uint64_t ownerClientId);
 
-    // Drop sessions whose lastUse is older than kExpirySeconds.
-    void ExpireOldSessions();
+    // Idle window: long enough that playing between two Next Scans keeps the
+    // candidates.
+    static constexpr std::chrono::seconds kExpirySeconds{3600};
+
+    // Drop sessions whose lastUse is older than kExpirySeconds at `now`.
+    void ExpireOldSessions(std::chrono::steady_clock::time_point now =
+                               std::chrono::steady_clock::now());
 
     // Drop every session — pipe shutdown / DLL unload.
     void DropAll();
@@ -150,8 +155,6 @@ private:
             }
         }
     }
-
-    static constexpr std::chrono::seconds kExpirySeconds{300};
 
     std::mutex                                                  mu_;
     std::unordered_map<std::uint64_t, std::unique_ptr<Session>> sessions_;

@@ -1,8 +1,8 @@
 """G3 (32-bit Mono) headless:
    D-1  whatIsAt must attribute an address to the field that owns it, not the
-        previous one (pre-fix: unresolved field size fell back to 8 on x86)
-   D-2  IntPtr[]/UIntPtr[] element stride must be 4 on x86 (pre-fix: 8 -> half
-        the elements, values wrong, reads past the end)
+        previous one (an unresolved field size must not fall back to 8 on x86)
+   D-2  IntPtr[]/UIntPtr[] element stride must be 4 on x86 (a stride of 8 gives
+        half the elements, wrong values, and reads past the end)
    31-5 bonus: whatIsAt inside a value-struct field should name the component
 """
 import json, os, re, sys, struct

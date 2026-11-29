@@ -1,6 +1,6 @@
 // loader.h — shared helpers for the version.dll / winmm.dll proxy DLLs.
 //
-// Phase 12a. The proxy DLL gets loaded by the host game during startup
+// The proxy DLL gets loaded by the host game during startup
 // (because the .exe statically imports it), runs a tiny DllMain shim,
 // then hands off to:
 //   1. Proxy_LoadRealDll: opens the real <SystemRoot>\System32\<name>
@@ -106,9 +106,9 @@ FARPROC Proxy_GetRealExport(HMODULE realDll, const char* exportName) noexcept;
 /// <summary>
 /// Kick off the backend-DLL load on a worker thread. Safe to call from
 /// DllMain — does not touch the loader lock from this thread.
-/// <paramref name="proxySelf"/> is the proxy's own HMODULE, used to resolve
-/// the proxy's on-disk directory (so we know where to find the sibling
-/// <c>Discrete-{Backend}.dll</c>).
+/// <paramref name="proxySelf"/> is the proxy's own HMODULE: the sibling
+/// <c>Discrete-{Backend}.dll</c> is looked up in its on-disk directory. Does nothing
+/// in a program <see cref="IsKnownNonGameHost"/> names.
 /// </summary>
 void Proxy_StartBackendLoader(HMODULE proxySelf) noexcept;
 

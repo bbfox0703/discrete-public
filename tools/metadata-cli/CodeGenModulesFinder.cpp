@@ -83,7 +83,7 @@ std::optional<Module> ProbeCodeGenModule(
     if (!modFileOff) return std::nullopt;
 
     // First three fields: moduleName (ptr) / methodPointerCount (u32 + 4B pad) / methodPointers (ptr).
-    // D-L11: read only the 4-byte uint32_t count so non-zero padding bytes never corrupt it.
+    // Read only the 4-byte uint32_t count so non-zero padding bytes never corrupt it.
     std::uint64_t moduleNameVa  = 0;
     std::uint32_t methodCount32 = 0;
     std::uint64_t methodPtrsVa  = 0;
@@ -230,13 +230,13 @@ std::optional<Found> FindOffline(const std::uint8_t* bytes,
             }
             // Trailing nulls after the last real module are not part of the
             // array; intermediate nulls between real modules ARE counted in
-            // arraySlots (D-L11).
+            // arraySlots.
             const std::size_t trailingNulls = std::min(consecutiveNulls, nullIndices.size());
             const std::size_t intermediateNulls = nullIndices.size() - trailingNulls;
             const std::size_t totalSlots = run.size() + intermediateNulls;
 
             if (run.size() < minModules) {
-                // D-L11: while-loop advance to `cursor` does not skip the slot
+                // While-loop advance to `cursor` does not skip the slot
                 // at `cursor` (guaranteed >= off + 8 so forward progress holds).
                 off = cursor;
                 continue;

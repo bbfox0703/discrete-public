@@ -107,14 +107,14 @@
                      IsVisible="{Binding IsEditorInteger}" />
 
       <!-- Float / Double — TextBox (decimal can't represent the full double
-           range, same reason Phase 19d-3 kept these on TextBox). -->
+          range, as in MethodCallWindow). -->
       <TextBox Grid.Column="1"
                Text="{Binding FloatText, Mode=TwoWay}"
                IsVisible="{Binding IsEditorFloat}"
                FontFamily="Consolas,Cascadia Mono,monospace" />
 
       <!-- Boolean — AutoCompleteBox with true/false suggestions, same shape
-           as Phase 19d-3's bool param editor (case-insensitive,
+          as MethodCallWindow's bool param editor (case-insensitive,
            whitespace-tolerant via bool.TryParse). ItemsSource (not the
            inline <Items> shape) because AOT XAML can't introspect the
            AutoCompleteBox.Items getter at compile time. -->

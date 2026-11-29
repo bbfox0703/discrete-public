@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UnityDumpUI.ViewModels"
+        xmlns:views="using:UnityDumpUI.Views"
         xmlns:services="using:UnityDumpUI.Core.Services"
         xmlns:controls="using:UnityDumpUI.Controls"
         xmlns:converters="using:UnityDumpUI.Views.Converters"
@@ -11,7 +12,7 @@
         Title="{StaticResource App.Title}">
 
   <!-- ==================================================================
-       Chrome density (2026-08-18)
+       Chrome density
 
        FluentTheme sizes its controls for touch: TabItem is 24 pt / 48 px
        tall, Button / TextBox / ComboBox / CheckBox all sit on a 32 px
@@ -115,12 +116,18 @@
       <StackPanel Orientation="Horizontal" Spacing="12" ZIndex="1">
         <Button Content="{StaticResource Conn.Inject}"
                 Command="{Binding InjectAndConnectCommand}" />
-        <Button Content="{StaticResource Conn.Connect}"
-                Command="{Binding ConnectCommand}" />
+        <StackPanel Orientation="Horizontal" Spacing="2">
+          <Button Content="{StaticResource Conn.Connect}"
+                  ToolTip.Tip="{StaticResource Conn.ConnectTooltip}"
+                  Command="{Binding ConnectCommand}" />
+          <Button Content="{StaticResource Conn.ChooseGame}"
+                  ToolTip.Tip="{StaticResource Conn.ChooseGameTooltip}"
+                  Command="{Binding ChooseGameCommand}" />
+        </StackPanel>
         <Button Content="{StaticResource Conn.Disconnect}"
                 Command="{Binding DisconnectCommand}" />
 
-        <!-- Phase 12c (v2): proxy deploy is a dedicated multi-select panel.
+        <!-- Proxy deploy is a dedicated multi-select panel.
              Click opens ProxyDeployWindow non-modally so the user can keep
              it open while connecting / browsing in this window. -->
         <Button Content="{StaticResource Conn.ProxyDeploy}"
@@ -134,10 +141,7 @@
                 Click="OnOpenLogFolderClicked"
                 ToolTip.Tip="Open the log folder (%LOCALAPPDATA%\discrete\Logs) — UI logs under ui\, DLL logs under &lt;pid&gt;\." />
 
-        <!-- Phase 22d: Tools menu. Currently houses one entry (Inject
-             Discrete Bridge); future entries (Phase 22e per-feature
-             "Send to CE Table" actions) will join here. The button
-             stays clickable even when AOBMaker isn't reachable; the
+        <!-- Tools menu. The button
              menu item itself surfaces the plugin-not-connected case
              via BridgeInjectStatus rather than greying out the menu
              (avoids a chicken-and-egg "open CE first to enable the
@@ -176,8 +180,10 @@
           <Button.Flyout>
             <Flyout Placement="Bottom">
               <Grid ColumnDefinitions="180,260"
-                    RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                    RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                     RowSpacing="6" Margin="4">
+                <TextBlock Grid.Row="9" Grid.Column="0" Text="{StaticResource Handshake.GameProcess}"     Opacity="0.7" />
+                <TextBlock Grid.Row="9" Grid.Column="1" Text="{Binding GameProcess}" TextWrapping="Wrap" />
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="{StaticResource Handshake.Engine}"          Opacity="0.7" />
                 <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Engine}" />
                 <TextBlock Grid.Row="1" Grid.Column="0" Text="{StaticResource Handshake.Backend}"         Opacity="0.7" />
@@ -212,7 +218,7 @@
                      Width="120" Height="6"
                      VerticalAlignment="Center" />
 
-        <!-- Phase 22d: AOBMaker pipe availability indicator. Subtle
+        <!-- AOBMaker pipe availability indicator. Subtle
              dot + label so the user can tell "Tools menu actions will
              reach CE" at a glance without clicking the menu first.
              Updated on every successful/failed AOBMaker request +
@@ -233,6 +239,23 @@
           <Button Content="↻" FontSize="11" Padding="5,0" MinHeight="18"
                   Command="{Binding RefreshAobMakerCommand}"
                   ToolTip.Tip="{StaticResource Tools.AobMakerRefreshTooltip}" />
+          <!-- Where pushed scripts land in CE's address list. -->
+          <Button Content="⚙" FontSize="11" Padding="5,0" MinHeight="18"
+                  ToolTip.Tip="{StaticResource Tools.PushFolderButtonTooltip}">
+            <Button.Flyout>
+              <Flyout Placement="Bottom">
+                <StackPanel Margin="6" Spacing="6" Width="340">
+                  <CheckBox Content="{StaticResource Tools.PushFolderEnabled}"
+                            IsChecked="{Binding PushFolderEnabled, Mode=TwoWay}" />
+                  <TextBox Text="{Binding PushFolderName, Mode=TwoWay}"
+                           PlaceholderText="{StaticResource Tools.PushFolderDefault}"
+                           IsEnabled="{Binding PushFolderEnabled}" />
+                  <TextBlock Text="{StaticResource Tools.PushFolderNote}"
+                             TextWrapping="Wrap" Opacity="0.75" FontSize="11" />
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
         </StackPanel>
 
         <!-- AOBMaker standalone-app pipe availability (\\.\pipe\AOBMaker →
@@ -259,7 +282,7 @@
     </Grid>
     </Border>
 
-    <!-- Phase 22d: bridge inject status line. Appears only after the
+    <!-- Bridge inject status line. Appears only after the
          user has clicked Tools→Inject Discrete Bridge once this
          session. Stays put after success/failure so the user can read
          the outcome without timing pressure. Distinct from the
@@ -273,6 +296,35 @@
                  Foreground="#FF35A744" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" />
     </Border>
 
+    <!-- A push held because CE is not on the connected game. -->
+    <views:CePushWarningBar DockPanel.Dock="Top" DataContext="{Binding PushGuard}" />
+
+    <!-- What became of the last table sent to CE. -->
+    <Border DockPanel.Dock="Top"
+            IsVisible="{Binding CeSender.Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+            Background="#113A7BD5" BorderBrush="#553A7BD5"
+            BorderThickness="0,0,0,1" Padding="12,4">
+      <Grid ColumnDefinitions="*,Auto">
+        <SelectableTextBlock Text="{Binding CeSender.Status}" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="✕" FontSize="11" Padding="5,0" Margin="8,0,0,0"
+                Command="{Binding CeSender.DismissStatusCommand}"
+                ToolTip.Tip="{StaticResource Push.HideTooltip}" />
+      </Grid>
+    </Border>
+
+    <!-- One-time hint that AOBMaker is too old. -->
+    <Border DockPanel.Dock="Top"
+            IsVisible="{Binding AobMakerHint.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+            Background="#113A7BD5" BorderBrush="#553A7BD5"
+            BorderThickness="0,0,0,1" Padding="12,4">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="{Binding AobMakerHint.Text}" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="✕" FontSize="11" Padding="5,0" Margin="8,0,0,0"
+                Command="{Binding AobMakerHint.DismissCommand}"
+                ToolTip.Tip="{StaticResource Push.HideTooltip}" />
+      </Grid>
+    </Border>
+
     <!-- Bulk-lane busy hint. Shown while a long bulk op (snapshot /
          value-scan) runs; the other bulk start-buttons grey out via their
          CanExecute. Light browse stays usable on the interactive pipe. -->
@@ -284,7 +336,7 @@
                  Foreground="#FFD9A406" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" />
     </Border>
 
-    <!-- Phase 14b: stripped/obfuscated metadata warning. Yellow strip
+    <!-- Stripped/obfuscated metadata warning. Yellow strip
          appears below the connection bar when getMetadataStats reports
          partial_strip / heavy_strip; cleared on disconnect. -->
     <Border DockPanel.Dock="Top"
@@ -316,7 +368,7 @@
       </Panel>
     </Border>
 
-    <!-- Phase 20-MT v2: auto-prompt runInBackground banner. Surfaces after
+    <!-- Auto-prompt runInBackground banner. Surfaces after
          the connect-time dispatcher health probe (CheckDispatcherHealthAsync)
          sees hook_installed=true but is_healthy=false — i.e. the engine is
          alive but Update() isn't ticking, almost always because
@@ -659,7 +711,7 @@
                   <!-- Feature 1: minimum CE String buffer length. -->
                   <CheckBox Content="{StaticResource Browser.OptEnforceMinStringLength}"
                             IsChecked="{Binding Browser.EnforceMinStringLength, Mode=TwoWay}"
-                            ToolTip.Tip="Reserve at least this many UTF-16 characters for every CE String field/element. A currently-short string still displays a longer value under a different save; a string already at or above the floor is left as-is. Off = each string uses exactly its decoded length." />
+                            ToolTip.Tip="Reserve at least this many UTF-16 characters for every CE String field/element. A currently-short string still displays a longer value under a different save; a string already at or above the floor is left as-is. Off = each string uses exactly its decoded length. This sizes what Cheat Engine reads; it does not limit a write." />
                   <Grid ColumnDefinitions="200,160"
                         IsEnabled="{Binding Browser.EnforceMinStringLength}">
                     <TextBlock Grid.Column="0"
@@ -669,6 +721,12 @@
                                    Value="{Binding Browser.MinStringLength, Mode=TwoWay}"
                                    Minimum="0" Maximum="1024" Increment="8" />
                   </Grid>
+                  <CheckBox Content="{StaticResource Browser.OptEnumDropDowns}"
+                            IsChecked="{Binding Browser.EnumDropDowns, Mode=TwoWay}"
+                            ToolTip.Tip="On (the default): an enum record in a CE table shows &quot;2 : Sword&quot; and its value dialog lists the enum's members; any other number, such as a combination of [Flags] members, can still be typed. Members are read once per enum. A list that several records use is written once, into an &quot;enum lists&quot; row at the end of the table; deleting that row leaves plain numbers. Off: enum records show and take plain numbers in the value column itself." />
+                  <CheckBox Content="{StaticResource Browser.OptEditableStringRecords}"
+                            IsChecked="{Binding Browser.EditableStringRecords, Mode=TwoWay}"
+                            ToolTip.Tip="Off (the default): every exported String record carries a locked drop-down list with nothing to pick, so editing its value in Cheat Engine writes nothing; the value column still shows the live string. On: the record stays editable, and Cheat Engine writes a typed string whole plus its terminator, whatever the record's length. A managed string is allocated at its exact length, so a longer text overwrites the next object on the game's heap and can crash the game, and the string's own length field is not updated." />
 
                   <Separator />
                   <CheckBox Content="{StaticResource Browser.OptRecordColors}"
@@ -697,7 +755,8 @@
           <TextBlock Text="{Binding Browser.CopyCeXmlProgress}"
                      VerticalAlignment="Center" Opacity="0.75" FontSize="11"
                      IsVisible="{Binding Browser.CopyCeXmlProgress, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                     ToolTip.Tip="Copy CE XML progress — live entry count while exporting, then the final line count." />
+                     MaxWidth="420" TextTrimming="CharacterEllipsis"
+                     ToolTip.Tip="{Binding Browser.CopyCeXmlProgress}" />
           <Button Content="Cancel"
                   VerticalAlignment="Center" Margin="4,0,0,0"
                   IsVisible="{Binding Browser.IsExporting}"
@@ -760,6 +819,9 @@
                   <ContextMenu>
                     <MenuItem Header="{StaticResource Browser.CopyCeField}"
                               Command="{Binding Browser.CopyCeFieldCommand}" />
+                    <MenuItem Header="{StaticResource Browser.SendCeField}"
+                              ToolTip.Tip="{StaticResource Push.SendCeXmlTooltip}"
+                              Command="{Binding Browser.SendCeFieldCommand}" />
                     <Separator />
                     <!-- Per-cell clipboard helpers. Single-select only;
                          multi-select copy is a follow-up (would need to
@@ -772,7 +834,7 @@
                     <MenuItem Header="{StaticResource Browser.CopyFieldDeclaredInMenu}"
                               Click="OnCopyFieldDeclaredInClicked" />
                     <Separator />
-                    <!-- Phase 28 — same modal as Inspector + Symbol Finder. -->
+                    <!-- Same modal as Inspector + Symbol Finder. -->
                     <MenuItem Header="{StaticResource FieldRefs.FindMethodsMenu}"
                               Click="OnFindFieldReferencesFromFieldsTabClicked" />
                   </ContextMenu>
@@ -827,17 +889,14 @@
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs off the
-                   right edge, which is why the toolbar used to be unreachable
-                   at 1080p unless the Assemblies / Classes panes were
-                   collapsed first. A WrapPanel wraps instead.
+                   right edge, which puts the toolbar out of reach at 1080p
+                   unless the Assemblies / Classes panes are collapsed
+                   first. A WrapPanel wraps instead.
 
-                   The tab used to stack SEVEN docked rows (toolbar, filter
-                   builder, field-filter JSON, auto-refresh, 3-line target
-                   header, bookmarks, related-objects expander) — ~300 px of
-                   permanent chrome above the walked-fields grid. Everything
-                   that is not part of the find → walk → read loop now hangs
-                   off a ToggleButton strip or a flyout and costs 0 px until
-                   the user asks for it. -->
+                   Everything that is not part of the find → walk → read loop
+                   hangs off a ToggleButton strip or a flyout and costs 0 px
+                   until the user asks for it: docked rows are permanent chrome
+                   taken from the walked-fields grid. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                 <WrapPanel.Styles>
                   <!-- WrapPanel has no Spacing; give every child a uniform gap
@@ -925,13 +984,17 @@
                       <MenuItem Header="{StaticResource Inspector.CopyCeXmlInstance}"
                                 ToolTip.Tip="{StaticResource Inspector.CopyCeXmlInstanceTooltip}"
                                 Command="{Binding Inspector.CopyCeXmlInstanceCommand}" />
+                      <MenuItem Header="{StaticResource Inspector.SendCeXmlInstance}"
+                                ToolTip.Tip="{StaticResource Push.SendCeXmlTooltip}"
+                                Command="{Binding Inspector.SendCeXmlInstanceCommand}" />
                     </MenuFlyout>
                   </Button.Flyout>
                 </Button>
                 <TextBlock Text="{Binding Inspector.CopyCeXmlProgress}"
                            VerticalAlignment="Center" Opacity="0.75" FontSize="11"
                            IsVisible="{Binding Inspector.CopyCeXmlProgress, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                           ToolTip.Tip="Copy CE XML / field progress — live entry count while exporting, then the final line count." />
+                           MaxWidth="420" TextTrimming="CharacterEllipsis"
+                           ToolTip.Tip="{Binding Inspector.CopyCeXmlProgress}" />
                 <Button Content="Cancel"
                         VerticalAlignment="Center"
                         IsVisible="{Binding Inspector.IsExporting}"
@@ -997,8 +1060,7 @@
                    first walk.
 
                    Hidden behind the 🔍 Filter toggle — composing a predicate
-                   is a deliberate act, but these two rows used to cost ~76 px
-                   on every walk whether or not the user ever filtered. -->
+                   is a deliberate act, and these two rows cost ~76 px. -->
               <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,4"
                           IsVisible="{Binding Inspector.ShowFilterPanel}">
                 <StackPanel.Styles>
@@ -1009,10 +1071,10 @@
                 <WrapPanel>
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Filter builder" VerticalAlignment="Center" Opacity="0.7" />
-                    <!-- AutoCompleteBox (was ComboBox): fixed Width keeps the box +
+                    <!-- AutoCompleteBox, not ComboBox: fixed Width keeps the box +
                          dropdown from resizing per class, and FilterMode=Contains
                          lets the user type any part of the field NAME to narrow a
-                         long list instead of scrolling offset order (2026-06-08). -->
+                         long list instead of scrolling offset order. -->
                     <AutoCompleteBox Width="280"
                               ItemsSource="{Binding Inspector.FilterFieldOptions}"
                               SelectedItem="{Binding Inspector.SelectedFilterField, Mode=TwoWay}"
@@ -1048,7 +1110,7 @@
                           ToolTip.Tip="Re-run Find instances now with the current field filter (the filter applies during the heap scan)." />
                 </WrapPanel>
 
-                <!-- Phase 32 — field-filter row (generic per-class predicate). -->
+                <!-- Field-filter row (generic per-class predicate). -->
                 <WrapPanel>
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Field filter" VerticalAlignment="Center" Opacity="0.7" />
@@ -1162,7 +1224,7 @@
                   <ListBox ItemsSource="{Binding Inspector.Instances}"
                            SelectedItem="{Binding Inspector.SelectedInstance, Mode=TwoWay}"
                            x:DataType="vm:MainWindowViewModel">
-                    <!-- Phase 19d-2: right-click any instance → "Call method
+                    <!-- Right-click any instance → "Call method
                          on this instance…". Switches to the Methods tab and
                          remembers this instance so the subsequent
                          "Call method… (pick overload)" right-click on any
@@ -1213,7 +1275,7 @@
                            Text="{Binding Inspector.Filter, Mode=TwoWay}"
                            Margin="0,0,0,4" />
 
-                  <!-- Phase 11.5: hierarchical field grid. Sorting is OFF
+                  <!-- Hierarchical field grid. Sorting is OFF
                        because rows are positioned relative to their parent
                        (parent first, then indented children). Expand chevron
                        lives in the Name column; right-click any row to copy
@@ -1248,8 +1310,11 @@
                         <MenuItem Header="{StaticResource Inspector.CopyCeFieldNodeRelative}"
                                   ToolTip.Tip="Root entry uses +offset (the field's offset within its parent) instead of an absolute address, so you can paste it directly under the parent struct in CE."
                                   Command="{Binding Inspector.CopyCeFieldNodeRelativeCommand}" />
+                        <MenuItem Header="{StaticResource Inspector.SendCeFieldNode}"
+                                  ToolTip.Tip="{StaticResource Push.SendCeXmlTooltip}"
+                                  Command="{Binding Inspector.SendCeFieldNodeCommand}" />
                         <Separator />
-                        <!-- Phase 17c — Inspector right-click reverse address
+                        <!-- Inspector right-click reverse address
                              lookup. Pre-fills the Address Lookup tab's input
                              with the row's effective address (deref pointer
                              for pointer rows, storage address otherwise) and
@@ -1259,7 +1324,7 @@
                              through MainWindowViewModel. -->
                         <MenuItem Header="{StaticResource Inspector.LookupAddressMenu}"
                                   Click="OnLookupInspectorAddressClicked" />
-                        <!-- Phase 21a — Reverse-property lookup: given the
+                        <!-- Reverse-property lookup: given the
                              selected field, list its address + value across
                              every live instance of the inspector's target
                              class. Bails (with a soft MessageBox-style note)
@@ -1268,7 +1333,7 @@
                              InspectorFieldOffsetResolver. -->
                         <MenuItem Header="{StaticResource Inspector.ListFieldAcrossInstancesMenu}"
                                   Click="OnListFieldAcrossInstancesClicked" />
-                        <!-- Phase 28 — Field → Methods cross-reference. Same
+                        <!-- Field → Methods cross-reference. Same
                              code-behind handler shared with Symbol Finder
                              + Fields tab; opens FieldReferencesWindow modal
                              seeded with the row's class + field name +
@@ -1279,7 +1344,7 @@
                              is inherited from a parent). -->
                         <MenuItem Header="{StaticResource FieldRefs.FindMethodsMenu}"
                                   Click="OnFindFieldReferencesFromInspectorClicked" />
-                        <!-- Phase 21b — write-back. Code-behind reads the
+                        <!-- Write-back. Code-behind reads the
                              selected WalkedFieldNode and opens the
                              FieldWriteWindow modal seeded with field
                              name / type / address / current display. Modal
@@ -1352,7 +1417,7 @@
                       <DataGridTextColumn Header="{StaticResource Browser.ColDeclaredIn}" Width="160"
                                           Binding="{Binding DeclaredIn}"
                                           SortMemberPath="DeclaredIn" CanUserSort="True" />
-                      <!-- Phase 11.6: per-row action buttons. addr / ptr /
+                      <!-- Per-row action buttons. addr / ptr /
                            name copy the corresponding string to clipboard;
                            HEX hands the row's effective address to AOBMaker's
                            CE plugin (named pipe \\.\pipe\AOBMakerCEBridge)
@@ -1413,7 +1478,7 @@
                         CanUserSortColumns="True"
                         GridLinesVisibility="Horizontal">
                 <DataGrid.ContextMenu>
-                  <!-- Phase 18c / 19d / 19d-2: right-click any row →
+                  <!-- Right-click any row →
                        enumerate every overload of this method on the
                        selected class. Two paths:
                        • "Find overloads…" always opens the picker modal
@@ -1485,7 +1550,7 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 25 — Symbol Finder tab. Wraps the `searchSymbols`
+          <!-- Symbol Finder tab. Wraps the `searchSymbols`
                RPC so the user can hunt a field/method name across every
                class in an assembly with one keystroke. Replaces the
                historical "click each class in turn" loop. Row activation
@@ -1505,22 +1570,18 @@
                 </Style>
               </DockPanel.Styles>
 
-              <!-- Symbol Finder toolbar (2026-08-18 density pass).
+              <!-- Symbol Finder toolbar.
 
-                   WrapPanel, not a horizontal StackPanel and not the two fixed
-                   Grids this replaces: a StackPanel hands every child its full
-                   desired width and simply runs off the right edge, and the old
-                   row 0 (assembly picker + "all user" toggle) / row 1 (pattern
-                   + kinds + static-only + limit + Search) each burned a whole
-                   docked row even on a wide window. One WrapPanel carries both
-                   and only wraps when the window is genuinely too narrow.
+                   WrapPanel, not a horizontal StackPanel and not fixed
+                   Grid rows: a StackPanel hands every child its full
+                   desired width and simply runs off the right edge, and a
+                   fixed row burns its height even on a wide window. One
+                   WrapPanel only wraps when the window is genuinely too narrow.
 
-                   The tab used to stack FIVE docked rows above the results grid
-                   — picker row, search row, two collapsed auto-find Expanders
-                   whose headers cost ~40 px each whether or not anyone opened
-                   them, and the busy bar. The auto-find panes are now
-                   ToggleButton reveal strips that cost 0 px until asked for,
-                   and the busy bar rides along here instead of owning a row. -->
+                   The auto-find panes are ToggleButton reveal strips that cost
+                   0 px until asked for (a collapsed Expander header still costs
+                   ~40 px), and the busy bar rides along here instead of owning
+                   a row. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                   <TextBlock Text="{StaticResource SymbolFinder.AssemblyLabel}"
@@ -1593,8 +1654,8 @@
 
                    Behind the 🎯 Auto fields toggle — a one-shot reconnaissance
                    sweep, never part of the pattern → Search → read loop, so it
-                   has no claim on permanent height. FindingsStatus used to be
-                   its own line above this grid; it rides the action row now. -->
+                   has no claim on permanent height. FindingsStatus rides the
+                   action row for the same reason. -->
               <StackPanel DockPanel.Dock="Top" Margin="0,0,0,4"
                           IsVisible="{Binding SymbolFinder.ShowGameplayFieldsPanel}">
                 <WrapPanel>
@@ -1682,9 +1743,8 @@
               </StackPanel>
 
               <!-- Error banner. Gated on ErrorMessage so it holds no height in
-                   the normal case. The informational StatusMessage that used to
-                   sit in a permanent Dock=Bottom line was folded into the
-                   result-filter row below rather than stacking a second banner
+                   the normal case. The informational StatusMessage lives in the
+                   result-filter row below rather than in a second banner
                    here — an ungated status strip is open forever. -->
               <Border DockPanel.Dock="Top"
                       IsVisible="{Binding SymbolFinder.ErrorMessage, Converter={x:Static ObjectConverters.IsNotNull}}"
@@ -1759,7 +1819,7 @@
                               Click="OnSymbolFinderNavigateMenu" />
                     <MenuItem Header="Send class to Browser"
                               Click="OnSymbolFinderSendToBrowserMenu" />
-                    <!-- Phase 28 — Field → Methods cross-reference. Same modal
+                    <!-- Field → Methods cross-reference. Same modal
                          as the Inspector + Browser Fields tab path. Menu item
                          shows for any row but the handler short-circuits with
                          a soft banner when the right-clicked row's Kind isn't
@@ -1809,7 +1869,7 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 17c — Address Lookup tab. Wraps the `whatIsAt` RPC:
+          <!-- Address Lookup tab. Wraps the `whatIsAt` RPC:
                paste any process address (typically from CE's *Find what
                writes / accesses* or pointer scan) and the backend walks
                back to identify the containing managed instance + class +
@@ -1819,13 +1879,9 @@
           <TabItem Header="{StaticResource AddrLookup.Tab}">
             <DockPanel Margin="0,4,0,0">
 
-              <!-- Address Lookup toolbar (2026-08-18 density pass).
-
-                   Was TWO docked rows: the address Grid, then a "Backward
-                   scan (bytes)" row carrying a label + NumericUpDown +
-                   progress bar. That is ~70 px of permanent chrome sitting on
-                   top of a result panel which is empty until the first
-                   Lookup. They are one row now.
+              <!-- Address Lookup toolbar, one row: the result panel below it
+                   is empty until the first Lookup, so it must not pay for
+                   permanent chrome.
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs the
@@ -1918,13 +1974,12 @@
                     <StackPanel Spacing="4">
                       <TextBlock Text="{StaticResource AddrLookup.NoResult}"
                                  TextWrapping="Wrap" Opacity="0.85" />
-                      <!-- Reason + scan summary share one wrapping row (was two
-                           stacked lines). The reason string comes straight from
+                      <!-- Reason + scan summary share one wrapping row.
+                           The reason string comes straight from
                            the backend and can be long, so a horizontal
-                           StackPanel would have run it off the right edge
+                           StackPanel would run it off the right edge
                            instead of wrapping. Each reason part carries its own
-                           IsVisible gate now that the wrapper StackPanel that
-                           used to hold that gate is gone. -->
+                           IsVisible gate. -->
                       <WrapPanel>
                         <TextBlock Text="{StaticResource AddrLookup.NotFoundReason}"
                                    Opacity="0.7" VerticalAlignment="Center"
@@ -2016,7 +2071,7 @@
                                 Command="{Binding AddressLookup.InspectInstanceCommand}" />
                         <Button Content="{StaticResource AddrLookup.CopyInstance}"
                                 Command="{Binding AddressLookup.CopyInstanceAddrCommand}" />
-                        <!-- Phase 22e: push the lookup result (instance pointer
+                        <!-- Push the lookup result (instance pointer
                              + resolved field) to CE's address list as a
                              parent AA + child memory record. Hidden when the
                              session has no AOBMaker bridge. -->
@@ -2025,6 +2080,9 @@
                                 IsVisible="{Binding AddressLookup.HasAobMaker}"
                                 ToolTip.Tip="{StaticResource AddrLookup.SendToCeTooltip}" />
                       </WrapPanel>
+                      <TextBlock Text="{Binding AddressLookup.SendStatus}"
+                                 IsVisible="{Binding AddressLookup.SendStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                 TextWrapping="Wrap" Margin="0,6,0,0" />
                     </StackPanel>
                   </Border>
                 </StackPanel>
@@ -2032,11 +2090,11 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 20b — Scene Explorer tab. Filter-driven TreeView
+          <!-- Scene Explorer tab. Filter-driven TreeView
                walking Unity's authoritative scene graph via
                Object.FindObjects* (Type) + Transform.GetChild (lazy
-               per-node expand). All icalls main-thread-routed (Phase
-               20-MT) — see SceneEnumerator. Right-click a row →
+               per-node expand). All icalls main-thread-routed
+               — see SceneEnumerator. Right-click a row →
                "Inspect this GameObject" flips to Inspector with the
                GameObject's address pre-populated. -->
           <TabItem Header="{StaticResource Scene.Tab}">
@@ -2044,22 +2102,18 @@
 
               <!-- Scene toolbar.
 
-                   WrapPanel, not the old
-                   ColumnDefinitions="*,Auto,140,Auto,140,Auto,Auto" Grid: a
+                   WrapPanel, not a Grid with a star column: a
                    Grid only ever shrinks its star column, so once the pattern
-                   box had collapsed to nothing the two 140 px spinners plus
-                   the wide "Enable runInBackground" button still demanded
-                   their full width and pushed Search clean off the right edge
+                   box has collapsed to nothing the fixed-width spinners and
+                   buttons push Search clean off the right edge
                    at 1080p. A WrapPanel wraps instead.
 
-                   The Phase 20-MT focus workaround (Focus delay + Enable
+                   The focus workaround (Focus delay + Enable
                    runInBackground) is set-once-per-session — the button greys
-                   out for the rest of the session once it lands — so it no
-                   longer holds ~400 px of the permanent row; it hangs off the
-                   ⏱ Focus fix toggle and costs 0 px until asked for. That is
-                   what keeps this toolbar on ONE row at 1080p instead of two.
-                   The busy ProgressBar had a docked row of its own (3 px +
-                   4 px margin); it rides the toolbar now. -->
+                   out for the rest of the session once it lands — so it
+                   hangs off the ⏱ Focus fix toggle and costs 0 px until asked
+                   for. That is what keeps this toolbar on ONE row at 1080p
+                   instead of two. The busy ProgressBar rides the toolbar. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                 <WrapPanel.Styles>
                   <!-- WrapPanel has no Spacing; give every child a uniform gap
@@ -2086,11 +2140,9 @@
                   <TextBlock Text="{StaticResource Scene.LimitLabel}"
                              VerticalAlignment="Center" Opacity="0.7"
                              Margin="6,0,4,0" />
-                  <!-- Width 140 / MinWidth 120, carried over from the Grid
-                       column it used to sit in — narrower NumericUpDowns hide
+                  <!-- Width 140 / MinWidth 120: narrower NumericUpDowns hide
                        the numeric value behind the up/down spinner widget
-                       (Phase 25 Symbol Finder Limit hit this trap; recorded in
-                       lessons-learned.md). -->
+                       (recorded in lessons-learned.md). -->
                   <NumericUpDown Value="{Binding Scene.Limit, Mode=TwoWay}"
                                  Minimum="1" Maximum="500" Increment="50"
                                  FormatString="0"
@@ -2110,7 +2162,7 @@
                              Width="80" Height="4" VerticalAlignment="Center" />
               </WrapPanel>
 
-              <!-- Phase 20-MT runInBackground strip (behind ⏱ Focus fix).
+              <!-- runInBackground strip (behind ⏱ Focus fix).
 
                    Focus delay is the per-call countdown: click Search, alt-tab
                    back to the game window, and the first Unity icall fires
@@ -2203,27 +2255,24 @@
           </TabItem>
 
 
-          <!-- Phase 27d — Value Search tab. CE-style First Scan / Next Scan
+          <!-- Value Search tab. CE-style First Scan / Next Scan
                via the beginValueScan / refineValueScan / endValueScan
                pipe RPCs. Inline (no separate axaml file) per the Symbol
                Finder / Scene Explorer convention. -->
           <TabItem Header="Value Search">
             <DockPanel Margin="6">
 
-              <!-- Value Search chrome compaction (2026-08-18).
+              <!-- Value Search toolbar.
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs off the
                    right edge — which is why First Scan / End Session sat past
                    the window edge at 1080p. A WrapPanel wraps instead.
 
-                   The tab used to stack SIX docked rows above the results grid
-                   (mode ToggleSwitch, three rows of the scan Grid, an ungated
-                   status band, the error band, the results-filter bar) — ~180 px
-                   of permanent chrome. Only the scan loop (type → value →
-                   First / Next Scan) keeps a row now; the set-once knobs live
+                   Only the scan loop (type → value →
+                   First / Next Scan) keeps a row; the set-once knobs live
                    behind the ⚙ Options toggle and cost 0 px until asked for,
-                   and the standalone mode row is gone: the SAME ToggleSwitch
+                   and there is no standalone mode row: the SAME ToggleSwitch
                    (same IsGroupMode binding) leads each mode panel's first row. -->
 
               <!-- Single-value mode: the scan loop plus the revealed knob
@@ -2283,9 +2332,8 @@
 
                   <!-- Encoding / match are string-mode only, so they ride this
                        row gated on IsStringMode and cost 0 px in the numeric
-                       default instead of owning the old Grid row 2. The
-                       "(string scans are one-shot)" note that used to sit next
-                       to them was pure instruction — it is a ToolTip now. -->
+                       default. The "(string scans are one-shot)" note is pure
+                       instruction, so it is a ToolTip. -->
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Encoding:" VerticalAlignment="Center" Opacity="0.7"
                                IsVisible="{Binding ValueSearch.IsStringMode}"/>
@@ -2308,8 +2356,8 @@
                           Command="{Binding ValueSearch.FirstScanCommand}"
                           MinWidth="100"/>
 
-                  <!-- Refine (Next Scan) is numeric-only; the pair used to be
-                       the old Grid row 2 and now rides beside First Scan. -->
+                  <!-- Refine (Next Scan) is numeric-only; it rides beside
+                       First Scan. -->
                   <ComboBox ItemsSource="{Binding ValueSearch.RefineTypes}"
                             SelectedItem="{Binding ValueSearch.SelectedRefineType, Mode=TwoWay}"
                             IsVisible="{Binding ValueSearch.IsNumericMode}"
@@ -2344,8 +2392,8 @@
 
                   <!-- Results filter: hide engine / framework hits + substring
                        filter. Both re-derive the grid view from the unfiltered
-                       scan results client-side (no re-scan). They used to own a
-                       docked row of their own; on a WrapPanel they just wrap. -->
+                       scan results client-side (no re-scan). On a WrapPanel
+                       they just wrap. -->
                   <CheckBox Content="Ignore system assemblies (Unity*/System*/…)"
                             IsChecked="{Binding ValueSearch.IgnoreSystemAssemblies, Mode=TwoWay}"
                             VerticalAlignment="Center"/>
@@ -2388,9 +2436,8 @@
 
               <!-- Group mode: 2..4 slot input rows + the group scan loop.
                    The action row leads (mode switch, slot add / remove, the
-                   scan buttons, and the "Ignore system assemblies" filter that
-                   used to hang below the slots on a line of its own); the slot
-                   rows follow. -->
+                   scan buttons, and the "Ignore system assemblies" filter);
+                   the slot rows follow. -->
               <StackPanel DockPanel.Dock="Top" Margin="0,0,0,4" Spacing="4"
                           IsVisible="{Binding ValueSearch.IsGroupMode}">
                 <StackPanel.Styles>
@@ -2575,17 +2622,17 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 29b — Snapshot &amp; Diff tab. Default "全抓" capture
+          <!-- Snapshot &amp; Diff tab. Default "全抓" capture
                scope (every assembly the runtime reports) + diff between
                any two snapshots in memory. UI strategy C: synthetic-type
                filtering is local (checkbox), not DLL-side. -->
           <TabItem Header="Snapshot" IsVisible="{Binding ExperimentalEnabled}">
-            <!-- Single-cell Grid (2026-08-18): the Diff / Group panels are
+            <!-- Single-cell Grid: the Diff / Group panels are
                  mutually exclusive, so they overlap in one cell. The shared
-                 mode ToggleSwitch used to own RowDefinitions="Auto" above
-                 both of them — a whole row (~36 px off the result grid) for
+                 mode ToggleSwitch rides each panel's own toolbar: a row above
+                 both would take ~36 px off the result grid for
                  one control that is only touched when the user switches
-                 modes. It now rides each panel's own toolbar instead. -->
+                 modes. -->
             <Grid>
             <DockPanel Margin="6" IsVisible="{Binding !Snapshot.IsGroupMode}">
 
@@ -2593,18 +2640,15 @@
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs off the
-                   right edge, which is why the Snapshot-debug button used to
-                   be unreachable at 1080p. A WrapPanel wraps instead.
+                   right edge, which puts the Snapshot-debug button out of
+                   reach at 1080p. A WrapPanel wraps instead.
 
-                   Capture config moved to the modeless CaptureWindow
-                   (📸 New snapshot…) on 2026-06-05; progress + Cancel live
+                   Capture config lives in the modeless CaptureWindow
+                   (📸 New snapshot…); progress + Cancel live
                    there and the status strip below mirrors it.
 
-                   The tab used to stack SIX docked rows above the diff grid
-                   (mode switch, actions, 2-line status, DB strip, A/B +
-                   persistence + persistence-status, Filters expander header).
                    Anything that is not part of the capture → diff → read loop
-                   now hangs off a ToggleButton strip and costs 0 px until the
+                   hangs off a ToggleButton strip and costs 0 px until the
                    user asks for it — a collapsed Expander does NOT, it still
                    charges ~40 px for its header. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
@@ -2713,7 +2757,7 @@
                 </WrapPanel>
               </Border>
 
-              <!-- Phase 29c-5: cross-session / cross-build banner. Kept as its
+              <!-- Cross-session / cross-build banner. Kept as its
                    own gated Border rather than folded into the status strip —
                    it is a warning with an actionable opt-out checkbox, and
                    merging would tint every ordinary status line amber. Empty
@@ -2784,13 +2828,11 @@
               </Border>
 
               <!-- Snapshot store strip — behind the 🗄 Store toggle, 0 px when
-                   closed. Merges what used to be THREE permanently docked rows
-                   (~90 px charged to the diff grid on every diff):
+                   closed. Merges three strips:
 
-                     * Phase 29c-7 DB status line + 📁 folder / ⚙ settings,
-                       plus the cumulative held-snapshot memory banner that was
-                       folded in on 2026-06-05;
-                     * Phase 29c-4 per-side persistence row — Save flips the
+                     * DB status line + 📁 folder / ⚙ settings,
+                       plus the cumulative held-snapshot memory banner;
+                     * per-side persistence row — Save flips the
                        envelope from in-memory only ("💾 not saved") to on-disk
                        ("✓ saved"); Delete removes from BOTH memory AND the DB,
                        whereas Drop A/B on the row above only frees memory;
@@ -2867,13 +2909,12 @@
                 </WrapPanel>
               </Border>
 
-              <!-- Filter bar — Phase 29 polish: noise-reduction filters
+              <!-- Filter bar — noise-reduction filters
                    layered over Strategy C synthetic-type masking. Row 1 =
                    structural toggles; Row 2 = textual / numeric narrowing.
-                   Was an Expander (IsExpanded=False), which STILL charged
-                   ~40 px for its header on every diff even while collapsed.
-                   It now hangs off the 🔍 Filters toggle on the toolbar and
-                   costs 0 px when off. Body unchanged. -->
+                   It hangs off the 🔍 Filters toggle on the toolbar and
+                   costs 0 px when off (a collapsed Expander still charges
+                   ~40 px for its header). -->
               <Border DockPanel.Dock="Top" Margin="0,0,0,6" Padding="6"
                       Background="#1F808080" CornerRadius="3"
                       IsVisible="{Binding Snapshot.ShowFiltersPanel}">
@@ -2881,7 +2922,7 @@
                   <StackPanel.Styles>
                     <!-- WrapPanel has no Spacing; give wrapped children a uniform
                          gap so the filter rows WRAP instead of overflowing the
-                         window at high DPI (2026-06-05). -->
+                         window at high DPI. -->
                     <Style Selector="WrapPanel > :is(Control)">
                       <Setter Property="Margin" Value="0,0,12,4"/>
                     </Style>
@@ -2890,8 +2931,8 @@
                     <CheckBox Content="Hide synthetic types"
                               IsChecked="{Binding Snapshot.HideSyntheticTypes, Mode=TwoWay}"
                               ToolTip.Tip="Hide rows whose class name starts with '&lt;' (compiler-generated: &lt;Module&gt;, &lt;&gt;f__AnonymousType*, &lt;&gt;c, &lt;Start&gt;d__N, async-state-machines). These are usually false-positive 'instances' from wide-scan picking up metadata references — not real game objects."/>
-                    <!-- "Changed" trichotomy (Phase 29-polish 2026-05-29):
-                         the single Changed checkbox was split into three
+                    <!-- "Changed" trichotomy:
+                         Changed is split into three
                          sub-toggles so the user can express direction
                          filters via set unions with Unchanged:
                            ≥  →  Unchanged + Increased
@@ -3072,17 +3113,13 @@
             <!-- Group mode: find objects holding 2–4 values at distinct fields -->
             <DockPanel Margin="6" IsVisible="{Binding Snapshot.IsGroupMode}">
 
-              <!-- Group toolbar (2026-08-18). The run controls were a
-                   horizontal StackPanel sitting BELOW the value slots, so
-                   Group mode paid for the shared mode row on top AND a
-                   separate action row further down. Both collapse into this
-                   one WrapPanel: the mode ToggleSwitch rides along, and a
+              <!-- Group toolbar: one WrapPanel carries the mode ToggleSwitch
+                   and the run controls, and a
                    WrapPanel wraps instead of running the buttons off the
                    right edge at 1080p the way a StackPanel does.
 
-                   The "(relative predicates need snapshot B)" caption is gone
-                   — it restated the predicate ComboBox tooltip, so it moved
-                   onto Run group's tip rather than holding a permanent line. -->
+                   The "(relative predicates need snapshot B)" hint is part of
+                   Run group's tip rather than holding a permanent line. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
                 <WrapPanel.Styles>
                   <Style Selector="WrapPanel > :is(Control)">
@@ -3106,7 +3143,7 @@
                           VerticalAlignment="Center"/>
               </WrapPanel>
 
-              <!-- Gated (2026-08-18): an ungated status Border holds its strip
+              <!-- Gated: an ungated status Border holds its strip
                    open forever, including before the first group run. -->
               <Border DockPanel.Dock="Top" Margin="0,0,0,6" Padding="6,3"
                       Background="#1F808080" CornerRadius="3"
@@ -3193,24 +3230,17 @@
             </Grid>
           </TabItem>
 
-          <!-- Phase 29d — SPC Query tab. N snapshots × N predicates
+          <!-- SPC Query tab. N snapshots × N predicates
                killer use case: identify a field by its value SIGNATURE
                across multiple game sessions (e.g. 10160 → 9910 → 9410
                → 9410 across 4 sessions uniquely locates the 銀兩
                GameStat by its spending pattern, no matter how much
                noise is in the heap). -->
           <TabItem Header="SPC Query" IsVisible="{Binding ExperimentalEnabled}">
-            <!-- SPC Query chrome pass (2026-08-18).
+            <!-- SPC Query chrome: the tab's entire job is reading two
+                 DataGrids, so permanent rows above them are kept to a minimum.
 
-                 The tab used to open with a docked ToggleSwitch row, then FOUR
-                 stacked banners (busy / status / error / mode — three of them
-                 ungated, so ~90 px of strip stayed open on an idle tab), then
-                 an always-IsExpanded "🔍 Filters" Expander, then a Run row,
-                 then a SemiBold caption above each of the two grids. That is
-                 ~230 px of permanent chrome on a tab whose entire job is
-                 reading two DataGrids.
-
-                 Single and Group are mutually exclusive panels, so each now
+                 Single and Group are mutually exclusive panels, so each
                  owns one wrapping toolbar and one banner strip. The mode
                  ToggleSwitch rides on BOTH toolbars instead of holding a
                  docked row of its own: two controls, one TwoWay source, only
@@ -3247,10 +3277,9 @@
                                 ToolTip.Tip="Single = one field's value sequence vs a per-snapshot predicate chain. Group = find objects where 2–4 fields EACH follow their own chain across the snapshots, at distinct offsets."/>
 
                   <!-- The "Tip: at least 2 snapshots; first predicate must be
-                       absolute…" caption that used to sit beside this button
-                       said the same thing as the idle status line and as the
-                       preflight error the VM raises anyway — it is a ToolTip
-                       now instead of a permanent half-row. -->
+                       absolute…" text says the same thing as the idle status
+                       line and as the preflight error the VM raises, so it is a
+                       ToolTip instead of a permanent half-row. -->
                   <Button Content="▶ Run SPC Query"
                           Command="{Binding SpcQuery.RunCommand}"
                           MinWidth="180" Padding="10,4"
@@ -3632,7 +3661,7 @@
             </Grid>
           </TabItem>
 
-          <!-- Phase 29e-2 — Class Pivot tab. SPC asks "for every
+          <!-- Class Pivot tab. SPC asks "for every
                field, does its value sequence match these predicates?"
                Pivot asks the inverse — "for class C, group instances
                by a key field (e.g. _propertyID), and show how a value
@@ -3642,18 +3671,16 @@
                address (which drifts on every game launch). -->
           <TabItem Header="Class Pivot" IsVisible="{Binding ExperimentalEnabled}">
             <DockPanel Margin="6">
-              <!-- Wave B — every mode lives behind a toolbar button that opens
+              <!-- Every mode lives behind a toolbar button that opens
                    a dialog (bound to the shared PivotViewModel). The tab body is
                    one banner + the Results grid, so results get the whole height
                    instead of being squeezed under stacked panels.
 
-                   2026-08-18 density pass: this toolbar was a WrapPanel already,
-                   but it carried SEVEN dialog launchers, so it wrapped to two
-                   rows at 1080p before the user had done anything. Only the two
+                   Only the two
                    steps of the core loop keep a permanent slot — pick snapshots,
                    then run the query. The five helpers that answer "which class
                    / which field?" are discovery aids used once at the start of a
-                   hunt, so they moved into the “Discover” flyout and now cost
+                   hunt, so they live in the “Discover” flyout and cost
                    nothing but that one button's width. -->
               <Border DockPanel.Dock="Top" Margin="0,0,0,6" Padding="6,4"
                       Background="#1F808080" CornerRadius="3">
@@ -3696,13 +3723,11 @@
                     </Button.Flyout>
                   </Button>
 
-                  <!-- Wave A — busy indicator. Engine compute runs off the UI
+                  <!-- Busy indicator. Engine compute runs off the UI
                        thread (Task.Run), so this indeterminate bar actually
                        animates and the rest of the app stays responsive while a
-                       snapshot query is running. It used to be its own docked
-                       Border with the bar stacked under a caption (~46 px while
-                       running); riding along on the toolbar row says the same
-                       thing and docks nothing. Still gated on IsRunning, so it
+                       snapshot query is running. It rides along on the toolbar
+                       row and docks nothing; gated on IsRunning, so it
                        is 0 px when idle. -->
                   <ProgressBar IsIndeterminate="True" Width="90" Height="4"
                                Minimum="0" Maximum="100"
@@ -3717,12 +3742,11 @@
 
               <!-- One banner, three voices.
 
-                   The tab used to dock THREE strips in a row — status, error,
-                   mode — each with its own padding + 6 px margin, ~80 px of
-                   chrome the moment a cross-build pivot had anything to say.
-                   They are mutually informative (mode explains what the run did,
+                   Status, error and mode are mutually informative (mode
+                   explains what the run did,
                    error explains why it did nothing, status carries the result
-                   line), so they are one Border now with a gated line each.
+                   line), so they are one Border with a gated line each, not
+                   three docked strips.
 
                    The Border's gate is a VM bool, not a converter: XAML has no
                    OR without a MultiBinding converter, and gating the whole
@@ -3749,18 +3773,15 @@
                 </StackPanel>
               </Border>
 
-              <!-- Wave B — the Results grid is the whole tab body (the snapshot
-                   picker + all config panels moved into the toolbar dialogs
-                   above). The "Pivot results — configure via the toolbar above,
-                   then Run from Pivot query…" header that used to sit here was
-                   pure instruction the toolbar tooltips already give, and it
-                   cost ~24 px on every visit — deleted along with the DockPanel
-                   that existed only to hold it above the grid. -->
+              <!-- The Results grid is the whole tab body (the snapshot
+                   picker + all config panels live in the toolbar dialogs
+                   above). No header above it: the toolbar tooltips already
+                   give the instruction one would carry. -->
               <Border Padding="0"
                       Background="#1F808080" CornerRadius="3">
                 <!-- Collision + key columns are sortable via the
                      manual AOT-safe handler. Trajectory wraps + has a
-                     tooltip (29e-2 polish), so it stays star-sized to
+                     tooltip, so it stays star-sized to
                      fill remaining width — no truncation to scroll
                      past. -->
                 <DataGrid Name="PivotResultsGrid"
@@ -3824,13 +3845,11 @@
                universal player chain. -->
           <TabItem Header="Teleport" IsVisible="{Binding ExperimentalEnabled}">
             <!-- ==================================================================
-                 Density pass (2026-08-18)
+                 Chrome density
 
-                 No DataGrid on this tab, so the chrome problem showed up as
-                 ~1700 px of stacked cards (about two screens) inside a
-                 ScrollViewer: World tweaks and the hotkey table sat below the
-                 fold, and their fixed-column Grids (8 and 6 columns) ran off
-                 the right edge before the window was narrow enough to matter.
+                 No DataGrid on this tab: the chrome is stacked cards inside a
+                 ScrollViewer, and fixed-column Grids would run off the right
+                 edge of a narrow window.
 
                  Same three moves as the Inspector tab:
                    * every control row is a WrapPanel — a horizontal StackPanel

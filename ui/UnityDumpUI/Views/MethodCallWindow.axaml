@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UnityDumpUI.ViewModels"
+        xmlns:views="using:UnityDumpUI.Views"
         x:Class="UnityDumpUI.Views.MethodCallWindow"
         x:DataType="vm:MethodCallViewModel"
         Width="780" Height="600"
@@ -39,7 +40,7 @@
                  FontFamily="Consolas,Cascadia Mono,monospace" />
     </Grid>
 
-    <!-- Phase 20-MT: opt-in main-thread marshaling. Off by default for
+    <!-- Opt-in main-thread marshaling. Off by default for
          pure-managed methods (Math.Abs / String.Concat); flip on for
          Unity engine APIs that touch the scene graph (Transform.parent,
          GameObject.name, anything in UnityEngine.* that crashes when
@@ -52,13 +53,14 @@
 
     <!-- Bottom action bar -->
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
-      <TextBlock DockPanel.Dock="Left"
+      <TextBlock DockPanel.Dock="Top"
                  Text="{Binding StatusMessage}"
-                 VerticalAlignment="Center"
                  Foreground="#FF7B7B7B"
-                 TextWrapping="NoWrap" />
+                 TextWrapping="Wrap"
+                 Margin="0,0,0,6" />
+      <views:CePushWarningBar DockPanel.Dock="Top" DataContext="{Binding PushGuard}" Margin="0,0,0,6" />
       <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-        <!-- Phase 22e: push the current inputs to CE's address list as
+        <!-- Push the current inputs to CE's address list as
              an AA script (via AOBMaker bridge). Hidden when the parent
              window didn't wire a bridge so the button doesn't tease a
              feature that won't work. -->
@@ -175,7 +177,7 @@
                             Binding="{Binding Name}"
                             IsReadOnly="True"
                             FontFamily="Consolas,Cascadia Mono,monospace" />
-        <!-- Phase 19d-3 — smart-typed value editor: TextBox / NumericUpDown /
+        <!-- Smart-typed value editor: TextBox / NumericUpDown /
              ComboBox picked per row via MethodCallParamRow.EditorKind.
              Sized integer params render NumericUpDown bounded to the type's
              range (clamps invalid input at the editor instead of post-Call);
@@ -216,11 +218,9 @@
                     </DataTemplate>
                   </ComboBox.ItemTemplate>
                 </ComboBox>
-                <!-- Phase 19d-3 polish: System.Boolean gets an
+                <!-- System.Boolean gets an
                      AutoCompleteBox suggesting true/false while still
-                     accepting any text that bool.TryParse can consume
-                     (matches user feedback "可以選 true/false，但是不
-                     強制只能這二個值"). -->
+                     accepting any text that bool.TryParse can consume. -->
                 <AutoCompleteBox Text="{Binding ValueText, Mode=TwoWay}"
                                  ItemsSource="{Binding BoolSuggestions}"
                                  FilterMode="StartsWith"

@@ -8,17 +8,46 @@ script that talks to it.
 
 | Property | Value |
 | --- | --- |
-| Pipe name | `\\.\pipe\DiscreteBfx` |
+| Pipe name | `\\.\pipe\DiscreteBfx_<pid>`, one per game process (the game's process id in decimal). The DLL also serves the [legacy name](#pipe-names) `\\.\pipe\DiscreteBfx` while no other process owns it |
 | Direction | duplex (`InOut`) |
 | Framing | line-delimited UTF-8 JSON; each request and each response is one line terminated with `\n` |
-| Concurrency | up to 4 concurrent client connections (`kMaxPipeInstances = 4`), each served on its own worker thread; sessions (`snapshot*`, `beginValueScan`, `beginGroupScan`) are isolated per connection (`ownerClientId`) |
-| Lifetime | created by `Discrete_StartPipe` after `Discrete_Init`; torn down by `Discrete_StopPipe` or DLL unload |
+| Concurrency | up to 4 clients at a time (`kMaxClients`) over both names together, each served on its own worker thread; sessions (`snapshot*`, `beginValueScan`, `beginGroupScan`) are isolated per connection (`ownerClientId`), and so is cancellation (see [`cancelScan`](#cancelscan)) |
+| Lifetime | created by `Discrete_StartPipe` after `Discrete_Init`; torn down by `Discrete_StopPipe` or `Discrete_Shutdown`. A name is never shared between processes: while another one owns it, the server retries every 0.25–2 s and the pipe comes up as soon as the name is free. Each name has an acceptor thread of its own, so a refused one does not delay the other |
+| Line cap | a request line longer than 1 MiB is read to its end, skipped and answered with `-32600` and `"id": null`; the connection stays usable. A line that passes 64 MiB without a `\n` gets the client disconnected |
+
+### Pipe names
+
+`\\.\pipe\DiscreteBfx_<pid>` leads to process `<pid>` and to nothing else, which is
+why a client that knows its game dials that name. A game's pipe is found without
+opening any: list `\\.\pipe\` for the prefix. A listed name is a live server.
+
+`\\.\pipe\DiscreteBfx` (legacy) is the one name every DLL served before. A newer DLL
+still serves it when it can own it, so saved tables, older scripts and older UIs keep
+working with a single game. With several games it leads to whichever came first, so a
+client may use it only for an older DLL, and only after proof:
+
+- **by process**: `GetNamedPipeServerProcessId` on the connection, or
+- **by `handshake` on the same connection**: its `pid` must be the wanted process. A
+  DLL that sends no `pid` is compared by `game_pointer_size` and `game_module`.
+
+A connection never changes the process it leads to; a name can, between two
+connections. DiscreteUI (`GamePipeConnector`) and the Lua bridge (the *Pipe transport*
+block of `discrete_utils.lua`, `unity_invoke.lua` and `unity_symbols.lua`) follow
+this. `Discrete_IsPipeListening` answers for the own name,
+`Discrete_IsLegacyPipeListening` for the legacy one; a DLL without the latter export
+has the legacy name only.
+
+The client limit is shared, and an instance is offered only while a slot is free: with
+every slot taken, an open of either name fails with `ERROR_PIPE_BUSY`, as a full pipe's
+does. Two clients that go for the last slot through the two names at the same moment
+may both get a connection; one of them is dropped at once. No client is connected and
+left waiting.
 
 Open from PowerShell:
 
 ```powershell
 $client = New-Object System.IO.Pipes.NamedPipeClientStream(
-    '.', 'DiscreteBfx', 'InOut')
+    '.', "DiscreteBfx_$gamePid", 'InOut')
 $client.Connect(5000)
 $writer = New-Object System.IO.StreamWriter($client); $writer.AutoFlush = $true
 $reader = New-Object System.IO.StreamReader($client)
@@ -63,12 +92,12 @@ Error codes raised by the dispatcher itself:
 | `-32700` | request line was not valid JSON |
 | `-32600` | request had no `cmd` field or exceeded max frame size |
 | `-32601` | `cmd` not registered (unknown command) |
-| `-32000` | handler threw a C++ exception (message is `what()`) |
+| `-32000` | handler threw a C++ exception (message is `what()`). A scan whose worker ran out of memory in the game process answers this way: it never returns the partial result |
 | `-32603` | internal: response failed to serialize (rare; should not happen with `error_handler_t::replace`) |
 
 **Handler-level errors (`result.error`):** Once a command dispatches to its
 handler, business/runtime failures (e.g. runtime not resolved, class not found,
-bad arg value, runtime poisoned) are returned inside `result` with an
+bad arg value, runtime faulted) are returned inside `result` with an
 `"error": "<message>"` string field rather than an envelope `error`. Every
 typed result DTO in `ProtocolModels.cs` exposes `Error` so callers can always
 inspect handler-level failures alongside envelope errors:
@@ -79,6 +108,25 @@ inspect handler-level failures alongside envelope errors:
 
 When you get `result.error`, the rest of the result object may carry partial
 context (e.g. `step`, `address`, `trace` for `resolvePointer`).
+
+**Runtime fault:** when a memory fault unwound out of a Mono / IL2CPP call that
+may have held a runtime lock, every command that could enter the runtime again is
+refused before its handler runs, so that no pipe slot blocks on a lock nobody
+releases:
+
+```jsonc
+{ "id": 1, "result": { "ok": false, "error": "runtime_corrupted_restart_game",
+                       "reason": "SEH fault 0xC0000005 inside mono_class_vtable ..." } }
+```
+
+Still answered: raw memory access, sessions that only re-read memory
+(`refineValueScan`, `refineGroupScan`, `end*`, `snapshotEnd`), `cancelScan`, the
+symbol map, the dispatcher and keep-foreground commands, the offline
+`il2cppGetMetadata*` family, `ping`, and `handshake` — which then carries
+`runtime_faulted: true`, `runtime_fault_reason`, and the last known
+`assemblies_count`. The list is `kCommandsSafeAfterFault` in
+`dll/src/shared/RuntimeGate.h`; a command that is not on it is gated. Only
+restarting the game clears the state.
 
 ## Common argument conventions
 
@@ -139,6 +187,8 @@ Identifies the runtime, the DLL build, and the backend it's compiled for.
 // result:
 {
   "engine": "Unity",
+  "pid": 12345,                   // the game process this DLL lives in
+  "legacy_pipe": true,            // this process also owns the legacy pipe name (absent: it has no other)
   "backend": "IL2CPP",            // detected from the host process
   "dll_variant": "IL2CPP",        // which DLL variant is loaded
   "game_module": "Game.exe",
@@ -350,6 +400,18 @@ Args: class spec.
 `flags` is the raw CLR `FieldAttributes` / `MethodAttributes` bitfield.
 The `static` boolean is `(flags & 0x10) != 0` for fields.
 
+What the runtime says about an instance field's type is added where the type name
+does not give it (BCL scalars, static fields and absent facts are left out):
+`is_enum`, `is_value_type`, `underlying_type` (enums), `value_size` (inline size of a
+value type, enums included). The class itself carries `value_size` when it is a value
+type. A generic class, whose definition has no layout, gets no `value_size`.
+
+`enum_class` (`{"assembly", "namespace", "name"}`) is the exact class of an enum field, or
+of the enum elements of a `T[]` field, ready for [`getEnumValues`](#getenumvalues-both): a
+type name spells a nested enum like a namespace, and does not tell two assemblies apart.
+A nested one is `Outer/Inner`; inside a generic class it is the definition's,
+``Outer`1/Inner``. `walkInstance` fields and dictionary pairs carry it too.
+
 ### `getFieldInfo` *(Both)*
 
 Args: class spec + `"field": "<name>"`. Same per-field shape as `getClassInfo`.
@@ -401,7 +463,7 @@ pipe RPC (used by batch SDK header / symbol exporters).
 //   "rows": [
 //     { "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Player",
 //       "parent": { "namespace": "UnityEngine", "name": "MonoBehaviour" },
-//       "fields": [...], "methods": [...], "error": null }
+//       "fields": [...], "methods": [...], "value_size": 12, "error": null }
 //   ],
 //   "count": 1503,
 //   "scanned": 1503,
@@ -455,7 +517,7 @@ that's the `Il2CppClass*` (the first qword of every object); in Mono it's the
 **`fieldFilter` predicate** — each entry: `{ "offset": <uint>, "type": <managed type>, "op": <op>, "value": <operand> }`
 - `type`: numeric (`System.Int32`/`UInt32`/`Int64`/`UInt64`/`Int16`/`UInt16`/`Byte`/`SByte`/`Single`/`Double`/`Boolean`/`Char`), pointer (`ptr`/`System.IntPtr`/`System.UIntPtr`/`ref`/`object`), or `string`/`System.String`.
 - `op`: numeric → `==`,`!=`,`<`,`<=`,`>`,`>=`,`nonzero`(default),`zero`; pointer → `nonnull`(default),`null`,`==`,`!=`; string → `nonempty`,`empty`,`==`,`!=`,`contains`.
-- `value`: numeric/bool for numeric ops; hex string or number for pointer `==`/`!=`; string for string ops. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`.
+- `value`: numeric/bool for numeric ops (integers compare exactly, so a 64-bit operand may also be a decimal / `0x` string); hex string or number for pointer `==`/`!=`; string for string ops. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`. A malformed predicate keeps the candidate.
 - Example — isolate Core Keeper's local player: `"fieldFilter":[{"offset":1532,"type":"System.Int32","op":"==","value":1}]` (`playerIndex==1`, offset `0x5FC`). The same engine works for any game by supplying a different predicate.
 
 ```jsonc
@@ -561,6 +623,37 @@ If the address is unreadable, the decoded entry carries `"error":
 The string layout (`length` at `+0x10`, UTF-16 chars at `+0x14`) is identical
 between Mono-bdwgc and IL2CPP, so the same decoder serves both backends.
 
+### `walkInstances` *(Both)*
+
+Several `walkInstance` requests in one round trip. Each item is the `args` object
+of one `walkInstance` (every form of it, `klass_from_header_addr` included) and
+runs through the same handler: same validation, same per-walk thread attach, same
+trace lines in the walk log.
+
+| Arg | Type | Notes |
+| --- | --- | --- |
+| `items` | array of objects | required, at most 256 (`WalkBatch::kMaxItems`); more is an error and walks nothing |
+| `timeLimitMs` | int | optional, default 250, clamped to 20–5000 |
+| `byteLimit` | int | optional, default 4 MiB, clamped to 64 KiB–16 MiB; an estimate of the reply, checked between items |
+
+```jsonc
+// → {
+//   "requested": 3,
+//   "count": 2,                 // results returned
+//   "stop": "time",             // only when shorter than the request:
+//                               // "time" | "bytes" | "cancelled" | "runtime_faulted"
+//   "results": [ { <walkInstance result> }, { "error": "..." } ]
+// }
+```
+
+`results[i]` answers `items[i]`, with its own `error` where that walk failed; one bad
+item does not fail the rest. The bounds are checked between items and the first item
+always runs, so a client that resends the remaining items makes progress (a
+`"cancelled"` reply may be empty). Like `walkInstance` it is refused as a whole after a
+runtime fault; a fault that latches half way ends it with
+`"stop": "runtime_faulted"`. It owns a cancellation scope, so `cancelScan` and a
+disconnect end it. Probe for it with the handshake's `commands`.
+
 ### `setInstanceField` *(Both)*
 
 Phase 21a — **inverse of `walkInstance`'s per-field read**. Given an instance
@@ -580,7 +673,7 @@ proper GC-root marshaling, deferred to v2.
 | `address` | address | required; instance start (first qword is the class header) |
 | `fieldOffset` | int | required; cumulative bytes from `address` to the field storage (0 if `address` already points at the field). Must be in `[0, 16_777_216]`. |
 | `type` | string | required; one of `bool` / `int8` / `uint8` / `int16` / `uint16` / `int32` / `uint32` / `int64` / `uint64` / `float` / `double` / `char` / `address`. CLR names (`System.Int32`, `System.Boolean`, …) also accepted. |
-| `value` | typed | required; JSON number for numeric types, `true`/`false` (or 0/1) for `bool`, `0x...` hex string for `address`, single-char string or numeric code point for `char`. |
+| `value` | typed | required; JSON number for numeric types, `true`/`false` (or 0/1) for `bool`, `0x...` hex string for `address`, single-char string or numeric code point for `char`. Integer types also accept a decimal / `0x` string, and refuse a fractional or out-of-range value instead of truncating it. |
 
 ```jsonc
 // → {
@@ -758,26 +851,32 @@ single Unity field, returns every method that reads or writes it.
   matching `ldfld`(0x7B) / `ldflda`(0x7C) / `stfld`(0x7D) / `ldsfld`(0x7E)
   / `ldsflda`(0x7F) / `stsfld`(0x80) operand tokens against the target
   field's `mono_class_get_field_token`. Exact, no false positives.
+  MemberRef (`0x0A`) operands — fields of generic types, in any instantiation —
+  are decided from the metadata rows (field name + declaring type), so nothing is
+  loaded. Operands that could not be decided are counted in `note`.
 * **IL2CPP static** fields: resolve the field's static-storage absolute
   address via `il2cpp_class_get_static_data(klass) + field.offset`, scan
   `GameAssembly.dll`'s `.text` for `mov reg, [rip+disp32]` /
   `lea reg, [rip+disp32]` / `mov [rip+disp32], reg` instructions whose
   absolute target matches (+ a class-pointer chain detector + lazy-init slot
   scanner fallback for runtime-heap `static_fields`), then attribute each hit
-  to its enclosing method via binary search against a sorted method-pointer
-  index. `confidence: "exact"`.
+  to its enclosing method: the `.pdata` entry covering the hit, followed through
+  chained entries (shrink-wrapped or cold code) to the function's primary entry,
+  must be a method of the scanned assembly. `confidence: "exact"`.
 * **IL2CPP instance** fields: decode the **declaring class's own
   methods** for `[gpReg + fieldOffset]` accesses (base ≠ `rip`/`rsp`/`rbp`,
   no index, `disp == field.offset`), classified read/write by the memory
   operand's action (`lea` → read). `confidence: "heuristic"` — the
   displacement match is not taint-checked against `this`, and the field
   header carries **no** `staticAddress` (instance fields have no single
-  storage address). Method end is the next method's AOT entry, clamped to
-  start+8 KB / the section end, terminated at `int3` padding.
+  storage address). Method end is the end of the method's contiguous `.pdata`
+  fragments, clamped to the next method's AOT entry / start+8 KB / the section
+  end, terminated at `int3` padding. The first field of a struct sits at offset 0,
+  which compiled code encodes without a displacement; such a field yields no rows
+  and a `note` that says so.
 
-**Scope (v1)**: same-assembly references only — cross-assembly access
-uses MemberRef tokens (Mono) / methods in other images (IL2CPP), both
-deferred to v2 if a consumer asks. IL2CPP instance scan is additionally
+**Scope**: same-assembly references only — methods of other assemblies are
+not scanned. IL2CPP instance scan is additionally
 scoped to the **declaring class** (references from other classes / inlined
 accessors are missed; prefer Mono for exactness).
 
@@ -789,6 +888,11 @@ accessors are missed; prefer Mono for exactness).
 | `fieldName` | string | required; field simple name. |
 | `kind`      | string | optional; `"any"` (default) / `"read"` / `"write"`. |
 | `limit`     | int    | optional; cap on returned rows. Default 200, hard cap 5000. |
+
+`truncated: true` means references may be missing: the scan stopped at `limit`,
+or memory ran out. On IL2CPP the class-pointer chain scan stops at `limit` chains
+before the `kind` filter and the assembly attribution, so fewer rows than `limit`,
+even none, can be truncated; scan again with a larger `limit`.
 
 ```jsonc
 // Mono response shape (instance field PLY_WORK.HP)
@@ -941,7 +1045,7 @@ primitive elements decode inline using the same per-type table as
 | `address` | address | required; start of the `MonoArray` / `Il2CppArray` header |
 | `elementType` | string | optional managed-type name, e.g. `"System.Int32"`, `"MainGame.CARRYITEM"`. Required for primitive decoding. |
 | `limit` | uint | optional, default 256, capped at 4096 |
-| `elementSize` | uint | optional width hint for struct arrays the decoder can't introspect |
+| `elementSize` | uint | optional stride for struct arrays the decoder can't introspect; above 1 MiB is an error |
 | `elementAssembly` | string | optional element-class spec; when supplied the active backend resolves the class via `class_from_name` and fills `element_size` / `is_pointer` / `element_class_*` from `class_value_size` + `class_is_valuetype`. Lets the caller skip width hints for struct arrays. |
 | `elementNamespace` | string | empty string for top-level types |
 | `elementName` | string | element class simple name |
@@ -981,6 +1085,10 @@ that pointer.
 // }
 ```
 
+The stride is never clamped. An element with neither a decodable type nor a
+pointer carries its raw bytes in `hex`, cut at 4096 bytes with
+`hex_truncated: true`.
+
 For primitive arrays the per-element shape carries `value` (or `string` /
 `error` etc., same shape as `walkInstance.fields[]`). Soft errors land in the
 top-level `error` (e.g. `"header unreadable"`, `"implausible length — not a
@@ -990,14 +1098,25 @@ managed array?"` when the qword at `+0x18` exceeds 16 Mi).
 
 ## Enum decoding
 
-### `getEnumValues`
+### `getEnumValues` *(Both)*
 
-* **IL2CPP**: combines runtime + metadata. Verifies `parent.name == "Enum"`,
-  then for each declared field reads its `FieldDefault` blob from
-  `global-metadata.dat` and decodes it as an
-  [ECMA-335 §II.23.2 compressed signed integer](https://ecma-international.org/publications-and-standards/standards/ecma-335/).
-* **Mono**: stub. Full decode needs `mono_field_get_data` and
-  `mono_class_enum_basetype` resolver bindings (planned).
+The named members of an enum: a class whose parent is `System.Enum` (a class
+derived from some other `Enum` is not one). The width comes from the runtime `value__` field
+(`underlying_type`), and each member's constant is decoded with it.
+
+* **IL2CPP**: finds the class's own type in `global-metadata.dat`, by its image and token,
+  else by its declaring chain with the namespace of the outermost type; never by a name
+  alone, and a tie is an error. Then reads each literal's `FieldDefault` blob and decodes
+  it as libil2cpp does:
+  * metadata v28 and later: `Int32` / `UInt32` are compressed. The unsigned form
+    is ECMA-335 II.23.2 (1 / 2 / 4 bytes), plus `F0` + a little-endian uint32,
+    `FE` = 0xFFFFFFFE and `FF` = 0xFFFFFFFF. `Int32` carries its sign in bit 0 of
+    that value (`02` = 1, `01` = -1, `FF` = `Int32.MinValue`). This is not
+    ECMA-335's compressed signed integer.
+  * every other width, and every width before v28: raw little-endian.
+* **Mono**: reads the literal through `mono_field_get_data`, whose blob is a
+  compressed length followed by the raw little-endian value. Needs that export;
+  otherwise `error` + `hint`.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
@@ -1006,25 +1125,31 @@ managed array?"` when the qword at `+0x18` exceeds 16 Mi).
 ```jsonc
 // IL2CPP result:
 {
-  "namespace": "UnityEngine", "name": "CameraType",
+  "assembly": "UnityEngine.CoreModule",
+  "namespace": "UnityEngine", "name": "CameraType",   // a nested enum: "Outer/Inner"
+  "underlying_type": "System.Int32",
   "count": 5,
   "values": [
     { "name": "Game",       "field_index": <int>, "value": 1,
-      "enc_bytes": 1, "raw_hex": "02..." },
+      "enc_bytes": 1, "encoding": "compressed", "raw_hex": "02..." },
     { "name": "SceneView",  "field_index": <int>, "value": 2,
-      "enc_bytes": 1, "raw_hex": "04..." },
+      "enc_bytes": 1, "encoding": "compressed", "raw_hex": "04..." },
     ...
   ]
 }
+// Mono entry: { "name": "...", "type": "...", "value": 1, "enc_bytes": 4,
+//               "blob_prefix_bytes": 1, "raw_hex": "04..." }
 ```
 
-`enc_bytes` (1 / 2 / 4) tells you how many bytes the compressed-int decoder
-consumed. `raw_hex` is the first 8 bytes of the FieldDefault blob — useful
-for re-decoding if the underlying type isn't Int32 (the current decoder
-doesn't yet honor the underlying enum type; that lands with Phase 5
-segment 2d).
+`enc_bytes` is the encoded size of the value and `encoding` (`raw_le` /
+`compressed`, IL2CPP integers) how it was read. `raw_hex` is the start of the
+blob. A member whose blob cannot be decoded has `decode_error` and no `value`.
 
-Soft errors: `class is not an enum`, `type not found in metadata: ...`.
+`assembly` is the one that declares the enum, which the request's need not be.
+
+Soft errors: `class is not an enum` (with `parent`), `type not found in metadata: ...`,
+`ambiguous in metadata: ...`. A `hint` beside the error means that no enum can be listed
+in this game.
 
 ---
 
@@ -1125,25 +1250,29 @@ Unity-aware CE-style memory scanning. Raw value hits are resolved back to
 owning managed instances and fields via `ReverseLookupIndex` / `whatIsAt`.
 Stateful scan sessions (`beginValueScan`, `beginGroupScan`) are scoped to the
 creating pipe connection (`ownerClientId`), drop automatically when that client
-disconnects, and auto-expire after 5 minutes of inactivity.
+disconnects, and auto-expire after 60 minutes without a call that uses them. A
+call on a session that is gone answers `error: "session_not_found"`; the client
+must forget the id and scan again.
 
 ### `scanFieldValue`
 
 Stateless single-shot scan for primitive or string values across the managed
 heap (`classScope: false`) or across live instances of one class
-(`classScope: true`).
+(`classScope: true`). The class-scoped instance set is that of `findInstances`,
+whose `skipMapped`, `excludeArena` (IL2CPP) and post-scan filter arguments it
+accepts.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
 | `dataType` | string | required; `int8`/`int16`/`int32`/`int64`/`uint8`/`uint16`/`uint32`/`uint64`/`float`/`double`/`string` |
-| `scanType` | string | `exact` (default) or `range` (for numeric types); `matchMode` (`contains`/`exact`/`prefix`) for `string` |
+| `scanType` | string | `exact` (default) or `range` (for numeric types); `matchMode` (`contains` default / `exact`) and `encoding` (`utf16` default / `utf8` / `ascii`) for `string` |
 | `value` | number / string | required; exact value or range lower bound (integer types also accept decimal strings for full 64-bit precision) |
 | `valueTo` | number / string | required when `scanType == "range"` (inclusive upper bound) |
 | `tolerance` | number | optional float/double epsilon (default `0.0001`) |
 | `classScope` | bool | optional, default `false`; when `true`, requires `assembly`, `namespace`, `name` |
 | `assembly`, `namespace`, `name` | class spec | required when `classScope == true` |
 | `alignment` | uint | optional byte alignment (`0` = `sizeof(dataType)`, `1` = unaligned) |
-| `limit` | uint | optional, default `50000`, clamped to `50000` |
+| `limit` | uint | optional, default `50000` (`5000` for `string`), clamped to `50000` |
 | `maxBackwardScan` | uint | optional, default `16384`, capped at `16384` |
 | `parallel` | bool | optional, default `true` |
 
@@ -1179,9 +1308,20 @@ Stateful CE-style First Scan / Next Scan workflow.
 ### `cancelScan`
 
 Cooperative cancellation for an in-flight value scan, group scan, heap scan,
-or Rust xref/chain scan. Takes no arguments and returns `{ ok: true }`. Sent
-from an idle connection (in dual-pipe mode, the UI's interactive pipe) so the
-long-running scan loop on the bulk pipe aborts promptly.
+or Rust xref/chain scan. Takes no arguments and returns
+`{ ok: true, cancelled }`, where `cancelled` says whether a scan was running to
+be cancelled.
+
+A connection that is mid-scan cannot service a request, so `cancelScan` is sent
+on another one (in dual-pipe mode, the UI's interactive pipe, or a short-lived
+extra connection). It cancels the scans of **the calling program**: every scan
+running on a connection that the same client process opened, which the server
+knows from `GetNamedPipeClientProcessId`. The UI cannot cancel a CE bridge
+script's scan, nor the other way round. Two connections of one process that both
+scan are both cancelled.
+
+A client that disconnects mid-scan cancels the scan of that connection and no
+other, not even one that another connection of the same process runs.
 
 ### `beginGroupScan` / `refineGroupScan` / `queryGroupCandidates` / `endGroupScan`
 
@@ -1191,6 +1331,12 @@ managed instance).
 
 - **`beginGroupScan`**: `{ slots: [{ dataType, scanType ("exact"|"range"), value, valueTo?, tolerance?, alignment? }], parallel?, retainCap?, rawCap?, limit? (default 200, max 50000), maxBackwardScan? }`
   → `{ ok, sessionId, mode: "group", count, totalCandidates, truncated, candidates: [{ instAddr, asm, ns, class, slots: [...] }] }`.
+  A slot's `dataType` is a concrete numeric type or an aggregate: `aggregateNoByte`
+  (every width except the 1-byte ones) or `aggregateAll` (every width). An
+  aggregate slot scans each width its `value` (and `valueTo`) fits exactly and
+  skips the rest, so an integer operand must be sent as a JSON integer (or
+  decimal / `0x` string) and not as a rounded double; if no width fits, the call
+  fails.
 - **`refineGroupScan`**: `{ sessionId, slots: [{ scanType, value?, valueTo?, tolerance? }], limit? (default 200, max 50000) }`
   → `{ ok, sessionId, count, totalCandidates, removed, truncated, candidates }`.
 - **`queryGroupCandidates`**: `{ sessionId, offset? (non-negative int, default 0), limit? (default 200, max 50000) }`
@@ -1350,12 +1496,16 @@ to `[A-Za-z0-9_]`.
 
 ### `getMethodAobPattern`
 
-Backend-agnostic. Walks N bytes through a minimal x64 length disassembler
-with conservative wildcarding: rel8/rel32 immediates (CALL/JMP/Jcc/LOOPxx)
-and RIP-relative ModRM disp32 → `??`. Unknown opcode → fall through with
-literal bytes (the AOB stays valid, just less version-stable across game
-patches). False positives (over-wildcarding) cause symbol ambiguity and are
-the failure mode we avoid.
+Backend-agnostic. Walks N bytes through a minimal length disassembler, in the
+host's ISA mode (64-bit, or 32-bit in an x86 Mono game), with conservative
+wildcarding: rel8/rel32 immediates (CALL/JMP/Jcc/LOOPxx) and RIP-relative ModRM
+disp32 → `??`. In 32-bit mode, absolute disp32 / moffs32 operands → `??` too, and
+so is a 4-byte operand that may be an address (`push imm32`, `mov reg, imm32`,
+`mov [mem], imm32`, ADD / SUB / CMP imm32, `[reg + disp32]`) when its value points
+into readable memory at the time of the call; bit masks and other constants stay
+literal. Unknown opcode → fall through with literal bytes (the AOB stays valid,
+just less version-stable across game patches). False positives
+(over-wildcarding) cause symbol ambiguity and are the failure mode we avoid.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
@@ -1376,7 +1526,8 @@ the failure mode we avoid.
 //     "instructions": 17,
 //     "wildcards":    8,
 //     "relBranches":  2,                             // CALL/JMP/Jcc immediates wildcarded
-//     "ripRel":       0                              // RIP-relative disp32 fields wildcarded
+//     "ripRel":       0,                             // RIP-relative disp32 fields wildcarded (64-bit)
+//     "absAddr":      0                              // absolute-address operands wildcarded (32-bit)
 //   },
 //   "decoderBailed": false,
 //   "bailedAt":      0                               // present only when decoderBailed == true
@@ -1411,6 +1562,7 @@ rules, GC-root caveats: [lua-invoke.md](lua-invoke.md).
 | `signatureMatch` | string | optional — substring filter against the rendered signature, same semantics as `findMethodInstances` |
 | `instance` | hex string / int | managed object pointer for instance dispatch; null/omit for static methods (silently ignored if the resolved overload is static) |
 | `args` | array of `{type, value}` | one entry per formal parameter; `type` is one of `bool`/`byte`/`sbyte`/`int16`/`uint16`/`int32`/`uint32`/`int64`/`uint64`/`float`/`double`/`char`/`string`/`address`/`null`/`value-struct` |
+| `args[].value` | JSON, per `type` | see [lua-invoke.md](lua-invoke.md); a `char` is a one-character string or an integer 0-65535, anything else is an error; `float` / `double` take a JSON number or one of the strings `"NaN"` / `"Infinity"` / `"-Infinity"`, and a missing or any other value answers `args[i].value not a number` |
 | `args[].bytes` | hex string / byte array | **value-struct only** (Vector3/Quaternion/…): the struct's raw little-endian image, in place of `value` |
 | `main_thread` | bool | optional — run on the Unity main thread (required for engine methods that touch the scene graph, e.g. `Transform.set_position`) |
 | `returnStruct` | bool | optional — decode a value-type-by-value return into `returnStructBytes` (hex) + `returnStructSize`; pass `returnStructSize` as a byte-count fallback |
@@ -1441,8 +1593,17 @@ rules, GC-root caveats: [lua-invoke.md](lua-invoke.md).
 // }
 //
 // → resolution failure
-// { "error": "method_not_found" }     // or "ambiguous_method", "method_is_abstract", ...
+// { "error": "method_not_found" }     // or "ambiguous_method", "method_is_abstract",
+//                                     // "open_generic_method", ...
 ```
+
+Argument kinds must match the formal parameter type; anything else answers
+`arg_type_mismatch`. Two that are easy to get wrong:
+
+| Formal type | Accepted |
+| --- | --- |
+| `T*` (unsafe pointer) | `address` / `null`; the callee receives that pointer |
+| `System.Nullable<T>` | Mono: `null`, or `address` of a boxed `T`. IL2CPP: `value-struct` with the `Nullable<T>` image |
 
 `returnValue` encoding by `returnType`:
 
@@ -1466,11 +1627,13 @@ Switch on `returnType`, not on the JSON type of `returnValue`.
 
 Per-type field listing including const literals (which don't appear in the
 runtime field iterator). Each field reports its raw `FieldDefault` data when
-present, with a best-effort string decode.
+present, decoded by its type tag when the runtime type table was found (the
+integer encodings are those of [`getEnumValues`](#getenumvalues-both)).
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `namespace`, `name` | strings | `name` required |
+| `namespace`, `name` | strings | `name` required; a nested type is `Outer/Inner` with the namespace of the outermost type |
+| `assembly` | string | optional image name, with or without `.dll`. Without it a name that more than one image declares is an error |
 
 ```jsonc
 // → {
@@ -1482,7 +1645,8 @@ present, with a best-effort string decode.
 //       "default": {                        // only if FieldDefault exists
 //         "type_index": <int>, "data_index": <int>,
 //         "raw_hex_first16": "...", "raw_size": <int>,
-//         "decoded_string": "...",          // only when shape matches a string
+//         "type_tag": 8, "value": 1,        // with "enc_bytes" / "encoding"
+//         "decoded_string": "...",          // tag is string, or unknown and the bytes look like one
 //         "value_kind": "normal" | "infinity" | "-infinity" | "nan"
 //                                            // R4/R8 only — see note below
 //       }
@@ -1573,31 +1737,39 @@ overloads will collide in the rendered output.
 
 Three-RPC streaming protocol so the UI can capture a wide
 "every-class, every-instance, every-field" managed-state dump without
-holding a single 100 MB JSON response in memory. Server caches the
-pre-built JSON inside a per-session struct; the UI drains it via
-fixed-size chunks then sends `snapshotEnd` to release.
+holding a single 100 MB JSON response in memory: `snapshotBegin` walks the heap
+and plans the classes, `snapshotChunk` hands them out a page at a time, and
+`snapshotEnd` releases the session.
 
 ### `snapshotBegin`
 
-Request keys (all optional; sensible defaults map to "全抓 user
-assemblies"):
+Request keys, all optional. Without `assemblies`, every assembly the runtime
+reports is captured except the system / engine ones.
 
-```json
-{
-  "asmFilter":          "Assembly-CSharp,Mortal.Core",  // CSV; empty=all
-  "instanceCap":        512,                            // per-class
-  "arrayCap":           256,                            // per-array
-  "includeUnchanged":   false,                          // see snapshot store
-  "includeSystemAssemblies": false                      // skip mscorlib/Unity*
-}
-```
+| Arg | Type | Notes |
+| --- | --- | --- |
+| `assemblies` | string array | explicit scope; also admits system / engine assemblies |
+| `includeSystemAssemblies` | bool | default `false`; keep system / engine assemblies in the default scope |
+| `instanceCap` | uint | instances per class; default `100`, max `8192` |
+| `arrayCap` | uint | elements per array; default `50`, max `4096` |
+| `instanceDecodeBudget` | uint | decoded instances in total; default `50000`, `0` = unlimited. Low-population classes are decoded first; a class reached after the budget is listed with `truncated: "instance_budget"` and no instances |
+| `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. A class reached after it is listed with `truncated: "memory_budget"` |
+| `valueStructFields` | bool | default `true`; expand inline struct fields into `fields` |
+| `structMemberCap` | uint | members per expanded struct; default `32`, max `256` |
+| `captureStaticValues` | bool | default `false`; IL2CPP only. Mono never reads static values here |
+| `arrayElementFields` | bool | default `false`; capture the fields of reference-type array elements one level deep |
+| `elementFieldCap` | uint | fields per such element; default `16`, max `64` |
+| `elementCaptureBudget` | uint | such elements in total; default `20000` |
+| `arrayElementTargets` | string array | limit element capture to `"FQN"` / `"FQN.field"` entries |
+| `genericInstances` | bool | default `true`; rows for generic instantiations (`Pool<Bullet>`, ...) of the images in scope |
+| `parallel` | bool | default `true`; `false` forces a single scan thread |
 
 Response:
 
 ```json
 {
   "ok":             true,
-  "snapshotId":     "snap-1722340800-7f3a",
+  "snapshotId":     "3",                 // decimal uint64 string
   "capturedAt":     "2026-05-29T12:34:56Z",
   "gameBuildId":    "7f3a2b1c89e44d10",  // FNV-1a(modulepath+size+writeTime)
   "gameSessionId":  "5e8c1...",          // per-inject GUID
@@ -1605,11 +1777,18 @@ Response:
   "totalInstances": 119370,
   "plan":           [ { "assembly": "...", "classes": 152 }, ... ],
   "scanStats":      { ... },
-  "decodeStats":    { ... },
-  "instanceCap":    512,
-  "arrayCap":       256,
+  "decodeStats":    { ... },              // Mono only here, see snapshotChunk
+  "truncatedByMemory": false,            // Mono only here, see snapshotChunk
+  "truncatedByCount":  false,
+  "instanceCap":    100,                  // the caps in effect
+  "arrayCap":       50,
   "excludedSystemAssemblies": 14,
   "includeSystemAssemblies":  false,
+  "genericInstances":        true,
+  "genericClasses":          37,         // rows added for generic instantiations
+  "genericClassesSkipped":   0,          // no spellable / unique name
+  "genericClassesTruncated": false,      // some instantiations may be missing
+  "scanIncomplete":          false,      // the heap walk ran out of memory somewhere
   "gamePointerSize": 4,                  // x86 game → UI auto-clamps caps
   "gameWorkingSet":  1932735283,
   "gamePrivateUsage":2068054016
@@ -1625,51 +1804,81 @@ prevent an OOM crash. Hard caps are `instanceCap <= 8192`, `arrayCap <= 4096`,
 to the creating pipe connection (`ownerClientId`), drop on that client's
 disconnect, and auto-expire after 5 minutes of inactivity.
 
+**Generic instantiations.** A closed generic class (`Pool<Bullet>`) has no TypeDef,
+so it gets a row of its own, marked `"genericInstance": true`, when an object of it
+is found and its image is one of the requested assemblies. `List<T>` and
+`Dictionary<K,V>` live in mscorlib, so they need `includeSystemAssemblies` (or an
+explicit scope naming it). The row's `name` is the TypeDef spelling plus the type
+arguments, `Outer/Pool`1<Game.Bullet>`: stable across captures, unique per
+assembly, and accepted as `name` by `walkInstance` together with the instance
+`address`. Arrays get no rows; their elements belong to the field that holds them.
+
+Limits: 2048 such classes per capture (512 on x86), besides `instanceCap` and the
+decode budgets that apply to every row. IL2CPP finds them with one extra heap pass.
+A narrow explicit scope on Mono uses the per-class pointer scan, which cannot find
+them, and reports `genericClassesTruncated: true`.
+
 ### `snapshotChunk`
 
 ```json
 {
-  "snapshotId": "snap-...",
+  "snapshotId": "3",
   "cursor":     0,    // client-tracked; resumes from server's nextCursor
-  "limit":      32    // max class entries this chunk
+  "limit":      32    // max class entries this chunk (capped at 200)
 }
 ```
 
-Response is a slice of the pre-built payload:
+Response is the next page of classes. IL2CPP decodes it during this call and
+keeps nothing, so the game-side peak is about one chunk; a class whose instances
+moved since `snapshotBegin` drops them and counts them in
+`decodeStats.staleInstances`. Mono decoded everything in `snapshotBegin` and only
+slices.
 
 ```json
 {
   "ok":         true,
-  "snapshotId": "snap-...",
+  "snapshotId": "3",
   "cursor":     0,
   "nextCursor": 32,
   "done":       false,
-  "classes":    [ /* SnapshotClassEntry[] */ ]
+  "classes":    [ {
+    "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Player",
+    "parent":   { "namespace": "UnityEngine", "name": "MonoBehaviour" },
+    "statics":  [ { "name": "s_now", "type": "System.Int32", "offset": -1, "error": "thread_static" } ],
+    "schema":   [ { "name": "hp", "type": "System.Int32", "offset": 32, "from": "Player" } ],
+    "instances": [ { "address": "0x...", "v": [ { "value": 100 } ] } ]
+  } ]
 }
 ```
 
-The UI loops until `done=true`. Per-class payload shape matches
-existing `WalkInstanceResult` field structure with array-element
-support: each `instances[].fields[]` may carry `arrayElements` /
-`arrayError`.
+The UI loops until `done=true`. Field names, types and offsets are sent once per
+class in `schema`; each instance carries only the values, in the same order, in
+`v`. A value may be a scalar (`value`), `ptr`, `string`, inline struct `fields`,
+`arrayElements` or `arrayError`. `offset` is -1 for a static with no offset (a
+`[ThreadStatic]` field). A class that the budget cut has `truncated` and neither
+`schema` nor `instances`; one that could not be read has `error`.
+
+On IL2CPP the last chunk (`done=true`) also carries what is only known once the
+decode has run: `decodeStats`, `truncatedByMemory`, `truncatedByCount`,
+`gameWorkingSet`, `gamePrivateUsage` and `gamePointerSize`. They replace the
+`snapshotBegin` values.
 
 ### `snapshotEnd`
 
 ```json
-{ "snapshotId": "snap-..." }
+{ "snapshotId": "3" }
 ```
 
-Releases the server-side session struct (frees the cached JSON in
-the game process). UI calls this in a `finally` so the slot is
-freed even if the chunk loop errored.
+Releases the server-side session (the plan, and on Mono the decoded payloads).
+UI calls this in a `finally` so the slot is freed even if the chunk loop errored.
 
 ### Lifecycle
 
 | Step | Server state |
 |---|---|
-| `snapshotBegin` | Heap walk → per-class decode → JSON build → cache in session struct. ~5–60 s depending on InstanceCap × class count. |
-| `snapshotChunk` (loop) | Zero-Mono-runtime slicing of the cached JSON. ~10–50 ms each. |
-| `snapshotEnd` | Drop the session struct + free the cache. |
+| `snapshotBegin` | Heap walk → per-class plan, kept in the session. Mono also decodes every class here, under one thread attach. |
+| `snapshotChunk` (loop) | IL2CPP: decode the next plan rows and answer them. Mono: slice the decoded payloads, with no runtime call. |
+| `snapshotEnd` | Drop the session. |
 
 The DLL allows multiple concurrent snapshot sessions (per
 `snapshotId`) so a future workflow can run two captures in parallel.
@@ -1688,7 +1897,7 @@ The DLL allows multiple concurrent snapshot sessions (per
 | Dereference a pointer chain | `resolvePointer` |
 | Read / write raw bytes | `readMemory` / `writeMemory` |
 | Stash an address for later | `registerSymbol` / `lookupSymbol` |
-| List enum members | `getEnumValues` (IL2CPP today) |
+| List enum members | `getEnumValues` |
 | Read `const` literals stripped by IL2CPP | `il2cppGetMetadataTypeFields` |
 | Identify the instance + class at an address (CE *what writes here*) | `whatIsAt` |
 | Enumerate every overload of a method with native addresses | `findMethodInstances` |

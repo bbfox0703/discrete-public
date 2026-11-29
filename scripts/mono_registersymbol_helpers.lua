@@ -10,9 +10,8 @@
 --
 -- Loaded into a cheat table by Tools → Inject Discrete Bridge
 -- (alongside the 7 unity_*.lua bridge files). Generated AA scripts
--- pull this file out of the CT via findTableFile() and run it once
--- per CE session — the `if _G.xxx == nil` guards make repeated
--- loads cheap and harmless.
+-- pull this file out of the CT via findTableFile() and run it again
+-- only when its text differs from the copy that ran last.
 --
 -- The three register helpers:
 --   mono_registerSymbol(name, ns, cls, method)
@@ -39,9 +38,10 @@
 -- lazily on the first register call so the bridge bootstrap can
 -- ship this even to users who never touch Mono helpers.
 
--- Idempotency: every public symbol is guarded so multiple loads
--- (re-running the bootstrap, re-opening the .CT) don't redefine
--- in-flight functions. Each guard wraps a single function.
+-- The public (un-prefixed) names may belong to a user's own autorun script, so
+-- each is defined only when it is free or holds an earlier copy from this file
+-- (see _mayDefine): CE's Lua state outlives a table, and a newer copy of the
+-- file has to replace the one an older table left behind.
 
 -- Logging convention (docs/lua-logging.md): this file's own print()s are
 -- progress/info, so we shadow print() with a DEBUG-gated version; a normal
@@ -55,10 +55,39 @@ local function _dbgOn() return (tonumber(rawget(_G, "DISCRETE_DEBUG")) or 0) >= 
 local function print(...) if _dbgOn() then _rawprint(...) end end
 local function eprint(...) rawset(_G, "DISCRETE_HAD_ERROR", true); _rawprint(...) end
 
+-- The file a function was compiled from names its owner: the loaders give this
+-- chunk its file name, from a table or from disk.
+local kFileName = "mono_registersymbol_helpers.lua"
+local function _mayDefine(name)
+  local f = rawget(_G, name)
+  if f == nil then return true end
+  if type(f) ~= "function" or not (debug and debug.getinfo) then return false end
+  local src = debug.getinfo(f, "S").source
+  return type(src) == "string" and src:sub(-#kFileName) == kFileName
+end
+
+-- Start CE's Mono data collector for the opened process. Returns true when its
+-- pipe is up; otherwise says why, under `label`, and returns false.
+local function _launchCollector(label, pid)
+  local ok, res, why = pcall(LaunchMonoDataCollector)
+  if not ok then
+    eprint(string.format("%s LaunchMonoDataCollector failed: %s", label, tostring(res)))
+    return false
+  end
+  if monopipe == nil then
+    eprint(string.format("%s CE's Mono data collector did not connect%s", label,
+                         why and (": " .. tostring(why)) or "."))
+    eprint(label .. " Resume the game if it is paused, then use CE's Mono menu -> Activate mono features.")
+    return false
+  end
+  _G.lastMonoPID = pid
+  return true
+end
+
 -- ----------------------------------------------------------------
 -- SafeMonoDestroy — clean teardown of CE's Mono data collector.
 -- ----------------------------------------------------------------
-if _G.SafeMonoDestroy == nil then
+if _mayDefine('SafeMonoDestroy') then
   _G.SafeMonoDestroy = function()
     print("SafeMonoDestroy: begin cleanup...")
 
@@ -107,7 +136,7 @@ end
 -- Auto-called by each register helper. Tracks last-seen PID so a
 -- process switch tears down the stale collector before relaunching.
 -- ----------------------------------------------------------------
-if _G.mono_ensureAttached == nil then
+if _mayDefine('mono_ensureAttached') then
   _G.mono_ensureAttached = function()
     local pid = getOpenedProcessID()
     if pid == 0 then
@@ -121,23 +150,17 @@ if _G.mono_ensureAttached == nil then
       if monopipe ~= nil then
         pcall(_G.SafeMonoDestroy)
       end
-      local ok, err = pcall(LaunchMonoDataCollector)
-      if not ok then
-        eprint(string.format("mono_ensureAttached: ERROR LaunchMonoDataCollector failed: %s",
-                            tostring(err)))
-        return false
-      end
-      _G.lastMonoPID = pid
+      return _launchCollector("mono_ensureAttached: ERROR", pid)
     end
 
-    return monopipe ~= nil
+    return true
   end
 end
 
 -- ----------------------------------------------------------------
 -- mono_registerSymbol — first matching method name (no overload).
 -- ----------------------------------------------------------------
-if _G.mono_registerSymbol == nil then
+if _mayDefine('mono_registerSymbol') then
   _G.mono_registerSymbol = function(symbolname, namespace, classname, methodname)
     if not _G.mono_ensureAttached() then return false end
 
@@ -155,7 +178,7 @@ if _G.mono_registerSymbol == nil then
       return false
     end
 
-    registerSymbol(symbolname, addr)
+    registerSymbol(symbolname, addr, true)
     print(string.format("mono_registerSymbol: registered %s = %X", symbolname, addr))
     return true
   end
@@ -168,7 +191,7 @@ end
 -- "System.Int32" / "UnityEngine.Vector3" — the substring matcher
 -- will otherwise let "Int32" match "UInt32" and friends.
 -- ----------------------------------------------------------------
-if _G.mono_registerSymbolEx == nil then
+if _mayDefine('mono_registerSymbolEx') then
   _G.mono_registerSymbolEx = function(symbolname, namespace, classname, methodname, paramTypes)
     if not _G.mono_ensureAttached() then return false end
 
@@ -216,7 +239,7 @@ if _G.mono_registerSymbolEx == nil then
                                 namespace, classname, methodname))
             return false
           end
-          registerSymbol(symbolname, addr)
+          registerSymbol(symbolname, addr, true)
           print(string.format("mono_registerSymbolEx: registered %s = %X", symbolname, addr))
           return true
         end
@@ -236,7 +259,7 @@ end
 -- differs from another by something other than param count.
 -- sigExcludes is optional; pass to filter out near-misses.
 -- ----------------------------------------------------------------
-if _G.mono_registerSymbolBySignatureMatch == nil then
+if _mayDefine('mono_registerSymbolBySignatureMatch') then
   _G.mono_registerSymbolBySignatureMatch = function(symbolname, namespace, classname,
                                                     methodname, sigContains, sigExcludes)
     if not _G.mono_ensureAttached() then return false end
@@ -290,7 +313,7 @@ if _G.mono_registerSymbolBySignatureMatch == nil then
                                   namespace, classname, methodname))
               return false
             end
-            registerSymbol(symbolname, addr)
+            registerSymbol(symbolname, addr, true)
             print(string.format("mono_registerSymbolBySignatureMatch: registered %s = %X (sig=%s)",
                                 symbolname, addr, sig))
             return true
@@ -335,15 +358,9 @@ local function _discrete_ensure_attached()
     if monopipe ~= nil and _G.SafeMonoDestroy then
       pcall(_G.SafeMonoDestroy)
     end
-    local ok, err = pcall(LaunchMonoDataCollector)
-    if not ok then
-      eprint(string.format("[discrete] LaunchMonoDataCollector failed: %s",
-                          tostring(err)))
-      return false
-    end
-    _G.lastMonoPID = pid
+    return _launchCollector("[discrete]", pid)
   end
-  return monopipe ~= nil
+  return true
 end
 
 -- Primitive / BCL alias table so Mono's mono_signature_get_desc shorthands
@@ -405,11 +422,41 @@ local function _discrete_trim(s)
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
--- Split a parameter type string into canonical (base, suffix), where suffix
--- preserves array ranks (`[]`, `[,]`), byref (`&`), and pointer (`*`) modifiers
--- verbatim so `System.Int32` never matches `System.Int32[]` or `System.Int32&`,
--- while `int[]` canonicalizes to `System.Int32` + `[]`.
-local function _discrete_canonical_type(raw)
+-- Split a comma list at its top level, leaving commas inside `<...>` and
+-- `[...]` alone.
+local function _discrete_split_commas(inner)
+  local parts = {}
+  local angleDepth, bracketDepth = 0, 0
+  local startIdx = 1
+  for i = 1, #inner do
+    local ch = inner:sub(i, i)
+    if ch == "<" then
+      angleDepth = angleDepth + 1
+    elseif ch == ">" and angleDepth > 0 then
+      angleDepth = angleDepth - 1
+    elseif ch == "[" then
+      bracketDepth = bracketDepth + 1
+    elseif ch == "]" and bracketDepth > 0 then
+      bracketDepth = bracketDepth - 1
+    elseif ch == "," and angleDepth == 0 and bracketDepth == 0 then
+      parts[#parts + 1] = _discrete_trim(inner:sub(startIdx, i - 1))
+      startIdx = i + 1
+    end
+  end
+  parts[#parts + 1] = _discrete_trim(inner:sub(startIdx))
+  return parts
+end
+
+-- Parse a type string into { base, args, suffix }.
+--   suffix  array ranks (`[]`, `[,]`), byref (`&`) and pointer (`*`) modifiers,
+--           verbatim, so `System.Int32` never equals `System.Int32[]`.
+--   args    the generic arguments, each parsed the same way ({} when none).
+--   base    the rest with primitive aliases expanded, generic arity markers
+--           dropped and nested-type separators unified to `.`. Mono's two
+--           renderers disagree on both of those: mono_type_get_name prints
+--           `List<System.Int32>` and `Outer.Inner`, mono_signature_get_desc
+--           prints `List`1<int>` and `Outer/Inner`.
+local function _discrete_parse_type(raw)
   local s = _discrete_trim(raw)
   local suffixes = {}
   while true do
@@ -424,8 +471,40 @@ local function _discrete_canonical_type(raw)
       break
     end
   end
-  local canon = _DISCRETE_PRIMITIVE_ALIASES[s:lower()] or s
-  return canon, table.concat(suffixes)
+
+  -- A leading `<` belongs to a compiler-generated name, not to an argument list.
+  local args = {}
+  local lt = s:find("<", 2, true)
+  if lt and s:sub(-1) == ">" then
+    for i, a in ipairs(_discrete_split_commas(s:sub(lt + 1, -2))) do
+      args[i] = _discrete_parse_type(a)
+    end
+    s = _discrete_trim(s:sub(1, lt - 1))
+  end
+  s = s:gsub("`%d+", "")
+  s = s:gsub("[/+]", ".")
+  return {
+    base   = _DISCRETE_PRIMITIVE_ALIASES[s:lower()] or s,
+    args   = args,
+    suffix = table.concat(suffixes),
+  }
+end
+
+-- True when the bases are equal or one is the other with a namespace in front.
+local function _discrete_base_match(a, b)
+  if a == "" or b == "" then return false end
+  if a == b then return true end
+  if #a < #b then a, b = b, a end
+  return a:sub(-#b - 1) == "." .. b
+end
+
+local function _discrete_parsed_match(p, n)
+  if p.suffix ~= n.suffix or #p.args ~= #n.args then return false end
+  if not _discrete_base_match(p.base, n.base) then return false end
+  for i = 1, #p.args do
+    if not _discrete_parsed_match(p.args[i], n.args[i]) then return false end
+  end
+  return true
 end
 
 -- Symmetric type-name match. CE's `mono_method_get_parameters` reports
@@ -434,28 +513,14 @@ end
 -- `string`, and `UnityEngine.FindObjectsInactive` may come back as bare
 -- `FindObjectsInactive`. Matching rule:
 --   * trailing modifiers (`[]`, `[,]`, `&`, `*`) must match identically, AND
---   * after primitive alias normalization, base names are equal OR one
---     side ends with "." .. (the other).
+--   * after normalization (see _discrete_parse_type), base names are equal OR
+--     one side ends with "." .. (the other), AND
+--   * generic arguments match pairwise under the same rule.
 -- Crucially, "System.Int32" matches "int", never "UInt32", "System.UInt32",
 -- or "System.Int32[]".
 local function _discrete_typename_match(pname, needle)
   if type(pname) ~= "string" or type(needle) ~= "string" then return false end
-  local pBase, pSuf = _discrete_canonical_type(pname)
-  local nBase, nSuf = _discrete_canonical_type(needle)
-  if pBase == "" or nBase == "" then return false end
-  if pSuf ~= nSuf then return false end
-  if pBase == nBase then return true end
-  -- pBase ends with ".nBase" → pBase is namespaced, nBase is bare
-  if #pBase > #nBase then
-    local tail = pBase:sub(-#nBase - 1)
-    if tail == "." .. nBase then return true end
-  end
-  -- nBase ends with ".pBase" → nBase is namespaced, pBase is bare
-  if #nBase > #pBase then
-    local tail = nBase:sub(-#pBase - 1)
-    if tail == "." .. pBase then return true end
-  end
-  return false
+  return _discrete_parsed_match(_discrete_parse_type(pname), _discrete_parse_type(needle))
 end
 
 -- Parse a rendered signature from `mono_method_getSignature` into an ordered
@@ -473,25 +538,7 @@ local function _discrete_split_sig_params(sig)
   end
   if inner == "" then return {} end
 
-  local params = {}
-  local angleDepth, bracketDepth = 0, 0
-  local startIdx = 1
-  for i = 1, #inner do
-    local ch = inner:sub(i, i)
-    if ch == "<" then
-      angleDepth = angleDepth + 1
-    elseif ch == ">" and angleDepth > 0 then
-      angleDepth = angleDepth - 1
-    elseif ch == "[" then
-      bracketDepth = bracketDepth + 1
-    elseif ch == "]" and bracketDepth > 0 then
-      bracketDepth = bracketDepth - 1
-    elseif ch == "," and angleDepth == 0 and bracketDepth == 0 then
-      params[#params + 1] = _discrete_trim(inner:sub(startIdx, i - 1))
-      startIdx = i + 1
-    end
-  end
-  params[#params + 1] = _discrete_trim(inner:sub(startIdx))
+  local params = _discrete_split_commas(inner)
 
   local out = {}
   for i = 1, #params do
@@ -524,6 +571,70 @@ local function _discrete_split_sig_params(sig)
     end
   end
   return out
+end
+
+-- Register the one overload `matches` identifies; returns true on success.
+--
+-- An open generic method (Foo<T>(string)) renders the same signature as its
+-- non-generic sibling Foo(string) and has no code of its own, so it is never a
+-- candidate: handing it to mono_compile_method is not safe either. Its full
+-- name carries the type-parameter list right after the method name. A collector
+-- that cannot give the full name leaves the method a candidate.
+--
+-- Among several remaining candidates, the ones that compile to no address
+-- (abstract) drop out, and two that share one address are the same code. What
+-- is still ambiguous after that is refused, never picked by order.
+local function _discrete_register_unique(symbolname, label, methodname, matches)
+  local named, generic = {}, 0
+  for _, hit in ipairs(matches) do
+    local full
+    if mono_method_getFullName then
+      local ok, name = pcall(mono_method_getFullName, hit.method)
+      if ok and type(name) == "string" and name ~= "" then full = name end
+    end
+    if full and full:find(":" .. methodname .. "<", 1, true) then
+      generic = generic + 1
+    else
+      named[#named + 1] = hit
+    end
+  end
+
+  if #named == 0 then
+    eprint(string.format("[discrete] only open generic definitions match (%d) - %s",
+                        generic, label))
+    return false
+  end
+
+  local usable, ambiguous, lastErr = {}, false, nil
+  for _, hit in ipairs(named) do
+    local ok, addr = pcall(mono_compile_method, hit.method)
+    if ok and type(addr) == "number" and addr ~= 0 then
+      hit.address = addr
+      usable[#usable + 1] = hit
+      if addr ~= usable[1].address then ambiguous = true end
+    elseif not ok then
+      lastErr = addr
+    end
+  end
+
+  if #usable == 0 then
+    eprint(string.format("[discrete] matched but failed to compile - %s%s",
+                        label, lastErr and (" (" .. tostring(lastErr) .. ")") or ""))
+    return false
+  end
+  if ambiguous then
+    eprint(string.format("[discrete] ambiguous overload match (%d hits) - %s",
+                        #usable, label))
+    for _, hit in ipairs(usable) do
+      eprint("[discrete]   hit: " .. tostring(hit.desc))
+    end
+    return false
+  end
+
+  registerSymbol(symbolname, usable[1].address, true)
+  print(string.format("[discrete] registered %s = %X  (%s)",
+                      symbolname, usable[1].address, tostring(usable[1].desc)))
+  return true
 end
 
 local function _discrete_find_class(namespace, classname)
@@ -588,7 +699,7 @@ _G.discrete_mono_registerSymbol = function(symbolname, namespace, classname, met
     return false
   end
 
-  registerSymbol(symbolname, addr)
+  registerSymbol(symbolname, addr, true)
   print(string.format("[discrete] registered %s = %X", symbolname, addr))
   return true
 end
@@ -675,8 +786,8 @@ _G.discrete_mono_registerSymbolEx = function(symbolname, namespace, classname, m
       if matched then
         matches[#matches + 1] = {
           method = m.method,
-          via    = via,
-          desc   = paramSummary or (sigStr and ("sig: " .. sigStr) or "<matched>"),
+          desc   = string.format("matched via %s: %s", tostring(via),
+                                 paramSummary or (sigStr and ("sig: " .. sigStr)) or "?"),
         }
       else
         if not sigStr then
@@ -692,27 +803,10 @@ _G.discrete_mono_registerSymbolEx = function(symbolname, namespace, classname, m
     end
   end
 
-  if #matches == 1 then
-    local hit = matches[1]
-    local addr = mono_compile_method(hit.method)
-    if addr == 0 then
-      eprint(string.format("[discrete] matched but failed to compile - %s.%s.%s",
-                          namespace, classname, methodname))
-      return false
-    end
-    registerSymbol(symbolname, addr)
-    print(string.format("[discrete] registered %s = %X  (matched via %s)",
-                        symbolname, addr, hit.via))
-    return true
-  end
-
-  if #matches > 1 then
-    eprint(string.format("[discrete] ambiguous overload match (%d hits) - %s.%s.%s",
-                        #matches, namespace, classname, methodname))
-    for _, hit in ipairs(matches) do
-      eprint("[discrete]   hit: " .. tostring(hit.desc))
-    end
-    return false
+  if #matches > 0 then
+    return _discrete_register_unique(
+      symbolname, string.format("%s.%s.%s", namespace, classname, methodname),
+      methodname, matches)
   end
 
   -- Reaching here means: class found, methods enumerated, ≥0 named matches
@@ -791,33 +885,16 @@ _G.discrete_mono_registerSymbolBySignatureMatch = function(symbolname, namespace
         end
 
         if matched then
-          matches[#matches + 1] = { method = m.method, sig = sig }
+          matches[#matches + 1] = { method = m.method, desc = "sig: " .. sig }
         end
       end
     end
   end
 
-  if #matches == 1 then
-    local hit = matches[1]
-    local addr = mono_compile_method(hit.method)
-    if addr == 0 then
-      eprint(string.format("[discrete] matched but failed to compile - %s.%s.%s",
-                          namespace, classname, methodname))
-      return false
-    end
-    registerSymbol(symbolname, addr)
-    print(string.format("[discrete] registered %s = %X (sig=%s)",
-                        symbolname, addr, hit.sig))
-    return true
-  end
-
-  if #matches > 1 then
-    eprint(string.format("[discrete] ambiguous signature match (%d hits) - %s.%s.%s",
-                        #matches, namespace, classname, methodname))
-    for _, hit in ipairs(matches) do
-      eprint("[discrete]   hit sig: " .. tostring(hit.sig))
-    end
-    return false
+  if #matches > 0 then
+    return _discrete_register_unique(
+      symbolname, string.format("%s.%s.%s", namespace, classname, methodname),
+      methodname, matches)
   end
 
   eprint(string.format("[discrete] no matching signature - %s.%s.%s",

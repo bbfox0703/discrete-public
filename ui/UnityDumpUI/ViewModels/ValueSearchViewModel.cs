@@ -1,4 +1,4 @@
-// ValueSearchViewModel.cs — Phase 27d.
+// ValueSearchViewModel.cs — Value Search tab.
 //
 // CE-style First Scan / Next Scan UI surface. Wraps the Begin / Refine /
 // End RPCs in a session-state-aware ViewModel so the user can:
@@ -235,7 +235,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// <summary>
     /// Reveal toggle for the scan-tuning strip (Limit / Max candidates /
     /// Parallel / string Encoding + Match). Those are set once per session and
-    /// used to occupy permanent rows above the results grid; the strip is out
+    /// would only take height from the results grid; the strip is out
     /// of the layout entirely while this is false.
     /// See docs/ui-spec.md -> Chrome density.
     /// </summary>
@@ -279,7 +279,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasSession))]
     private string? _sessionId;
 
-    // C-M8: remember the concrete dataType of the active single session so
+    // Remember the concrete dataType of the active single session so
     // NextScanAsync encodes integer refine values losslessly even if the user
     // hasn't changed SelectedDataType (or changed it mid-session).
     private string _activeSessionDataType = "int32";
@@ -294,6 +294,14 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     private readonly List<(string id, string type)> _multiSessions = new();
 
     public bool HasSession => !string.IsNullOrEmpty(SessionId) || _multiSessions.Count > 0;
+
+    /// <summary>Shown when the DLL no longer holds the scan session. The session id
+    /// is cleared with it, so Next Scan is disabled until a new First Scan.</summary>
+    internal const string SessionExpiredMessage =
+        "The scan session no longer exists in the game (idle for too long, or the connection was replaced). Run First Scan again.";
+
+    private static bool IsSessionGone(string? error)
+        => error is not null && error.Contains("session_not_found", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Raise the session-derived gates after the multi-session list
     /// changes (it isn't an observable property, so notify by hand).</summary>
@@ -343,7 +351,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
     /// <summary>Raised when the user activates a row (double-click).
     /// MainWindowViewModel cross-tabs to the Inspector via FocusOnInstance
-    /// — same plumbing the Phase 17c Address Lookup tab uses.</summary>
+    /// — same plumbing as the Address Lookup tab.</summary>
     public event Action<ValueSearchRow>? NavigateToInspectorRequested;
     public event Action<ValueSearchRow>? WriteValueRequested;
 
@@ -385,7 +393,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
                 // Aggregate "any numeric width" mode: encode per concrete width
                 // so 64-bit integers stay lossless and fractional inputs skip
-                // integer widths cleanly (C-M8).
+                // integer widths cleanly.
                 if (IsAggregateMode)
                 {
                     await RunAggregateFirstScanAsync(
@@ -501,7 +509,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         {
             if (ct.IsCancellationRequested) return;
 
-            // C-M8: encode per concrete width — skips widths where the input
+            // Encode per concrete width — skips widths where the input
             // doesn't fit (e.g. fractional "3.7" skips integer widths; huge
             // 64-bit timestamps skip 16/32-bit widths while preserving full
             // 64-bit precision for int64/uint64).
@@ -610,7 +618,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             bool needsArg = SelectedRefineType is "exact" or "range" or "newValue";
 
             // Aggregate mode: refine every per-width session and re-merge,
-            // encoding per width for C-M8 precision.
+            // encoding per width so 64-bit integers stay exact.
             if (_multiSessions.Count > 0)
             {
                 string? rawV  = needsArg ? ValueText : null;
@@ -646,6 +654,13 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             RefineValueScanResult result = await _backend.RefineValueScanAsync(
                 SessionId!, SelectedRefineType, valEl, valToEl, 500, ct).ConfigureAwait(true);
 
+            if (IsSessionGone(result.Error))
+            {
+                SessionId     = null;
+                ErrorMessage  = SessionExpiredMessage;
+                StatusMessage = "Next Scan failed.";
+                return;
+            }
             if (!string.IsNullOrEmpty(result.Error))
             {
                 ErrorMessage = result.Error;
@@ -680,9 +695,10 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// <summary>
     /// Next Scan for aggregate mode: refine each retained per-width session with
     /// the same comparator + value, merge the surviving unique addresses, and
-    /// report aggregate remaining/removed counts. A width whose session has
-    /// expired (server-side 5-min reap) is dropped from the set; other errors
-    /// keep the session and are surfaced. Caller owns the elapsed timer + IsBusy.
+    /// report aggregate remaining/removed counts. A width whose session no longer
+    /// exists is dropped from the set (the shown rows stay when none is left);
+    /// other errors keep the session and are surfaced. Caller owns the elapsed
+    /// timer + IsBusy.
     /// </summary>
     private async Task NextScanMultiAsync(string? rawVal, string? rawValTo, Stopwatch sw, CancellationToken ct)
     {
@@ -691,8 +707,8 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         long totalRemaining = 0, totalRemoved = 0;
         int  widthsRefined  = 0;
         string? firstError  = null;
+        var merged = new List<ValueSearchRow>();
 
-        Results.Clear();
         foreach ((string id, string type) in _multiSessions.ToArray())
         {
             if (ct.IsCancellationRequested) return;
@@ -736,8 +752,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             {
                 // A reaped session is gone for good — drop it. Anything else is
                 // (probably) recoverable, so keep it and note the first error.
-                if (r.Error.Contains("session_not_found", StringComparison.OrdinalIgnoreCase) ||
-                    r.Error.Contains("not_found", StringComparison.OrdinalIgnoreCase))
+                if (IsSessionGone(r.Error))
                     firstError ??= $"{type}: session expired";
                 else { firstError ??= $"{type}: {r.Error}"; survivors.Add((id, type)); }
                 continue;
@@ -748,12 +763,20 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             totalRemoved   += r.Removed;
             survivors.Add((id, type));
             foreach (ValueScanCandidate c in r.Candidates)
-                if (seen.Add(c.Address)) Results.Add(new ValueSearchRow(c));
+                if (seen.Add(c.Address)) merged.Add(new ValueSearchRow(c));
         }
 
         _multiSessions.Clear();
         _multiSessions.AddRange(survivors);
         NotifyMultiSessionChanged();
+        if (survivors.Count == 0)
+        {
+            ErrorMessage  = SessionExpiredMessage;
+            StatusMessage = "Next Scan failed.";
+            return;
+        }
+        Results.Clear();
+        foreach (ValueSearchRow row in merged) Results.Add(row);
         RefreshResultView();
         sw.Stop();
 

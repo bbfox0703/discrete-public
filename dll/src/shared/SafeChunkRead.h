@@ -1,9 +1,10 @@
 // SafeChunkRead.h — SEH-safe PE data-section enumeration and chunked memory
-// reading with page-level fallback for anti-cheat page-stripped sections
-// (B-M7 + avoids B-L5's whole-chunk loss on a single PAGE_NOACCESS page).
+// reading with page-level fallback: on an anti-cheat page-stripped section, one
+// PAGE_NOACCESS page must not cost the whole chunk.
 #pragma once
 
 #include "Memory.h"
+#include "OwnMemory.h"
 
 #include <windows.h>
 
@@ -68,13 +69,15 @@ inline std::vector<SectionRange> ListInitDataSectionsSafe(const std::uint8_t* mo
 // spanLen)` for each contiguous readable sub-span — never AVing and never
 // losing readable pages adjacent to a stripped page.
 //
+// `scratch` holds copies of the scanned memory, hence not a heap vector.
+//
 // `onSpan` returns `true` to continue scanning, `false` to stop early.
 template <typename OnSpanFn>
 inline void ScanReadableSpans(const std::uint8_t* base,
                               std::size_t size,
                               std::size_t chunkBytes,
                               std::size_t overlapBytes,
-                              std::vector<std::uint8_t>& scratch,
+                              OwnMemory::Vector<std::uint8_t>& scratch,
                               OnSpanFn&& onSpan,
                               std::size_t* outFailedPages = nullptr) {
     if (base == nullptr || size == 0 || chunkBytes == 0) return;

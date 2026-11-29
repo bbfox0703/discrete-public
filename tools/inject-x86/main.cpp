@@ -1,12 +1,12 @@
-// inject-x86 — DLL injector for 32-bit Windows processes (Phase 12d-5).
+// inject-x86 — DLL injector for 32-bit Windows processes.
 //
 // Why it exists:
 //   DiscreteUI runs as x64 (.NET 10 native-AOT). Windows' CreateRemoteThread
 //   into a 32-bit target from an x64 process is fragile: the remote
 //   LoadLibraryW lives in WOW64's kernel32.dll, not the x64 one, and the
 //   thread-handle exit code can't carry a 32-bit HMODULE value back through
-//   the x64 thread API cleanly. The robust pattern (used by BepInEx,
-//   MelonLoader, etc.) is to spawn a tiny x86 helper that does the inject
+//   the x64 thread API cleanly. The robust pattern (BepInEx and MelonLoader
+//   do the same) is to spawn a tiny x86 helper that does the inject
 //   from same-bitness world. That's this tool.
 //
 // Usage:
@@ -86,7 +86,7 @@ int CmdVersion() {
 // not include MB_ERR_INVALID_CHARS — so a game under e.g. D:\遊戲\ failed with
 // a misleading "DLL not found" for a path that exists.
 
-// A-L9: Convert UTF-16 strings to UTF-8 for stdout/stderr so non-ASCII paths
+// Convert UTF-16 strings to UTF-8 for stdout/stderr so non-ASCII paths
 // (e.g. CJK game folders) are never truncated by narrow-stream wprintf under
 // the default C locale.
 std::string WideToUtf8(const std::wstring& w) {
@@ -100,7 +100,7 @@ std::string WideToUtf8(const std::wstring& w) {
     return out;
 }
 
-// A-L9: Distinguish IsWow64Process API failure (exit 1 with GetLastError) from
+// Distinguish IsWow64Process API failure (exit 1 with GetLastError) from
 // a confirmed x64 target (exit 2), so access-denied errors never report a bogus
 // bitness-mismatch message to the UI.
 bool QueryTargetIsWow64(HANDLE hProc, bool& outIsWow64, DWORD& outErr) {

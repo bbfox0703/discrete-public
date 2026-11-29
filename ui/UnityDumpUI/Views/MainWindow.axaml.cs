@@ -12,6 +12,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.ViewModels;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.Views;
 
@@ -24,6 +25,7 @@ public partial class MainWindow : Window
         // Hand the VM the View-scoped callbacks. Keeps the VM free of
         // Avalonia Window / StorageProvider types.
         vm.PickProcessAsync          = ShowPickerDialogAsync;
+        vm.PickPipeTargetAsync       = ShowGamePickerDialogAsync;
         vm.SaveFileAsync             = SaveFileAsync;
         vm.Browser.SaveFileAsync     = SaveFileAsync;
         vm.Browser.CopyToClipboardAsync       = CopyToClipboardAsync;
@@ -38,7 +40,7 @@ public partial class MainWindow : Window
         vm.Inspector.CopyToClipboardAsync     = CopyToClipboardAsync;
         vm.Inspector.GetSelectedNodes         = GetInspectorSelectedNodes;
         vm.Inspector.ScrollFieldIntoView      = ScrollInspectorFieldIntoView;
-        // Phase 17c — clipboard hook for the "Copy instance address" button
+        // Clipboard hook for the "Copy instance address" button
         // on the Address Lookup tab.
         vm.AddressLookup.CopyToClipboardAsync = CopyToClipboardAsync;
         vm.SpcQuery.CopyToClipboardAsync      = CopyToClipboardAsync;
@@ -96,7 +98,7 @@ public partial class MainWindow : Window
         // snapshot continuously fresh while the window is Normal, via the
         // Width/Height/Position change handlers, with a deferred commit
         // (see ScheduleSnapshotCommit) that re-checks WindowState so a
-        // concurrent maximize in the same Win32 message doesn't poison it.
+        // concurrent maximize in the same Win32 message doesn't clobber it.
         PositionChanged += OnWindowPositionChanged;
         PropertyChanged += OnWindowPropertyChanged;
         // Close the IME whenever focus enters a text field, app-wide. Every input
@@ -144,7 +146,7 @@ public partial class MainWindow : Window
     // property-change order during a maximize is (Width/Height first,
     // WindowState second), so reading WindowState inside the Width/Height
     // handler still sees Normal when the values are already the maximized
-    // dimensions. Committing synchronously at that point poisons the
+    // dimensions. Committing synchronously at that point clobbers the
     // snapshot — the next restore then lands at near-maximized size. We
     // stash into _pending* and commit one dispatcher tick later at
     // Background priority; the commit re-checks WindowState and abandons
@@ -380,7 +382,7 @@ public partial class MainWindow : Window
     private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)
     {
         // Reject an off-screen / maximized-origin top-left so a transition transient can't
-        // poison the snapshot (the position twin of the size >0 guard in CommitSnapshot).
+        // clobber the snapshot (the position twin of the size >0 guard in CommitSnapshot).
         if (WindowState == WindowState.Normal && IsSnapshotPositionAcceptable(Position))
         {
             _pendingPosition = Position;
@@ -495,7 +497,7 @@ public partial class MainWindow : Window
         if (_normalHeight > 0) Height = _normalHeight;
         if (_normalPosition is { } pos) Position = pos;
         // Re-seed the stash so the Position/Size events this re-apply triggers aren't
-        // mis-read as a user move (which would thrash, or re-poison, the snapshot).
+        // mis-read as a user move (which would thrash, or re-clobber, the snapshot).
         _pendingPosition = _normalPosition ?? _pendingPosition;
         _pendingWidth    = _normalWidth;
         _pendingHeight   = _normalHeight;
@@ -509,18 +511,17 @@ public partial class MainWindow : Window
         // It's an expand/collapse tree; a flat CustomSortComparer would tear
         // children away from their parent. It uses the tree-aware
         // LiveInspectionViewModel.SortTree via OnInspectorFieldsSorting
-        // instead (Phase 29e-8). It's the one grid on the Sorting-event path.
+        // instead. It's the one grid on the Sorting-event path.
         this.FindControl<DataGrid>("MethodsDataGrid")?
             .WireSortComparers(MethodsSortComparers);
-        // Phase 29b — wire the Snapshot diff grid. Without this the
+        // Wire the Snapshot diff grid. Without this the
         // header-click sort silently no-ops under AOT
         // (docs/aot-pitfalls.md §4.5 "three-layer trap").
         this.FindControl<DataGrid>("SnapshotDiffGrid")?
             .WireSortComparers(SnapshotDiffSortComparers);
-        // Phase 29e-9 — fold the rest of the sortable grids onto the same
+        // The other sortable grids use the same
         // CustomSortComparer mechanism (keeps the native arrow glyph +
-        // direction toggle; AOT-safe). Replaces the parallel Sorting-event
-        // approach 29e-5/6 briefly used.
+        // direction toggle; AOT-safe).
         this.FindControl<DataGrid>("ValueSearchGrid")?
             .WireSortComparers(ValueSearchSortComparers);
         this.FindControl<DataGrid>("SymbolFinderResultsGrid")?
@@ -528,9 +529,9 @@ public partial class MainWindow : Window
         this.FindControl<DataGrid>("SnapshotFieldStatsGrid")?
             .WireSortComparers(SnapshotFieldStatsSortComparers);
         // The Pivot shortlist / field-score / element-field / locator / interest
-        // grids moved into their own dialogs (Class Pivot overhaul Wave B); each
+        // grids live in their own dialogs; each
         // dialog wires its own comparers in its Loaded handler. Only the Results
-        // grid stays on the tab here.
+        // grid is on the tab itself.
         this.FindControl<DataGrid>("PivotResultsGrid")?
             .WireSortComparers(PivotResultsSortComparers);
     }
@@ -557,20 +558,17 @@ public partial class MainWindow : Window
             ["DeclaredIn"] = DataGridSortComparers.Ordinal<MethodRow>(r => r.DeclaredIn),
         };
 
-    // Phase 29b — Snapshot diff grid. SortMemberPath keys must match
+    // Snapshot diff grid. SortMemberPath keys must match
     // the XAML's <DataGridTextColumn SortMemberPath="…"> values. Note
     // that Old/New/Delta sort as strings — they hold heterogeneous
     // shapes (int/float/ptr/quoted string), and a single numeric
-    // comparer would mis-sort the non-numeric rows. Future polish
-    // (Phase 29d) could expose typed delta filters.
+    // comparer would mis-sort the non-numeric rows.
     private static readonly IReadOnlyDictionary<string, IComparer> SnapshotDiffSortComparers =
         new Dictionary<string, IComparer>
         {
             ["ClassDisplay"]  = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.ClassDisplay),
             ["Field"]         = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.Field),
-            // Cast ulong → long (unchecked preserves bit pattern; field
-            // offsets stay well below Int64.MaxValue in practice anyway).
-            ["FieldOffset"]   = DataGridSortComparers.Number <SnapshotDiffRow>(r => unchecked((long)r.FieldOffset)),
+            ["FieldOffset"]   = DataGridSortComparers.Number <SnapshotDiffRow>(r => r.FieldOffset),
             ["InstanceLabel"] = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.InstanceLabel),
             ["OldValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.OldValue),
             ["NewValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.NewValue),
@@ -579,7 +577,7 @@ public partial class MainWindow : Window
             ["FieldType"]     = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.FieldType),
         };
 
-    // Phase 29e-9 — comparer dicts for the grids folded onto the
+    // Comparer dicts for the grids folded onto the
     // CustomSortComparer mechanism. Keys match each column's SortMemberPath.
     private static readonly IReadOnlyDictionary<string, IComparer> ValueSearchSortComparers =
         new Dictionary<string, IComparer>
@@ -613,9 +611,8 @@ public partial class MainWindow : Window
             ["Count"]     = DataGridSortComparers.Number <FieldNameStat>(r => r.Count),
         };
 
-    // Wave B: the shortlist / field-score / interest / locator comparers moved
-    // to their dialogs (each wires its own). Only the Results-grid comparers
-    // remain on the tab.
+    // The shortlist / field-score / interest / locator dialogs wire their own
+    // comparers; these are the Results grid's.
     private static readonly IReadOnlyDictionary<string, IComparer> PivotResultsSortComparers =
         new Dictionary<string, IComparer>
         {
@@ -768,29 +765,12 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Write text to the system clipboard via the top-level's Clipboard.
-    /// Wired into AssemblyBrowserViewModel for the Phase 10c "Copy CE XML"
-    /// / "Copy CE field" commands.
+    /// False = the clipboard kept its previous content.
     /// </summary>
-    private async Task CopyToClipboardAsync(string text)
-    {
-        // Avalonia 12: the legacy DataObject / DataFormats / SetDataObjectAsync
-        // surface is gone. The single supported writer is
-        // IClipboard.SetDataAsync(IAsyncDataTransfer) — wrap a single text
-        // DataTransferItem in a DataTransfer and hand it over.
-        var clipboard = Clipboard;
-        if (clipboard is null) return;
-        var item = new DataTransferItem();
-        item.Set(DataFormat.Text, text);
-        var transfer = new DataTransfer();
-        transfer.Add(item);
-        // SetDataAsync can throw when the clipboard is locked by another process
-        // (clipboard managers, RDP). Swallow — a failed copy is non-destructive
-        // and retryable; letting it escape an async void handler crashes the app.
-        try { await clipboard.SetDataAsync(transfer); }
-        catch { /* clipboard busy/locked — ignore */ }
-    }
+    private Task<bool> CopyToClipboardAsync(string text) =>
+        ClipboardWriter.TrySetTextAsync(Clipboard, text);
 
-    /// <summary>Phase 29d-2: double-clicking a SPC result row pushes
+    /// <summary>Double-clicking a SPC result row pushes
     /// the instance address into the Inspector cross-tab handoff
     /// (static rows are no-op since there's no instance to inspect).</summary>
     private void OnSpcResultDoubleTapped(object? sender, Avalonia.Input.TappedEventArgs e)
@@ -801,7 +781,7 @@ public partial class MainWindow : Window
         vm.SpcQuery.RequestInspectInstance(match);
     }
 
-    /// <summary>Phase 29d-5: helper for the SPC result context-menu —
+    /// <summary>Helper for the SPC result context-menu —
     /// the four handlers below all need the currently right-clicked
     /// row, which Avalonia surfaces via the DataGrid's SelectedItem
     /// (right-click selects under the standard interaction). Returns
@@ -844,7 +824,7 @@ public partial class MainWindow : Window
         await vm.SpcQuery.CopyValueSequenceAsync(m).ConfigureAwait(true);
     }
 
-    // ── Phase 29e-2 Class Pivot tab — context menu + DoubleTapped ────
+    // ── Class Pivot tab — context menu + DoubleTapped ──────────────────
 
     private UnityDumpUI.ViewModels.PivotResultRow? GetSelectedPivotRow()
     {
@@ -892,7 +872,7 @@ public partial class MainWindow : Window
         await vm.ClassPivot.CopyAddressLatestAsync(row).ConfigureAwait(true);
     }
 
-    // ── Class Pivot UI/UX overhaul Wave B — open each mode as a dialog ──
+    // ── Class Pivot — open each mode as a dialog ────────────────────────
     // Every dialog binds to the SHARED MainWindowViewModel, so the work it does
     // (populating ClassPivot.Results, filling ClassFqn/key/value, etc.) is
     // reflected in the tab's Results grid when the dialog closes.
@@ -938,7 +918,7 @@ public partial class MainWindow : Window
         await new PivotArrayWindow(vm).ShowDialog(this);
     }
 
-    // ── Phase 29e-8/9: Inspector tree-aware sort ────────────────────────
+    // ── Inspector tree-aware sort ───────────────────────────────────────
     //
     // Every flat grid uses the established CustomSortComparer mechanism
     // (DataGridSortComparers + WireSortComparers — keeps the native arrow
@@ -967,7 +947,7 @@ public partial class MainWindow : Window
     }
 
 
-    /// <summary>Phase 29c-7: open the snapshot DB directory in Windows
+    /// <summary>Open the snapshot DB directory in Windows
     /// Explorer. <c>SnapshotDbFolder</c> returns the active store's dir
     /// or the platform default — either way it's created lazily so the
     /// shell call never sees a missing path.</summary>
@@ -1031,7 +1011,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Phase 29c-7: launch the Settings modal so the user can
+    /// <summary>Launch the Settings modal so the user can
     /// change DB directory / AutoSave / AutoPrune threshold. The modal
     /// edits a clone of UserSettings and hands the updated copy back via
     /// ApplySettingsAsync on OK.</summary>
@@ -1088,6 +1068,10 @@ public partial class MainWindow : Window
         return await picker.ShowDialog<ProcessRow?>(this);
     }
 
+    /// <summary>Show the list of games to connect to. Null when cancelled.</summary>
+    private async Task<PipeTarget?> ShowGamePickerDialogAsync(IReadOnlyList<PipeTarget> targets)
+        => await new GamePickerWindow(new GamePickerViewModel(targets)).ShowDialog<PipeTarget?>(this);
+
     /// <summary>
     /// Show the Proxy Deploy panel. Non-modal so the user can keep it open
     /// alongside the main window while connecting / browsing other panels.
@@ -1101,7 +1085,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase 17c — Inspector "Find what's at this address" right-click
+    /// Inspector "Find what's at this address" right-click
     /// handler. Reads the right-clicked row's effective address out of the
     /// Inspector VM (it's the same node the existing Copy CE XML / Copy CE
     /// field commands operate on — i.e. <c>SelectedNode</c> at the time the
@@ -1125,7 +1109,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase 18c — right-click on a Methods row → enumerate every overload
+    /// Right-click on a Methods row → enumerate every overload
     /// of that method on the currently-selected class, in a modal window
     /// that lets the user pick one or many and copy an AOB AA script. The
     /// selected-class spec comes from <see cref="AssemblyBrowserViewModel"/>
@@ -1146,7 +1130,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase 19d-2 — right-click on a Methods row → "Call method… (pick
+    /// Right-click on a Methods row → "Call method… (pick
     /// overload)". Fast-paths the common single-overload case: when
     /// <c>findMethodInstances</c> returns count == 1, jump straight to the
     /// MethodCallWindow seeded from that one entry — most user-defined
@@ -1207,7 +1191,7 @@ public partial class MainWindow : Window
                 returnType:       only.ReturnType ?? "System.Void",
                 isStatic:         only.IsStatic,
                 defaultInstanceAddress: defaultInstance);
-            // Phase 22e: Send-to-CE button needs the session bridge.
+            // Send-to-CE button needs the session bridge.
             callVm.AobMaker = vm.AobMaker;
             var callWin = new MethodCallWindow(callVm);
             await callWin.ShowDialog(this);
@@ -1224,7 +1208,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase 18e-B — right-click a Methods row → jump CE's disassembler to
+    /// Right-click a Methods row → jump CE's disassembler to
     /// that method's native entry, JIT-compiling on demand for Mono.
     /// IL2CPP rows already carry the AOT entry (<see cref="MethodRow.Address"/>),
     /// so we jump straight there. Mono rows have no address until compiled, so
@@ -1245,11 +1229,6 @@ public partial class MainWindow : Window
         if (row is null) return;
 
         var bridge = vm.AobMaker;
-        if (bridge is null || !bridge.IsAvailable)
-        {
-            browser.ErrorMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded, then retry.";
-            return;
-        }
 
         string asm = browser.SelectedAssembly.Name;
         string ns  = browser.SelectedClass.Namespace;
@@ -1303,10 +1282,9 @@ public partial class MainWindow : Window
             }
         }
 
-        bool ok = await bridge
-            .NavigateDisassemblerAsync(addr, System.Threading.CancellationToken.None)
-            .ConfigureAwait(true);
-        if (ok)
+        UnityDumpUI.Core.Services.AobMakerResult went =
+            await bridge.NavigateDisassemblerAsync(addr).ConfigureAwait(true);
+        if (went.Ok)
         {
             browser.ErrorMessage = null;
             vm.Logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
@@ -1314,8 +1292,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            browser.ErrorMessage =
-                "Couldn't reach CE's disassembler — open CE with the AOBMaker plugin loaded, then retry.";
+            browser.ErrorMessage = $"CE disassembler: {went.DescribeFailure()}";
         }
     }
 
@@ -1360,18 +1337,15 @@ public partial class MainWindow : Window
         return new MethodOverloadsViewModel(
             vm.BackendAdapter, vm.Logger,
             asm, ns, cls, targetRow.Name,
-            // Phase 22a/d: session-wide AOBMaker bridge. Hoisted from
-            // Inspector to a top-level VM property so the Phase 22d
-            // Tools-menu Inject command, Inspector HEX/Disasm buttons,
-            // and this Methods-grid context all share one pipe-client
-            // lifetime + one log stream. Bridge no-ops cleanly when
+            // The session-wide AOBMaker bridge: every CE push shares one
+            // pipe-client lifetime + one log stream. No-ops cleanly when
             // AOBMaker / CE aren't running.
             vm.AobMaker,
-            // Phase 19d-2: thread the inspector's selected instance through
+            // Thread the inspector's selected instance through
             // when its target class matches the browser's selected class.
             // Pre-fills the Instance address textbox in MethodCallWindow.
             defaultInstanceAddress: GetDefaultMethodCallInstance(vm, asm, ns, cls),
-            // E-L10: backend-agnostic — CE's "Active Mono features" dissector
+            // Backend-agnostic — CE's "Active Mono features" dissector
             // drives mono_* on every connected Unity runtime, so gate on
             // IsConnected rather than parsing the backend string.
             supportsSignatureMatch: vm.IsConnected,
@@ -1379,11 +1353,15 @@ public partial class MainWindow : Window
             // / "Push aobscan to CE" route through GenerateAob for a unique AOB.
             aobMakerApp: vm.AobMakerApp,
             // "Copy: register (sig-match)" is gated on the experimental opt-in.
-            experimentalEnabled: vm.ExperimentalEnabled);
+            experimentalEnabled: vm.ExperimentalEnabled,
+            autoActivateInCe: vm.PushAutoActivate)
+        {
+            AutoActivateChanged = value => vm.PushAutoActivate = value,
+        };
     }
 
     /// <summary>
-    /// Phase 19d-2 — return the inspector's currently-selected instance
+    /// Return the inspector's currently-selected instance
     /// address ONLY when its target class matches the (assembly, namespace,
     /// class) the user is about to call a method on. Cross-class wiring
     /// would silently feed a wrong-type pointer to the trampoline, which
@@ -1409,7 +1387,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase 19d-2 — right-click an Inspector instance → "Call method on
+    /// Right-click an Inspector instance → "Call method on
     /// this instance…". Switches the right-pane TabControl over to the
     /// Methods grid and ensures the right-clicked instance is the
     /// inspector's <see cref="LiveInspectionViewModel.SelectedInstance"/>
@@ -1474,10 +1452,7 @@ public partial class MainWindow : Window
         target ??= browser.SelectedClass;
         if (target is null) return;
 
-        if (browser.CopyToClipboardAsync is { } copy)
-        {
-            await copy(target.DisplayName).ConfigureAwait(true);
-        }
+        await CopyBrowserTextAsync(target.DisplayName).ConfigureAwait(true);
     }
 
     // Class Pivot overhaul Wave D — "Pivot this class…" from the Browser class
@@ -1524,10 +1499,8 @@ public partial class MainWindow : Window
     {
         if (DataContext is not MainWindowViewModel vm) return;
         if (text is null) return;
-        if (vm.Browser.CopyToClipboardAsync is { } copy)
-        {
-            await copy(text).ConfigureAwait(true);
-        }
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
+            () => vm.Browser.ErrorMessage, e => vm.Browser.ErrorMessage = e).ConfigureAwait(true);
     }
 
     // Browser Fields tab per-cell copy. Single-select only; multi-select
@@ -1599,14 +1572,12 @@ public partial class MainWindow : Window
         targetInstance ??= inspector.SelectedInstance;
         if (targetInstance is null) return;
 
-        if (inspector.CopyToClipboardAsync is { } copy)
-        {
-            await copy(targetInstance.Address).ConfigureAwait(true);
-        }
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, targetInstance.Address,
+            () => inspector.ErrorMessage, e => inspector.ErrorMessage = e).ConfigureAwait(true);
     }
 
     /// <summary>
-    /// Phase 21a — "List this field across instances…" right-click handler.
+    /// "List this field across instances…" right-click handler.
     /// Resolves the selected Inspector row's cumulative byte offset from its
     /// parent chain via <see cref="InspectorFieldOffsetResolver"/>, then
     /// opens the FieldAcrossInstancesWindow seeded with the inspector's
@@ -1661,7 +1632,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase 21b — "Write value…" right-click handler. Opens the
+    /// "Write value…" right-click handler. Opens the
     /// <see cref="FieldWriteWindow"/> modal seeded with the selected
     /// Inspector row's field metadata + current display. The VM gates
     /// the Write button on <see cref="InspectorWriteTypeMap"/> support,
@@ -1708,7 +1679,7 @@ public partial class MainWindow : Window
     }
 
     // ----------------------------------------------------------------------
-    // Phase 28 — Field → Methods cross-reference (findFieldReferences).
+    // Field → Methods cross-reference (findFieldReferences).
     //
     // Three entry points all route through OpenFieldReferencesAsync — Inspector
     // grid right-click, Symbol Finder result-row right-click (fields only),
@@ -1751,7 +1722,7 @@ public partial class MainWindow : Window
         await win.ShowDialog(this);
     }
 
-    /// <summary>Phase 28 — Inspector right-click. Uses the row's DeclaredIn
+    /// <summary>Inspector right-click. Uses the row's DeclaredIn
     /// to identify the declaring class (which may differ from the inspector's
     /// TargetClass when the field is inherited from a parent), and the
     /// inspector's TargetAssembly. Inherited fields whose declaring class
@@ -1809,7 +1780,7 @@ public partial class MainWindow : Window
             isStatic:   false);
     }
 
-    /// <summary>Phase 28 — Symbol Finder right-click. Only proceeds when the
+    /// <summary>Symbol Finder right-click. Only proceeds when the
     /// right-clicked row is a field; method rows quietly no-op.</summary>
     private async void OnFindFieldReferencesFromSymbolFinderClicked(
         object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -1832,7 +1803,7 @@ public partial class MainWindow : Window
             isStatic:   row.IsStatic);
     }
 
-    /// <summary>Phase 28 — Browser Fields tab right-click. Uses the row's
+    /// <summary>Browser Fields tab right-click. Uses the row's
     /// DeclaredIn for the declaring class FQN and the Browser's current
     /// assembly selection.</summary>
     private async void OnFindFieldReferencesFromFieldsTabClicked(
@@ -1880,7 +1851,7 @@ public partial class MainWindow : Window
     }
 
     // ----------------------------------------------------------------------
-    // Phase 25 — Symbol Finder tab handlers.
+    // Symbol Finder tab handlers.
     // ----------------------------------------------------------------------
 
     /// <summary>
@@ -1945,7 +1916,7 @@ public partial class MainWindow : Window
     }
 
     // -----------------------------------------------------------------------
-    // Phase 27d — Value Search row activation + context menu.
+    // Value Search row activation + context menu.
     // -----------------------------------------------------------------------
 
     private void OnValueSearchRowActivated(object? sender, Avalonia.Input.TappedEventArgs e)
@@ -1963,25 +1934,39 @@ public partial class MainWindow : Window
         if (row is not null) vm.ValueSearch.Activate(row);
     }
 
+    private async Task CopyValueSearchTextAsync(string text)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
+            () => vm.ValueSearch.ErrorMessage, e => vm.ValueSearch.ErrorMessage = e).ConfigureAwait(true);
+    }
+
+    private async Task CopySnapshotTextAsync(string text)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
+            () => vm.Snapshot.ErrorMessage, e => vm.Snapshot.ErrorMessage = e).ConfigureAwait(true);
+    }
+
     private async void OnValueSearchCopyInstanceAddr(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<ValueSearchRow>(sender, this.FindControl<DataGrid>("ValueSearchGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.InstanceAddr);
+        await CopyValueSearchTextAsync(row.InstanceAddr);
     }
 
     private async void OnValueSearchCopyFieldAddr(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<ValueSearchRow>(sender, this.FindControl<DataGrid>("ValueSearchGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.Address);
+        await CopyValueSearchTextAsync(row.Address);
     }
 
     private async void OnValueSearchCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<ValueSearchRow>(sender, this.FindControl<DataGrid>("ValueSearchGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.ClassDisplay);
+        await CopyValueSearchTextAsync(row.ClassDisplay);
     }
 
     // -----------------------------------------------------------------------
@@ -2006,18 +1991,18 @@ public partial class MainWindow : Window
     {
         var row = ResolveDataGridRow<GroupCandidateRow>(sender, this.FindControl<DataGrid>("GroupResultsGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.InstanceAddr);
+        await CopyValueSearchTextAsync(row.InstanceAddr);
     }
 
     private async void OnGroupCandidateCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<GroupCandidateRow>(sender, this.FindControl<DataGrid>("GroupResultsGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.ClassDisplay);
+        await CopyValueSearchTextAsync(row.ClassDisplay);
     }
 
     // -----------------------------------------------------------------------
-    // Phase 29b — Snapshot diff row activation + context menu.
+    // Snapshot diff row activation + context menu.
     // -----------------------------------------------------------------------
 
     private void OnSnapshotRowActivated(object? sender, Avalonia.Input.TappedEventArgs e)
@@ -2055,21 +2040,21 @@ public partial class MainWindow : Window
     {
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.InstanceAddress);
+        await CopySnapshotTextAsync(row.InstanceAddress);
     }
 
     private async void OnSnapshotCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.ClassDisplay);
+        await CopySnapshotTextAsync(row.ClassDisplay);
     }
 
     private async void OnSnapshotCopyField(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.Field);
+        await CopySnapshotTextAsync(row.Field);
     }
 
     private void OnSnapshotExcludeFieldName(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -2110,13 +2095,13 @@ public partial class MainWindow : Window
         await CopyBrowserTextAsync(row.Member).ConfigureAwait(true);
     }
 
-    // -------- Phase 20b — Scene Explorer tab handlers --------------------
+    // -------- Scene Explorer tab handlers --------------------------------
     //
     // The Scene TreeView's selected node lives on the VM
     // (Scene.SelectedNode); these handlers read it + dispatch the
     // requested action. The Inspect menu raises the VM's
     // NavigateToInspectorRequested event, which MainWindowViewModel
-    // routes into the cross-tab handoff (Phase 20c).
+    // routes into the cross-tab handoff.
 
     private void OnScenePatternKeyDown(object? sender, Avalonia.Input.KeyEventArgs e)
     {

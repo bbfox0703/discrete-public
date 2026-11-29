@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UnityDumpUI.ViewModels"
+        xmlns:views="using:UnityDumpUI.Views"
         x:Class="UnityDumpUI.Views.MethodOverloadsWindow"
         x:DataType="vm:MethodOverloadsViewModel"
         Width="1100" Height="540" MinWidth="720"
@@ -50,29 +51,30 @@
     </Border>
 
     <!-- Bottom action bar.
-         Layout: status text pinned left (single line, ellipsised if too wide
-         for the remaining space); right-side actions live in a WrapPanel so
-         they reflow onto multiple rows when the window is narrowed below the
-         all-on-one-line threshold. Order = Copy group → Push group → Close,
+         Layout: status text on its own wrapping line, because a push outcome
+         says what to do next and must not be cut off; the actions live in a
+         WrapPanel so they reflow onto multiple rows in a narrow window. Order = Copy group → Push group → Close,
          mirroring the renamed labels in en.axaml.
          The Mono-only buttons (Copy/Push mono_register) sit next to their
          AOB counterparts because they're alternative resolutions of the same
          method; the user picks one or the other based on whether they want
          a DLL-free or AOB-scan path. -->
     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
-      <TextBlock DockPanel.Dock="Left"
+      <TextBlock DockPanel.Dock="Top"
                  Text="{Binding StatusMessage}"
+                 ToolTip.Tip="{Binding StatusMessage}"
                  VerticalAlignment="Center"
                  Foreground="#FF7B7B7B"
-                 TextTrimming="CharacterEllipsis"
-                 TextWrapping="NoWrap"
-                 Margin="0,0,12,0" />
+                 TextWrapping="Wrap"
+                 Margin="0,0,0,6" />
+      <views:CePushWarningBar DockPanel.Dock="Top" DataContext="{Binding PushGuard}" Margin="0,0,0,6" />
       <WrapPanel Orientation="Horizontal"
                  ItemSpacing="8" LineSpacing="6"
                  HorizontalAlignment="Right">
         <CheckBox Content="{StaticResource MethodOverloads.AutoActivate}"
                   IsChecked="{Binding AutoActivateInCe, Mode=TwoWay}"
                   IsVisible="{Binding HasAobMakerBridge}"
+                  ToolTip.Tip="{StaticResource MethodOverloads.AutoActivateTooltip}"
                   VerticalAlignment="Center" />
         <!-- Copy group: clipboard outputs. -->
         <Button Content="{StaticResource MethodOverloads.CopyAddresses}"
@@ -99,6 +101,10 @@
                 Command="{Binding CreateMonoSymbolInCeCommand}"
                 IsVisible="{Binding ShowSignatureCreateInCe}"
                 ToolTip.Tip="{StaticResource MethodOverloads.CreateMonoSymbolInCeTooltip}" />
+        <Button Content="{StaticResource MethodOverloads.CancelPush}"
+                Command="{Binding CancelPushCommand}"
+                IsVisible="{Binding IsPushing}"
+                ToolTip.Tip="{StaticResource MethodOverloads.CancelPushTooltip}" />
         <Button Content="{StaticResource MethodOverloads.Close}"
                 Click="OnCloseClicked" />
       </WrapPanel>
@@ -112,7 +118,7 @@
               CanUserResizeColumns="True"
               CanUserSortColumns="True"
               GridLinesVisibility="Horizontal">
-      <!-- Phase 19d: right-click any row → "Call method…" opens the
+      <!-- Right-click any row → "Call method…" opens the
            MethodCallWindow seeded from that overload's signature. The
            CommandParameter is the row VM via $parent[DataGrid].SelectedItem
            (works because Avalonia's DataGrid auto-selects the right-clicked

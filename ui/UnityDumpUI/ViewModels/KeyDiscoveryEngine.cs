@@ -1,4 +1,4 @@
-// KeyDiscoveryEngine — Phase 29e-4 (Stage 1 of the Class Pivot funnel).
+// KeyDiscoveryEngine — Stage 1 of the Class Pivot funnel.
 //
 // Once the user has picked a class (Stage 0), they still have to nominate
 // WHICH field is the stable business key and WHICH is the value to track.
@@ -61,7 +61,7 @@ public sealed class KeyDiscoveryQuery
     /// than that and the "key" is really a fingerprint, not a key.</summary>
     public int MaxCompoundKey { get; init; } = 3;
 
-    /// <summary>29i-2 element mode. Null (default) = score the class's own
+    /// <summary>Element mode. Null (default) = score the class's own
     /// top-level instance fields. When set to a reference-array field name
     /// on the class (e.g. <c>_statAdditionData</c>), the engine instead
     /// scores the fields INSIDE each captured array element (Layer B), so
@@ -128,7 +128,7 @@ public static class KeyDiscoveryEngine
             foreach (var fields in FieldSetsOf(query, query.Snapshots[s]))
             {
                 instanceCount[s]++;
-                // Phase 31 — flatten so inline value-type struct components
+                // Flatten so inline value-type struct components
                 // (e.g. _position.x) are scored as key candidates too.
                 foreach (var (name, leaf) in SnapshotEnvelope.EnumerateFlatFields(fields))
                 {

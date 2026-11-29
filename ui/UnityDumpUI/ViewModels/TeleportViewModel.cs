@@ -56,7 +56,7 @@ public sealed partial class TeleportViewModel : ObservableObject
     }
 
     /// <summary>Clipboard writer injected by MainWindow (Avalonia TopLevel.Clipboard).</summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     /// <summary>Global-hotkey service, injected by MainWindow (Win32 impl). Null
     /// on non-Windows / when unset — the toggle then reports unavailable.</summary>
@@ -518,18 +518,19 @@ public sealed partial class TeleportViewModel : ObservableObject
                        "Move back");
 
     [RelayCommand]
-    private Task CopyCoordsAsync()
+    private async Task CopyCoordsAsync()
     {
         if (CopyToClipboardAsync is not { } copy || _lastPose is not { } p)
         {
             StatusMessage = "No pose to copy — set a target and refresh first.";
-            return Task.CompletedTask;
+            return;
         }
         string text = p.HasRotation
             ? TeleportCoordinateParser.Format(p.X, p.Y, p.Z, p.EulerX, p.EulerY, p.EulerZ)
             : TeleportCoordinateParser.Format(p.X, p.Y, p.Z);
-        StatusMessage = "Copied coordinates to clipboard.";
-        return copy(text);
+        StatusMessage = await copy(text).ConfigureAwait(true)
+            ? "Copied coordinates to clipboard."
+            : ClipboardCopy.FailedText;
     }
 
     // ------------------------------------------------------------------

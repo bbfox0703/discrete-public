@@ -1,4 +1,4 @@
-// FieldReferencesWindow.axaml.cs — Phase 28 modal code-behind.
+// FieldReferencesWindow.axaml.cs — modal code-behind.
 //
 // Wires VM clipboard delegate, kicks off the initial RPC on Opened, and
 // installs per-column CustomSortComparer for AOT-safe DataGrid sort
@@ -64,20 +64,8 @@ public partial class FieldReferencesWindow : Window
             ["Confidence"]     = DataGridSortComparers.Ordinal<FieldReferenceRowVm>(r => r.Confidence),
         };
 
-    private async Task CopyToClipboardAsync(string text)
-    {
-        var clipboard = Clipboard;
-        if (clipboard is null) return;
-        var item = new DataTransferItem();
-        item.Set(DataFormat.Text, text);
-        var transfer = new DataTransfer();
-        transfer.Add(item);
-        // SetDataAsync can throw when the clipboard is locked by another process
-        // (clipboard managers, RDP). Swallow — a failed copy is non-destructive
-        // and retryable; letting it escape an async void handler crashes the app.
-        try { await clipboard.SetDataAsync(transfer); }
-        catch { /* clipboard busy/locked — ignore */ }
-    }
+    private Task<bool> CopyToClipboardAsync(string text) =>
+        ClipboardWriter.TrySetTextAsync(Clipboard, text);
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e) => Close();
 }

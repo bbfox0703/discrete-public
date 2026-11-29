@@ -1,14 +1,14 @@
-// ModuleLifecycle.h — pure Win32 module-lifetime helpers shared between
-// main.cpp and offline C++ self-tests (dll/tests/dll_core_test.cpp).
+// ModuleLifecycle.h — pure Win32 module-lifetime helpers, header-only so the
+// offline C++ self-tests (dll/tests/dll_core_test.cpp) exercise them too.
 //
-// Invariant (A-H1):
+// Invariant:
 //   Once a backend DLL claims the per-PID single-init mutex, it pins itself
 //   for the host process lifetime via GET_MODULE_HANDLE_EX_FLAG_PIN. External
 //   FreeLibrary calls (CE "unload module", Process Hacker, third-party
 //   injectors) therefore become safe no-ops instead of running DLL_PROCESS_DETACH
 //   under the OS loader lock or unmapping code under live pipe workers /
-//   MinHook detours. The sole supported teardown is the explicit off-DllMain
-//   Discrete_Shutdown() export (used by unity_dump.lua).
+//   MinHook detours. The supported teardown is the explicit off-DllMain
+//   Discrete_Shutdown() export.
 
 #pragma once
 
@@ -20,7 +20,7 @@ namespace Discrete::ModuleLifecycle {
 
 /// Non-zero error code returned by Discrete_Init / Discrete_StartPipe when
 /// invoked on a second, dormant copy of the DLL that lost the per-PID
-/// single-init mutex race (A-M4).
+/// single-init mutex race.
 constexpr int kErrNotOwner = 2;
 
 namespace detail {

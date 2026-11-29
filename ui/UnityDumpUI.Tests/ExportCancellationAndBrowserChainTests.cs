@@ -1,8 +1,8 @@
 // ExportCancellationAndBrowserChainTests.cs — regression tests for:
-//   * E-M1: CE XML (live + template) and CSX exporters must propagate
+//   * CE XML (live + template) and CSX exporters must propagate
 //           OperationCanceledException instead of swallowing it and returning
 //           truncated output; non-cancellation RPC faults still degrade gracefully.
-//   * E-M6: AssemblyBrowserViewModel must clear _currentChain immediately when
+//   * AssemblyBrowserViewModel must clear _currentChain immediately when
 //           SelectedClass changes and refuse CanExport until the matching class
 //           chain finishes loading.
 
@@ -38,11 +38,13 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
     {
         private readonly string _cancelOnMethod;
         private readonly bool _throwNonCancel;
+        private readonly Exception? _fault;
 
-        public CancellingLiveSource(string cancelOnMethod, bool throwNonCancel = false)
+        public CancellingLiveSource(string cancelOnMethod, bool throwNonCancel = false, Exception? fault = null)
         {
             _cancelOnMethod = cancelOnMethod;
             _throwNonCancel = throwNonCancel;
+            _fault          = fault;
         }
 
         private void MaybeThrow(string method, CancellationToken ct)
@@ -50,6 +52,7 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
             ct.ThrowIfCancellationRequested();
             if (method == _cancelOnMethod)
             {
+                if (_fault is not null) throw _fault;
                 if (_throwNonCancel) throw new InvalidOperationException("simulated RPC failure");
                 throw new OperationCanceledException(ct);
             }
@@ -136,7 +139,7 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
         },
     };
 
-    // ---- E-M1: Cancellation propagation across exporters ------------------
+    // ---- Cancellation propagation across exporters ------------------
 
     [Theory]
     [InlineData(nameof(ILiveExportSource.WalkInstanceAsync))]
@@ -213,7 +216,69 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
         Assert.Contains("hp : System.Int32", csx);
     }
 
-    // ---- E-M6: AssemblyBrowserViewModel stale _currentChain prevention ----
+    // ---- A lost pipe ends the export, like a cancellation -----------------
+
+    [Theory]
+    [InlineData(nameof(ILiveExportSource.WalkInstanceAsync))]
+    [InlineData(nameof(ILiveExportSource.WalkInstanceFromHeaderAsync))]
+    [InlineData(nameof(ILiveExportSource.ReadMemoryAsync))]
+    [InlineData(nameof(ILiveExportSource.WalkArrayAsync))]
+    public async Task CeXml_Live_LostPipe_NeverReturnsTruncatedXml(string failPoint)
+    {
+        var live = new CancellingLiveSource(failPoint, fault: new PipeDisconnectedException("game exited"));
+        var opts = ExportOptions.Defaults with { LiveData = true, DrilldownDepth = 2, ArrayLimit = 4 };
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            CeXmlExporter.RenderAsync(
+                "0x000000000000B900", SampleClass(), ancestors: null, "Assembly-CSharp", opts, live,
+                ct: TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task TemplateExporters_LostPipe_Propagates()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var lookup = new CancellingLiveSource(nameof(IClassInfoLookup.GetClassInfoAsync),
+                                              fault: new PipeDisconnectedException("game exited"));
+        ExportOptions opts = ExportOptions.Defaults;
+
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            CeXmlExporter.RenderAsync("INSTANCE_ADDRESS", SampleClass(), null, "Assembly-CSharp", opts, lookup, ct));
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            CeXmlExporter.RenderFieldsAsync("INSTANCE_ADDRESS", SampleClass().Fields!, SampleClass(),
+                                            "Assembly-CSharp", opts, lookup, ct));
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            CsxExporter.RenderAsync(SampleClass(), null, "Assembly-CSharp", opts, lookup, ct));
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            SdkHeaderExporter.RenderAsync(SampleClass(), null, "Assembly-CSharp", opts, lookup, ct));
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            Il2cppHeaderBatchExporter.ExportAsync(
+                new[] { "Assembly-CSharp" },
+                (_, _) => Task.FromResult(new GetClassesResult
+                {
+                    Count = 1, Classes = new List<ClassEntry> { new() { Namespace = "Game", Name = "Player" } },
+                }),
+                (a, ns, n, token) => lookup.GetClassInfoAsync(a, ns ?? "", n, token),
+                ct: ct));
+    }
+
+    [Fact]
+    public async Task BackendAdapter_NotConnected_IsALostPipe_AlsoThroughTheLookup()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var adapter = new BackendAdapter(new PipeClient(pipeName: "tests-never-connect"));
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            adapter.GetClassInfoAsync("Assembly-CSharp", "Game", "Player", ct));
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            ((IClassInfoLookup)adapter).GetClassInfoAsync("Assembly-CSharp", "Game", "Player", ct));
+        await Assert.ThrowsAsync<PipeDisconnectedException>(() =>
+            CeXmlExporter.RenderAsync("INSTANCE_ADDRESS", SampleClass(), null, "Assembly-CSharp",
+                                      ExportOptions.Defaults, adapter, ct));
+
+        // A soft-failing probe keeps its contract.
+        Assert.Null(await adapter.GetKeepForegroundAsync(ct));
+    }
+
+    // ---- AssemblyBrowserViewModel stale _currentChain prevention ----
 
     [Fact]
     public void AssemblyBrowser_SwitchingSelectedClass_ClearsChainAndDisablesExportsUntilLoaded()
@@ -236,7 +301,7 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
         Assert.True(vm.ExportCsxCommand.CanExecute(null));
         Assert.True(vm.ExportSdkHeaderCommand.CanExecute(null));
 
-        // E-M6: switching to ClassB MUST clear _currentChain immediately and
+        // Switching to ClassB MUST clear _currentChain immediately and
         // disable every export command until ClassB's own getClassInfo finishes.
         vm.SelectedClass = new ClassItem("Game", "ClassB", 0x02000002);
         Assert.Equal(0, vm.CurrentChainCountForTest);

@@ -3,12 +3,12 @@
     Inject Discrete DLL into a target process via CreateRemoteThread + LoadLibraryW.
 
 .DESCRIPTION
-    Phase 0 verification helper. Performs the classic Windows DLL injection:
+    Performs the classic Windows DLL injection:
         OpenProcess → VirtualAllocEx → WriteProcessMemory(DLL path) →
         CreateRemoteThread(LoadLibraryW)
     Then waits for the remote thread to finish and reports the loaded module handle.
 
-    x64-only — refuses to inject if the target is a 32-bit process (per project decision).
+    32-bit (WOW64) targets go through dist\x86\inject-x86.exe, Mono backend only.
 
 .PARAMETER Target
     Either a PID (integer) or a process name (e.g. "notepad" or "notepad.exe").
@@ -94,9 +94,9 @@ Write-Host "Proc: $($proc.ProcessName) (PID $($proc.Id))" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------------------
 # Bitness detection — route through inject-x86.exe for WOW64 targets.
-# Phase 12d-5: the old x64-only guard refused to inject into 32-bit
-# processes. Now we shell out to the bundled x86 inject helper instead,
-# matching DiscreteUI's WindowsDllInjector behaviour. If the caller
+# An x64 process cannot inject into a 32-bit one reliably, so shell out to
+# the bundled x86 inject helper, matching DiscreteUI's WindowsDllInjector
+# behaviour. If the caller
 # passed -DllPath explicitly we honour it; otherwise auto-route to
 # dist\x86\Discrete-Mono.dll alongside the helper.
 # ---------------------------------------------------------------------------

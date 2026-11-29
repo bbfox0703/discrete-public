@@ -80,6 +80,8 @@ set(DLL_SHARED_SOURCES
     src/shared/MainThreadDispatcher.h
     src/shared/Memory.cpp
     src/shared/Memory.h
+    src/shared/OwnMemory.cpp
+    src/shared/OwnMemory.h
     src/shared/ParallelScanDriver.h
     src/shared/ModuleHelper.cpp
     src/shared/ModuleHelper.h
@@ -93,6 +95,7 @@ set(DLL_SHARED_SOURCES
     src/shared/ExportAPI.h
     src/shared/ExportHelpers.h
     src/shared/MethodSignatureFormat.h
+    src/shared/OpenGenericGuard.h
     src/shared/ValueScanSession.cpp
     src/shared/ValueScanSession.h
     # Group Scan (multiple-values) — source-agnostic SDR matcher + session
@@ -125,6 +128,8 @@ set(DLL_MONO_SOURCES
     src/mono/MonoClassWalker.h
     src/mono/MonoAddressFinder.cpp
     src/mono/MonoAddressFinder.h
+    src/mono/MonoGenericGuard.cpp
+    src/mono/MonoGenericGuard.h
     src/mono/MonoMethodFinder.cpp
     src/mono/MonoMethodFinder.h
     src/mono/MonoMethodInvoker.cpp
@@ -263,6 +268,7 @@ endif()
 # files multiple times. Built for both x64 (dist/) and x86 (dist/x86/).
 # ---------------------------------------------------------------------------
 set(PROXY_SHARED_SOURCES
+    src/proxy/HostFilter.h
     src/proxy/loader.cpp
     src/proxy/loader.h
     src/shared/BackendDetector.cpp

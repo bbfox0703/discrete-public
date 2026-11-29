@@ -1,12 +1,12 @@
-// ValueScanWireAndDtoContractTests.cs — C-M6 / C-M7 / C-M8 regression tests.
+// ValueScanWireAndDtoContractTests.cs — value-scan wire + DTO contracts.
 //
 // Verifies:
-//   * C-M6: SearchSymbolsResult single-assembly truncated contract
+//   * SearchSymbolsResult single-assembly truncated contract
 //     (`truncated: true`, `truncated_assemblies: null`) vs multi-assembly.
-//   * C-M7: Result-level `error` deserialization on GetAssembliesResult and
+//   * Result-level `error` deserialization on GetAssembliesResult and
 //     ClassRangeStatsResult, and `truncated` deserialization on
 //     SnapshotClassEntry ("memory_budget" / "instance_budget").
-//   * C-M8: Lossless 64-bit Int64 / UInt64 (> 2^53) encoding via
+//   * Lossless 64-bit Int64 / UInt64 (> 2^53) encoding via
 //     ValueScanWireEncoder, fractional rejection for integer scans, and exact
 //     JSON integer emission on the wire for BeginValueScanAsync /
 //     RefineValueScanAsync / BeginGroupScanAsync.
@@ -65,7 +65,7 @@ public class ValueScanWireAndDtoContractTests
         return (new BackendAdapter(client), serverTask, server, client);
     }
 
-    // --- C-M6: SearchSymbols single-assembly vs multi-assembly truncation ---
+    // --- SearchSymbols single-assembly vs multi-assembly truncation ---
 
     [Fact]
     public async Task SearchSymbols_SingleAssemblyCapped_SetsTruncatedTrueAndOmitsTruncatedAssemblies()
@@ -99,7 +99,7 @@ public class ValueScanWireAndDtoContractTests
         }
     }
 
-    // --- C-M7: Handler-level error & SnapshotClassEntry.Truncated DTOs ---
+    // --- Handler-level error & SnapshotClassEntry.Truncated DTOs ---
 
     [Fact]
     public async Task GetAssemblies_ResultLevelError_SurfacesOnDto()
@@ -180,7 +180,7 @@ public class ValueScanWireAndDtoContractTests
         }
     }
 
-    // --- C-M8: Lossless 64-bit integer & strict non-truncating encoding ---
+    // --- Lossless 64-bit integer & strict non-truncating encoding ---
 
     [Fact]
     public void ValueScanWireEncoder_PreservesFull64BitIntAndUIntPrecision()
@@ -265,7 +265,7 @@ public class ValueScanWireAndDtoContractTests
         }
     }
 
-    // --- C-M4 / C-M5: Snapshot struct-array hex, unknown_element_layout, staleInstances ---
+    // --- Snapshot struct-array hex, unknown_element_layout, staleInstances ---
 
     [Fact]
     public async Task SnapshotChunk_CustomStructArrayHex_UnknownLayoutError_AndStaleInstances_RoundTrip()
@@ -363,7 +363,7 @@ public class ValueScanWireAndDtoContractTests
     [InlineData(false)]
     public async Task Handshake_DeserializesStableModuleRelativeMethodsCapability(bool flag)
     {
-        // E-L10: backend-agnostic capability flag on HandshakeResult.
+        // Backend-agnostic capability flag on HandshakeResult.
         CancellationToken ct = TestContext.Current.CancellationToken;
         string response = $$"""
         {
@@ -387,4 +387,31 @@ public class ValueScanWireAndDtoContractTests
             await server.DisposeAsync().ConfigureAwait(true);
         }
     }
+
+    [Theory]
+    [InlineData("42", "42")]
+    [InlineData("-7", "-7")]
+    [InlineData("0x10", "16")]
+    [InlineData("638500000000000123", "638500000000000123")]
+    [InlineData("18446744073709551615", "18446744073709551615")]
+    [InlineData("0xFFFFFFFFFFFFFFFF", "18446744073709551615")]
+    [InlineData("3.75", "3.75")]
+    public void ValueScanWireEncoder_AggregateKeywords_EncodeLosslessNumbers(string text, string wire)
+    {
+        foreach (string dt in new[] { ValueScanWireEncoder.AggregateNoByte, ValueScanWireEncoder.AggregateAll })
+        {
+            Assert.True(ValueScanWireEncoder.TryEncodeNumericArg(dt, text, out JsonElement el, out string err), err);
+            Assert.Equal(JsonValueKind.Number, el.ValueKind);
+            Assert.Equal(wire, el.GetRawText());
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("NaN")]
+    [InlineData("1e999")]
+    public void ValueScanWireEncoder_AggregateKeywords_RejectNonNumbers(string text)
+        => Assert.False(ValueScanWireEncoder.TryEncodeNumericArg(
+            ValueScanWireEncoder.AggregateNoByte, text, out _, out _));
 }

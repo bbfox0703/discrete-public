@@ -1,21 +1,17 @@
-// IL2CPPChainDetectorRs.cpp — Phase R2. Implements the IL2CPPChainDetector.h
-// API over the Rust port (dll/rust/src/chain, C ABI dc_chain_* in
-// dll/rust/include/discrete_core.h). The legacy Zydis implementation
-// (IL2CPPChainDetector.cpp) was removed when R2 closed; it is in git history (last in aae48d3).
+// IL2CPPChainDetectorRs.cpp — implements the IL2CPPChainDetector.h API over the
+// Rust chain detector (dll/rust/src/chain, C ABI dc_chain_* in
+// dll/rust/include/discrete_core.h).
 //
-// This file holds no detection logic. It keeps the legacy function's early
-// returns and module lookup (so the C++ side decides *whether* to scan, with
-// the same side effects), hands the module base plus the SEH read shim to
-// Rust, and copies the result back into the C++ types.
+// This file holds no detection logic. It does the early returns and the module
+// lookup (so the C++ side decides *whether* to scan), hands the module base plus
+// the SEH read shim to Rust, and copies the result back into the C++ types.
 //
-// Rust never dereferences game memory: every byte of GameAssembly.dll it
-// looks at comes through RustCore::SafeReadShim (Memory::SafeReadBytes under
-// SEH), at exactly the addresses and lengths the legacy code passed to
-// Memory::SafeRead / SafeReadBytes. The Rust side catches its own panics
-// (dc_chain_detect returns NULL), so nothing unwinds across this boundary;
-// the only C++ exceptions possible here are std::bad_alloc from the vectors
-// below, exactly as in the legacy implementation, and the guard frees the
-// Rust handle on that path too.
+// Rust never dereferences game memory: every byte of GameAssembly.dll it looks
+// at comes through RustCore::SafeReadShim (Memory::SafeReadBytes under SEH). The
+// Rust side catches its own panics (dc_chain_detect returns NULL), so nothing
+// unwinds across this boundary; the only C++ exceptions possible here are
+// std::bad_alloc from the vectors below, and the guard frees the Rust handle on
+// that path too.
 
 #include "IL2CPPChainDetector.h"
 
@@ -61,12 +57,13 @@ std::vector<ChainMatch> DetectFieldAccessChains(
     std::size_t                          targetFieldOffset,
     std::size_t                          matchLimit,
     ChainScanStats*                      stats,
-    bool*                                cancelled) {
+    bool*                                cancelled,
+    bool*                                truncated) {
 
     if (cancelled != nullptr) *cancelled = false;
+    if (truncated != nullptr) *truncated = false;
     std::vector<ChainMatch> result;
-    // Same early returns as the legacy implementation, before the module
-    // lookup; *stats is left untouched on these paths.
+    // *stats is left untouched on these paths.
     if (classPointerSlots.empty() || staticFieldsOffset == 0) {
         return result;
     }
@@ -74,8 +71,7 @@ std::vector<ChainMatch> DetectFieldAccessChains(
     void* gaBase = ModuleHelper::GetModuleBase(MagicStrings::ModuleIL2CPP);
     if (gaBase == nullptr) return result;
 
-    // Only the slot addresses cross the boundary (sectionVa is debug-only and
-    // the legacy scan never read it).
+    // Only the slot addresses cross the boundary (sectionVa is debug-only).
     std::vector<std::uintptr_t> slots;
     slots.reserve(classPointerSlots.size());
     for (const auto& s : classPointerSlots) slots.push_back(s.address);
@@ -86,13 +82,18 @@ std::vector<ChainMatch> DetectFieldAccessChains(
         slots.data(), slots.size(),
         staticFieldsOffset, targetFieldOffset, matchLimit,
         &ChainCancelShim, nullptr));
-    // NULL = internal panic or the 1 MiB chunk buffer could not be allocated
-    // (where the legacy std::vector would have thrown): no matches, stats
-    // untouched.
-    if (r.get() == nullptr) return result;
+    // NULL = internal panic or the 1 MiB chunk buffer could not be allocated:
+    // nothing was scanned, so an empty result says nothing. Stats untouched.
+    if (r.get() == nullptr) {
+        if (truncated != nullptr) *truncated = true;
+        return result;
+    }
 
     if (cancelled != nullptr) {
         *cancelled = dc_chain_result_cancelled(r.get()) != 0;
+    }
+    if (truncated != nullptr) {
+        *truncated = dc_chain_result_truncated(r.get()) != 0;
     }
 
     const std::size_t n = dc_chain_result_len(r.get());
@@ -107,9 +108,9 @@ std::vector<ChainMatch> DetectFieldAccessChains(
         result.push_back(std::move(cm));
     }
 
-    // The legacy function writes *stats only when the scan ran to completion
-    // (it returns early, stats untouched, when the PE headers or executable
-    // sections cannot be read); `valid` carries exactly that.
+    // *stats is written only when the scan ran to completion (it stays
+    // untouched when the PE headers or executable sections cannot be read);
+    // `valid` carries exactly that.
     if (stats != nullptr) {
         DcChainStats st{};
         dc_chain_result_stats(r.get(), &st);

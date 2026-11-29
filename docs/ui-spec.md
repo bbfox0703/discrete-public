@@ -23,10 +23,12 @@ ui/
 │   │   ├── MethodOverloadsViewModel.cs      <- Phase 18c
 │   │   ├── MethodCallViewModel.cs           <- Phase 19d
 │   │   ├── ProcessPickerViewModel.cs
+│   │   ├── GamePickerViewModel.cs
 │   │   └── ProxyDeployViewModel.cs
 │   ├── Views/
 │   │   ├── MainWindow.axaml{,.cs}
 │   │   ├── ProcessPickerWindow.axaml{,.cs}
+│   │   ├── GamePickerWindow.axaml{,.cs}
 │   │   ├── ProxyDeployWindow.axaml{,.cs}
 │   │   ├── MethodOverloadsWindow.axaml{,.cs}    <- Phase 18c
 │   │   └── MethodCallWindow.axaml{,.cs}         <- Phase 19d
@@ -41,7 +43,11 @@ ui/
 │   │   ├── ProtocolModels.cs      Wire DTOs (request/response shapes)
 │   │   ├── ProtocolJson.cs        [JsonSerializable] context (source-gen)
 │   │   ├── CallArgFactory.cs      Phase 19d public seam over internal JsonContext
-│   │   ├── AobMakerBridge.cs      \\.\pipe\AOBMakerCEBridge client (3 verbs)
+│   │   ├── AobMakerPipe.cs        Transport for both AOBMaker pipes (one gate per pipe)
+│   │   ├── AobMakerBridge.cs      \\.\pipe\AOBMakerCEBridge client (CE plugin)
+│   │   ├── AobMakerResult.cs      Its outcomes + the sentence shown for each
+│   │   ├── AobMakerAppClient.cs   \\.\pipe\AOBMaker client (GenerateAob, CE XML import)
+│   │   ├── CeTableImport.cs       What an import sends, loses and reports
 │   │   ├── FileLogger.cs          UI logs + log-root retention sweep
 │   │   ├── VersionInfo.cs         Build number / git hash from assembly attrs
 │   │   └── Export/                CE XML / CSX / SDK header / AOB AA-script
@@ -99,6 +105,7 @@ App.OnFrameworkInitializationCompleted:
        ▼
    InjectAndConnect path:
        • ProcessPickerWindow → ProcessRow
+       • GamePickerWindow → PipeTarget
        • WindowsDllInjector.InjectAsync(pid, dllPath)
        • PipeClient.ConnectAsync(MagicStrings.PipeName)
        • BackendAdapter.HandshakeAsync() → fills handshake fields
@@ -381,7 +388,7 @@ It went from **seven** docked rows (~300 px) to **two** (~62 px):
 | 3-line target / class-ptr / walk-summary stack | one wrapping status line |
 | bookmarks row | behind the `★ Bookmarks` toggle |
 | related-objects `Expander` (Dock=Top) | behind the `🔗 Related` toggle, Dock=**Bottom** |
-| `→ Browser` / `→ Pivot` / `Copy CE XML` buttons | `⋯ Send` `MenuFlyout` |
+| `→ Browser` / `→ Pivot` / `Copy CE XML` / `Send CE XML to CE` buttons | `⋯ Send` `MenuFlyout` |
 
 The reveal toggles are `ShowFilterPanel` / `ShowBookmarkPanel` /
 `ShowRelatedPanel` on `LiveInspectionViewModel`.
@@ -425,6 +432,7 @@ stays converter-free for AOT. It must be an OR, not a status-only gate: the
 |---|---|---|
 | `MainWindow` | — | Main shell. Tabbed right pane: Fields / Inspector / Methods / Symbol Finder / Address Lookup / Scene / Value Search / Snapshot / SPC Query. |
 | `ProcessPickerWindow` | Yes | Pick a Unity process to inject into. Shown via `vm.PickProcessAsync`. |
+| `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. Nothing is preselected among several; a double-click counts only on a row (`DataGridHit.Row`, also in `ProcessPickerWindow`). |
 | `ProxyDeployWindow` | No (top-level) | Bulk install/uninstall version.dll/winmm.dll across the user's Steam library. |
 | `MethodOverloadsWindow` | Yes | Phase 18c — list every overload of a method, multi-select for AOB AA-script generation. |
 | `MethodCallWindow` | Yes | Phase 19d — invoke a single method overload with args + see result / exception. |
@@ -573,19 +581,44 @@ clears connection state.
 
 ### `AobMakerBridge`
 
-Phase 18c — a 3-verb client for the AOBMaker CE plugin's pipe
-(`\\.\pipe\AOBMakerCEBridge`):
+Client for the AOBMaker CE plugin's pipe (`\\.\pipe\AOBMakerCEBridge`):
+navigation, record / script creation, record trees, table files. The
+interface `IAobMakerBridge` owns the list.
 
-- `NavigateHexViewAsync(addr, ct)` — open Memory View at address.
-- `NavigateDisassemblerAsync(addr, ct)` — open Disassembler at
-  address.
-- `CreateAAScriptAsync(description, script, autoActivate)` — push an
-  AA script into CE's address list as a memory record.
+Calls never throw for a connect / IO / timeout failure. Each returns an
+`AobMakerResult`: the outcome (unreachable, access denied, busy, refused with
+the plugin's text, not supported, timed out, no reply, cancelled, not sent,
+ok), whether CE **enabled** the script (tri-state; missing = unknown, never
+true), and whether an unanswered request may have taken effect. View models
+show `DescribeFailure()` / `DescribeCreated()` instead of a text of their own,
+and never send a request again by themselves. Behaviour, deadlines and minimum
+plugin versions:
+[ce-bridge-integration.md](ce-bridge-integration.md#what-a-push-reports). The
+UI creates one instance at startup and shares it across all VMs.
 
-All three are **fail-soft** — when CE isn't running or the AOBMaker
-plugin isn't loaded, calls return false / log a warning, never
-throw. The UI wires this once at startup and shares the same
-instance across all VMs.
+Pushed scripts are **unticked** by default; the *Auto-activate* checkbox of the
+Method Overloads window changes that and is remembered. They go into one CE
+folder (`IAobMakerBridge.PushFolder`; ⚙ beside the plugin chip).
+
+Around a push:
+
+- `CePushGuard` asks which process CE has open and holds the push on a mismatch;
+  `CePushWarningBar` shows the warning with *Push anyway* / *Don't push*. The main
+  window shares one guard; the Method Overloads and Method Call windows have
+  their own. A check that cannot tell is silent. Never modal. A held push is dropped when
+  its connection ends (`BackendAdapter.ConnectionChanged`).
+- `CeXmlSender` sends a CE XML table through the app and owns the status strip;
+  it copies only what CE certainly did not get.
+- `AobMakerUpdateHint` shows one line, once, for an AOBMaker that is too old.
+
+Rules, limits and versions:
+[ce-bridge-integration.md](ce-bridge-integration.md#is-ce-on-this-game).
+
+### Clipboard
+
+Every copy goes through `ClipboardWriter` (bounded retry) and returns whether
+the clipboard took the text. A view model says "copied" only on true;
+otherwise it shows `ClipboardCopy.FailedText`.
 
 ### `FileLogger`
 
@@ -619,7 +652,7 @@ Run via `.\build.cmd test`.
 
 Gaps documented in [CONTRIBUTING.md §"Testing"](../CONTRIBUTING.md#testing):
 classifier kind-routing, end-to-end `MetadataParser` round-trips,
-CE-XML live-mode rendering, AobMakerBridge happy + sad paths.
+CE-XML live-mode rendering.
 
 ---
 

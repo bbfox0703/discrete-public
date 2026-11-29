@@ -1,26 +1,23 @@
-// LiveInspectionViewModel.cs — Phase 9 + Phase 11.5 panels coordinator.
+// LiveInspectionViewModel.cs — inspector panels coordinator.
 //
 // Right-click-to-inspect cascade:
-//   1. SetTarget(assembly, ns, name)         — caller (Phase 8 VM) hands a class.
+//   1. SetTarget(assembly, ns, name)         — the browser hands over a class.
 //   2. FindInstancesCommand                  — heap-scan for live instances.
 //   3. SelectedInstance cascade              — walkInstance decodes top-level fields.
 //   4. AutoRefreshIntervalMs                 — re-walks at 250 ms / 1 s.
 //
-// Phase 11.5 (this revision): the field grid is now a *hierarchical* view.
+// The field grid is a *hierarchical* view.
 // Pointer-to-class fields and array/List<T> fields can be expanded inline; the
 // children load lazily via walkInstance / walkArray and are inserted as
-// indented siblings underneath the parent. Replaces the separate "Array
-// elements" panel + manual WalkArray button from the original Phase 10
-// follow-up.
+// indented siblings underneath the parent.
 //
 // Right-click on any node copies a CE XML / CE field rooted at that node's
 // effective address — pointer fields use the dereferenced child address,
 // array slots use the slot's data address, top-level rows use the instance
-// address. Both copy paths reuse CeXmlExporter.RenderAsync's live-data path
-// (Phase 10f), so the absolute-rooted output is identical to the right-click
-// "Copy CE XML" on the assembly browser.
+// address. Both copy paths reuse CeXmlExporter.RenderAsync's live-data path,
+// so the output is absolute-rooted.
 //
-// AOT mandate matches Phase 8: CommunityToolkit.Mvvm source-gen only, no
+// AOT mandate: CommunityToolkit.Mvvm source-gen only, no
 // reflection JSON paths (BackendAdapter already enforces that).
 
 using System;
@@ -37,6 +34,7 @@ using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -106,8 +104,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         _actions = new WalkedFieldActions
         {
             Toggle      = ToggleExpandAsync,
-            CopyText    = s => CopyToClipboardAsync?.Invoke(s ?? string.Empty)
-                                    ?? Task.CompletedTask,
+            CopyText    = s => CopyReportedAsync(s ?? string.Empty),
             // Surface a message when CE / the AOBMaker plugin isn't there,
             // instead of a silent no-op. Covers both the row HEX buttons and
             // the inspector's HEX command (which calls this same Func).
@@ -118,10 +115,10 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                     ErrorMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded.";
                     return false;
                 }
-                bool ok = await AobMaker.NavigateHexViewAsync(addr, ct).ConfigureAwait(true);
-                if (!ok)
-                    ErrorMessage = "Couldn't reach CE's Memory View — open CE with the AOBMaker plugin loaded, then retry.";
-                return ok;
+                AobMakerResult went = await AobMaker.NavigateHexViewAsync(addr, ct).ConfigureAwait(true);
+                if (!went.Ok)
+                    ErrorMessage = $"CE Memory View: {went.DescribeFailure()}";
+                return went.Ok;
             },
         };
         // Keep FilteredFields in lockstep with Fields. Every singleton
@@ -134,6 +131,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     private readonly WalkedFieldActions _actions;
+
+    private Task<bool> CopyReportedAsync(string text) =>
+        ClipboardCopy.ReportAsync(CopyToClipboardAsync, text, () => ErrorMessage, e => ErrorMessage = e);
 
     /// <summary>
     /// Bulk-mutation re-entry guard. >0 means a caller is in the middle
@@ -148,7 +148,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// View-supplied clipboard write — wired by MainWindow code-behind.
     /// Mirrors the AssemblyBrowser pattern so both VMs stay UI-agnostic.
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     /// <summary>
     /// View-supplied accessor for the inspector DataGrid's current multi-row
@@ -174,6 +174,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// the per-row HEX button just no-ops, no error surfaced).
     /// </summary>
     public IAobMakerBridge? AobMaker { get; set; }
+
+    /// <summary>"Send to CE" for a CE XML table; null = the commands are not there.</summary>
+    public CeXmlSender? CeSender { get; set; }
 
     /// <summary>
     /// Game-process pointer size (4 on x86 / WOW64, 8 on x64), from the
@@ -314,16 +317,6 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     /// <summary>
-    /// Phase 17c — cross-tab handoff entry point. Pushes
-    /// <paramref name="address"/> into the Instances list (head) and
-    /// selects it so the existing <see cref="OnSelectedInstanceChanged"/>
-    /// cascade fires <c>walkInstance</c>. Caller must <see cref="SetTarget"/>
-    /// first so the walk has a class spec; otherwise this is a no-op.
-    /// Returns immediately — the walk runs in the background per the
-    /// existing convention (auto-refresh and FindInstances both behave the
-    /// same way).
-    /// </summary>
-    /// <summary>
     /// Absolute address of a field to auto-focus once the walk that the
     /// <see cref="SelectedInstance"/> change kicks off finishes. Set by
     /// <see cref="FocusOnInstance(string,string?)"/> for the Value-Search →
@@ -333,6 +326,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// </summary>
     private string? _pendingFocusFieldAddr;
 
+    /// <summary>
+    /// Cross-tab handoff entry point. Pushes
+    /// <paramref name="address"/> into the Instances list (head) and
+    /// selects it so the existing <see cref="OnSelectedInstanceChanged"/>
+    /// cascade fires <c>walkInstance</c>. Caller must <see cref="SetTarget"/>
+    /// first so the walk has a class spec; otherwise this is a no-op.
+    /// Returns immediately — the walk runs in the background.
+    /// </summary>
     public void FocusOnInstance(string address) => FocusOnInstance(address, null);
 
     /// <summary>
@@ -550,7 +551,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     [ObservableProperty] private int _instanceLimit = 256;
 
-    // Phase 32 — false-positive reduction for findInstances.
+    // False-positive reduction for findInstances.
     // AliveOnly drops destroyed Unity shells (m_CachedPtr == 0). FieldFilterJson
     // is the generic per-class predicate engine: a JSON array of
     // {offset,type,op,value} (e.g. [{"offset":1532,"type":"System.Int32",
@@ -699,6 +700,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelectedInstance))]
     [NotifyCanExecuteChangedFor(nameof(CopyCeXmlInstanceCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SendCeXmlInstanceCommand))]
     private InstanceItem? _selectedInstance;
 
     public bool HasSelectedInstance => SelectedInstance is not null;
@@ -752,6 +754,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyCeFieldNodeCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SendCeFieldNodeCommand))]
     private WalkedFieldNode? _selectedNode;
 
     // ---------- Auto refresh ---------------------------------------------
@@ -942,25 +945,20 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         string text = string.IsNullOrEmpty(TargetNamespace)
             ? TargetName!
             : $"{TargetNamespace}.{TargetName}";
-        await CopyToClipboardAsync(text).ConfigureAwait(true);
+        await CopyReportedAsync(text).ConfigureAwait(true);
     }
 
     [RelayCommand]
     private async Task CopyClassAddressAsync()
     {
         if (CopyToClipboardAsync is null || string.IsNullOrEmpty(ClassPointer)) return;
-        await CopyToClipboardAsync(ClassPointer!).ConfigureAwait(true);
+        await CopyReportedAsync(ClassPointer!).ConfigureAwait(true);
     }
 
     /// <summary>
-    /// Root walk for a fresh selected instance. Replaces the entire
-    /// <see cref="Fields"/> list with top-level rows. When a previous walk
-    /// had subtrees expanded, the same expansion *paths* (by field name)
-    /// are re-walked transparently so auto-refresh doesn't collapse the
-    /// user's drilldown view on every tick.
-    /// </summary>
-    /// <summary>
-    /// Walk the instance and repopulate the field grid. Returns false only on a
+    /// Walk the instance and replace the entire <see cref="Fields"/> list with
+    /// top-level rows. Subtrees that were expanded before are re-walked by field
+    /// path, so auto-refresh does not collapse the drilldown on every tick. Returns false only on a
     /// genuine walk failure (DLL error or thrown exception) — the auto-refresh
     /// loop uses this to stop itself instead of re-hitting the same error every
     /// tick. Cancellation / no-target return true (not an error).
@@ -1542,7 +1540,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         {
             WalkedFieldNode child = WalkedFieldNode.FromArrayElement(
                 e, elementType, result.IsPointer,
-                indent: node.IndentLevel + 1, actions: _actions);
+                indent: node.IndentLevel + 1, actions: _actions, elementSize: result.ElementSize);
             child.Parent = node;
             node.Children.Add(child);
         }
@@ -1728,8 +1726,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     /// <summary>Live progress for the Inspector's Copy CE XML / Copy CE field —
     /// entry count while exporting, then the final line count. A deep walk can
-    /// emit tens of thousands of rows and take a few seconds; this is the same
-    /// feedback the (removed) class-level Copy CE XML used to show.</summary>
+    /// emit tens of thousands of rows and take a few seconds.</summary>
     [ObservableProperty] private string? _copyCeXmlProgress;
 
     /// <summary>True while a Copy CE XML / Copy CE field export is running. Drives
@@ -1767,12 +1764,21 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// rooted here" context-menu item.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanCopyInstance))]
-    private async Task CopyCeXmlInstanceAsync()
-    {
-        if (CopyToClipboardAsync is null || SelectedInstance is null || !HasTarget) return;
+    private Task CopyCeXmlInstanceAsync() => ExportCeXmlInstanceAsync(toCe: false);
 
-        string ns   = TargetNamespace ?? string.Empty;
-        string name = TargetName!;
+    /// <summary>The same table, sent into CE instead of copied.</summary>
+    [RelayCommand(CanExecute = nameof(CanCopyInstance))]
+    private Task SendCeXmlInstanceAsync() => ExportCeXmlInstanceAsync(toCe: true);
+
+    private Task ExportCeXmlInstanceAsync(bool toCe) =>
+        SelectedInstance is { } row && HasTarget
+            ? ExportCeXmlInstanceAsync(toCe, row.Address, TargetAssembly, TargetNamespace ?? string.Empty, TargetName!, TargetLabel)
+            : Task.CompletedTask;
+
+    private async Task ExportCeXmlInstanceAsync(bool toCe, string address, string? targetAssembly, string ns, string name,
+                                                string label, bool anyway = false)
+    {
+        if (toCe ? CeSender is null : CopyToClipboardAsync is null) return;
 
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
@@ -1782,12 +1788,19 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         IsExporting = true;
         try
         {
+            if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
+                    () => ExportCeXmlInstanceAsync(toCe, address, targetAssembly, ns, name, label, anyway: true),
+                    () => IsExporting, ct).ConfigureAwait(true))
+            {
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
+                return;
+            }
             // Same assembly-resolution fallback as the expansion / node-copy
             // paths — the class may live in a different image than the
             // target assembly name suggests (Unity primitives, etc.).
-            string[] candidates = BuildAssemblyCandidates(TargetAssembly, ns);
+            string[] candidates = BuildAssemblyCandidates(targetAssembly, ns);
             GetClassInfoResult? info = null;
-            string usedAssembly = TargetAssembly ?? "Assembly";
+            string usedAssembly = targetAssembly ?? "Assembly";
             foreach (string asm in candidates)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1808,17 +1821,29 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 if (ReferenceEquals(_exportCts, myCts))
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderAsync(
-                SelectedInstance.Address, info, ancestors: null,
-                usedAssembly, options, _backend, ct, progress)
+                address, info, ancestors: null,
+                usedAssembly, options, _backend, ct, progress, report)
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            if (toCe)
+            {
+                await SendToCeAsync(xml, $"{label} @ {address}", report, myCts).ConfigureAwait(true);
+                return;
+            }
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
             _logger.Write(Constants.LogCategoryView,
-                $"copy CE XML instance {TargetLabel} @ {SelectedInstance.Address} ({xml.Length} bytes)");
+                $"copy CE XML instance {label} @ {address} ({xml.Length} bytes)");
         }
         catch (OperationCanceledException)
         {
@@ -1848,10 +1873,23 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     private bool CanCopyInstance() => SelectedInstance is not null && HasTarget;
 
+    private async Task SendToCeAsync(string xml, string what, ExportReport report, CancellationTokenSource myCts)
+    {
+        CopyCeXmlProgress = "sending to CE…";
+        string outcome = await CeSender!.SendAsync(xml, what, CopyToClipboardAsync, myCts.Token).ConfigureAwait(true);
+        if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome);
+        _logger.Write(Constants.LogCategoryView, $"send CE XML {what} ({xml.Length} bytes): {CeSender.Status}");
+    }
+
     /// <summary>"Copy CE field" — each selected node becomes a STANDALONE subtree
     /// rooted at its own ABSOLUTE storage address (paste anywhere in CE).</summary>
     [RelayCommand(CanExecute = nameof(CanCopyNode))]
-    private Task CopyCeFieldNodeAsync() => CopyCeFieldNodeCoreAsync(rootAsOffset: false);
+    private Task CopyCeFieldNodeAsync() => ExportCeFieldNodesAsync(toCe: false, rootAsOffset: false);
+
+    /// <summary>The same subtrees, sent into CE instead of copied. There is no
+    /// relative-root form: an import always builds at the root of the address list.</summary>
+    [RelayCommand(CanExecute = nameof(CanCopyNode))]
+    private Task SendCeFieldNodeAsync() => ExportCeFieldNodesAsync(toCe: true, rootAsOffset: false);
 
     /// <summary>"Copy CE field (relative root)" — same subtree, but the TOP entry
     /// is addressed as <c>+{offset}</c> (the field's offset within its parent)
@@ -1859,11 +1897,11 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// parent struct in CE and resolve there (e.g. a <c>member</c> field at +28
     /// pasted under its <c>team</c> parent). Children stay relative beneath it.</summary>
     [RelayCommand(CanExecute = nameof(CanCopyNode))]
-    private Task CopyCeFieldNodeRelativeAsync() => CopyCeFieldNodeCoreAsync(rootAsOffset: true);
+    private Task CopyCeFieldNodeRelativeAsync() => ExportCeFieldNodesAsync(toCe: false, rootAsOffset: true);
 
-    private async Task CopyCeFieldNodeCoreAsync(bool rootAsOffset)
+    private Task ExportCeFieldNodesAsync(bool toCe, bool rootAsOffset)
     {
-        if (CopyToClipboardAsync is null) return;
+        if (toCe ? CeSender is null : CopyToClipboardAsync is null) return Task.CompletedTask;
 
         // Multi-select preferred — falls back to the singular SelectedNode
         // when the View hasn't wired the accessor (tests) or only one row
@@ -1872,8 +1910,24 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         IReadOnlyList<WalkedFieldNode> nodes = GetSelectedNodes?.Invoke() ?? Array.Empty<WalkedFieldNode>();
         if (nodes.Count == 0 && SelectedNode is not null)
             nodes = new[] { SelectedNode };
-        if (nodes.Count == 0) return;
 
+        var built = new List<(WalkedField field, string absoluteAddress)>(nodes.Count);
+        foreach (WalkedFieldNode n in nodes)
+        {
+            string? rootAddr = NodeRootAddress(n);
+            if (string.IsNullOrEmpty(rootAddr)) continue;
+            built.Add((n.ToWalkedField(), rootAddr!));
+        }
+        if (built.Count == 0) return Task.CompletedTask;
+        string summary = built.Count == 1
+            ? $"{nodes[0].Name} @ {(rootAsOffset ? "+" + nodes[0].Offset.ToString("X") : built[0].absoluteAddress)}"
+            : $"{built.Count} nodes";
+        return ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, TargetAssembly);
+    }
+
+    private async Task ExportCeFieldNodesAsync(bool toCe, bool rootAsOffset,
+        List<(WalkedField field, string absoluteAddress)> built, string summary, string? targetAssembly, bool anyway = false)
+    {
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
         _exportCts = myCts;
@@ -1882,16 +1936,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         IsExporting = true;
         try
         {
-            ExportOptions options = ResolveExportOptions();
-
-            var built = new List<(WalkedField field, string absoluteAddress)>(nodes.Count);
-            foreach (WalkedFieldNode n in nodes)
+            if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
+                    () => ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, targetAssembly, anyway: true),
+                    () => IsExporting, ct).ConfigureAwait(true))
             {
-                string? rootAddr = NodeRootAddress(n);
-                if (string.IsNullOrEmpty(rootAddr)) continue;
-                built.Add((n.ToWalkedField(), rootAddr!));
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
+                return;
             }
-            if (built.Count == 0) return;
+            ExportOptions options = ResolveExportOptions();
 
             CopyCeXmlProgress = "exporting…";
             var progress = new Progress<int>(n =>
@@ -1899,17 +1951,26 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 if (ReferenceEquals(_exportCts, myCts))
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
-                built, TargetAssembly, options, _backend, ct, progress, rootAsOffset)
+                built, targetAssembly, options, _backend, ct, progress, rootAsOffset, report)
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            if (toCe)
+            {
+                await SendToCeAsync(xml, summary, report, myCts).ConfigureAwait(true);
+                return;
+            }
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
-            string summary = built.Count == 1
-                ? $"{nodes[0].Name} @ {(rootAsOffset ? "+" + nodes[0].Offset.ToString("X") : built[0].absoluteAddress)}"
-                : $"{built.Count} nodes";
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
             _logger.Write(Constants.LogCategoryView,
                 $"copy CE field node {summary} ({xml.Length} bytes, depth={options.DrilldownDepth}, relRoot={rootAsOffset})");
         }
@@ -2107,7 +2168,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         }
     }
 
-    /// <summary>Phase 29e-8 — tree-aware AOT-safe column sort. Avalonia's
+    /// <summary>Tree-aware AOT-safe column sort. Avalonia's
     /// built-in DataGrid sort is reflection-based (no-op under Native AOT)
     /// AND flat — it would scramble the parent/child adjacency that the
     /// expand/collapse machinery relies on. Instead we sort each sibling
@@ -2178,7 +2239,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     // ClassifyInstanceField + the WalkedFieldKind enum) live in the Core
     // project at UnityDumpUI.Core.Services.InstanceFieldClassifier so they
     // can be unit-tested offline without spinning up a VM. SplitFullName
-    // stays here for now — it's only used by code that sits next to the VM.
+    // stays here, next to the code that needs it.
 
     /// <summary>
     /// Split a managed full-name into (namespace, name). Returns null for
@@ -2227,7 +2288,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
 /// <summary>
 /// Per-row UI callbacks for a <see cref="WalkedFieldNode"/>. Bundles the
-/// existing expand toggle with the Phase 11.6 row-action callbacks (copy
+    /// expand toggle with the row-action callbacks (copy
 /// hex address / pointer / field name to clipboard, hand off to AOBMaker
 /// for CE Memory-View navigation). One shared instance per VM lifetime —
 /// nodes hold a reference; nulls degrade gracefully (button command is a
@@ -2244,8 +2305,8 @@ public sealed class WalkedFieldActions
 
     /// <summary>
     /// Navigate Cheat Engine's open Memory View hex pane to the given
-    /// address via the AOBMaker bridge (named pipe). Returns false when
-    /// AOBMaker isn't running. Null when the bridge isn't wired at all.
+    /// address via the AOBMaker bridge (named pipe). Returns false when CE did
+    /// not go there. Null when the bridge isn't wired at all.
     /// </summary>
     public Func<string, CancellationToken, Task<bool>>? NavigateHex { get; init; }
 }
@@ -2256,7 +2317,7 @@ public sealed class WalkedFieldActions
 /// </summary>
 public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldNode
 {
-    // Phase 21a — adapter for the offset resolver in Core. Cumulative-offset
+    // Adapter for the offset resolver in Core. Cumulative-offset
     // resolution needs a parent-chain walk; the resolver lives in Core (so it
     // can be unit-tested offline), and Core can't see this UI type — hence
     // the interface seam. ParentNode forwards to the existing Parent field
@@ -2378,7 +2439,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     [RelayCommand]
     private Task ToggleAsync() => _actions?.Toggle?.Invoke(this) ?? Task.CompletedTask;
 
-    // ---------- Per-row action commands (Phase 11.6) ---------------------
+    // ---------- Per-row action commands ---------------------
 
     /// <summary>True when the field has a readable storage address — drives
     /// the addr / HEX button IsEnabled bindings.</summary>
@@ -2490,7 +2551,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
 
     public static WalkedFieldNode FromArrayElement(
         WalkedArrayElement e, string elementType, bool isPointerArray,
-        int indent, WalkedFieldActions actions)
+        int indent, WalkedFieldActions actions, int elementSize = 0)
     {
         string display = FormatArrayElement(e);
         WalkedFieldKind kind;
@@ -2537,6 +2598,8 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             String       = e.String,
             StringLength = e.StringLength,
             Value        = e.Value,
+            IsValueType  = !isPointerArray,
+            ValueSize    = !isPointerArray && elementSize > 0 ? elementSize : null,
         };
 
         return new WalkedFieldNode(

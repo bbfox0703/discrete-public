@@ -1,4 +1,4 @@
-// BridgeLuaResources.cs — Phase 22b accessor for the 5 CE Lua bridge
+// BridgeLuaResources.cs — accessor for the CE Lua bridge
 // scripts embedded in UnityDumpUI.Core.dll's manifest.
 //
 // Each script is shipped as an <EmbeddedResource> in the project file
@@ -7,18 +7,16 @@
 // on disk (scripts/ is outside the project tree, but Include="..\..\…"
 // in the csproj wires it up at build time).
 //
-// Used by Phase 22d's "Inject Discrete Bridge into CE Table" Tools-menu
-// command: iterate LoadOrder, for each call AobMakerBridge
-// .InjectTableFileAsync(fileName, content). The 8th call is the
-// bootstrap AA script (22c) that loads the embedded files at runtime.
+// "Inject Discrete Bridge into CE Table" passes CoreFiles to
+// AobMakerBridge.InjectTableFileAsync(fileName, content), then adds the
+// bootstrap AA script that loads the embedded files at runtime.
 //
 // Why this lives in Core (not UI):
 //   * Test project only references Core — putting the accessor here
 //     keeps the test project's dependency graph clean.
 //   * Pure data access: no Avalonia / UI dependencies, no Native AOT
 //     analyzer concerns. GetManifestResourceStream is AOT-safe.
-//   * Mirrors UE5CEDumper's HelperLuaResource.cs layout, scaled from 1
-//     to 5 files.
+//   * Mirrors UE5CEDumper's HelperLuaResource.cs layout.
 
 using System;
 using System.Collections.Generic;
@@ -37,11 +35,8 @@ public static class BridgeLuaResources
     private const string ResourcePrefix = "UnityDumpUI.Core.Resources.Bridge.";
 
     /// <summary>
-    /// Bridge lua filenames in the order Phase 22c's bootstrap AA script
-    /// will load them. utils.lua first because <c>unity_dump.lua</c> calls
-    /// <c>require 'utils'</c>; the rest are independent (verified 2026-05-12
-    /// via grep of all <c>require</c>/<c>dofile</c> sites). Order is also
-    /// what <see cref="ReadAll"/> yields.
+    /// Embedded bridge lua filenames, in load order: discrete_utils.lua first because
+    /// <c>unity_dump.lua</c> loads it; the rest are independent. Order is also what <see cref="ReadAll"/> yields.
     /// <para>
     /// <c>mono_registersymbol_helpers.lua</c> is the DLL-free Mono symbol
     /// register helpers — bundled into the CT here so the
@@ -55,7 +50,7 @@ public static class BridgeLuaResources
     public static IReadOnlyList<string> LoadOrder { get; } = new[]
     {
         // Core — injected by "Inject Discrete Bridge" (DLL inject + pipe):
-        "utils.lua",
+        "discrete_utils.lua",
         "unity_dump.lua",
         // Action deps — embedded on demand by the Send-to-CE-Table / Create-AA
         // actions whose generated AA self-loads them (NOT injected by the
@@ -67,14 +62,13 @@ public static class BridgeLuaResources
 
     /// <summary>
     /// The only files "Inject Discrete Bridge" embeds + the bootstrap loads:
-    /// <c>utils.lua</c> (required by the bootstrap's
-    /// <c>package.preload['utils']</c> trick) + <c>unity_dump.lua</c> (injects
-    /// the backend DLL + starts the pipe). Everything else is an action dep
+    /// <c>discrete_utils.lua</c> (which unity_dump.lua loads out of the
+    /// table) + <c>unity_dump.lua</c> (injects the backend DLL + starts the pipe). Everything else is an action dep
     /// embedded on demand by the action that needs it. Listed in load order.
     /// </summary>
     public static IReadOnlyList<string> CoreFiles { get; } = new[]
     {
-        "utils.lua",
+        "discrete_utils.lua",
         "unity_dump.lua",
     };
 

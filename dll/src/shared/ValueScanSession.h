@@ -1,4 +1,4 @@
-// ValueScanSession.h — Phase 27b session container for CE-style First Scan /
+// ValueScanSession.h — session container for the CE-style First Scan /
 // Next Scan workflow. The session holds the candidate list between RPCs so
 // the client can `refineValueScan(sessionId, scanType)` instead of
 // re-running the full memory scan on every step.
@@ -10,13 +10,12 @@
 //                      pruning in place.
 //   endValueScan     → SessionManager::End drops the session immediately.
 //
-// Sessions also auto-expire after kExpirySeconds of inactivity (5 min) so
-// a misbehaving client can't leak memory. Manager holds a global mutex;
-// session ownership is via unique_ptr to keep the move semantics cheap
-// when refining (the caller's lambda runs inside the lock holding a
-// reference to the candidates vector — typical refine reads ~50K
-// addresses via SafeReadBytes which is fast enough that a coarse lock
-// is acceptable for v1).
+// A session dies with the connection that created it (DropForOwner); the
+// kExpirySeconds idle window only catches a client that stays connected and
+// never ends its session. Manager holds a global mutex; session ownership is
+// via unique_ptr to keep the move semantics cheap when refining (the caller's
+// lambda runs inside the lock holding a reference to the candidates vector; a
+// refine reads a bounded candidate list, so a coarse lock is enough).
 #pragma once
 
 #include "Memory.h"
@@ -55,7 +54,7 @@ struct Candidate {
 
 struct Session {
     std::uint64_t                          id            = 0;
-    std::uint64_t                          ownerClientId = 0;  // C-L6: 0 = unowned/test
+    std::uint64_t                          ownerClientId = 0;  // 0 = unowned/test
     Memory::ValueDataType                  dt            = Memory::ValueDataType::Int32;
     std::vector<Candidate>                 candidates;
     std::chrono::steady_clock::time_point  lastUse;
@@ -72,9 +71,9 @@ public:
                         std::vector<Candidate> candidates,
                         std::uint64_t ownerClientId = 0);
 
-    // Run `fn(dataType, candidates&)` under the manager's lock. Returns
-    // false if the session doesn't exist, expired, or belongs to a different
-    // client (C-L6). `fn` may mutate the candidates vector.
+    // Run `fn(dataType, candidates&)` under the manager's lock. Returns false if
+    // the session doesn't exist, expired, or belongs to a different client. `fn`
+    // may mutate the candidates vector.
     template <typename Fn>
     bool RefineWith(std::uint64_t sessionId, Fn&& fn, std::uint64_t callerClientId = 0) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -102,6 +101,7 @@ public:
             it->second->ownerClientId != callerClientId) {
             return false;
         }
+        it->second->lastUse = std::chrono::steady_clock::now();
         fn(it->second->dt, it->second->candidates);
         return true;
     }
@@ -109,11 +109,16 @@ public:
     // Drop a specific session (enforces ownerClientId when both are non-zero).
     bool End(std::uint64_t sessionId, std::uint64_t callerClientId = 0);
 
-    // C-L6: Drop all sessions owned by a disconnecting client.
+    // Drop all sessions owned by a disconnecting client.
     std::size_t DropForOwner(std::uint64_t ownerClientId);
 
-    // Drop sessions whose lastUse is older than kExpirySeconds.
-    void ExpireOldSessions();
+    // Idle window: long enough that playing between two Next Scans keeps the
+    // candidates.
+    static constexpr std::chrono::seconds kExpirySeconds{3600};
+
+    // Drop sessions whose lastUse is older than kExpirySeconds at `now`.
+    void ExpireOldSessions(std::chrono::steady_clock::time_point now =
+                               std::chrono::steady_clock::now());
 
     // Drop every session — called from pipe shutdown / DLL unload.
     void DropAll();
@@ -140,8 +145,6 @@ private:
             }
         }
     }
-
-    static constexpr std::chrono::seconds kExpirySeconds{300};
 
     std::mutex                                                       mu_;
     std::unordered_map<std::uint64_t, std::unique_ptr<Session>>      sessions_;

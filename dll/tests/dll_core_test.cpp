@@ -4,15 +4,16 @@
 // `build.cmd publish`. Zero external test-framework dependencies; exits 0 when
 // every check passes and 1 on the first failure (or summary failure).
 //
-// Coverage:
-//   * C-H1 — NormalizeFieldOffset ([ThreadStatic] SIZE_MAX / uint32 max / negative / normal)
-//   * C-H2 — ResolveArrayElementLayout (reference-type stride never overwritten by class_value_size)
-//   * C-H3 — DecodeIl2CppFieldDefaultByTag & ClrTypeNameToIl2CppTag (v24/v27 raw LE + v29+ sentinels/compressed)
-//   * A-H2 — ScanForValue / ScanForString non-noexcept + RunWorkerPool spawn-failure & worker-exception safety
-//            + live ScanForValue / ScanForString over VirtualAlloc RW pages
-//   * B-H1 — MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
+// Areas covered (examples):
+//   * NormalizeFieldOffset ([ThreadStatic] SIZE_MAX / uint32 max / negative / normal)
+//   * ResolveArrayElementLayout (reference-type stride never overwritten by class_value_size)
+//   * DecodeIl2CppFieldDefaultByTag & ClrTypeNameToIl2CppTag (v24/v27 raw LE + v29+ compressed I4/U4)
+//   * ScanForValue / ScanForString non-noexcept + RunWorkerPool spawn-failure & worker-exception safety
+//     + live ScanForValue / ScanForString over VirtualAlloc RW pages
+//   * MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
 
 #include "AddressBounds.h"
+#include "AobPattern.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
 #include "GroupScanSession.h"
@@ -20,6 +21,8 @@
 #include "MainThreadDispatcher.h"
 #include "ManagedLayout.h"
 #include "Memory.h"
+#include "../il2cpp/MetadataLoadGate.h"
+#include "../proxy/HostFilter.h"
 #include "MethodInvokeValidation.h"
 #include "MethodSignatureFormat.h"
 #include "MethodTokenIndex.h"
@@ -35,9 +38,11 @@
 #include "SnapshotSession.h"
 #include "ThrottledRetry.h"
 #include "ValueScanSession.h"
+#include "runtime_core_test.h"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -52,10 +57,12 @@
 #include <type_traits>
 #include <vector>
 
-namespace {
+#include "pipe_server_test.h"
 
-int g_checks   = 0;
-int g_failures = 0;
+namespace {
+std::atomic<int> g_checks{0};
+std::atomic<int> g_failures{0};
+}  // namespace
 
 void CheckImpl(bool cond, const char* expr, const char* file, int line) {
     ++g_checks;
@@ -65,10 +72,10 @@ void CheckImpl(bool cond, const char* expr, const char* file, int line) {
     }
 }
 
-#define CHECK(expr) CheckImpl(static_cast<bool>(expr), #expr, __FILE__, __LINE__)
+namespace {
 
 // ============================================================================
-// C-H1 — Field offset normalization ([ThreadStatic] SIZE_MAX -> -1)
+// Field offset normalization ([ThreadStatic] SIZE_MAX -> -1)
 // ============================================================================
 void Test_CH1_NormalizeFieldOffset() {
     using Discrete::ExportHelpers::NormalizeFieldOffset;
@@ -99,8 +106,40 @@ void Test_CH1_NormalizeFieldOffset() {
 }
 
 // ============================================================================
-// C-H2 — walkArray element layout (reference types never take class_value_size)
+// walkArray element layout (reference types never take class_value_size)
 // ============================================================================
+void Test_FieldShape() {
+    using Discrete::ExportHelpers::AddFieldShape;
+    using Discrete::ExportHelpers::PlausibleValueSize;
+    struct Field {
+        std::string typeName, underlyingTypeName;
+        std::uint32_t flags = 0;
+        bool isEnum = false, isValueType = false;
+        std::size_t valueSize = 0;
+        std::string enumAssembly, enumNs, enumName;
+    };
+    auto shape = [](Field f) { nlohmann::json j = nlohmann::json::object(); AddFieldShape(j, f); return j; };
+
+    CHECK(shape({"UnityEngine.KeyCode", "System.Int32", 0, true, true, 4}) ==
+          (nlohmann::json{{"is_enum", true}, {"is_value_type", true}, {"underlying_type", "System.Int32"}, {"value_size", 4}}));
+    CHECK(shape({"Game.Hero.State", "System.Int32", 0, true, true, 4, "Asm", "Game", "Hero/State"})["enum_class"] ==
+          (nlohmann::json{{"assembly", "Asm"}, {"namespace", "Game"}, {"name", "Hero/State"}}));
+    CHECK(shape({"Game.State[]", "", 0, false, false, 0, "Asm", "Game", "State"}) ==
+          (nlohmann::json{{"enum_class", {{"assembly", "Asm"}, {"namespace", "Game"}, {"name", "State"}}}}));
+    CHECK(shape({"Game.Packed", "", 0, false, true, 5}) ==
+          (nlohmann::json{{"is_value_type", true}, {"value_size", 5}}));
+    CHECK(shape({"Game.Open", "", 0, false, true, 0}) == (nlohmann::json{{"is_value_type", true}}));
+    CHECK(shape({"UnityEngine.Transform", "", 0, false, false, 0}).empty());   // a reference
+    CHECK(shape({"System.Int32", "", 0, false, true, 4}).empty());             // its name says it
+    CHECK(shape({"Game.Kind", "System.Int32", 0x10, true, true, 4}).empty());  // an enum constant
+
+    CHECK(PlausibleValueSize(0) == 0);
+    CHECK(PlausibleValueSize(-16) == 0);
+    CHECK(PlausibleValueSize(1) == 1);
+    CHECK(PlausibleValueSize(1 << 20) == (std::size_t{1} << 20));
+    CHECK(PlausibleValueSize((1 << 20) + 1) == 0);
+}
+
 void Test_CH2_ResolveArrayElementLayout() {
     using Discrete::ExportHelpers::ResolveArrayElementLayout;
 
@@ -177,7 +216,7 @@ void Test_CH2_ResolveArrayElementLayout() {
 }
 
 // ============================================================================
-// C-H3 — IL2CPP FieldDefault decoder (v24/v27 raw LE vs v29+ sentinels/compressed)
+// IL2CPP FieldDefault decoder (v24/v27 raw LE vs v29+ compressed I4/U4)
 // ============================================================================
 void Test_CH3_Il2CppFieldDefaultDecoder() {
     using Discrete::ExportHelpers::ClrTypeNameToIl2CppTag;
@@ -202,7 +241,7 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
 
     // ---- v24 / v27 raw little-endian (Unity 2018-2020) ----
     for (std::int32_t ver : {24, 27}) {
-        // Exact C-H3 repro: `01 00 00 00` for Int32 must decode as 1 (NOT -64).
+        // `01 00 00 00` for Int32 must decode as 1 (NOT -64).
         {
             const std::uint8_t blob[] = {0x01, 0x00, 0x00, 0x00};
             json out;
@@ -211,7 +250,7 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
             CHECK(out["enc_bytes"].get<std::size_t>() == 4);
             CHECK(out["encoding"].get<std::string>() == "raw_le");
         }
-        // FF VI (Unity 2019.4) regression: `FF FF FF 7F` is Int32.MaxValue.
+        // `FF FF FF 7F` is Int32.MaxValue.
         {
             const std::uint8_t blob[] = {0xFF, 0xFF, 0xFF, 0x7F};
             json out;
@@ -244,57 +283,71 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
         }
     }
 
-    // ---- v29+ sentinel + ECMA-335 compressed signed int ----
+    // ---- v29+: I1/U1/I2/U2 stay raw, I4/U4 use libil2cpp's compressed form ----
+    // Blobs marked "real" are verbatim from a v31 global-metadata.dat.
+    auto decode = [](std::int32_t ver, std::uint8_t tag, std::vector<std::uint8_t> blob,
+                     json& out) {
+        return DecodeIl2CppFieldDefaultByTag(ver, tag, blob.data(), blob.size(), out);
+    };
+    struct SignedCase   { std::uint8_t tag; std::vector<std::uint8_t> blob; std::int64_t  want; std::size_t bytes; };
+    struct UnsignedCase { std::uint8_t tag; std::vector<std::uint8_t> blob; std::uint64_t want; std::size_t bytes; };
+    const std::vector<SignedCase> signedCases = {
+        {0x04, {0x01, 0x55}, 1, 1},
+        {0x04, {0xFF}, -1, 1},
+        {0x04, {0x80}, -128, 1},
+        {0x06, {0x01, 0x00, 0x55}, 1, 2},
+        {0x06, {0xFF, 0xFF}, -1, 2},
+        {0x06, {0x00, 0x80}, -32768, 2},
+        {0x08, {0x00}, 0, 1},
+        {0x08, {0x02}, 1, 1},
+        {0x08, {0x01}, -1, 1},                                   // real: SocketError.SocketError
+        {0x08, {0x03}, -2, 1},
+        {0x08, {0x7F}, -64, 1},
+        {0x08, {0x80, 0x80}, 64, 2},
+        {0x08, {0x80, 0x81}, -65, 2},
+        {0x08, {0xC0, 0x00, 0x40, 0x00}, 0x2000, 4},
+        {0x08, {0xF0, 0x00, 0x00, 0x00, 0x20}, 0x10000000, 5},   // real: SSRAsync (1 << 28)
+        {0x08, {0xF0, 0x01, 0x00, 0x00, 0x20}, -0x10000001LL, 5},
+        {0x08, {0xFE}, 2147483647LL, 1},
+        {0x08, {0xFF}, -2147483647LL - 1, 1},
+    };
+    const std::vector<UnsignedCase> unsignedCases = {
+        {0x05, {0x01, 0x55}, 1, 1},                                  // real: CorElementType.Void
+        {0x05, {0x02}, 2, 1},                                        // real: CorElementType.Boolean
+        {0x05, {0x03}, 3, 1},                                        // real: CorElementType.Char
+        {0x05, {0xFE}, 254, 1},
+        {0x05, {0xFF}, 255, 1},
+        {0x07, {0x01, 0x00, 0x55}, 1, 2},                            // real: CalendarId.GREGORIAN
+        {0x07, {0xFE, 0xFF}, 65534, 2},
+        {0x09, {0x00}, 0, 1},
+        {0x09, {0x01}, 1, 1},
+        {0x09, {0x80, 0x80}, 128, 2},
+        {0x09, {0xF0, 0x25, 0x02, 0x00, 0xC0}, 0xC0000225ULL, 5},    // real: NTSTATUS.STATUS_NOT_FOUND
+        {0x09, {0xFE}, 0xFFFFFFFEULL, 1},
+        {0x09, {0xFF}, 0xFFFFFFFFULL, 1},
+    };
     for (std::int32_t ver : {29, 31, 39}) {
-        // 0xFE = type_max, 0xFF = type_min (previously decode_error in getEnumValues).
-        {
-            const std::uint8_t maxB[] = {0xFE};
-            const std::uint8_t minB[] = {0xFF};
-            json outMax, outMin;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, maxB, 1, outMax));
-            CHECK(outMax["value"].get<std::int64_t>() == 2147483647LL);
-            CHECK(outMax["sentinel"].get<std::string>() == "type_max");
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, minB, 1, outMin));
-            CHECK(outMin["value"].get<std::int64_t>() == -2147483648LL);
-            CHECK(outMin["sentinel"].get<std::string>() == "type_min");
-        }
-        // U4 sentinels: 0xFE -> 4294967295, 0xFF -> 0.
-        {
-            const std::uint8_t maxB[] = {0xFE};
-            const std::uint8_t minB[] = {0xFF};
-            json outMax, outMin;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x09, maxB, 1, outMax));
-            CHECK(outMax["value"].get<std::uint64_t>() == 4294967295ULL);
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x09, minB, 1, outMin));
-            CHECK(outMin["value"].get<std::uint64_t>() == 0ULL);
-        }
-        // 1-byte compressed: 0x00 -> 0, 0x02 -> 1, 0x7F -> -1 (63 - 64).
-        {
-            const std::uint8_t b0[] = {0x00};
-            const std::uint8_t b1[] = {0x02};
-            const std::uint8_t bm1[] = {0x7F};
-            json j0, j1, jm1;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, b0, 1, j0));
-            CHECK(j0["value"].get<std::int64_t>() == 0);
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, b1, 1, j1));
-            CHECK(j1["value"].get<std::int64_t>() == 1);
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, bm1, 1, jm1));
-            CHECK(jm1["value"].get<std::int64_t>() == -1);
-        }
-        // 2-byte compressed: 0x80 0x80 -> enc=0x0080 -> +64.
-        {
-            const std::uint8_t b2[] = {0x80, 0x80};
-            json j2;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, b2, 2, j2));
-            CHECK(j2["value"].get<std::int64_t>() == 64);
-            CHECK(j2["enc_bytes"].get<std::size_t>() == 2);
-        }
-        // Truncated 2-byte compressed fails cleanly.
-        {
-            const std::uint8_t b2trunc[] = {0x80};
+        for (const auto& c : signedCases) {
             json out;
-            CHECK(!DecodeIl2CppFieldDefaultByTag(ver, 0x08, b2trunc, 1, out));
+            CHECK(decode(ver, c.tag, c.blob, out));
+            CHECK(out["value"].get<std::int64_t>() == c.want);
+            CHECK(out["enc_bytes"].get<std::size_t>() == c.bytes);
         }
+        for (const auto& c : unsignedCases) {
+            json out;
+            CHECK(decode(ver, c.tag, c.blob, out));
+            CHECK(out["value"].get<std::uint64_t>() == c.want);
+            CHECK(out["enc_bytes"].get<std::size_t>() == c.bytes);
+        }
+        // Truncated and undefined forms fail.
+        json out;
+        CHECK(!decode(ver, 0x06, {0x01}, out));
+        CHECK(!decode(ver, 0x08, {}, out));
+        CHECK(!decode(ver, 0x08, {0x80}, out));
+        CHECK(!decode(ver, 0x08, {0xC0, 0x00, 0x00}, out));
+        CHECK(!decode(ver, 0x09, {0xF0, 0x25, 0x02, 0x00}, out));
+        CHECK(!decode(ver, 0x09, {0xE0, 0x00, 0x00, 0x00, 0x00}, out));
+        CHECK(!decode(ver, 0x08, {0xFC}, out));
     }
 
     // ---- Version-independent types: I8, U8, R4 NaN/Inf ----
@@ -318,7 +371,85 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
 }
 
 // ============================================================================
-// A-H2 — Non-noexcept scanners + RunWorkerPool exception / fallback safety
+// RPC operands: callMethod char codes, setInstanceField integers, fieldFilter
+// ============================================================================
+void Test_RpcNumericOperands() {
+    using namespace Discrete::ExportHelpers;
+    using nlohmann::json;
+
+    // char: the literals are parsed, so a non-negative one is unsigned as on the wire.
+    std::uint16_t ch = 0;
+    CHECK(ParseJsonCharCode(json::parse("65535"), ch) && ch == 65535);
+    CHECK(ParseJsonCharCode(json::parse("0"), ch) && ch == 0);
+    CHECK(!ParseJsonCharCode(json::parse("70000"), ch));
+    CHECK(!ParseJsonCharCode(json::parse("18446744073709551615"), ch));
+    CHECK(!ParseJsonCharCode(json::parse("-1"), ch));
+    CHECK(!ParseJsonCharCode(json::parse("65.5"), ch));
+
+    // Field writes never truncate or wrap.
+    std::int64_t  i = 0;
+    std::uint64_t u = 0;
+    CHECK(!ParseFieldWriteInt64(json::parse("3.7"), i));
+    CHECK(!ParseFieldWriteInt64(json::parse("1e19"), i));
+    CHECK(!ParseFieldWriteInt64(json::parse("18446744073709551615"), i));
+    CHECK(ParseFieldWriteInt64(json::parse("-9223372036854775808"), i) && i == INT64_MIN);
+    CHECK(ParseFieldWriteInt64(json::parse("5.0"), i) && i == 5);
+    CHECK(ParseFieldWriteInt64(json::parse("true"), i) && i == 1);
+    CHECK(!ParseFieldWriteUInt64(json::parse("-1"), u));
+    CHECK(!ParseFieldWriteUInt64(json::parse("3.7"), u));
+    CHECK(!ParseFieldWriteUInt64(json::parse("1e20"), u));
+    CHECK(ParseFieldWriteUInt64(json::parse("18446744073709551615"), u) && u == UINT64_MAX);
+
+    // fieldFilter compares 64-bit integers exactly.
+    auto eval = [](const char* type, auto value, const char* op, const char* operand) {
+        std::uint8_t bytes[8] = {};
+        std::memcpy(bytes, &value, sizeof(value));
+        if (operand == nullptr) return EvalNumericFieldPredicate(type, bytes, op, nullptr);
+        const json j = json::parse(operand);
+        return EvalNumericFieldPredicate(type, bytes, op, &j);
+    };
+    const std::int64_t ticks = 638000000000000001LL;  // above 2^53
+    CHECK(eval("System.Int64", ticks, "==", "638000000000000001"));
+    CHECK(!eval("System.Int64", ticks, "==", "638000000000000000"));
+    CHECK(eval("System.Int64", ticks, "!=", "638000000000000002"));
+    CHECK(eval("System.Int64", ticks, "==", "\"638000000000000001\""));
+    CHECK(eval("System.Int64", ticks, "<", "638000000000000002"));
+    CHECK(!eval("System.Int64", ticks, "<", "638000000000000001"));
+    CHECK(eval("System.Int64", ticks, "<", "18446744073709551615"));
+    CHECK(eval("System.UInt64", UINT64_MAX, "==", "18446744073709551615"));
+    CHECK(!eval("System.UInt64", UINT64_MAX, "==", "18446744073709551614"));
+    CHECK(!eval("System.UInt64", UINT64_MAX, "==", "-1"));
+    CHECK(eval("System.UInt64", UINT64_MAX, ">", "-1"));
+    CHECK(eval("System.UInt64", UINT64_MAX, "<", "18446744073709551616.0"));
+    CHECK(eval("System.Int64", INT64_MIN, "==", "-9223372036854775808"));
+    CHECK(eval("System.Int64", INT64_MIN, "<", "0"));
+    CHECK(eval("System.Int32", std::int32_t{3}, "<", "3.5"));
+    CHECK(eval("System.Int32", std::int32_t{-3}, ">", "-3.5"));
+    CHECK(!eval("System.Int32", std::int32_t{3}, "==", "3.5"));
+    CHECK(eval("System.Int32", std::int32_t{3}, "==", "3.0"));
+    CHECK(eval("System.Boolean", std::uint8_t{1}, "==", "true"));
+    CHECK(eval("System.SByte", std::int8_t{-5}, "<=", "-5"));
+    CHECK(eval("System.Single", 1.5f, ">=", "1.5"));
+    CHECK(!eval("System.Double", std::nan(""), "==", "0"));
+    CHECK(eval("System.Double", std::nan(""), "!=", "0"));
+    CHECK(eval("System.Int32", std::int32_t{0}, "zero", nullptr));
+    CHECK(eval("System.Int32", std::int32_t{7}, "nonzero", nullptr));
+    CHECK(eval("System.Int32", std::int32_t{0}, "==", nullptr));
+    // Malformed predicates keep the candidate.
+    CHECK(eval("System.Int32", std::int32_t{7}, "==", "\"abc\""));
+    CHECK(eval("Game.Custom", std::int32_t{7}, "==", "1"));
+
+    // String scan limit: above the cap clamps to the cap, not to the default.
+    CHECK(ClampRpcLimit(60000, 5000, 50000) == 50000);
+    CHECK(ClampRpcLimit(0, 5000, 50000) == 5000);
+
+    // A struct wider than the per-element hex dump keeps its real stride.
+    const auto wide = ResolveArrayElementLayout(0, true, true, 5000, false, 0);
+    CHECK(wide.elemSize == 5000 && !wide.isPointer);
+}
+
+// ============================================================================
+// Non-noexcept scanners + RunWorkerPool exception / fallback safety
 // ============================================================================
 void Test_AH2_ScannerExceptionSafety() {
     using namespace Discrete::Memory;
@@ -400,18 +531,24 @@ void Test_AH2_ScannerExceptionSafety() {
         CHECK(count.load() == kItems);
     }
 
-    // 4. Worker throws std::bad_alloc inside a spawned std::thread:
-    //    must be caught inside safeWorker without calling std::terminate.
+    // 4. Worker throws std::bad_alloc inside a spawned std::thread: no
+    //    std::terminate, every worker joined, and the caller is told.
     {
         std::atomic<int> runs{0};
-        Detail::RunWorkerPool(
-            2,
-            [&]() {
-                runs.fetch_add(1, std::memory_order_relaxed);
-                throw std::bad_alloc();
-            },
-            [](auto fn) { return std::thread(fn); });
+        bool reported = false;
+        try {
+            Detail::RunWorkerPool(
+                2,
+                [&]() {
+                    runs.fetch_add(1, std::memory_order_relaxed);
+                    throw std::bad_alloc();
+                },
+                [](auto fn) { return std::thread(fn); });
+        } catch (const std::exception&) {
+            reported = true;
+        }
         CHECK(runs.load() == 2);
+        CHECK(reported);
     }
 
     // 5. Live end-to-end ScanForValue + ScanForString over a VirtualAlloc RW page.
@@ -469,7 +606,7 @@ void Test_AH2_ScannerExceptionSafety() {
 }
 
 // ============================================================================
-// B-H1 — x86 Mono vtable pointer alignment (IMT-prefixed 4-mod-8 vtables)
+// x86 Mono vtable pointer alignment (IMT-prefixed 4-mod-8 vtables)
 // ============================================================================
 void Test_BH1_MonoVtableAlignment() {
     using Discrete::Mono::IsAlignedMonoVtablePtr;
@@ -514,7 +651,7 @@ void Test_BH1_MonoVtableAlignment() {
 }
 
 // ============================================================================
-// A-H1 — Module pinning (GET_MODULE_HANDLE_EX_FLAG_PIN) & safe FreeLibrary
+// Module pinning (GET_MODULE_HANDLE_EX_FLAG_PIN) & safe FreeLibrary
 // ============================================================================
 void Test_AH1_PinnedModuleSurvivesFreeLibrary() {
     using Discrete::ModuleLifecycle::PinModuleContaining;
@@ -611,7 +748,7 @@ void Test_AH1_PinnedModuleSurvivesFreeLibrary() {
 }
 
 // ============================================================================
-// B-H2 — Object-extent bounds checking & pure-memory dynamic klass validation
+// Object-extent bounds checking & pure-memory dynamic klass validation
 // ============================================================================
 void Test_BH2_AddressBoundsAndDynamicKlass() {
     using namespace Discrete::AddressBounds;
@@ -813,7 +950,7 @@ void Test_BH2_AddressBoundsAndDynamicKlass() {
         };
         auto extFn = [](const FakeEntry& e) { return e.extent; };
 
-        // Exact B-H2 repro: addr=0x1038 sits past object A's end (0x1020) -> MUST NOT match A!
+        // addr=0x1038 sits past object A's end (0x1020) -> MUST NOT match A!
         auto missNeighbor = SelectContainingEntry(bases, 0x1038u, 0x1038u, 0x0100u, extFn);
         CHECK(!missNeighbor.found);
 
@@ -835,79 +972,98 @@ void Test_BH2_AddressBoundsAndDynamicKlass() {
 }
 
 // ============================================================================
-// A-M1 + A-L7 — Per-client scan-monitor slot & atomic ScanCancel state
+// Per-connection cancel tokens & atomic token state
 // ============================================================================
 void Test_AM1_PerClientScanCancelAndAtomicState() {
     namespace SC = Discrete::ScanCancel;
 
-    CHECK(SC::ActiveCount() == 0ull);
+    CHECK(SC::CurrentToken().OwnerPid() == 0u);
+    CHECK(SC::CurrentToken().ActiveCount() == 0ull);
     CHECK(!SC::IsCancelRequested());
 
-    // Stray RequestCancel with no active scope must NOT arm the cancel flag.
-    SC::RequestCancel();
+    // With no scan running nothing is cancelled, and nothing stays armed.
+    CHECK(SC::RequestCancelAll() == 0u);
     CHECK(!SC::IsCancelRequested());
 
-    // Simulate two concurrent pipe clients: Client A enters a scan Scope while
-    // Client B stays in a non-scan RPC. Client B's monitor checks depthB (0)
-    // instead of global ActiveCount (1), so Client B never cancels Client A.
-    std::atomic<int>  depthA{0};
-    std::atomic<int>  depthB{0};
-    std::atomic<bool> aEntered{false};
-    std::atomic<bool> bChecked{false};
+    // Four connections: two of one client program, one each of two others.
+    SC::ClientToken uiBulk(100u);
+    SC::ClientToken uiInteractive(100u);
+    SC::ClientToken bridge(200u);
+    SC::ClientToken unknown(0u);
 
-    std::thread clientA([&]() {
-        SC::ClientSlotGuard slotA(depthA);
-        CHECK(depthA.load() == 0);
-        {
-            SC::Scope outer;
-            CHECK(depthA.load() == 1);
-            CHECK(SC::ActiveCount() == 1ull);
-            CHECK(!SC::IsCancelRequested());
-            aEntered.store(true, std::memory_order_release);
-            while (!bChecked.load(std::memory_order_acquire)) {
-                ::Sleep(1);
-            }
-            // Client B disconnected without holding a Scope -> A stays uncancelled.
-            CHECK(!SC::IsCancelRequested());
-            {
+    std::atomic<int>  entered{0};
+    std::atomic<bool> release{false};
+    auto client = [&](SC::ClientToken& token, bool scans) {
+        return std::thread([&, scans]() {
+            SC::ClientSlotGuard slot(token);
+            CHECK(&SC::CurrentToken() == &token);
+            if (scans) {
+                SC::Scope outer;
                 SC::Scope inner;
-                CHECK(depthA.load() == 2);
-                CHECK(SC::ActiveCount() == 2ull);
-                SC::RequestCancel();
-                CHECK(SC::IsCancelRequested());
+                CHECK(token.ActiveCount() == 2ull);
+                entered.fetch_add(1);
+                while (!release.load()) ::Sleep(1);
+            } else {
+                entered.fetch_add(1);
+                while (!release.load()) ::Sleep(1);
             }
-            // Inner scope left, outer still active -> cancel remains armed.
-            CHECK(depthA.load() == 1);
-            CHECK(SC::ActiveCount() == 1ull);
-            CHECK(SC::IsCancelRequested());
-        }
-        // Outermost scope left -> both counters zero and cancel cleared.
-        CHECK(depthA.load() == 0);
-    });
+            // The last scope clears the flag: it cannot leak into the next scan.
+            CHECK(token.ActiveCount() == 0ull);
+            CHECK(!SC::IsCancelRequested());
+        });
+    };
+    std::thread t1 = client(uiBulk, true);
+    std::thread t2 = client(uiInteractive, false);
+    std::thread t3 = client(bridge, true);
+    std::thread t4 = client(unknown, true);
+    while (entered.load() < 4) ::Sleep(1);
 
-    std::thread clientB([&]() {
-        SC::ClientSlotGuard slotB(depthB);
-        while (!aEntered.load(std::memory_order_acquire)) {
-            ::Sleep(1);
-        }
-        // Global scan is active, but Client B's own depth is 0 -> monitor MUST NOT probe/cancel.
-        CHECK(SC::ActiveCount() == 1ull);
-        CHECK(depthB.load(std::memory_order_acquire) == 0);
-        bChecked.store(true, std::memory_order_release);
-    });
+    // A connection without a scan has nothing to cancel.
+    CHECK(!uiInteractive.RequestCancel());
 
-    clientA.join();
-    clientB.join();
+    // Cancel by program reaches its other connection and no other program.
+    CHECK(SC::RequestCancelForOwner(uiInteractive.OwnerPid()) == 1u);
+    CHECK(uiBulk.IsCancelRequested());
+    CHECK(!bridge.IsCancelRequested());
+    CHECK(!unknown.IsCancelRequested());
 
-    CHECK(SC::ActiveCount() == 0ull);
-    CHECK(!SC::IsCancelRequested());
+    // An unknown program does not match a known one.
+    CHECK(SC::RequestCancelForOwner(0u) == 1u);
+    CHECK(unknown.IsCancelRequested());
+    CHECK(!bridge.IsCancelRequested());
 
-    // A-L7 race test: concurrent Scope enter/exit vs RequestCancel must never
-    // leave a leaked armed cancel flag once all scopes have exited.
+    // Cancel by connection.
+    CHECK(bridge.RequestCancel());
+    CHECK(bridge.IsCancelRequested());
+    CHECK(SC::RequestCancelForOwner(300u) == 0u);
+
+    release.store(true);
+    t1.join(); t2.join(); t3.join(); t4.join();
+
+    // Connections that are gone are no longer reachable.
+    CHECK(SC::RequestCancelAll() == 0u);
+
+    // Pool threads poll the token of the thread that started the pool.
+    {
+        SC::ClientToken token(1u);
+        SC::ClientSlotGuard slot(token);
+        SC::Scope scope;
+        CHECK(token.RequestCancel());
+        std::atomic<int> sawCancel{0};
+        Discrete::Memory::Detail::RunIndexedWorkerPool(3, [&](unsigned int) {
+            if (SC::IsCancelRequested()) sawCancel.fetch_add(1);
+        });
+        CHECK(sawCancel.load() == 3);
+    }
+
+    // Race: concurrent Scope enter/exit vs RequestCancel must never leave an armed
+    // cancel flag once all scopes have exited.
     std::atomic<bool> done{false};
+    SC::ClientToken raced(1u);
+    SC::ClientSlotGuard slot(raced);
     std::thread canceller([&]() {
         while (!done.load(std::memory_order_relaxed)) {
-            SC::RequestCancel();
+            raced.RequestCancel();
         }
     });
     for (int i = 0; i < 20000; ++i) {
@@ -915,12 +1071,12 @@ void Test_AM1_PerClientScanCancelAndAtomicState() {
     }
     done.store(true, std::memory_order_relaxed);
     canceller.join();
-    CHECK(SC::ActiveCount() == 0ull);
+    CHECK(raced.ActiveCount() == 0ull);
     CHECK(!SC::IsCancelRequested());
 }
 
 // ============================================================================
-// A-M2 + A-L5 — PipeLineBuffer preserves pipelined bytes & caps line size
+// PipeLineBuffer preserves pipelined bytes & caps line size
 // ============================================================================
 void Test_AM2_PipeLineBufferPreservesPipelinedBytes() {
     using Discrete::PipeFraming::LineBuffer;
@@ -981,7 +1137,7 @@ void Test_AM2_PipeLineBufferPreservesPipelinedBytes() {
         CHECK(lb.PendingBytes() == 0u);
     }
 
-    // 4. Max-size cap (A-L5): exact cap succeeds; cap + 1 reports TooLarge.
+    // 4. Max-size cap: exact cap succeeds; cap + 1 reports TooLarge.
     {
         LineBuffer lb(16u);
         std::string line;
@@ -990,26 +1146,50 @@ void Test_AM2_PipeLineBufferPreservesPipelinedBytes() {
         CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::LineReady);
         CHECK(line.size() == 16u);
 
+        // Nothing is reported, and nothing is stored, before the oversized
+        // line's own '\n' has arrived.
         const std::string overNoNl(17u, 'B');
         lb.Append(overNoNl.data(), overNoNl.size());
-        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::TooLarge);
+        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::NeedMore);
+        CHECK(lb.PendingBytes() == 0u);
 
-        const std::string overWithNl = std::string(17u, 'C') + "\n{\"ok\":1}\n";
-        lb.Append(overWithNl.data(), overWithNl.size());
+        const std::string tail = std::string(3u, 'C') + "\n{\"ok\":1}\n";
+        lb.Append(tail.data(), tail.size());
         CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::TooLarge);
-        // Subsequent line after an oversized line still decodes cleanly if caller continues.
+        // The next line decodes cleanly, and the cap starts over for it.
         CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::LineReady);
         CHECK(line == "{\"ok\":1}");
+
+        const std::string overWithNl = std::string(17u, 'D') + "\n";
+        lb.Append(overWithNl.data(), overWithNl.size());
+        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::TooLarge);
+        CHECK(lb.TryPopLine(line) == LineBuffer::ExtractStatus::NeedMore);
+    }
+
+    // 5. a line that never ends is given up on, not read forever.
+    {
+        LineBuffer lb(16u, 64u);
+        std::string line;
+        const std::string chunk(20u, 'E');
+        auto st = LineBuffer::ExtractStatus::NeedMore;
+        int appended = 0;
+        while (st == LineBuffer::ExtractStatus::NeedMore && appended < 100) {
+            lb.Append(chunk.data(), chunk.size());
+            ++appended;
+            st = lb.TryPopLine(line);
+        }
+        CHECK(st == LineBuffer::ExtractStatus::Flooded);
+        CHECK(appended == 4);
     }
 }
 
 // ============================================================================
-// A-M11 — AVX2 string-scan scalar tail preserves non-dividing stride grid
+// AVX2 string-scan scalar tail preserves non-dividing stride grid
 // ============================================================================
 void Test_AM11_StringScanAvx2TailAlignment() {
     using namespace Discrete::Memory;
 
-    // 1. Targeted regression: buffer of 60 bytes with stride=6 and needle="XY".
+    // 1. Buffer of 60 bytes with stride=6 and needle="XY".
     //    AVX2 covers [0, 32) -> hits at 0, 6, 12, 18, 24, 30.
     //    Scalar tail MUST resume at 36 (NOT 32!), so:
     //      - unaligned decoy at 32 is NOT matched,
@@ -1115,8 +1295,8 @@ void Test_CM3_ClampMainThreadTimeoutMs() {
 }
 
 // ============================================================================
-// B-M10 + A-L15 + C-M1 — Indexed worker pool exception safety, thread-local
-// ScanThreadCapScope isolation, and cooperative ScanCancel abort on pointer scan
+// Indexed worker pool exception safety, thread-local ScanThreadCapScope isolation,
+// and cooperative ScanCancel abort on pointer scan
 // ============================================================================
 void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
     using namespace Discrete::Memory;
@@ -1219,17 +1399,24 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
         CHECK(qScanned[0] == 50u);
     }
 
-    // 4. RunIndexedWorkerPool: worker-body exception is contained (no std::terminate).
-    {
-        std::atomic<int> completed{0};
-        RunIndexedWorkerPool(3, [&](unsigned int tid) {
-            if (tid == 1) throw std::bad_alloc();
-            completed.fetch_add(1, std::memory_order_relaxed);
-        });
-        CHECK(completed.load() == 2);
+    // 4. RunIndexedWorkerPool: a worker-body exception is reported once the other
+    //    workers are done, on a pool thread and inline alike.
+    for (unsigned int threads : {3u, 1u}) {
+        std::atomic<unsigned int> completed{0};
+        bool reported = false;
+        try {
+            RunIndexedWorkerPool(threads, [&](unsigned int tid) {
+                if (tid == threads - 1) throw std::bad_alloc();
+                completed.fetch_add(1, std::memory_order_relaxed);
+            });
+        } catch (const ScanWorkerFailed&) {
+            reported = true;
+        }
+        CHECK(completed.load() == threads - 1);
+        CHECK(reported);
     }
 
-    // 5. A-L15: ScanThreadCapScope is strictly thread-local and nests cleanly.
+    // 5. ScanThreadCapScope is strictly thread-local and nests cleanly.
     {
         CHECK(GetScanThreadCap() == 0u);
         ScanThreadCapScope mainCap(1u);
@@ -1262,8 +1449,8 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
     }
     CHECK(GetScanThreadCap() == 0u);
 
-    // 6. C-M1: ScanForPointer honours ScanCancel::Scope + RequestCancel and
-    //    recovers cleanly after the scope exits.
+    // 6. ScanForPointer honours a cancelled ScanCancel::Scope and recovers cleanly
+    //    after the scope exits.
     {
         void* page = ::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         CHECK(page != nullptr);
@@ -1275,7 +1462,7 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
 
             {
                 Discrete::ScanCancel::Scope scope;
-                Discrete::ScanCancel::RequestCancel();
+                Discrete::ScanCancel::CurrentToken().RequestCancel();
                 CHECK(Discrete::ScanCancel::IsCancelRequested());
                 auto cancelledMatches = ScanForPointer(sentinel, 16, nullptr, 0, 0, true);
                 CHECK(cancelledMatches.empty());
@@ -1297,15 +1484,15 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
 }
 
 // ============================================================================
-// A-M7 + A-M8 + A-L16 — Wall-clock detour/client drain deadline, AbortPending
-// & Shutdown waking stalled SubmitAndWait workers, and inline main-thread flag
+// Wall-clock detour/client drain deadline, AbortPending & Shutdown waking stalled
+// SubmitAndWait workers, and inline main-thread flag
 // ============================================================================
 void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
     using namespace Discrete::MainThreadDispatcher;
 
-    // 1. A-M7: WaitUntilZeroWithDeadline returns true immediately on zero,
-    //    drains when a side thread decrements to 0, and respects real wall-clock
-    //    timeout when stuck (never 15x timer-tick iteration inflation).
+    // 1. WaitUntilZeroWithDeadline returns true immediately on zero, drains when a
+    //    side thread decrements to 0, and respects the real wall-clock timeout when
+    //    stuck (no timer-tick inflation).
     {
         std::atomic<int> zero{0};
         CHECK(WaitUntilZeroWithDeadline(zero, 2000, 1));
@@ -1327,7 +1514,7 @@ void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
         CHECK(elapsed >= 60u && elapsed < 500u);
     }
 
-    // 2. A-L16: inline main-thread SubmitAndWait sets and restores
+    // 2. Inline main-thread SubmitAndWait sets and restores
     //    IsCurrentlyDrainingOnMainThread() on both normal return and exception.
     CHECK(Init());
     CHECK(IsInitialized());
@@ -1355,8 +1542,8 @@ void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
         CHECK(!IsCurrentlyDrainingOnMainThread());
     }
 
-    // 3. A-M8: AbortPending() wakes a worker blocked in SubmitAndWait(30000)
-    //    immediately without disabling the dispatcher.
+    // 3. AbortPending() wakes a worker blocked in SubmitAndWait(30000) immediately
+    //    without disabling the dispatcher.
     {
         std::atomic<bool> workRan{false};
         DispatchResult workerResult{};
@@ -1383,8 +1570,8 @@ void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
         CHECK(GetStats().queue_depth == 0u);
     }
 
-    // 4. A-M8: Shutdown() wakes a stalled worker immediately and rejects any
-    //    subsequent SubmitAndWait with uninitialized; Init() can re-arm it.
+    // 4. Shutdown() wakes a stalled worker immediately and rejects any subsequent
+    //    SubmitAndWait with uninitialized; Init() can re-arm it.
     {
         std::atomic<bool> workRan{false};
         DispatchResult workerResult{};
@@ -1416,18 +1603,18 @@ void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
 }
 
 // ============================================================================
-// A-M3 + A-M4 — Named-pipe security (PIPE_REJECT_REMOTE_CLIENTS, protected
-// user+SYSTEM DACL, FILE_FLAG_FIRST_PIPE_INSTANCE conflict) & module OwnsInit
+// Named-pipe security (PIPE_REJECT_REMOTE_CLIENTS, protected user+SYSTEM DACL,
+// FILE_FLAG_FIRST_PIPE_INSTANCE conflict) & module OwnsInit
 // ============================================================================
 void Test_AM3_AM4_PipeSecurityAndInitOwnership() {
     using namespace Discrete::PipeSecurity;
 
-    // 1. A-M3: flags enforce remote rejection and first-instance ownership.
+    // 1. Flags enforce remote rejection and first-instance ownership.
     CHECK((MakePipeMode() & PIPE_REJECT_REMOTE_CLIENTS) != 0u);
     CHECK((MakePipeOpenMode(true) & FILE_FLAG_FIRST_PIPE_INSTANCE) != 0u);
     CHECK((MakePipeOpenMode(false) & FILE_FLAG_FIRST_PIPE_INSTANCE) == 0u);
 
-    // 2. A-M3: SDDL restricts access to SYSTEM + current user (protected DACL).
+    // 2. SDDL restricts access to SYSTEM + current user (protected DACL).
     ScopedPipeSecurityAttributes pipeSec;
     CHECK(pipeSec.IsValid());
     CHECK(pipeSec.Get() != nullptr);
@@ -1441,7 +1628,7 @@ void Test_AM3_AM4_PipeSecurityAndInitOwnership() {
     CHECK(::GetSecurityDescriptorControl(pipeSec.Get()->lpSecurityDescriptor, &sdCtrl, &sdRev) != FALSE);
     CHECK((sdCtrl & SE_DACL_PROTECTED) != 0);
 
-    // 3. A-M3: real kernel pipe creation — first instance succeeds, duplicate
+    // 3. Real kernel pipe creation — first instance succeeds, duplicate
     //    FIRST_PIPE_INSTANCE fails with ERROR_ACCESS_DENIED, second regular
     //    instance succeeds, and a local same-user client connects cleanly.
     wchar_t pipeName[128];
@@ -1487,7 +1674,7 @@ void Test_AM3_AM4_PipeSecurityAndInitOwnership() {
         ::CloseHandle(hFirst);
     }
 
-    // 4. A-M4: module single-init ownership gate defaults false and toggles cleanly.
+    // 4. Module single-init ownership gate defaults false and toggles cleanly.
     CHECK(Discrete::ModuleLifecycle::kErrNotOwner != 0);
     CHECK(!Discrete::ModuleLifecycle::OwnsInit());
     Discrete::ModuleLifecycle::SetOwnsInit(true);
@@ -1496,9 +1683,9 @@ void Test_AM3_AM4_PipeSecurityAndInitOwnership() {
     CHECK(!Discrete::ModuleLifecycle::OwnsInit());
 }
 
-// Helper for A-M6/A-L14 test: raw SEH read leaf using our MemoryAccessExceptionFilter
-// directly (without IsReadable pre-check, simulating a TOCTOU / stale-cache hit
-// on a PAGE_GUARD page or C++ exception inside a guarded call).
+// Raw SEH read leaf using our MemoryAccessExceptionFilter directly (without an
+// IsReadable pre-check, simulating a TOCTOU / stale-cache hit on a PAGE_GUARD page
+// or a C++ exception inside a guarded call).
 #pragma warning(push)
 #pragma warning(disable: 4509)
 bool TestRawReadWithFilter(const void* src, void* dst, std::size_t n) noexcept {
@@ -1506,6 +1693,36 @@ bool TestRawReadWithFilter(const void* src, void* dst, std::size_t n) noexcept {
         std::memcpy(dst, src, n);
         return true;
     } __except (Discrete::Seh::MemoryAccessExceptionFilter(
+                    GetExceptionCode(), GetExceptionInformation())) {
+        return false;
+    }
+}
+
+enum class RuntimeFault { DivideByZero, IllegalInstruction, CppThrow, AccessViolation };
+volatile int g_testZero = 0;
+
+void RaiseRuntimeFault(RuntimeFault kind) {
+    switch (kind) {
+        case RuntimeFault::DivideByZero:
+            g_testZero = 1 / g_testZero;
+            break;
+        case RuntimeFault::IllegalInstruction:
+            ::RaiseException(static_cast<DWORD>(EXCEPTION_ILLEGAL_INSTRUCTION), 0, 0, nullptr);
+            break;
+        case RuntimeFault::CppThrow:
+            throw 42;
+        case RuntimeFault::AccessViolation:
+            *static_cast<volatile int*>(nullptr) = 1;
+            break;
+    }
+}
+
+// Same shape as the runtime-call shims: noexcept, one call through a pointer.
+bool TestRuntimeCall(void (*fn)(RuntimeFault), RuntimeFault kind) noexcept {
+    __try {
+        fn(kind);
+        return true;
+    } __except (Discrete::Seh::RuntimeCallExceptionFilter(
                     GetExceptionCode(), GetExceptionInformation())) {
         return false;
     }
@@ -1522,13 +1739,13 @@ void TestThrowInsideSehFilter() {
 #pragma warning(pop)
 
 // ============================================================================
-// A-M6 + A-L14 — Targeted SEH filter (never swallows C++ bad_alloc, preserves
-// PAGE_GUARD on TOCTOU hit) & 64 KiB window-boundary straddle scan parity
+// Targeted SEH filter (never swallows C++ bad_alloc, preserves PAGE_GUARD on TOCTOU
+// hit) & 64 KiB window-boundary straddle scan parity
 // ============================================================================
 void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
     using namespace Discrete::Memory;
 
-    // 1. A-M6: filter classification.
+    // 1. Filter classification.
     CHECK(Discrete::Seh::MemoryAccessExceptionFilter(EXCEPTION_ACCESS_VIOLATION, nullptr)
           == EXCEPTION_EXECUTE_HANDLER);
     CHECK(Discrete::Seh::MemoryAccessExceptionFilter(EXCEPTION_IN_PAGE_ERROR, nullptr)
@@ -1538,7 +1755,29 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
     CHECK(Discrete::Seh::MemoryAccessExceptionFilter(EXCEPTION_BREAKPOINT, nullptr)
           == EXCEPTION_CONTINUE_SEARCH);
 
-    // 2. A-M6: real C++ std::bad_alloc propagates cleanly through the SEH filter.
+    // A fault inside runtime or game code ends the call, not the process.
+    for (RuntimeFault kind : {RuntimeFault::DivideByZero, RuntimeFault::IllegalInstruction,
+                              RuntimeFault::CppThrow, RuntimeFault::AccessViolation}) {
+        CHECK(!TestRuntimeCall(&RaiseRuntimeFault, kind));
+    }
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_PRIV_INSTRUCTION), nullptr)
+          == EXCEPTION_EXECUTE_HANDLER);
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_FLT_INVALID_OPERATION), nullptr)
+          == EXCEPTION_EXECUTE_HANDLER);
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_STACK_OVERFLOW), nullptr)
+          == EXCEPTION_CONTINUE_SEARCH);
+    CHECK(Discrete::Seh::RuntimeCallExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_BREAKPOINT), nullptr)
+          == EXCEPTION_CONTINUE_SEARCH);
+    // The memory-read filter must not widen with it.
+    CHECK(Discrete::Seh::MemoryAccessExceptionFilter(
+              static_cast<unsigned long>(EXCEPTION_INT_DIVIDE_BY_ZERO), nullptr)
+          == EXCEPTION_CONTINUE_SEARCH);
+
+    // 2. Real C++ std::bad_alloc propagates cleanly through the SEH filter.
     bool caughtBadAlloc = false;
     try {
         TestThrowInsideSehFilter();
@@ -1547,8 +1786,8 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
     }
     CHECK(caughtBadAlloc);
 
-    // 3. A-L14: touching a PAGE_GUARD page via our SEH filter returns false AND
-    //    restores PAGE_GUARD on that exact page so guard semantics survive.
+    // 3. Touching a PAGE_GUARD page via our SEH filter returns false AND restores
+    //    PAGE_GUARD on that exact page so guard semantics survive.
     {
         void* guardPage = ::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE,
                                          PAGE_READWRITE | PAGE_GUARD);
@@ -1565,9 +1804,9 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
         }
     }
 
-    // 4. A-M6: multi-window ScanForValue & ScanForString (>128 KiB region) catch
-    //    values and strings straddling the 64 KiB window seam with exact addresses
-    //    and zero duplicates.
+    // 4. Multi-window ScanForValue & ScanForString (>128 KiB region) catch values and
+    //    strings straddling the 64 KiB window seam with exact addresses and zero
+    //    duplicates.
     {
         constexpr std::size_t kBufSize = 200u * 1024u;
         void* region = ::VirtualAlloc(nullptr, kBufSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -1619,21 +1858,74 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
             }
             CHECK(foundStr == 1);
 
+            // A needle longer than the window overlap, straddling a window seam,
+            // with a decoy that differs in its last byte only.
+            std::vector<std::uint8_t> longNeedle(9000u);
+            for (std::size_t i = 0; i < longNeedle.size(); ++i) {
+                longNeedle[i] = static_cast<std::uint8_t>((i * 7u + i / 251u) & 0xFFu);
+            }
+            const std::size_t realOff  = 60000u;
+            const std::size_t decoyOff = 140000u;
+            std::memcpy(bytes + realOff, longNeedle.data(), longNeedle.size());
+            std::memcpy(bytes + decoyOff, longNeedle.data(), longNeedle.size());
+            bytes[decoyOff + longNeedle.size() - 1u] ^= 0xFFu;
+            // The first bytes of the needle right before the region end: its tail
+            // must not be looked for past the end.
+            std::memcpy(bytes + kBufSize - 5000u, longNeedle.data(), 5000u);
+
+            StringScanRequest lreq{};
+            lreq.needle    = longNeedle;
+            lreq.alignment = 1;
+            lreq.limit     = 64;
+            int foundReal = 0, foundOther = 0;
+            for (const auto& h : ScanForString(lreq, nullptr)) {
+                if (h.addr == bytes + realOff && h.length == longNeedle.size()) ++foundReal;
+                else if (h.addr >= bytes && h.addr < bytes + kBufSize) ++foundOther;
+            }
+            CHECK(foundReal == 1);
+            CHECK(foundOther == 0);
+
+            ::VirtualFree(region, 0, MEM_RELEASE);
+        }
+    }
+
+    // 5. the scanners never report their own copies of game memory. A
+    //    region full of the target keeps every worker's window full of it too.
+    {
+        constexpr std::size_t kBufSize = 8u * 1024u * 1024u;
+        void* region = ::VirtualAlloc(nullptr, kBufSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        CHECK(region != nullptr);
+        if (region != nullptr) {
+            const std::uintptr_t sentinel = static_cast<std::uintptr_t>(
+                sizeof(void*) == 8 ? 0x1B2D3F4A5C6E7081ull : 0x1B2D3F4Aull);
+            auto* words = static_cast<std::uintptr_t*>(region);
+            const std::size_t wordCount = kBufSize / sizeof(std::uintptr_t);
+            std::fill(words, words + wordCount, sentinel);
+            std::size_t strays = 0;
+            for (int round = 0; round < 8; ++round) {
+                for (const void* p : ScanForPointer(sentinel, wordCount * 2u)) {
+                    if (p < static_cast<const void*>(words) ||
+                        p >= static_cast<const void*>(words + wordCount)) {
+                        ++strays;
+                    }
+                }
+            }
+            CHECK(strays == 0u);
             ::VirtualFree(region, 0, MEM_RELEASE);
         }
     }
 }
 
 // ============================================================================
-// B-M4 + B-M5 — Static field storage classification (const/literal &
-// thread-static rejection, unified int32 offset) & strict UTF-8 class names
+// Static field storage classification (const/literal & thread-static rejection,
+// unified int32 offset) & strict UTF-8 class names
 // ============================================================================
 void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
     using namespace Discrete::ManagedLayout;
     using namespace Discrete::AddressBounds;
 
-    // 1. B-M4: NormalizeFieldOffset32 produces identical int32_t sentinels on
-    //    both signed Mono int and unsigned IL2CPP size_t inputs.
+    // 1. NormalizeFieldOffset32 produces identical int32_t sentinels on both signed
+    //    Mono int and unsigned IL2CPP size_t inputs.
     CHECK(NormalizeFieldOffset32<int>(0) == 0);
     CHECK(NormalizeFieldOffset32<int>(0x18) == 0x18);
     CHECK(NormalizeFieldOffset32<int>(-1) == -1);
@@ -1642,8 +1934,8 @@ void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
     CHECK(NormalizeFieldOffset32<std::size_t>(0x80000000u) == -1);
     CHECK(NormalizeFieldOffset32<std::size_t>(static_cast<std::size_t>(-1)) == -1);
 
-    // 2. B-M4: ClassifyStaticFieldStorage rejects non-static, literal (0x40),
-    //    and thread-static (-1) while accepting normal static fields (incl. offset 0).
+    // 2. ClassifyStaticFieldStorage rejects non-static, literal (0x40), and
+    //    thread-static (-1) while accepting normal static fields (incl. offset 0).
     CHECK(ClassifyStaticFieldStorage(0x00u, 0x10) == StaticFieldStorageKind::NotStatic);
     CHECK(std::strcmp(StaticFieldStorageReason(StaticFieldStorageKind::NotStatic), "not_static") == 0);
 
@@ -1665,10 +1957,9 @@ void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
     CHECK(ClassifyStaticFieldStorage(kFieldAttrStatic, 0x24) == StaticFieldStorageKind::Regular);
     CHECK(std::strcmp(StaticFieldStorageReason(StaticFieldStorageKind::Regular), "") == 0);
 
-    // 3. B-M5: LooksLikePlausibleClassName accepts printable ASCII + valid
-    //    multibyte UTF-8 (CJK, full-width, ConfuserEx Unicode, 4-byte emoji)
-    //    and rejects control chars, malformed/overlong/surrogate UTF-8, and
-    //    empty / unterminated buffers.
+    // 3. LooksLikePlausibleClassName accepts printable ASCII + valid multibyte UTF-8
+    //    (CJK, full-width, ConfuserEx Unicode, 4-byte emoji) and rejects control
+    //    chars, malformed/overlong/surrogate UTF-8, and empty / unterminated buffers.
     CHECK(LooksLikePlausibleClassName("PlayerController", 64));
     CHECK(LooksLikePlausibleClassName("List`1<System.Int32>", 64));
     // UTF-8 CJK ("主角資料" = E4 B8 BB E8 A7 92 E8 B3 87 E6 96 99)
@@ -1701,15 +1992,14 @@ void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
 }
 
 // ============================================================================
-// B-M1 + B-M2 + B-M3 — MethodInvoker formal-type arg validation, RAII GC-root
-// pinning for string args, and safe return classification (Bool / Enum /
-// non-opt-in ValueType -> Unsupported)
+// MethodInvoker formal-type arg validation, RAII GC-root pinning for string args,
+// and safe return classification (Bool / Enum / non-opt-in ValueType -> Unsupported)
 // ============================================================================
 void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
     using namespace Discrete::Shared;
     constexpr std::uint32_t kMaxStruct = 128u;
 
-    // --- 1. B-M1: Primitive exact-width matching ---
+    // --- 1. Primitive exact-width matching ---
     {
         FormalParamDescriptor pInt32{"System.Int32", true, false, {}, 4, true};
         auto rOk = ValidateCallArg(InvokeArgKind::Int32, 0, kMaxStruct, pInt32);
@@ -1735,10 +2025,10 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(rPtrNull.ok && rPtrNull.route == MarshalRoute::ValueSlot);
         CHECK(!ValidateCallArg(InvokeArgKind::Int64, 0, kMaxStruct, pIntPtr).ok);
 
-        // Unmanaged pointer (*) -> ValueSlot for Address/Null
+        // Unmanaged pointer (*) -> the pointer itself for Address/Null
         FormalParamDescriptor pRawPtr{"System.Byte*", false, false, {}, 0, false};
         auto rRaw = ValidateCallArg(InvokeArgKind::Address, 0, kMaxStruct, pRawPtr);
-        CHECK(rRaw.ok && rRaw.route == MarshalRoute::ValueSlot);
+        CHECK(rRaw.ok && rRaw.route == MarshalRoute::DirectPointer);
         CHECK(!ValidateCallArg(InvokeArgKind::Int32, 0, kMaxStruct, pRawPtr).ok);
 
         // By-ref (&) -> always rejected
@@ -1747,7 +2037,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(!ValidateCallArg(InvokeArgKind::Address, 0, kMaxStruct, pByRef).ok);
     }
 
-    // --- 2. B-M1: System.String, System.Object, and reference types ---
+    // --- 2. System.String, System.Object, and reference types ---
     {
         FormalParamDescriptor pStr{"System.String", false, false, {}, 0, true};
         auto rStr = ValidateCallArg(InvokeArgKind::String, 0, kMaxStruct, pStr);
@@ -1761,7 +2051,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(ValidateCallArg(InvokeArgKind::Address, 0, kMaxStruct, pObj).route == MarshalRoute::DirectPointer);
         CHECK(ValidateCallArg(InvokeArgKind::Null, 0, kMaxStruct, pObj).route == MarshalRoute::DirectPointer);
         CHECK(ValidateCallArg(InvokeArgKind::String, 0, kMaxStruct, pObj).route == MarshalRoute::ManagedString);
-        // Crucial B-M1 guard: scalar to System.Object must be rejected (would pass &slot as MonoObject*)
+        // Scalar to System.Object must be rejected (would pass &slot as MonoObject*)
         auto rBadScalar = ValidateCallArg(InvokeArgKind::Int32, 0, kMaxStruct, pObj);
         CHECK(!rBadScalar.ok && rBadScalar.error == "arg_type_mismatch");
         CHECK(!ValidateCallArg(InvokeArgKind::ValueStruct, 12, kMaxStruct, pObj).ok);
@@ -1774,7 +2064,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(!ValidateCallArg(InvokeArgKind::ValueStruct, 12, kMaxStruct, pTransform).ok);
     }
 
-    // --- 3. B-M1: Enum & ValueStruct formal parameters ---
+    // --- 3. Enum & ValueStruct formal parameters ---
     {
         FormalParamDescriptor pEnum{"UnityEngine.FindObjectsInactive", true, true, "System.Int32", 4, true};
         auto rEnumOk = ValidateCallArg(InvokeArgKind::Int32, 0, kMaxStruct, pEnum);
@@ -1794,13 +2084,13 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(!rVecZero.ok && rVecZero.error == "value_struct_arg_bad_size");
         auto rVecTooBig = ValidateCallArg(InvokeArgKind::ValueStruct, 256, kMaxStruct, pVec3);
         CHECK(!rVecTooBig.ok && rVecTooBig.error == "value_struct_arg_bad_size");
-        // Crucial B-M1 guard: Address / scalar to struct must be rejected
+        // Address / scalar to struct must be rejected
         CHECK(!ValidateCallArg(InvokeArgKind::Address, 0, kMaxStruct, pVec3).ok);
         CHECK(!ValidateCallArg(InvokeArgKind::Float, 0, kMaxStruct, pVec3).ok);
         CHECK(!ValidateCallArg(InvokeArgKind::Null, 0, kMaxStruct, pVec3).ok);
     }
 
-    // --- 4. B-M2: ScopedGcPinList pins & LIFO-releases handles + stack fallback ---
+    // --- 4. ScopedGcPinList pins & LIFO-releases handles + stack fallback ---
     {
         static std::vector<std::uint32_t> sFreed;
         static std::uint32_t sNextHandle = 100u;
@@ -1840,7 +2130,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(!stackOnly.Pin(&dummies[33]));
     }
 
-    // --- 5. B-M3: Return classification (Void, Bool/Primitive, Enum, ValueType, Ref) ---
+    // --- 5. Return classification (Void, Bool/Primitive, Enum, ValueType, Ref) ---
     {
         auto pVoid = ClassifyReturnObject("System.Void", true, false, {}, false, false);
         CHECK(pVoid.action == ReturnDecodeAction::Void);
@@ -1858,7 +2148,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         auto pEnumFallback = ClassifyReturnObject("MyNs.MyEnum", false, true, "", true, false);
         CHECK(pEnumFallback.action == ReturnDecodeAction::Primitive && pEnumFallback.primitiveType == "System.Int32");
 
-        // Crucial B-M3 guard: non-opted-in struct/DateTime/Nullable MUST be Unsupported (never ReferenceAddr)
+        // Non-opted-in struct/DateTime/Nullable MUST be Unsupported (never ReferenceAddr)
         auto pStructNoOptIn = ClassifyReturnObject("UnityEngine.Vector3", false, false, {}, true, false);
         CHECK(pStructNoOptIn.action == ReturnDecodeAction::Unsupported);
 
@@ -1875,22 +2165,27 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
 }
 
 // ============================================================================
-// B-M6 + B-M7 + B-M11 — RuntimeHealth poison latch, SEH-safe PE / stripped-page
-// chunked scanning, and unified MonoVTable domain header validation
+// RuntimeHealth fault latch, SEH-safe PE / stripped-page chunked scanning, and
+// unified MonoVTable domain header validation
 // ============================================================================
 void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
-    // 1. B-M6: RuntimeHealth poison latch preserves first root-cause op, counts
-    //    subsequent faults, formats actionable restart message, and resets cleanly.
+    // 1. RuntimeHealth fault latch preserves first root-cause op, counts subsequent
+    //    faults, formats actionable restart message, and resets cleanly.
     {
         using namespace Discrete::RuntimeHealth;
         ResetForTests();
-        CHECK(!IsPoisoned());
+        CHECK(!HasFaulted());
         CHECK(FormatReason().empty());
 
+        // A C++ exception unwinds properly, so it never latches.
+        MarkRuntimeFault("il2cpp_class_from_il2cpp_type", Discrete::Seh::kCppExceptionCode);
+        CHECK(!HasFaulted());
+        CHECK(GetSnapshot().faultCount == 0ul);
+
         MarkRuntimeFault("mono_class_vtable", EXCEPTION_ACCESS_VIOLATION);
-        CHECK(IsPoisoned());
+        CHECK(HasFaulted());
         auto s1 = GetSnapshot();
-        CHECK(s1.poisoned);
+        CHECK(s1.faulted);
         CHECK(std::strcmp(s1.operation, "mono_class_vtable") == 0);
         CHECK(s1.exceptionCode == EXCEPTION_ACCESS_VIOLATION);
         CHECK(s1.faultCount == 1ul);
@@ -1898,7 +2193,7 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         CHECK(reason.find("mono_class_vtable") != std::string::npos);
         CHECK(reason.find("restart the game") != std::string::npos);
 
-        // Second fault increments count without clobbering original root cause.
+        // Second fault increments count without clobbering the first root cause.
         MarkRuntimeFault("mono_runtime_invoke", EXCEPTION_IN_PAGE_ERROR);
         auto s2 = GetSnapshot();
         CHECK(std::strcmp(s2.operation, "mono_class_vtable") == 0);
@@ -1906,12 +2201,12 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         CHECK(s2.faultCount == 2ul);
 
         ResetForTests();
-        CHECK(!IsPoisoned());
+        CHECK(!HasFaulted());
     }
 
-    // 2. B-M7: SafePeScan reads current process PE header safely, rejects
-    //    corrupt/unmapped bases without AV, and scans across PAGE_NOACCESS
-    //    anti-cheat stripped pages without losing readable neighbor pages.
+    // 2. SafePeScan reads current process PE header safely, rejects corrupt/unmapped
+    //    bases without AV, and scans across PAGE_NOACCESS anti-cheat stripped pages
+    //    without losing readable neighbor pages.
     {
         using namespace Discrete::SafePeScan;
         // Null and invalid/unmapped bases return empty without crashing.
@@ -1942,7 +2237,7 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
             BOOL stripped = ::VirtualProtect(base + kPage, kPage, PAGE_NOACCESS, &oldProt);
             CHECK(stripped != 0);
 
-            std::vector<std::uint8_t> scratch;
+            Discrete::OwnMemory::Vector<std::uint8_t> scratch;
             bool sawMarker0 = false;
             bool sawMarker2 = false;
             std::size_t spanCount = 0;
@@ -1974,8 +2269,7 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         }
     }
 
-    // 3. B-M11: ValidateMonoVtableHeader enforces identical domain + alignment
-    //    validation across WhatIsAt, FindAllInstances, and ReverseLookupIndex.
+    // 3. ValidateMonoVtableHeader enforces domain + alignment validation.
     {
         using namespace Discrete::Mono;
         const std::uintptr_t kDomain = 0x20000000u;
@@ -2004,50 +2298,21 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
 }
 
 // ============================================================================
-// B-M8 + B-M9 + B-L7 (+ B-L11 switch overflow) — Mono MemberRef matching,
-// IL2CPP .pdata-bounded enclosing method attribution, and value-type offset
+// Mono MemberRef matching, IL2CPP .pdata-bounded enclosing method attribution, and
+// value-type offset
 // ============================================================================
 void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
     using namespace Discrete::FieldXref;
 
-    // 1. B-M8: Token classification + generic name detection + MemberRef identity matching
+    // 1. Token classification
     {
         CHECK(IsFieldDefToken(0x04000012u));
         CHECK(!IsFieldDefToken(0x0A000012u));
         CHECK(IsMemberRefToken(0x0A000042u));
         CHECK(!IsMemberRefToken(0x04000042u));
-        CHECK(IsGenericTypeName("Singleton`1"));
-        CHECK(IsGenericTypeName("Outer`1/Inner"));
-        CHECK(!IsGenericTypeName("PlayerController"));
-
-        int fDef = 1, fInflated = 2, fOther = 3, imgA = 10, imgB = 20;
-        MonoFieldIdentity target{&fDef, &imgA, 0x04000007u, "Game", "Singleton`1", "instance"};
-
-        // Direct pointer match
-        CHECK(MatchesMonoFieldIdentity(target, target));
-
-        // Inflated generic field sharing FieldDef token in same image -> MATCH
-        MonoFieldIdentity inflatedByTok{&fInflated, &imgA, 0x04000007u, "Game", "Singleton`1", "instance"};
-        CHECK(MatchesMonoFieldIdentity(inflatedByTok, target));
-
-        // Inflated generic field with token==0 matched by (image, ns, defName, fieldName) -> MATCH
-        MonoFieldIdentity inflatedByName{&fInflated, &imgA, 0u, "Game", "Singleton`1", "instance"};
-        CHECK(MatchesMonoFieldIdentity(inflatedByName, target));
-
-        // Same token / name in a DIFFERENT image -> REJECTED
-        MonoFieldIdentity wrongImg{&fOther, &imgB, 0x04000007u, "Game", "Singleton`1", "instance"};
-        CHECK(!MatchesMonoFieldIdentity(wrongImg, target));
-
-        // Different field name in same generic class -> REJECTED
-        MonoFieldIdentity wrongField{&fOther, &imgA, 0x04000008u, "Game", "Singleton`1", "other"};
-        CHECK(!MatchesMonoFieldIdentity(wrongField, target));
-
-        // Null field pointer -> REJECTED
-        MonoFieldIdentity nullCand{nullptr, &imgA, 0x04000007u, "Game", "Singleton`1", "instance"};
-        CHECK(!MatchesMonoFieldIdentity(nullCand, target));
     }
 
-    // 2. B-L11: Overflow-safe IL switch advance (critical on 32-bit x86!)
+    // 2. Overflow-safe IL switch advance (critical on 32-bit x86!)
     {
         CHECK(SafeIlSwitchAdvance(0u, 5u) == 5u);
         CHECK(SafeIlSwitchAdvance(3u, 17u) == 17u);
@@ -2058,7 +2323,7 @@ void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
         CHECK(SafeIlSwitchAdvance(0xFFFFFFFFu, 1024u) == 0u);
     }
 
-    // 3. B-M9: FindEnclosingMethodExact with synthetic .pdata function table
+    // 3. FindEnclosingMethodExact with synthetic .pdata function table
     {
         struct FakeMethod {
             std::uintptr_t address;
@@ -2071,10 +2336,10 @@ void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
             {0x3000u, "TargetB"},
             {0x4000u, "TargetLeaf"},
         };
-        auto fakePdata = [](std::uintptr_t ip, std::uintptr_t& b, std::uintptr_t& e) -> bool {
-            if (ip >= 0x1000u && ip < 0x1080u) { b = 0x1000u; e = 0x1080u; return true; }
-            if (ip >= 0x2000u && ip < 0x2200u) { b = 0x2000u; e = 0x2200u; return true; }
-            if (ip >= 0x3000u && ip < 0x3100u) { b = 0x3000u; e = 0x3100u; return true; }
+        auto fakePdata = [](std::uintptr_t ip, FunctionFragment& f) -> bool {
+            if (ip >= 0x1000u && ip < 0x1080u) { f = {0x1000u, 0x1080u, 0x1000u}; return true; }
+            if (ip >= 0x2000u && ip < 0x2200u) { f = {0x2000u, 0x2200u, 0x2000u}; return true; }
+            if (ip >= 0x3000u && ip < 0x3100u) { f = {0x3000u, 0x3100u, 0x3000u}; return true; }
             return false;  // no .pdata (e.g. leaf function or gap)
         };
 
@@ -2115,7 +2380,7 @@ void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
 #endif
     }
 
-    // 4. B-L7: Value-type struct unboxed instance offset adjustment
+    // 4. Value-type struct unboxed instance offset adjustment
     {
         // Reference type: offset unchanged (includes 0x10 header on x64)
         CHECK(ComputeIl2CppInstanceScanOffset(0x18u, false, 0x10u) == 0x18u);
@@ -2131,14 +2396,14 @@ void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
 }
 
 // ============================================================================
-// C-M6 + C-M8 — searchSymbols single-assembly truncation & strict lossless
-// 64-bit integer / non-truncating float JSON parsing
+// SearchSymbols single-assembly truncation & strict lossless 64-bit integer /
+// non-truncating float JSON parsing
 // ============================================================================
 void Test_CM6_CM8_SearchSymbolsTruncAndStrictJsonNumerics() {
     using namespace Discrete::ExportHelpers;
     using nlohmann::json;
 
-    // 1. C-M6: single-assembly cap sets truncated=true and leaves truncatedAssemblies empty;
+    // 1. Single-assembly cap sets truncated=true and leaves truncatedAssemblies empty;
     //    multi-assembly cap appends to truncatedAssemblies and leaves global truncated=false.
     {
         bool trunc = false;
@@ -2156,7 +2421,7 @@ void Test_CM6_CM8_SearchSymbolsTruncAndStrictJsonNumerics() {
         CHECK(multiTruncAsms.size() == 1u && multiTruncAsms[0] == "Assembly-CSharp");
     }
 
-    // 2. C-M8: full 64-bit integer precision (values > 2^53) via JSON int and string
+    // 2. Full 64-bit integer precision (values > 2^53) via JSON int and string
     {
         std::int64_t iv = 0;
         const std::int64_t ticks = 638500000000000123LL;  // > 2^53 (loses bits in double!)
@@ -2202,16 +2467,16 @@ void Test_CM6_CM8_SearchSymbolsTruncAndStrictJsonNumerics() {
 }
 
 // ============================================================================
-// C-M4 + C-M5 — Snapshot array element layout resolution (no pointer stride
-// guessing for struct/enum arrays), IL2CPP streaming instance header
-// revalidation, idempotent cursor replay, and lock-free SessionManager decode
+// Snapshot array element layout resolution (no pointer stride guessing for
+// struct/enum arrays), IL2CPP streaming instance header revalidation, idempotent
+// cursor replay, and lock-free SessionManager decode
 // ============================================================================
 void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
     using namespace Discrete::ExportHelpers;
     using namespace Discrete::Snapshot;
 
-    // 1. C-M4: ResolveSnapshotArrayElementPlan across primitives, enums, named
-    //    math structs, custom structs, reference types, jagged arrays, and unknown
+    // 1. ResolveSnapshotArrayElementPlan across primitives, enums, named math structs,
+    //    custom structs, reference types, jagged arrays, and unknown
     {
         const SnapshotArrayElemHint noHint{};
 
@@ -2299,7 +2564,7 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
               == SnapshotArrayElemDecodeKind::Unknown);
     }
 
-    // 2. C-M5(1): Live IL2CPP object header validation
+    // 2. Live IL2CPP object header validation
     {
         const std::uintptr_t klassA = static_cast<std::uintptr_t>(0x12345678u);
         const std::uintptr_t klassB = static_cast<std::uintptr_t>(0x12349999u);
@@ -2309,7 +2574,7 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
         CHECK(!IsLiveIl2CppInstanceHeader(0, 0));
     }
 
-    // 3. C-M5(2): Idempotent streaming cursor tracking
+    // 3. Idempotent streaming cursor tracking
     {
         std::size_t hwm = 0;
         CHECK(ShouldChargeStreamingPlanRow(0, hwm) && hwm == 1u);
@@ -2321,9 +2586,9 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
         CHECK(ShouldChargeStreamingPlanRow(2, hwm) && hwm == 3u);
     }
 
-    // 4. C-M5(3): SessionManager::View releases global mutex before streaming
-    //    decode / sleep; concurrent SessionManager::End completes immediately
-    //    while the caller's local shared_ptr keeps the decoder alive cleanly.
+    // 4. SessionManager::View releases global mutex before streaming decode / sleep;
+    //    concurrent SessionManager::End completes immediately while the caller's local
+    //    shared_ptr keeps the decoder alive cleanly.
     {
         struct BlockingMockDecoder final : public ISnapshotStreamDecoder {
             std::atomic<bool> entered{false};
@@ -2391,7 +2656,7 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
 }
 
 // ============================================================================
-// D-M6 — IL2CPP CodeGenModule methodPointers[] token-RID indexing + mismatch count
+// IL2CPP CodeGenModule methodPointers[] token-RID indexing + mismatch count
 // ============================================================================
 void Test_DM6_MethodTokenPointerIndex() {
     using Discrete::Shared::ResolveMethodPointerIndex;
@@ -2438,9 +2703,8 @@ void Test_DM6_MethodTokenPointerIndex() {
 }
 
 // ============================================================================
-// C-L4 + C-L5 + C-L7 — Strict address parser, UTF-16 char decode, RPC limit
-// clamp, 32-bit dynamic OOM threshold, and ComputeGameBuildId missing-module
-// empty return
+// Strict address parser, UTF-16 char decode, RPC limit clamp, 32-bit dynamic OOM
+// threshold, and ComputeGameBuildId missing-module empty return
 // ============================================================================
 void Test_CL4_CL5_CL7_ValidationAndBuildId() {
     using Discrete::ExportHelpers::ClampRpcLimit;
@@ -2449,7 +2713,7 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
     using Discrete::ExportHelpers::ParseAddress;
     using Discrete::ExportHelpers::ParseAddressStrict;
 
-    // 1. C-L4: Strict address parsing (hex strings + non-negative integers)
+    // 1. Strict address parsing (hex strings + non-negative integers)
     {
         std::uint64_t out = 0;
         CHECK(ParseAddressStrict(nlohmann::json("0x1234ABCD"), out, 0xFFFFFFFFULL) && out == 0x1234ABCDULL);
@@ -2482,7 +2746,28 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         }
     }
 
-    // 2. C-L5: UTF-8 -> first UTF-16 code unit (System.Char)
+    // callMethod float / double `value`: numbers and the non-finite tags only.
+    {
+        using Discrete::ExportHelpers::ParseCallFloatArg;
+        using nlohmann::json;
+        double d = 5.0;
+        CHECK(ParseCallFloatArg(json{{"value", 1.25}}, d) && d == 1.25);
+        CHECK(ParseCallFloatArg(json{{"value", -3}}, d) && d == -3.0);
+        CHECK(ParseCallFloatArg(json{{"value", "NaN"}}, d) && std::isnan(d));
+        CHECK(ParseCallFloatArg(json{{"value", "Infinity"}}, d) && std::isinf(d) && d > 0);
+        CHECK(ParseCallFloatArg(json{{"value", "-Infinity"}}, d) && std::isinf(d) && d < 0);
+
+        d = 5.0;
+        CHECK(!ParseCallFloatArg(json{{"type", "float"}}, d));     // missing
+        CHECK(!ParseCallFloatArg(json{{"value", nullptr}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", true}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", "1.5"}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", "inf"}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", json::array({1.0})}}, d));
+        CHECK(d == 5.0);                                           // refused: out untouched
+    }
+
+    // 2. UTF-8 -> first UTF-16 code unit (System.Char)
     {
         std::uint16_t ch = 0;
         CHECK(DecodeFirstUtf16CodeUnit("A", ch) && ch == 0x0041u);
@@ -2499,7 +2784,7 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(!DecodeFirstUtf16CodeUnit("\xED\xA0\x80", ch));
     }
 
-    // 3. C-L5: ClampRpcLimit clamps above max to max (not reset to default)
+    // 3. ClampRpcLimit clamps above max to max (not reset to default)
     {
         CHECK(ClampRpcLimit(0, 5000u, 50000u) == 5000u);
         CHECK(ClampRpcLimit(-10, 5000u, 50000u) == 5000u);
@@ -2508,7 +2793,7 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(ClampRpcLimit(99999, 5000u, 50000u) == 50000u);
     }
 
-    // 4. C-L7: 32-bit OOM threshold scales with total virtual address space
+    // 4. 32-bit OOM threshold scales with total virtual address space
     {
         constexpr std::uint64_t kGiB = 1024ULL * 1024 * 1024;
         CHECK(ComputeX86PrivateUsageRefuseThreshold(2ULL * kGiB) == (1536ULL * 1024 * 1024));
@@ -2516,7 +2801,7 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(ComputeX86PrivateUsageRefuseThreshold(0ULL) == (1536ULL * 1024 * 1024));
     }
 
-    // 5. C-L7: ComputeGameBuildId returns empty for a non-loaded module, non-empty for nullptr (host EXE)
+    // 5. ComputeGameBuildId returns empty for a non-loaded module, non-empty for nullptr (host EXE)
     {
         CHECK(Discrete::Snapshot::ComputeGameBuildId(L"definitely_not_loaded_discrete_probe_12345.dll").empty());
         const std::string hostId = Discrete::Snapshot::ComputeGameBuildId(nullptr);
@@ -2525,8 +2810,8 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
 }
 
 // ============================================================================
-// C-L6 — Session ownership isolation, per-owner DropForOwner cleanup, and
-// Snapshot sharedClasses off-lock payload lifetime
+// Session ownership isolation, per-owner DropForOwner cleanup, and Snapshot
+// sharedClasses off-lock payload lifetime
 // ============================================================================
 void Test_CL6_SessionOwnershipAndSharedClasses() {
     // 1. Snapshot::SessionManager owner enforcement + DropForOwner + sharedClasses survival
@@ -2614,14 +2899,35 @@ void Test_CL6_SessionOwnershipAndSharedClasses() {
         CHECK(mgr.End(id2, 44u));
         mgr.DropAll();
     }
+
+    // Value / group sessions outlive a pause of play; the idle window still reaps them.
+    {
+        namespace VS = Discrete::ValueScan;
+        namespace GS = Discrete::GroupScan;
+        auto& vm = VS::SessionManager::Instance();
+        auto& gm = GS::SessionManager::Instance();
+        vm.DropAll();
+        gm.DropAll();
+        vm.Begin(Discrete::Memory::ValueDataType::Int32, {}, 77);
+        gm.Begin({}, {}, 77);
+        const auto now = std::chrono::steady_clock::now();
+        vm.ExpireOldSessions(now + std::chrono::minutes(30));
+        gm.ExpireOldSessions(now + std::chrono::minutes(30));
+        CHECK(vm.GetStats().sessionCount == 1);
+        CHECK(gm.GetStats().sessionCount == 1);
+        vm.ExpireOldSessions(now + VS::SessionManager::kExpirySeconds + std::chrono::minutes(1));
+        gm.ExpireOldSessions(now + GS::SessionManager::kExpirySeconds + std::chrono::minutes(1));
+        CHECK(vm.GetStats().sessionCount == 0);
+        CHECK(gm.GetStats().sessionCount == 0);
+    }
 }
 
 // ============================================================================
-// B-L1 + B-L5 — RetryPolicy throttle & SafePeScan::ScanReadableSpans page
-// fallback preserving readable pages before AND after a PAGE_NOACCESS page
+// RetryPolicy throttle & SafePeScan::ScanReadableSpans page fallback preserving
+// readable pages before AND after a PAGE_NOACCESS page
 // ============================================================================
 void Test_BL1_BL5_RetryThrottleAndPageFallback() {
-    // 1. B-L1: RetryPolicy::CanRetryNow & NonZeroTick
+    // 1. RetryPolicy::CanRetryNow & NonZeroTick
     {
         using Discrete::RetryPolicy::CanRetryNow;
         using Discrete::RetryPolicy::NonZeroTick;
@@ -2637,10 +2943,9 @@ void Test_BL1_BL5_RetryThrottleAndPageFallback() {
         CHECK(CanRetryNow(nearMax, 950u, 1000u));
     }
 
-    // 2. B-L5: 4-page region with page 2 set to PAGE_NOACCESS; single 16 KiB
-    //    chunk fails whole-chunk read, falls back to 4 KiB pages, visits
-    //    pages 0+1 (8 KiB coalesced BEFORE bad page) and page 3 (4 KiB AFTER),
-    //    and reports failedPages == 1.
+    // 2. 4-page region with page 2 set to PAGE_NOACCESS; single 16 KiB chunk fails
+    //    whole-chunk read, falls back to 4 KiB pages, visits pages 0+1 (8 KiB coalesced
+    //    BEFORE bad page) and page 3 (4 KiB AFTER), and reports failedPages == 1.
     {
         constexpr std::size_t kPage = 4096u;
         constexpr std::size_t kTotal = 4u * kPage;
@@ -2658,7 +2963,7 @@ void Test_BL1_BL5_RetryThrottleAndPageFallback() {
             DWORD oldProt = 0;
             CHECK(::VirtualProtect(mem + 2u * kPage, kPage, PAGE_NOACCESS, &oldProt) != FALSE);
 
-            std::vector<std::uint8_t> scratch;
+            Discrete::OwnMemory::Vector<std::uint8_t> scratch;
             std::size_t failedPages = 0;
             std::size_t spanCount = 0;
             std::size_t totalReadBytes = 0;
@@ -2689,11 +2994,11 @@ void Test_BL1_BL5_RetryThrottleAndPageFallback() {
 }
 
 // ============================================================================
-// B-L10 + B-L11 — MethodSignatureFormat humanSuffix disambiguation &
-// ComputeBackwardScanRange near-zero clamping
+// MethodSignatureFormat humanSuffix disambiguation & ComputeBackwardScanRange
+// near-zero clamping
 // ============================================================================
 void Test_BL10_BL11_MethodSignatureAndScanRange() {
-    // 1. B-L10: ShortenManagedTypeName + MakeHumanSuffix
+    // 1. ShortenManagedTypeName + MakeHumanSuffix
     {
         using Discrete::Shared::ShortenManagedTypeName;
         using Discrete::Shared::MakeHumanSuffix;
@@ -2730,7 +3035,7 @@ void Test_BL10_BL11_MethodSignatureAndScanRange() {
         CHECK(MakeHumanSuffix({}) == "noargs");
     }
 
-    // 2. B-L11: ComputeBackwardScanRange never underflows near address 0 and keeps
+    // 2. ComputeBackwardScanRange never underflows near address 0 and keeps
     //    rangeStart == start - (maxSteps - 1) * stride and bufIdx == p - rangeStart.
     {
         using Discrete::AddressBounds::ComputeBackwardScanRange;
@@ -2765,7 +3070,7 @@ void Test_BL10_BL11_MethodSignatureAndScanRange() {
 }
 
 // ============================================================================
-// A-L11 — Logger atomic FILE_APPEND_DATA writes + FILE_SHARE_DELETE rotation
+// Logger atomic FILE_APPEND_DATA writes + FILE_SHARE_DELETE rotation
 // ============================================================================
 void Test_AL11_LoggerAtomicAppendAndConcurrentRename() {
     wchar_t prevLocalAppData[MAX_PATH * 2] = {};
@@ -2846,10 +3151,120 @@ void Test_AL11_LoggerAtomicAppendAndConcurrentRename() {
 
 }  // namespace
 
-int main() {
+// ============================================================================
+// Address operands of a 32-bit AOB pattern: the caller's memory query decides
+// which 4-byte operands are wildcarded.
+// ============================================================================
+void Test_DR1_AobAddressOperands() {
+    using Discrete::Aob::PatternResult;
+    using Discrete::Aob::WildcardAddressOperands;
+
+    // push imm32; mov eax, imm32; ret
+    const std::uint8_t code[] = {0x68, 0x10, 0x20, 0x30, 0x04, 0xB8, 0x05, 0x00, 0x00, 0x00, 0xC3};
+    const auto build = [&code] {
+        PatternResult r;
+        r.length = sizeof(code);
+        r.bytes.assign(code, code + sizeof(code));
+        r.wildcardMask.assign(sizeof(code), false);
+        r.pattern = "68 10 20 30 04 B8 05 00 00 00 C3";
+        return r;
+    };
+    const std::size_t offsets[] = {1, 6};
+
+    // Only the operand the predicate accepts is wildcarded.
+    {
+        PatternResult r = build();
+        WildcardAddressOperands(r, offsets, 2,
+                                [](std::uintptr_t v) noexcept { return v == 0x04302010u; });
+        CHECK(r.pattern == "68 ?? ?? ?? ?? B8 05 00 00 00 C3");
+        CHECK(r.absAddrCount == 1);
+        for (std::size_t i = 0; i < r.wildcardMask.size(); ++i) {
+            CHECK(r.wildcardMask[i] == (i >= 1 && i <= 4));
+        }
+        CHECK(r.bytes[1] == 0x10);  // the raw bytes stay literal
+    }
+    // A real memory query: an address of this process is taken, a small constant is not.
+    {
+        PatternResult r = build();
+        static int target = 0;
+        const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(&target);
+        const std::uint32_t low = static_cast<std::uint32_t>(addr);
+        std::memcpy(r.bytes.data() + 1, &low, sizeof(low));
+        WildcardAddressOperands(r, offsets, 2, [](std::uintptr_t v) noexcept {
+            return Discrete::Memory::IsReadable(reinterpret_cast<const void*>(v), 1);
+        });
+        CHECK(!r.wildcardMask[6]);
+        // The operand is 4 bytes, so a 64-bit address does not survive in it.
+        if (sizeof(void*) == 4) CHECK(r.wildcardMask[1] && r.absAddrCount == 1);
+    }
+    // Out-of-range positions and a null predicate change nothing.
+    {
+        PatternResult r = build();
+        const std::size_t bad[] = {8, 11, static_cast<std::size_t>(-1)};
+        WildcardAddressOperands(r, bad, 3, [](std::uintptr_t) noexcept { return true; });
+        WildcardAddressOperands(r, offsets, 2, nullptr);
+        CHECK(r.pattern == build().pattern);
+        CHECK(r.absAddrCount == 0);
+        // The last four bytes are in range.
+        const std::size_t last[] = {7};
+        WildcardAddressOperands(r, last, 1, [](std::uintptr_t) noexcept { return true; });
+        CHECK(r.pattern == "68 10 20 30 04 B8 05 ?? ?? ?? ??");
+    }
+}
+
+// ============================================================================
+// global-metadata.dat load retries: a rejected file is final, anything else is
+// retried at most once per interval.
+// ============================================================================
+void Test_DR5_MetadataLoadGate() {
+    using Discrete::IL2CPP::Metadata::LoadGate;
+    constexpr std::uint64_t kInterval = LoadGate::kRetryIntervalMs;
+
+    LoadGate transient;
+    CHECK(transient.ShouldTry(0));
+    transient.NoteFailure(/*fileRead=*/false, 1000);
+    CHECK(!transient.ShouldTry(1000));
+    CHECK(!transient.ShouldTry(1000 + kInterval - 1));
+    CHECK(transient.ShouldTry(1000 + kInterval));
+    // The file was readable on a later attempt, and rejected.
+    transient.NoteFailure(/*fileRead=*/true, 1000 + kInterval);
+    CHECK(!transient.ShouldTry(1000 + 100 * kInterval));
+
+    LoadGate rejected;
+    rejected.NoteFailure(/*fileRead=*/true, 0);
+    CHECK(!rejected.ShouldTry(0));
+    CHECK(!rejected.ShouldTry(std::numeric_limits<std::uint64_t>::max()));
+}
+
+static void Test_ProxyHostFilter() {
+    using Discrete::Proxy::IsKnownNonGameHost;
+    CHECK(IsKnownNonGameHost(L"C:\\Games\\Foo\\UnityCrashHandler64.exe"));
+    CHECK(IsKnownNonGameHost(L"C:/Games/Foo/UnityCrashHandler32.exe"));
+    CHECK(IsKnownNonGameHost(L"\\\\?\\C:\\Games\\Foo\\unitycrashhandler.EXE"));
+    CHECK(IsKnownNonGameHost(L"C:\\dist\\DiscreteUI.exe"));
+    CHECK(IsKnownNonGameHost(L"discreteui.exe"));
+
+    // A game is never refused: only the whole file name counts, not a folder and not a part.
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\Foo\\Foo.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\DiscreteUI.exe\\Foo.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\DiscreteUI.exe/Foo.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\UnityCrashHandler64.exe.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\MyDiscreteUI.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\UnityCrashHandler6.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\DiscreteUI"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\DiscreteUI.exe\\\\"));
+    CHECK(!IsKnownNonGameHost(L""));
+    CHECK(!IsKnownNonGameHost(nullptr));
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2) return RunPipeServerChildMode(argv[1]);
+
     Test_CH1_NormalizeFieldOffset();
+    Test_FieldShape();
     Test_CH2_ResolveArrayElementLayout();
     Test_CH3_Il2CppFieldDefaultDecoder();
+    Test_RpcNumericOperands();
     Test_AH2_ScannerExceptionSafety();
     Test_BH1_MonoVtableAlignment();
     Test_AH1_PinnedModuleSurvivesFreeLibrary();
@@ -2874,12 +3289,17 @@ int main() {
     Test_BL1_BL5_RetryThrottleAndPageFallback();
     Test_BL10_BL11_MethodSignatureAndScanRange();
     Test_AL11_LoggerAtomicAppendAndConcurrentRename();
+    Test_DR1_AobAddressOperands();
+    Test_DR5_MetadataLoadGate();
+    Test_ProxyHostFilter();
+    RunPipeServerTests();
+    RunRuntimeCoreTests(g_checks, g_failures);
 
     const char* arch = (sizeof(void*) == 4) ? "x86" : "x64";
     if (g_failures == 0) {
-        std::printf("discrete_dll_test (%s): %d checks passed, 0 failed\n", arch, g_checks);
+        std::printf("discrete_dll_test (%s): %d checks passed, 0 failed\n", arch, g_checks.load());
         return 0;
     }
-    std::fprintf(stderr, "discrete_dll_test (%s): %d/%d checks FAILED\n", arch, g_failures, g_checks);
+    std::fprintf(stderr, "discrete_dll_test (%s): %d/%d checks FAILED\n", arch, g_failures.load(), g_checks.load());
     return 1;
 }

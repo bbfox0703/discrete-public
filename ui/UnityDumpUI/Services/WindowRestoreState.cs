@@ -85,7 +85,7 @@ public sealed class WindowRestoreState
 
     /// <summary>Stash a new top-left seen while the window is Normal (commit later).
     /// A position that isn't visible-enough on any current monitor — the maximized-origin
-    /// transient or an off-screen park — is rejected so it can't poison the restore
+    /// transient or an off-screen park — is rejected so it can't clobber the restore
     /// snapshot (the position twin of <see cref="NoteSize"/>'s &gt;0 guard).</summary>
     public void NotePosition(PixelPoint pos)
     {
@@ -117,7 +117,7 @@ public sealed class WindowRestoreState
     /// <summary>Re-seed the pending stash from the committed snapshot. The caller invokes
     /// this immediately after re-applying the restore rect to the live window, so the
     /// Position/Size change events that re-apply triggers are not mis-read as a fresh user
-    /// move (which would thrash, or re-poison, the snapshot).</summary>
+    /// move (which would thrash, or re-clobber, the snapshot).</summary>
     public void OnRestoreReapplied()
     {
         if (_normalPos is { } p) _pendPos = p;

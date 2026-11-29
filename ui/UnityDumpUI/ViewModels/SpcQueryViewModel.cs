@@ -1,20 +1,18 @@
-// SpcQueryViewModel — Phase 29d-2.
+// SpcQueryViewModel — SPC Query tab.
 //
 // Drives the "SPC Query" tab. Snapshot pool is shared with the Snapshot
 // tab (same SnapshotViewModel instance owns the underlying collection
 // and per-game SQLite store); this VM just adds the per-snapshot
 // predicate row + query-runner UI on top.
 //
-// Cross-session / cross-build auto-mode mirrors Phase 29c-5 diff
-// design: when the selected snapshot set spans multiple game sessions,
+// Cross-session / cross-build auto-mode mirrors the Snapshot diff:
+// when the selected snapshot set spans multiple game sessions,
 // StaticsOnly is auto-enabled (instance addresses don't align cross-
 // session); when it spans multiple game builds, a yellow warning
 // banner is shown and the user can still proceed (static offsets may
 // have shifted).
 //
-// 29d-4 streaming hydrate isn't here — for N ≤ 5 the VM simply calls
-// EnsureLoadedAsync on every selected envelope before running. The
-// streaming-mode upgrade lands in 29d-4 with a progress bar.
+// Every selected envelope is hydrated (EnsureLoadedAsync) before a run.
 
 using System;
 using System.Collections.Generic;
@@ -26,6 +24,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -98,7 +97,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     {
         var typeSet  = new HashSet<string>(CuratedSeedTypes, StringComparer.Ordinal);
         var classSet = new HashSet<string>(StringComparer.Ordinal);
-        // Phase 29g-2: walk Classes directly (field types + class FQNs are
+        // Walk Classes directly (field types + class FQNs are
         // both there) instead of FieldIndex.Values — autocomplete must NOT
         // force-build every loaded snapshot's FieldIndex.
         foreach (var env in _snapshot.Snapshots)
@@ -161,7 +160,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     [ObservableProperty] private string _classFilter = string.Empty;
     [ObservableProperty] private string _typeFilter  = string.Empty;
 
-    // Wave A — engine compute now runs off the UI thread (Task.Run), so disable
+    // Engine compute runs off the UI thread (Task.Run), so disable
     // the Run button while a query is in flight to avoid a concurrent re-entry
     // that would race on Results.
     [ObservableProperty]
@@ -179,17 +178,18 @@ public sealed partial class SpcQueryViewModel : ObservableObject
         NavigateToInspectorRequested?.Invoke(this, match.InstanceAddress);
     }
 
-    /// <summary>Phase 29d-5: clipboard hook installed by MainWindow so
+    /// <summary>Clipboard hook installed by MainWindow so
     /// Core stays platform-free. Receives a single string to copy.</summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand]
     public async Task CopyClassFieldAsync(SpcMatch match)
     {
         if (match is null || CopyToClipboardAsync is null) return;
         string text = $"{match.ClassFqn}.{match.FieldName}";
-        await CopyToClipboardAsync(text).ConfigureAwait(true);
-        StatusMessage = $"Copied: {text}";
+        StatusMessage = await CopyToClipboardAsync(text).ConfigureAwait(true)
+            ? $"Copied: {text}"
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -197,8 +197,9 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     {
         if (match is null || CopyToClipboardAsync is null) return;
         if (string.IsNullOrEmpty(match.InstanceAddress)) return;
-        await CopyToClipboardAsync(match.InstanceAddress).ConfigureAwait(true);
-        StatusMessage = $"Copied instance address: {match.InstanceAddress}";
+        StatusMessage = await CopyToClipboardAsync(match.InstanceAddress).ConfigureAwait(true)
+            ? $"Copied instance address: {match.InstanceAddress}"
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -206,8 +207,9 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     {
         if (match is null || CopyToClipboardAsync is null) return;
         string text = string.Join(" → ", match.ValueDisplays);
-        await CopyToClipboardAsync(text).ConfigureAwait(true);
-        StatusMessage = $"Copied value sequence: {text}";
+        StatusMessage = await CopyToClipboardAsync(text).ConfigureAwait(true)
+            ? $"Copied value sequence: {text}"
+            : ClipboardCopy.FailedText;
     }
 
     /// <summary>Sync SelectionRows to mirror the underlying snapshots
@@ -275,7 +277,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             return;
         }
 
-        // Phase 29d-2 polish: validate per-row operand presence BEFORE
+        // Validate per-row operand presence BEFORE
         // running the engine. Without this guard, "Exact" with an empty
         // Operand field silently parses to null → engine never matches →
         // user sees "0 matches" and assumes no field hits, when in
@@ -313,22 +315,21 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             IsRunning = true;
             UpdateModeBanner(selected);
 
-            // Phase 29d-3: auto-enable StaticsOnly when sessions differ.
+            // Auto-enable StaticsOnly when sessions differ.
             bool anySessionMismatch = selected.Skip(1).Any(r =>
                 !string.Equals(r.Snapshot.GameSessionId,
                                selected[0].Snapshot.GameSessionId,
                                StringComparison.Ordinal));
             if (anySessionMismatch) StaticsOnly = true;
 
-            // Phase 29d-4: track which envelopes were already hydrated
+            // Track which envelopes were already hydrated
             // BEFORE this run so we can evict only the ones we ourselves
             // loaded. Snap that the user had open via the Snapshot tab
-            // stays loaded after Run — feels less surprising. Real
-            // per-key streaming (keep RAM at ~1 snap regardless of N)
-            // is deferred to Phase 29e; in the meantime the advisory
+            // stays loaded after Run — feels less surprising. There is no
+            // per-key streaming (RAM grows with N); the advisory
             // banner below warns when N grows.
             var preloaded = new HashSet<SnapshotEnvelope>();
-            // Phase 29g-2: also track which snapshots already had a built
+            // Also track which snapshots already had a built
             // FieldIndex, so post-run we only release the ones WE built for
             // this query (and never the active diff A/B pair).
             var hadIndexBefore = new HashSet<SnapshotEnvelope>();
@@ -351,8 +352,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                 StatusMessage = $"Hydrating {selected.Count:N0} snapshots (~{FormatMb(total)} estimated peak RAM). Consider narrowing scope if memory pressure builds.";
             }
 
-            // Hydrate all selected envelopes + build their FieldIndex (29g-2:
-            // SpcQueryEngine reads FieldIndex, which is no longer eager-built).
+            // Hydrate all selected envelopes + build their FieldIndex
+            // (SpcQueryEngine reads it, and it is lazy).
             foreach (var r in selected)
             {
                 await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
@@ -376,8 +377,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             };
 
             // Off the UI thread — the engine scans every field of every
-            // instance across all selected snapshots; synchronous on the UI
-            // thread froze the app on large captures (Pivot Wave A parity).
+            // instance across all selected snapshots, which would freeze
+            // the app on large captures.
             var sw = Stopwatch.StartNew();
             var matches = await Task.Run(() => SpcQueryEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
@@ -385,7 +386,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             Results.Clear();
             foreach (var m in matches) Results.Add(m);
 
-            // Phase 29d-4: post-run eviction. Drop only envelopes that
+            // Post-run eviction. Drop only envelopes that
             // weren't loaded before we started — keeps "user already
             // had it open" envelopes hot for re-diff, while not
             // permanently bloating RAM with snapshots we just hydrated
@@ -399,7 +400,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                 if (preloaded.Contains(snap))
                 {
                     // Already loaded before this query — keep Classes hot, but
-                    // drop a FieldIndex we built just for this run (29g-2),
+                    // drop a FieldIndex we built just for this run,
                     // unless it's the active diff pair (Diff owns that).
                     if (!hadIndexBefore.Contains(snap) && !isActivePair)
                         snap.ReleaseFieldIndex();

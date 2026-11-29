@@ -1,14 +1,14 @@
 ﻿<#
 .SYNOPSIS
-    Phase 6 segment C — heap scan for instances of a class (+ Phase 32 filters).
+    Heap scan for instances of a class, with false-positive filters.
 
 .DESCRIPTION
     Scans the host's committed RW pages for the class header pointer.
     For IL2CPP, that's Il2CppClass*; for Mono, MonoVTable* of the class
     in the root domain.
 
-    Phase 32 adds a backend-agnostic post-scan filter and a Mono live-object
-    enumeration mode to cut false positives:
+    A backend-agnostic post-scan filter and a Mono live-object
+    enumeration mode cut false positives:
       -Validate        (default on)  re-read +0 == class header; drops transient
                                       stack/register-spill slots.
       -AliveOnly                      m_CachedPtr != 0; drops destroyed Unity shells.
@@ -101,7 +101,7 @@ try {
     Write-Host ("count       : {0}  (limit {1}, scan took {2:N0} ms)" -f `
         $r.count, $r.limit, $elapsed)
 
-    # Phase 32 — filter telemetry. Shows how many raw hits each layer dropped.
+    # Filter telemetry. Shows how many raw hits each layer dropped.
     if ($r.filter) {
         $f = $r.filter
         $lw = if ($null -ne $f.live_walk) { "  liveWalk=$($f.live_walk)" } else { '' }

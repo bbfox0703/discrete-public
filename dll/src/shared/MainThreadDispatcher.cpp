@@ -1,7 +1,6 @@
-// MainThreadDispatcher.cpp — Phase 20-MT.
+// MainThreadDispatcher.cpp — cross-backend main-thread marshaling queue.
 //
-// Implements the cross-backend main-thread marshaling queue. See the
-// header for the public-surface comments. The implementation choices:
+// See the header for the public-surface comments. The implementation choices:
 //
 //   * Queue is a plain std::deque under one mutex. We expect at most
 //     a handful of in-flight items per frame, so the lock contention
@@ -119,7 +118,7 @@ thread_local bool                  t_drain_in_progress = false;
 // closure); this one is set ONLY while a work item's closure is on the
 // stack. Read by ThreadAttachGuard to skip mono_thread_attach /
 // mono_thread_detach when running on the already-attached Unity main
-// thread — nested attach kills Unity's runtime handle (build #54).
+// thread — nested attach kills Unity's runtime handle.
 thread_local bool                  t_inside_work_item = false;
 
 // Returns now() in milliseconds since steady_clock epoch.
@@ -168,9 +167,9 @@ std::uint32_t DetectMainThreadId() {
     return best_tid;
 }
 
-// RAII guard for `t_inside_work_item` (A-L16): saves and restores the flag on
-// both Drain() and the inline main-thread SubmitAndWait() path so nested calls
-// and thrown exceptions never leave t_inside_work_item stuck or unset.
+// RAII guard for `t_inside_work_item`: saves and restores the flag on both Drain()
+// and the inline main-thread SubmitAndWait() path so nested calls and thrown
+// exceptions never leave t_inside_work_item stuck or unset.
 struct InsideWorkItemGuard {
     bool prev;
     InsideWorkItemGuard() noexcept : prev(t_inside_work_item) { t_inside_work_item = true; }
@@ -232,10 +231,14 @@ void AbortPending() {
 
 void Shutdown() {
     // Flip g_initialized under g_mutex so SubmitAndWait's locked re-check
-    // cannot enqueue a new item after AbortPendingLocked() drains g_queue (A-M8).
+    // cannot enqueue a new item after AbortPendingLocked() drains g_queue.
     std::lock_guard<std::mutex> lock(g_mutex);
     g_initialized.store(false);
     AbortPendingLocked();
+}
+
+void AbandonForProcessExit() noexcept {
+    g_initialized.store(false);
 }
 
 bool IsInitialized() {
@@ -285,7 +288,7 @@ void Drain() {
         // enqueue without deadlock. Set the inside-work-item flag so
         // backend ThreadAttachGuards know to skip the attach/detach
         // pair (Unity main thread is already attached; nested attach
-        // tears down its handle — see build #54 forensic).
+        // tears down its handle).
         {
             InsideWorkItemGuard workGuard;
             try {
@@ -321,7 +324,7 @@ DispatchResult SubmitAndWait(WorkFn work, std::int32_t timeout_ms) {
     // the main thread waits on an event that only the main thread can set.
     const std::uint32_t main_tid = g_main_thread_id.load();
     if (::GetCurrentThreadId() == main_tid) {
-        // A-L16: set t_inside_work_item on the inline main-thread path too so
+        // Set t_inside_work_item on the inline main-thread path too so
         // ThreadAttachGuard skips attach/detach just like inside Drain().
         InsideWorkItemGuard workGuard;
         try {
@@ -353,7 +356,7 @@ DispatchResult SubmitAndWait(WorkFn work, std::int32_t timeout_ms) {
     }
 
     // Re-check g_initialized and queue cap atomically under g_mutex before
-    // pushing so Shutdown() cannot race between the initial check and push_back (A-M8).
+    // pushing so Shutdown() cannot race between the initial check and push_back.
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         if (!g_initialized.load()) {

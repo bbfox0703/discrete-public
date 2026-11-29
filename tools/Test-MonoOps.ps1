@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Exercise Phase 3 segment 3 commands: getStaticFieldData + monoCompileMethod.
+    Exercise getStaticFieldData + monoCompileMethod.
     Assumes the DLL is already injected (run Test-Handshake.ps1 first).
 
 .PARAMETER ClassAssembly / Namespace / Name

@@ -4,8 +4,10 @@
 // Exporters cannot reach into BackendAdapter directly (it lives in the same
 // project but exporters should stay testable + injectable). Implementations
 // should swallow soft errors (return null) so exporter recursion can fall
-// through to "opaque pointer" gracefully.
+// through to "opaque pointer" gracefully, but let a cancellation and
+// PipeDisconnectedException propagate: those end the export.
 
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -60,4 +62,30 @@ public interface ILiveExportSource : IClassInfoLookup
     /// </summary>
     Task<WalkInstanceResult> WalkInstanceFromHeaderAsync(
         string address, CancellationToken ct = default);
+}
+
+/// <summary>One object to walk: by its header when <see cref="Name"/> is null, else as the
+/// named class.</summary>
+public readonly record struct WalkRequest(string Address, string? Assembly, string? Namespace, string? Name)
+{
+    public static WalkRequest FromHeader(string address) => new(address, null, null, null);
+}
+
+/// <summary>
+/// Optional: several walks in one round trip. The answer to the request of the same index,
+/// its own error included; it may be shorter than the request, and the rest was not walked.
+/// </summary>
+public interface IBatchWalkSource
+{
+    bool CanWalkInstances { get; }
+
+    Task<IReadOnlyList<WalkInstanceResult>> WalkInstancesAsync(
+        IReadOnlyList<WalkRequest> items, CancellationToken ct = default);
+}
+
+/// <summary>Optional: the named members of an enum.</summary>
+public interface IEnumValuesSource
+{
+    Task<GetEnumValuesResult> GetEnumValuesAsync(
+        string assembly, string @namespace, string className, CancellationToken ct = default);
 }

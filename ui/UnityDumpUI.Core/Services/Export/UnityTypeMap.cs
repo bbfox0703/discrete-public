@@ -20,7 +20,7 @@ namespace UnityDumpUI.Core.Services.Export;
 public readonly record struct ManagedTypeShape(
     int     SizeBytes,        // x64 sizeof for value types; 8 for pointers
     bool    IsPointer,        // true ⇒ field stores an 8-byte qword pointer
-    string  CeTypeKeyword,    // CE Structure Dissect type keyword
+    string  CeTypeKeyword,    // CE Structure Dissect type keyword; "Pointer" is not one for CE XML records
     string  CHeaderType);     // C/C++ header type keyword
 
 public static class UnityTypeMap
@@ -63,7 +63,7 @@ public static class UnityTypeMap
             "System.IntPtr"            => Value(ptr, ptr == 4 ? "4 Bytes" : "8 Bytes", ptr == 4 ? "int32_t"  : "intptr_t"),
             "System.UIntPtr"           => Value(ptr, ptr == 4 ? "4 Bytes" : "8 Bytes", ptr == 4 ? "uint32_t" : "uintptr_t"),
 
-            // E-L5: Cheat Engine only recognises standard VariableType keywords
+            // Cheat Engine only recognises standard VariableType keywords
             // (Byte, 2 Bytes, 4 Bytes, 8 Bytes, Float, Double, Array of byte, …),
             // NOT "12 Bytes" / "16 Bytes" / "24 Bytes". Template exporters expand
             // these math structs into typed component leaves via
@@ -98,7 +98,7 @@ public static class UnityTypeMap
         => new(pointerSize, true, "Pointer", c);
 
     /// <summary>Component descriptor for built-in Unity math value structs
-    /// (used by template CE XML / CSX exporters for E-L5 expansion).</summary>
+    /// that the template CE XML / CSX exporters expand.</summary>
     public readonly record struct MathComponent(string Name, string ClrType, int Offset);
 
     private static readonly MathComponent[] s_vec2 =
@@ -151,7 +151,7 @@ public static class UnityTypeMap
     };
 
     /// <summary>
-    /// E-L5: Return the fixed component layout for built-in Unity math value
+    /// Return the fixed component layout for built-in Unity math value
     /// structs so template CE XML / CSX exports emit valid CE Float/Byte leaves
     /// instead of unsupported "12 Bytes" / "16 Bytes" / "24 Bytes" keywords.
     /// </summary>
@@ -198,7 +198,7 @@ public static class UnityTypeMap
         {
             string outer = t.Substring(0, lt);
             string inner = t.Substring(lt + 1, t.Length - lt - 2).Trim();
-            // E-L11: multi-parameter generics (e.g. Dictionary`2<K,V>) have no
+            // Multi-parameter generics (e.g. Dictionary`2<K,V>) have no
             // single element type — return null instead of querying "K,V".
             if (inner.IndexOf(',') >= 0) return null;
             if (outer == "System.Collections.Generic.List`1" ||

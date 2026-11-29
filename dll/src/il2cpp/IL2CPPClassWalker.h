@@ -5,6 +5,8 @@
 #pragma once
 
 #include "IL2CPPTypes.h"
+#include "MetadataTypeMatch.h"
+#include "../shared/OwnMemory.h"
 
 #include <cstdint>
 #include <string>
@@ -23,19 +25,21 @@ struct FieldEntry {
     std::string   typeName;
     std::int32_t  offset = 0;          // normalized offset (-1 sentinel for thread-static/invalid)
     std::uint32_t flags  = 0;
-    // Phase 11.5 follow-up: enum / value-type detection — see Mono walker
-    // for the full rationale. Defaults to false; populated only when the
-    // type → class bridge (il2cpp_class_from_il2cpp_type) is available.
+    // Enum / value-type detection — see the Mono walker for the rationale.
+    // Defaults to false; populated only when the type → class bridge
+    // (il2cpp_class_from_il2cpp_type) is available.
     bool          isEnum             = false;
     bool          isValueType        = false;
     std::string   underlyingTypeName;
-    // Phase 31-2 (Phase B) — runtime class of an inline value-type STRUCT field
-    // (isValueType && !isEnum, not a primitive), captured during ReadClassInfo
-    // so the decode paths recurse into struct members by class pointer instead
-    // of re-resolving by name. nullptr otherwise. Never owned. See the Mono
-    // walker for the full rationale.
+    // Inline size of a value-type instance field, enums included. 0 = not known.
+    std::size_t   valueSize          = 0;
+    // Runtime class of an inline value-type STRUCT field (isValueType &&
+    // !isEnum, not a primitive), captured during ReadClassInfo so the decode
+    // paths recurse into struct members by class pointer instead of
+    // re-resolving by name. nullptr otherwise. Never owned. See the Mono walker
+    // for the full rationale.
     Il2CppClass*  valueTypeClass     = nullptr;
-    // C-M4 — for 1D array fields (`T[]`), element layout resolved once via
+    // For 1D array fields (`T[]`), element layout resolved once via
     // il2cpp_class_get_element_class + il2cpp_class_is_valuetype +
     // il2cpp_class_value_size (+ enum underlying type) during ReadClassInfo.
     bool          arrayElemLayoutKnown = false;
@@ -43,6 +47,11 @@ struct FieldEntry {
     bool          arrayElemIsEnum      = false;
     std::size_t   arrayElemSize        = 0;
     std::string   arrayElemUnderlyingTypeName;
+    // The exact class of an enum field, or of a T[] field's enum elements: what the
+    // type name alone does not give for a nested enum or one of two same-named ones.
+    std::string   enumAssembly;
+    std::string   enumNs;
+    std::string   enumName;            // "Outer/Inner"; empty = not an enum, or not known
 };
 
 struct MethodEntry {
@@ -52,10 +61,13 @@ struct MethodEntry {
     void*         pointer = nullptr;   // AOT native code address
 };
 
+// An Il2CppClass* is an object-header word, so whatever holds one outside a stack
+// frame lives in OwnMemory (a ClassInfo in an OwnMemory::Map, say).
 struct ClassInfo {
     ClassEntry               self;
     ClassEntry               parent;
-    std::vector<FieldEntry>  fields;
+    std::size_t              valueSize = 0;  // inline size of a value type; 0 = not one, or not known
+    OwnMemory::Vector<FieldEntry> fields;
     std::vector<MethodEntry> methods;
 };
 
@@ -64,16 +76,20 @@ struct ClassInfoResult {
     ClassInfo info;
 };
 
-std::vector<ClassEntry> EnumerateClasses(const Il2CppImage* image);
+OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image);
 Il2CppClass*            FindClass(const Il2CppImage* image,
                                   const std::string& ns, const std::string& name);
 ClassInfoResult         ReadClassInfo(Il2CppClass* klass);
 
-// Phase 29f (Layer B) — SEH-guarded il2cpp_object_get_class on a raw managed
-// object pointer. Returns nullptr if the resolver lacks the export, the
-// pointer is null, or the call faults (false-positive / garbage array slot).
-// Used by the snapshot reference-array inner-field capture to resolve each
-// element object's runtime class before walking its fields.
+// What singles `klass` out in global-metadata.dat. False when it is not a class.
+bool                    IdentifyClass(Il2CppClass* klass, Metadata::TypeIdentity& out);
+
+// Assembly that declares `klass`, without ".dll". Empty when not known.
+std::string             ClassAssembly(Il2CppClass* klass);
+
+// SEH-guarded il2cpp_object_get_class on a raw managed object pointer. Returns
+// nullptr if the resolver lacks the export, the pointer is null, or the call
+// faults (false-positive / garbage array slot).
 Il2CppClass*            ClassOfObject(std::uintptr_t objPtr);
 
 /// SEH-guarded sanity probe used by callers that resolve an
@@ -82,6 +98,12 @@ Il2CppClass*            ClassOfObject(std::uintptr_t objPtr);
 /// <c>il2cpp_class_get_name(klass)</c> yields a non-empty C string without
 /// access-violating. Falls back to false on any SEH or null-export.
 bool ProbeKlassValid(Il2CppClass* klass);
+
+// Guarded accessors for a class of any origin. "" / false when the export is
+// missing or faults.
+std::string ClassLeafName(Il2CppClass* klass);
+std::string ClassNamespace(Il2CppClass* klass);
+bool        ClassIsValueType(Il2CppClass* klass);
 
 struct StaticFieldAddress {
     bool          ok      = false;
@@ -93,16 +115,15 @@ struct StaticFieldAddress {
 };
 StaticFieldAddress ResolveStaticFieldAddress(Il2CppClass* klass, const std::string& fieldName);
 
-/// Phase 29a-v3 — batch static-base resolver. Mirror of
-/// `Mono::ResolveStaticBaseAddress`. Returns nullptr when the class has
-/// no static storage or the resolver isn't bound. Caller computes
-/// per-field addresses as `base + f.offset` using offsets already in
+/// A class's static storage base. Mirror of `Mono::ResolveStaticBaseAddress`.
+/// Returns nullptr when the class has no static storage or the resolver isn't
+/// bound. Per-field addresses are `base + f.offset`, using offsets already in
 /// hand from <see cref="ReadClassInfo"/>.
 void* ResolveStaticBaseAddress(Il2CppClass* klass);
 
 struct MethodPointer {
     bool          ok         = false;
-    bool          ambiguous  = false;  // true when >1 overload shares `methodName` (B-L9)
+    bool          ambiguous  = false;  // true when >1 overload shares `methodName`
     std::size_t   matchCount = 0;
     void*         address    = nullptr;
     std::string   name;

@@ -1,12 +1,12 @@
 //! Zydis -> iced-x86 adapter.
 //!
-//! The legacy detector asked Zydis 5.0 (commit 17bc6fb, vendored then at
-//! `dll/vendor/zydis`; tools/zydis-oracle now fetches that exact copy,
-//! decoder in `ZYDIS_MACHINE_MODE_LONG_64` with its default decoder modes —
-//! MPX, CET, LZCNT, TZCNT, CLDEMOTE, IPREFETCH and **APX** on; KNC, AMD
-//! branches, WBNOINVD, UD0-compat off) a handful of questions per
-//! instruction. [`InsnDecoder::decode`] answers exactly those questions with
-//! iced-x86 1.22, in Zydis' terms, and reduces the instruction to an [`Insn`]:
+//! The reference is Zydis 5.0 at 17bc6fb (tools/zydis-oracle fetches that exact
+//! copy), decoder in `ZYDIS_MACHINE_MODE_LONG_64` with its default decoder
+//! modes — MPX, CET, LZCNT, TZCNT, CLDEMOTE, IPREFETCH and **APX** on; KNC, AMD
+//! branches, WBNOINVD, UD0-compat off. The detector asks it a handful of
+//! questions per instruction. [`InsnDecoder::decode`] answers exactly those
+//! questions with iced-x86 1.22, in Zydis' terms, and reduces the instruction
+//! to an [`Insn`]:
 //!
 //! | Legacy (Zydis)                                   | Here                                   |
 //! |--------------------------------------------------|----------------------------------------|

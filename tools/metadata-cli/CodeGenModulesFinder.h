@@ -58,7 +58,7 @@ struct Found {
     std::uint64_t        arrayRva      = 0;    // RVA of the codeGenModules pointer-array itself
     std::uint64_t        arrayVa       = 0;
     std::size_t          moduleCount   = 0;    // non-null Il2CppCodeGenModule* entries
-    std::size_t          arraySlots    = 0;    // D-L11: total array slots (incl. intermediate nulls)
+    std::size_t          arraySlots    = 0;    // Total array slots (incl. intermediate nulls)
     std::vector<Module>  modules;
     std::string          sectionName;          // section the array lived in
 };

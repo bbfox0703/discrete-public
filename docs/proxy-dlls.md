@@ -104,7 +104,11 @@ Unity-game.exe
 
 1. **Real-DLL forwarder**. Every export the system DLL ships is
    declared in our `.def` file (`version.def` / `winmm.def`) so the
-   linker emits a same-named export. The implementation (in
+   linker emits a same-named export (`winmm.dll` also has a nameless
+   ordinal 2, and the WOW64 copy a few extra exports, which
+   `winmm.cpp` exports in the x86 build). All of them, because an
+   import that the proxy does not export stops the importing module
+   from loading. The implementation (in
    `version.cpp` / `winmm.cpp`) is a
    `PROXY_THUNK(ret, conv, name, params, args, failval)` macro that on
    first call resolves the real DLL's same-named export via
@@ -126,20 +130,23 @@ Unity-game.exe
      use. See [version.def](../dll/src/proxy/version/version.def).
 
 2. **Backend loader**. `Proxy_StartBackendLoader(HMODULE proxySelf)`
-   spawns a worker thread that:
-   - Polls `BackendDetector::Detect()` for up to 5 seconds (Unity
-     engine DLLs may not be loaded yet at our `DllMain` time).
+   does nothing in Unity's crash handler and in `DiscreteUI.exe`: the proxy
+   only forwards there, without a log. They are recognised by exact file name
+   ([HostFilter.h](../dll/src/proxy/HostFilter.h)), never by the lack of a
+   `*_Data` folder, which a packed game does not have on disk. In any other
+   program it spawns a worker thread that:
+   - Waits for Mono or IL2CPP to be loaded, with no deadline (a
+     resolution dialog or a splash screen can hold the engine back for
+     minutes). An ntdll DLL-load notification wakes it, backed by a
+     capped poll. The probe is module lookups only, so a process that
+     never becomes Unity (a launcher) pays next to nothing. The proxy pins itself for this: a host that frees it would
+     otherwise unmap the code under the thread and the notification.
    - Once Mono or IL2CPP is detected, `LoadLibraryW`s the matching
      `Discrete-{Mono,IL2CPP}.dll` from the proxy's own directory.
    - The backend DLL's `DllMain` runs `Init()` + `StartPipe()` as
      usual (same as direct injection).
-   - On failure (Unknown backend after 5 s, sibling DLL missing,
-     `LoadLibrary` fails), the proxy stays silent — the game keeps
-     running normally without the dumper.
-   - **`CreateThread` itself failing is the one exception**, and it
-     does log: this thread is the *only* thing the proxy does, so a
-     silent failure here makes every downstream symptom ("installed
-     but nothing attaches") point at the wrong place.
+   - A failure (sibling DLL missing, `LoadLibrary` or `CreateThread`
+     fails) is logged and the game keeps running without the dumper.
    - **Worker thread** is mandatory: `DllMain` holds the loader lock,
      so calling `LoadLibrary` directly there for a DLL that has its
      own `DllMain` would deadlock.
@@ -221,7 +228,7 @@ general one: *never hold a non-recursive lock across `LoadLibraryW` in a proxy.*
 ### Regression rig
 
 ```bash
-py tools/verify/proxy_precrt_gate.py --all
+uv run python tools/verify/proxy_precrt_gate.py --all
 ```
 
 Maps each proxy with `LoadLibraryExW(..., DONT_RESOLVE_DLL_REFERENCES)` — image
@@ -229,6 +236,14 @@ mapped, exports callable, `DllMain` never runs — and calls a thunk from a chil
 process, so a fault is an exit code rather than a dead harness. Then repeats
 with a normal `LoadLibraryW` and checks the export actually reaches the real
 System32 DLL, which is what catches a gate that latched null.
+
+It also calls **every** export before `DllMain` (x64), checks that a
+`FreeLibrary` leaves the proxy mapped, and compares the export table with the
+system DLL's. The last check works on x86 proxies too
+(`--all --dist dist/x86`; the calling probes then say they did not run). Names do
+not prove arity: on x86 a thunk whose parameter list is off corrupts the stack.
+When adding an export, compare the `ret N` of the built x86 thunk with the
+SysWOW64 implementation's.
 
 Pass `--baseline <dir>` with pre-gate binaries for the negative control; without
 it the run says so rather than implying the comparison happened.
@@ -370,7 +385,7 @@ game directory.
    scan reads the prefix's stub Steam registry entry and
    `steamapps\libraryfolders.vdf`, so it does not see the Linux Steam
    library.
-3. **Same prefix for every client.** The pipe `\\.\pipe\DiscreteBfx` is only
+3. **Same prefix for every client.** The game's pipe (`\\.\pipe\DiscreteBfx_<pid>`) is only
    visible inside one Wine prefix (one wineserver). Start `DiscreteUI.exe`
    and Cheat Engine inside the game's prefix, e.g.
    `protontricks-launch --appid <appid> DiscreteUI.exe`. The same applies to
@@ -402,6 +417,7 @@ game directory.
 | File | What |
 |---|---|
 | [dll/src/proxy/loader.h](../dll/src/proxy/loader.h) | Public contract: the pre-CRT latch, `Proxy_LoadRealDll`, `Proxy_GetRealExport`, `Proxy_StartBackendLoader` |
+| [dll/src/proxy/HostFilter.h](../dll/src/proxy/HostFilter.h) | Programs the proxy only forwards in |
 | [dll/src/proxy/loader.cpp](../dll/src/proxy/loader.cpp) | Implementation: pre-CRT gate + counter, HMODULE cache, system32 path resolution, worker-thread backend loader |
 | [dll/src/proxy/version/version.cpp](../dll/src/proxy/version/version.cpp) | Per-export `PROXY_THUNK` macros — the 12 `version.dll` exports Unity needs |
 | [dll/src/proxy/version/version.def](../dll/src/proxy/version/version.def) | Export aliasing (Proxy_name → name) |

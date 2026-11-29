@@ -156,7 +156,7 @@ public static class SnapshotGroupEngine
         var slotMatches = new List<GroupSlotMatch>(perSlot.Length);
         for (int s = 0; s < perSlot.Length; s++)
         {
-            var offsets = perSlot[s].Select(li => (long)fields[li].fv.FieldOffset).ToList();
+            var offsets = perSlot[s].Select(li => fields[li].fv.FieldOffset).ToList();
             var sm = new GroupSlotMatch
             {
                 SlotIndex      = s,
@@ -177,7 +177,7 @@ public static class SnapshotGroupEngine
                     ? leaf.Display[last] : fv.ValueDisplay;
                 double? num = (last >= 0 && last < leaf.Num.Count)
                     ? leaf.Num[last] : GroupMatch.TryParseNumeric(display);
-                sm.FieldOffset  = (long)fv.FieldOffset;
+                sm.FieldOffset  = fv.FieldOffset;
                 sm.Field        = fv.FieldName;
                 sm.FieldType    = fv.FieldType;
                 sm.FieldKind    = fv.IsStatic ? "static" : "leaf";

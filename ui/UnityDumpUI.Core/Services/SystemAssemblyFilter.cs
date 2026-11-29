@@ -1,4 +1,4 @@
-// SystemAssemblyFilter.cs — Phase 25 multi-assembly Symbol Finder helper.
+// SystemAssemblyFilter.cs — system vs user assembly classification.
 //
 // Heuristic that classifies an assembly name as "system" (Unity engine
 // modules, BCL, Mono support libs, Microsoft.*) vs "user" (Assembly-CSharp,
@@ -8,8 +8,7 @@
 // compute the multi-assembly list it ships to the DLL via the `assemblies`
 // array RPC arg.
 //
-// Conservative-by-design: matches only the well-known prefixes the user
-// explicitly chose in the Phase 25 multi-assembly design Q&A. Third-party
+// Conservative-by-design: matches only well-known prefixes. Third-party
 // libs like DOTween / Newtonsoft.Json / Spine / TextMeshPro / Cinemachine
 // stay in the user set so accidental "I was looking for that!" cases
 // don't happen.

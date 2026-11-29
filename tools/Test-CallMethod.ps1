@@ -1,22 +1,19 @@
 ﻿<#
 .SYNOPSIS
-    Phase 19a — invoke a managed (IL2CPP) method via the DLL pipe and print
+    Invoke a managed (IL2CPP) method via the DLL pipe and print
     the typed return value or the captured managed exception.
 
 .DESCRIPTION
-    Sends `callMethod` to the running DLL pipe. 19a is IL2CPP + static-only
-    + primitive / null / address args + primitive / address returns. String
-    args and instance dispatch land in 19c and will fail here with a
-    distinct error code.
+    Sends `callMethod` to the running DLL pipe.
 
     Pre-canned scenarios cover the acceptance gates:
 
-      19a/b (static, primitive args):
+      Static, primitive args:
         1. Abs           : Mathf.Abs(int32:-7) -> 7
         2. Throw         : Convert.ToByte(int32:-1) -> OverflowException
         3. Float         : Mathf.Abs(float:-3.5) via signatureMatch=Single -> 3.5
 
-      19c (string args/return + instance dispatch):
+      String args/return + instance dispatch:
         4. StringConcat  : String.Concat("Hello, ", "World") -> "Hello, World"
         5. StringParse   : Int32.Parse("42") -> 42
         6. StringThrow   : Int32.Parse("not a number") -> FormatException
@@ -33,7 +30,7 @@
 .PARAMETER ArgsJson
     JSON array of {type, value} pairs. Wire `type` tags: bool, byte, sbyte,
     int16, uint16, int32, uint32, int64, uint64, float, double, char,
-    address, null. (string is reserved for 19c and will fail.)
+    address, string, null.
 
 .EXAMPLE
     .\tools\Test-CallMethod.ps1                          # Mathf.Abs(-7)

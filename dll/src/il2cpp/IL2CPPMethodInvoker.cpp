@@ -1,4 +1,4 @@
-// IL2CPPMethodInvoker.cpp — Phase 19a callMethod backend (IL2CPP).
+// IL2CPPMethodInvoker.cpp — callMethod backend (IL2CPP).
 
 #include "IL2CPPMethodInvoker.h"
 
@@ -34,31 +34,34 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 #pragma warning(disable: 4509)
 const MethodInfo* SehNextMethod(fn_class_get_methods fn, Il2CppClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehMethodName(fn_method_get_name fn, const MethodInfo* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehMethodFlags(fn_method_get_flags fn, const MethodInfo* m, std::uint32_t* iflags) {
     __try { return fn(m, iflags); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 std::uint32_t SehParamCount(fn_method_get_param_count fn, const MethodInfo* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 const Il2CppType* SehParamType(fn_method_get_param fn, const MethodInfo* m, std::uint32_t i) {
     __try { return fn(m, i); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const Il2CppType* SehReturnType(fn_method_get_return_type fn, const MethodInfo* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 void* SehMethodPtr(fn_method_get_pointer fn, const MethodInfo* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 void* SehMethodPtrFromStruct(const MethodInfo* m) {
     __try { return *reinterpret_cast<void* const*>(m); }
@@ -66,73 +69,95 @@ void* SehMethodPtrFromStruct(const MethodInfo* m) {
 }
 const char* SehClassName(fn_class_get_name fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassNs(fn_class_get_namespace fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 Il2CppClass* SehClassGetParent(fn_class_get_parent fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 Il2CppClass* SehClassFromType(fn_class_from_il2cpp_type fn, const Il2CppType* t) {
     __try { return fn(t); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_from_il2cpp_type", GetExceptionCode());
+        return nullptr;
+    }
 }
 bool SehClassIsValueType(fn_class_is_valuetype fn, Il2CppClass* k) {
     // il2cpp_class_is_valuetype returns C++ bool (low byte in AL); mask to
     // 0xFF so upper garbage bytes in EAX cannot produce a false positive.
     __try { return (fn(k) & 0xFF) != 0; }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 bool SehClassIsEnum(fn_class_is_enum fn, const Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 const Il2CppType* SehClassEnumBasetype(fn_class_enum_basetype fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_fields", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const Il2CppType* SehFieldType(fn_field_get_type fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehFieldFlags(fn_field_get_flags fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 Il2CppClass* SehObjectGetClass(fn_object_get_class fn, Il2CppObject* o) {
     __try { return fn(o); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 void* SehObjectUnbox(fn_object_unbox fn, Il2CppObject* o) {
     __try { return fn(o); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehClassValueSize(fn_class_value_size fn, Il2CppClass* k, std::uint32_t* align) {
     __try { return fn(k, align); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+}
+bool SehIsGenericClass(fn_class_is_generic fn, const Il2CppClass* k) {
+    __try { return fn(k); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+bool SehIsGenericMethod(fn_method_is_generic fn, const MethodInfo* m) {
+    __try { return fn(m); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 Il2CppString* SehStringNew(fn_string_new fn, const char* utf8) {
     __try { return fn(utf8); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_string_new", GetExceptionCode());
+        return nullptr;
+    }
 }
 std::uintptr_t SehGcHandleNew(fn_gchandle_new fn, Il2CppObject* obj, bool pinned) {
     __try { return fn(obj, pinned); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_gchandle_new", GetExceptionCode());
+        return 0u;
+    }
 }
 void SehGcHandleFree(fn_gchandle_free fn, std::uintptr_t handle) {
     __try { fn(handle); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {}
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_gchandle_free", GetExceptionCode());
+    }
 }
 // runtime_invoke is the throwing call — we wrap the whole call in SEH so a
 // native crash inside the JIT/AOT entry point becomes "exception captured"
@@ -152,7 +177,7 @@ bool SehRuntimeInvoke(fn_runtime_invoke fn,
         if (outRet) *outRet = ret;
         return true;
     } __except ((code = GetExceptionCode()),
-                Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+                Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         if (outExc) *outExc = nullptr;
         if (outRet) *outRet = nullptr;
         if (outFaultCode) *outFaultCode = code;
@@ -256,6 +281,15 @@ std::string ResolveEnumBaseType(Il2CppClass* k) {
     return {};
 }
 
+bool IsNullableClass(Il2CppClass* k) {
+    const auto& r = GetResolver();
+    if (r.class_get_name == nullptr || r.class_get_namespace == nullptr) return false;
+    const char* name = SehClassName(r.class_get_name, k);
+    const char* ns   = SehClassNs(r.class_get_namespace, k);
+    return name != nullptr && ns != nullptr &&
+           std::strcmp(name, "Nullable`1") == 0 && std::strcmp(ns, "System") == 0;
+}
+
 Shared::FormalParamDescriptor BuildParamDescriptor(const Il2CppType* pt) {
     Shared::FormalParamDescriptor desc;
     if (pt == nullptr) return desc;
@@ -271,6 +305,10 @@ Shared::FormalParamDescriptor BuildParamDescriptor(const Il2CppType* pt) {
             desc.isValueType = desc.isEnum || IsValueTypeClass(pk);
             if (desc.isEnum) {
                 desc.enumBaseType = ResolveEnumBaseType(pk);
+            }
+            if (desc.isValueType && IsNullableClass(pk)) {
+                // il2cpp invokers copy the Nullable<T> struct from params[i].
+                desc.nullable = Shared::NullablePassing::RawStorage;
             }
             if (desc.isValueType && r.class_value_size != nullptr) {
                 std::uint32_t align = 0;
@@ -393,14 +431,22 @@ bool ResolveOverload(Il2CppClass* klass,
     if (matchCount == 0) { outErr = "method_not_found"; return false; }
     if (matchCount  > 1) { outErr = "ambiguous_method";  return false; }
 
+    // An open generic definition has no native code; invoking it would jump
+    // through a null pointer. Without the exports the runtime is trusted.
+    if ((r.class_is_generic != nullptr && SehIsGenericClass(r.class_is_generic, klass)) ||
+        (r.method_is_generic != nullptr && SehIsGenericMethod(r.method_is_generic, first.method))) {
+        outErr = "open_generic_method";
+        return false;
+    }
+
     first.address = first.isAbstract ? nullptr : ReadMethodPointer(first.method);
 
     out = std::move(first);
     return true;
 }
 
-// Decode the System.String at `strPtr` (a managed Il2CppString*) into UTF-8.
-// Uses ManagedLayout pointer-scaled offsets (B-L8 symmetry with Mono).
+// Decode the System.String at `strPtr` (a managed Il2CppString*) into UTF-8,
+// through ManagedLayout's pointer-scaled offsets.
 std::string DecodeManagedString(std::uintptr_t strPtr) {
     if (strPtr == 0) return {};
     auto rd = [](std::uintptr_t a, void* dst, std::size_t n) {
@@ -561,7 +607,7 @@ void DecodePrimitiveUnbox(const std::string& primType, UnboxFn&& unbox, CallRetu
     out.kind = CallReturn::Kind::Unsupported;
 }
 
-// B-M3 — classify and decode the return value from il2cpp_runtime_invoke:
+// Classify and decode the return value from il2cpp_runtime_invoke:
 //   * System.Boolean → CallReturn::Kind::Bool
 //   * Primitives → unboxed scalar
 //   * Enums → unboxed underlying integer (never a transient boxed address)
@@ -729,8 +775,8 @@ bool WriteValueSlotArg(const CallArg& arg,
         return true;
     }
     case CallArgKind::Address: {
-        // System.IntPtr / System.UIntPtr / unmanaged pointer — value type, so
-        // store pointer-sized value in slot and pass &slot.
+        // System.IntPtr / System.UIntPtr — value type, so store the
+        // pointer-sized value in the slot and pass &slot.
         std::uintptr_t v = static_cast<std::uintptr_t>(arg.u64);
         write(&v, sizeof(v));
         paramPtr = slot;
@@ -796,7 +842,7 @@ CallMethodResult CallMethod(Il2CppClass* klass,
         return finish();
     }
 
-    // 19c — instance dispatch supported.
+    // Static methods ignore `instance`; a non-static one requires it.
     void* invokeObj = nullptr;
     if (!m.isStatic) {
         if (instance == 0) {
@@ -811,8 +857,8 @@ CallMethodResult CallMethod(Il2CppClass* klass,
         return finish();
     }
 
-    // B-M2 — RAII GC-root pin list keeps every allocated Il2CppString* alive
-    // across subsequent allocations and through il2cpp_runtime_invoke.
+    // RAII GC-root pin list keeps every allocated Il2CppString* alive across
+    // subsequent allocations and through il2cpp_runtime_invoke.
     using PinFn  = std::uintptr_t (*)(void*);
     using FreeFn = void (*)(std::uintptr_t);
     PinFn pinFn = (r.gchandle_new != nullptr && r.gchandle_free != nullptr)
@@ -829,7 +875,7 @@ CallMethodResult CallMethod(Il2CppClass* klass,
         : nullptr;
     Shared::ScopedGcPinList<std::uintptr_t, PinFn, FreeFn> gcPins(pinFn, freeFn);
 
-    // Build the params array with B-M1 formal-type validation.
+    // Build the params array, validating each argument against the formal type.
     std::vector<std::uint64_t> slots(args.size(), 0u);
     std::vector<void*>         paramPtrs(args.size(), nullptr);
     std::vector<std::vector<std::uint8_t>> structBackings;

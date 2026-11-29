@@ -1,6 +1,6 @@
 // FileLogger.cs — UI-side counterpart of dll/src/shared/Logger.{h,cpp}.
 //
-// Three categories per Architecture.md ("init" / "pipe" / "view", plus any
+// Three categories per Archiutecture.md ("init" / "pipe" / "view", plus any
 // ad-hoc category a service passes, e.g. "snapshot"). Logs land under
 // %LOCALAPPDATA%\discrete\Logs\ui\<category>\current.log.
 //

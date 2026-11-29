@@ -1,9 +1,9 @@
-//! Value-scan refine comparator (Phase R2) — behaviourally identical port of
+//! Value-scan refine comparator — behaviourally identical port of
 //! `dll/src/shared/ValueRefine.cpp` (`Discrete::ValueRefine::
 //! CompareCandidateForRefine`), the "Next Scan" filter shared by both
 //! backends' `scanFieldValue` and group-scan handlers.
 //!
-//! The C ABI is `dc_value_refine_compare` (the "Phase R2: value-scan refine
+//! The C ABI is `dc_value_refine_compare` (the "Value-scan refine
 //! comparator" section of `include/discrete_core.h`); the C++ wrapper is
 //! `dll/src/shared/ValueRefineRs.cpp`.
 //!

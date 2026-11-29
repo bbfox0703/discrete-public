@@ -1,4 +1,4 @@
-// SnapshotValueLocatorEngineTests — Phase 29i-4.
+// SnapshotValueLocatorEngineTests — locating a class by value.
 //
 // Covers value-driven class location:
 //   * exact match finds the right (class, field)

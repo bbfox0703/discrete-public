@@ -1,9 +1,10 @@
 // BackendAdapter.cs — typed façade over PipeClient.
 //
 // One method per pipe command. ViewModels go through this layer so they
-// never touch raw JSON or pipe semantics. Per Architecture.md "Platform
+// never touch raw JSON or pipe semantics. Per Archiutecture.md "Platform
 // Abstraction" rule.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text.Json;
@@ -16,15 +17,15 @@ namespace UnityDumpUI.Core.Services;
 /// <summary>
 /// Adapter that exposes <see cref="GetClassInfoAsync(string,string?,string,CancellationToken)"/>
 /// to exporters via the <see cref="IClassInfoLookup"/> contract — soft-fails
-/// to null on either pipe error or handler-level <c>result.error</c> so
+/// to null on an RPC error or handler-level <c>result.error</c> so
 /// drilldown can fall through to opaque pointers gracefully. Also exposes
 /// the live-process surfaces (<see cref="ILiveExportSource"/>) for the CE
-/// XML live-data render mode.
+/// XML live-data render mode, with the optional batch walk and enum names.
 /// </summary>
-public sealed class BackendAdapter : ILiveExportSource
+public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumValuesSource
 {
-    // Two connections to the SAME \\.\pipe\DiscreteBfx server (which serves
-    // up to kMaxPipeInstances=4 clients on independent threads). Heavy,
+    // Two connections to the SAME pipe server (which serves each client on a
+    // thread of its own). Heavy,
     // long-running commands (snapshot / value-scan / heap walks / bulk
     // dumps) ride the BULK pipe; lightweight read-only browse commands
     // (getClasses / getClassInfo / inspect reads) ride the INTERACTIVE
@@ -39,6 +40,9 @@ public sealed class BackendAdapter : ILiveExportSource
     // docs/ce-bridge-integration.md / the pipe-server concurrency notes.
     private PipeClient _pipe;   // interactive (default for all light cmds)
     private PipeClient _bulk;   // heavy / long-running cmds
+
+    /// <summary>What the connected DLL's handshake said it serves; null until it did.</summary>
+    private volatile HandshakeResult? _handshake;
 
     /// <summary>
     /// Commands routed to the BULK connection. Everything not listed here
@@ -71,36 +75,132 @@ public sealed class BackendAdapter : ILiveExportSource
         => BulkCommands.Contains(cmd) ? _bulk : _pipe;
 
     /// <summary>
-    /// Route + send. Drop-in for the old <c>_pipe.SendAsync(cmd, …)</c>:
-    /// the cmd (first arg) selects the bulk vs interactive connection.
+    /// Route + send: the cmd selects the bulk vs interactive connection. Every
+    /// failure that leaves that connection unusable surfaces as
+    /// <see cref="PipeDisconnectedException"/>, so a caller that tolerates one
+    /// failed RPC can tell it from the game having gone away.
     /// </summary>
-    private Task<RpcEnvelope<TResult>> Send<TResult>(
+    private async Task<RpcEnvelope<TResult>> Send<TResult>(
         string cmd,
         Dictionary<string, JsonElement>? args,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<RpcEnvelope<TResult>> envelopeType,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TimeSpan? readTimeout = null)
         where TResult : class
-        => PipeFor(cmd).SendAsync(cmd, args, envelopeType, ct);
+    {
+        PipeClient pipe = PipeFor(cmd);
+        try
+        {
+            return await pipe.SendAsync(cmd, args, envelopeType, ct, readTimeout).ConfigureAwait(false);
+        }
+        // Not connected, or the client was disposed under the call.
+        catch (InvalidOperationException ex)
+        {
+            throw new PipeDisconnectedException(ex.Message, ex);
+        }
+        // A desynchronised stream is torn down by the client before it throws.
+        catch (PipeProtocolException ex) when (!pipe.IsConnected)
+        {
+            throw new PipeDisconnectedException(ex.Message, ex);
+        }
+    }
+
+    /// <summary>The longest <see cref="CancelScanAsync"/> waits for the answer on a
+    /// connection of its own.</summary>
+    internal TimeSpan CancelReadTimeout { get; init; } = TimeSpan.FromSeconds(3);
 
     /// <summary>Connected only when BOTH connections are up (a half-open
     /// state can't serve the full command surface).</summary>
     public bool IsConnected
         => _pipe.IsConnected && (ReferenceEquals(_bulk, _pipe) || _bulk.IsConnected);
 
+    /// <summary>The pipe the adapter connects to, without the <c>\\.\pipe\</c> in front.</summary>
+    public string PipeName => _pipe.PipeName;
+
     /// <summary>
     /// PID of the connected game process, resolved from the interactive pipe's
-    /// server end (our backend DLL lives inside the game). Used to target the
+    /// server end (our backend DLL lives inside the game). Targets the
     /// AOBMaker app's <c>GenerateAob</c> scan at the right process. Returns
     /// false when disconnected or the OS query fails.
     /// </summary>
     public bool TryGetConnectedGamePid(out uint pid)
         => _pipe.TryGetServerProcessId(out pid);
 
+    /// <summary>
+    /// The connected game's process id, as the pipe and its handshake give it. Null
+    /// when disconnected, when neither says, or when they disagree.
+    /// </summary>
+    public uint? ConnectedGamePid
+    {
+        get
+        {
+            if (!IsConnected) return null;
+            uint told = _handshake?.Pid ?? 0;
+            if (!TryGetConnectedGamePid(out uint pid)) return told != 0 ? told : null;
+            return told == 0 || told == pid ? pid : null;
+        }
+    }
+
+    /// <summary>Counts connections: another value is another connection, even to the same game.</summary>
+    public int ConnectionId => Volatile.Read(ref _connectionId);
+
+    /// <summary>The connection this adapter talks over ended or was replaced. Raised on the
+    /// thread that did it.</summary>
+    public event Action? ConnectionChanged;
+
+    private int _connectionId;
+
+    private void OnConnectionChanged()
+    {
+        _handshake = null;
+        Interlocked.Increment(ref _connectionId);
+        ConnectionChanged?.Invoke();
+    }
+
     public async Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
     {
+        OnConnectionChanged();
         await _pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
         if (!ReferenceEquals(_bulk, _pipe))
             await _bulk.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Connect every connection to <paramref name="pipeName"/>. Not connected at
+    /// all when one of them fails.</summary>
+    public async Task ConnectAsync(string pipeName, int timeoutMs, CancellationToken ct = default)
+    {
+        OnConnectionChanged();
+        try
+        {
+            await _pipe.ConnectAsync(pipeName, timeoutMs, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(_bulk, _pipe))
+                await _bulk.ConnectAsync(pipeName, timeoutMs, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Close every connection; a later connect reopens them.</summary>
+    public async Task DisconnectAsync()
+    {
+        await _pipe.DisconnectAsync().ConfigureAwait(false);
+        if (!ReferenceEquals(_bulk, _pipe)) await _bulk.DisconnectAsync().ConfigureAwait(false);
+        OnConnectionChanged();
+    }
+
+    /// <summary>The process every connection leads to. Null when Windows does not say, and
+    /// <paramref name="split"/> is set when they lead to different ones.</summary>
+    public uint? ServerProcessId(out bool split)
+    {
+        split = false;
+        if (!_pipe.TryGetServerProcessId(out uint pid)) return null;
+        if (ReferenceEquals(_bulk, _pipe)) return pid;
+        if (!_bulk.TryGetServerProcessId(out uint bulkPid)) return null;
+        split = bulkPid != pid;
+        return split ? null : pid;
     }
 
     /// <summary>
@@ -116,6 +216,7 @@ public sealed class BackendAdapter : ILiveExportSource
     {
         _pipe = newPipe;
         _bulk = bulkPipe ?? newPipe;
+        OnConnectionChanged();
     }
 
     /// <summary>
@@ -128,6 +229,26 @@ public sealed class BackendAdapter : ILiveExportSource
             ProtocolJsonContext.Default.RpcEnvelopePingResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         return env.Result?.Pong == true;
+    }
+
+    /// <summary>
+    /// Proves that the second connection is served, not only open. A handshake goes over
+    /// the interactive connection and says nothing about the other one.
+    /// </summary>
+    public async Task PingBulkAsync(TimeSpan readTimeout, CancellationToken ct)
+    {
+        if (ReferenceEquals(_bulk, _pipe)) return;
+        RpcEnvelope<PingResult> env;
+        try
+        {
+            env = await _bulk.SendAsync(PipeCommands.Ping, null,
+                ProtocolJsonContext.Default.RpcEnvelopePingResult, ct, readTimeout).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new PipeDisconnectedException(ex.Message, ex);
+        }
+        ThrowIfError(env.Error);
     }
 
     /// <summary>
@@ -174,18 +295,25 @@ public sealed class BackendAdapter : ILiveExportSource
     /// <summary>
     /// Identifies the runtime / DLL build / backend.
     /// </summary>
-    public async Task<HandshakeResult> HandshakeAsync(CancellationToken ct = default)
+    public Task<HandshakeResult> HandshakeAsync(CancellationToken ct = default)
+        => HandshakeAsync(readTimeout: null, ct);
+
+    /// <summary>Handshake that gives up, and drops the connection, after
+    /// <paramref name="readTimeout"/>.</summary>
+    public async Task<HandshakeResult> HandshakeAsync(TimeSpan? readTimeout, CancellationToken ct)
     {
         var env = await Send(
             PipeCommands.Handshake, args: null,
-            ProtocolJsonContext.Default.RpcEnvelopeHandshakeResult, ct).ConfigureAwait(false);
+            ProtocolJsonContext.Default.RpcEnvelopeHandshakeResult, ct, readTimeout).ConfigureAwait(false);
         ThrowIfError(env.Error);
-        return env.Result ?? throw new PipeProtocolException("handshake returned no result");
+        HandshakeResult result = env.Result ?? throw new PipeProtocolException("handshake returned no result");
+        _handshake = result;
+        return result;
     }
 
     /// <summary>
     /// `getMetadataStats` — name-shape statistics over the loaded metadata.
-    /// Phase 14b uses the <c>verdict</c> field to surface a stripped /
+    /// The <c>verdict</c> field surfaces a stripped /
     /// obfuscated banner. Soft-fails to <c>null</c> on pipe errors so a
     /// post-handshake call doesn't gate the rest of the connect flow.
     /// </summary>
@@ -235,8 +363,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// <see cref="IClassInfoLookup"/> implementation: soft-fails to null on
-    /// pipe error so exporter recursion doesn't tear the whole render down.
+    /// <see cref="IClassInfoLookup"/> implementation: soft-fails to null when this
+    /// one class cannot be read, so exporter recursion doesn't tear the whole render
+    /// down. A cancellation or a lost pipe propagates: it fails every class.
     /// </summary>
     async Task<GetClassInfoResult?> IClassInfoLookup.GetClassInfoAsync(
         string assembly, string @namespace, string name, CancellationToken ct)
@@ -246,7 +375,7 @@ public sealed class BackendAdapter : ILiveExportSource
             GetClassInfoResult info = await GetClassInfoAsync(assembly, @namespace, name, ct).ConfigureAwait(false);
             return string.IsNullOrEmpty(info.Error) ? info : null;
         }
-        catch
+        catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex))
         {
             return null;
         }
@@ -273,10 +402,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `searchSymbols` — Phase 25. Walks every class in the supplied
+    /// `searchSymbols` — walks every class in the supplied
     /// assembly, iterates fields + methods, returns rows whose name contains
-    /// the supplied substring (ASCII case-insensitive). Replaces the
-    /// "click each class in turn" loop the user had to do when hunting a
+    /// the supplied substring (ASCII case-insensitive), for a
     /// property like "MaxHP" that could live anywhere.
     ///
     /// `kinds` filters by row type (`"field"` / `"method"`); leave empty/null
@@ -352,12 +480,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// Phase 20-MT diagnostics — read-only snapshot of the DLL's main-thread
-    /// dispatcher counters. Useful for: (1) the connection-bar banner that
-    /// proactively offers Enable runInBackground when the engine is paused
-    /// (Phase 20-MT v2), (2) pre-flight health checks before mainThread RPCs
-    /// (avoid 5-second timeouts when we can already tell the dispatcher is
-    /// stuck), (3) the stress smoke <c>Test-MainThreadBurst.ps1</c>.
+    /// Read-only snapshot of the DLL's main-thread
+    /// dispatcher counters: shows that the engine is paused before a
+    /// mainThread RPC runs into its 5-second timeout.
     /// </summary>
     public async Task<DispatcherStatsResult> GetDispatcherStatsAsync(CancellationToken ct = default)
     {
@@ -371,7 +496,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// Phase 28 — Field → Methods cross-reference. Inverse of
+    /// Field → Methods cross-reference. Inverse of
     /// <see cref="SearchSymbolsAsync(string,string,IReadOnlyList{string}?,int?,bool,CancellationToken)"/>:
     /// given the FQN of a Unity field, list every method that reads
     /// and/or writes it. Mono walks IL bytecode (exact, no false
@@ -529,7 +654,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     // -----------------------------------------------------------------------
-    // Phase 9 — live inspection.
+    // Live inspection.
     // -----------------------------------------------------------------------
 
     /// <summary>
@@ -549,7 +674,7 @@ public sealed class BackendAdapter : ILiveExportSource
             ["name"]      = Str(name),
         };
         if (limit is int l) args["limit"] = Int(l);
-        // Phase 32 — generic false-positive reduction. aliveOnly drops destroyed
+        // Generic false-positive reduction. aliveOnly drops destroyed
         // Unity shells (m_CachedPtr == 0); sane drops stale/torn objects (any
         // managed reference field holding garbage); fieldFilter is the per-class
         // predicate engine (a JSON array of {offset,type,op,value}). Parsing the
@@ -584,7 +709,7 @@ public sealed class BackendAdapter : ILiveExportSource
     /// <paramref name="address"/> for the given class spec.
     /// <paramref name="address"/> is passed through verbatim; string addresses
     /// are strictly hexadecimal (with or without `0x` prefix; non-negative JSON
-    /// integers are also accepted on the wire — see C-L4 / docs/pipe-protocol.md).
+    /// integers are also accepted on the wire — see docs/pipe-protocol.md).
     /// </summary>
     public async Task<WalkInstanceResult> WalkInstanceAsync(
         string address, string assembly, string? @namespace, string name,
@@ -628,6 +753,42 @@ public sealed class BackendAdapter : ILiveExportSource
             ProtocolJsonContext.Default.RpcEnvelopeWalkInstanceResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         return env.Result ?? throw new PipeProtocolException("walkInstance returned no result");
+    }
+
+    /// <summary>The connected DLL serves `walkInstances`; false until a handshake said so.</summary>
+    public bool CanWalkInstances => _handshake?.SupportsCommand(PipeCommands.WalkInstances) == true;
+
+    /// <summary>
+    /// `walkInstances` — several `walkInstance` requests in one round trip. The reply answers
+    /// the first items in order and may be shorter than the request: the DLL bounds its time
+    /// and size, so the caller resends the rest.
+    /// </summary>
+    public async Task<IReadOnlyList<WalkInstanceResult>> WalkInstancesAsync(
+        IReadOnlyList<WalkRequest> items, CancellationToken ct = default)
+    {
+        var wire = new List<WalkInstancesItem>(items.Count);
+        foreach (WalkRequest r in items)
+        {
+            wire.Add(r.Name is null
+                ? new WalkInstancesItem { Address = r.Address, HeaderAddress = r.Address }
+                : new WalkInstancesItem
+                {
+                    Address = r.Address, Assembly = r.Assembly ?? string.Empty,
+                    Namespace = r.Namespace ?? string.Empty, Name = r.Name,
+                });
+        }
+        var args = new Dictionary<string, JsonElement>
+        {
+            ["items"] = JsonSerializer.SerializeToElement(wire, ProtocolJsonContext.Default.ListWalkInstancesItem),
+        };
+        var env = await Send(
+            PipeCommands.WalkInstances, args,
+            ProtocolJsonContext.Default.RpcEnvelopeWalkInstancesResult, ct).ConfigureAwait(false);
+        ThrowIfError(env.Error);
+        WalkInstancesResult result = env.Result ?? throw new PipeProtocolException("walkInstances returned no result");
+        if (!string.IsNullOrEmpty(result.Error))
+            throw new PipeProtocolException("walkInstances: " + result.Error);
+        return result.Results ?? (IReadOnlyList<WalkInstanceResult>)Array.Empty<WalkInstanceResult>();
     }
 
     /// <summary>
@@ -686,7 +847,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `whatIsAt` — Phase 17a + 17b reverse address lookup. Strategy A
+    /// `whatIsAt` — reverse address lookup. Strategy A
     /// backward 8-byte stride scan from <paramref name="address"/> until a
     /// managed object header turns up; the resolver then walks the parent
     /// chain to locate the declared field whose
@@ -734,7 +895,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `findMethodInstances` — Phase 18a-2. Walks the supplied class's
+    /// `findMethodInstances` — walks the supplied class's
     /// declared methods and returns every overload of <paramref name="method"/>
     /// with native address + decoded signature. Pass
     /// <paramref name="signatureMatch"/> as a substring to narrow when a
@@ -761,7 +922,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `getMethodAobPattern` — Phase 18a-3. Reads <paramref name="length"/>
+    /// `getMethodAobPattern` — reads <paramref name="length"/>
     /// bytes (default 32, capped 128) from <paramref name="address"/>,
     /// disassembles them, returns a CE-style AOB pattern with rel8/rel32
     /// immediates and RIP-relative ModRM disp32 fields wildcarded. Soft
@@ -784,7 +945,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `listFieldValuesAcrossInstances` — Phase 21a reverse-property lookup.
+    /// `listFieldValuesAcrossInstances` — reverse-property lookup.
     /// Heap-scans for every live instance of the class spec (same scan as
     /// <see cref="FindInstancesAsync"/>), then decodes the field at
     /// <c>instance + fieldOffset</c> for each. <paramref name="fieldOffset"/>
@@ -819,7 +980,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `setInstanceField` — Phase 21a Inspector field write-back. Writes
+    /// `setInstanceField` — Inspector field write-back. Writes
     /// <paramref name="value"/> as <paramref name="type"/> at
     /// <c>instance + fieldOffset</c> via SEH-protected SafeWriteBytes.
     /// <paramref name="value"/> must be a <see cref="JsonElement"/> already
@@ -867,7 +1028,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `callMethod` — Phase 19. Invokes a managed method via the runtime's
+    /// `callMethod` — invokes a managed method via the runtime's
     /// runtime_invoke entry point with marshaled args + a typed return.
     /// Pass <paramref name="instanceAddress"/> = null/empty for static
     /// methods; the DLL silently ignores it on a static overload but
@@ -910,8 +1071,8 @@ public sealed class BackendAdapter : ILiveExportSource
         };
         if (!string.IsNullOrEmpty(signatureMatch)) d["signatureMatch"] = Str(signatureMatch);
         if (!string.IsNullOrEmpty(instanceAddress)) d["instance"]      = Str(instanceAddress);
-        // Phase 20-MT: opt-in main-thread marshaling. Off by default to
-        // preserve Phase 19 caller behaviour (pure-managed math methods
+        // Opt-in main-thread marshaling. Off by default
+        // (pure-managed math methods
         // run faster on the worker thread). MethodCallWindow's "Run on
         // main thread" checkbox flips it on for Unity engine API calls.
         if (mainThread)
@@ -939,9 +1100,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `getEnumValues` — Phase 6 segment D. Returns the named enum members of
-    /// a managed enum class plus the underlying integer type, used by Phase
-    /// 19d-3's MethodCallWindow to render a ComboBox for enum-typed
+    /// `getEnumValues` — returns the named enum members of
+    /// a managed enum class plus the underlying integer type, so the UI can
+    /// render a ComboBox for enum-typed
     /// parameters. Soft outcomes (class not an enum, mono missing exports,
     /// metadata not loaded) land in
     /// <see cref="GetEnumValuesResult.Error"/>; pipe-level errors still throw.
@@ -985,12 +1146,12 @@ public sealed class BackendAdapter : ILiveExportSource
         JsonSerializer.SerializeToElement(value, ProtocolJsonContext.Default.Double);
 
     // -----------------------------------------------------------------------
-    // Phase 27 — Unity-aware value search.
+    // Unity-aware value search.
     // -----------------------------------------------------------------------
 
     /// <summary>
     /// `beginValueScan` — initial scan, opens a session for `refineValueScan`.
-    /// C-M8 lossless overload accepting a pre-encoded <see cref="JsonElement"/>
+    /// Lossless overload accepting a pre-encoded <see cref="JsonElement"/>
     /// (Int64/UInt64 for integer widths, Double for float/double) so 64-bit
     /// integers > 2^53 never lose precision through double.
     /// </summary>
@@ -1039,7 +1200,7 @@ public sealed class BackendAdapter : ILiveExportSource
     /// free, so we prefer sending <c>cancelScan</c> on the already-open
     /// interactive <c>_pipe</c> (waiting briefly on its gate without tearing it
     /// down) — avoiding a short-lived extra connection and its server-side
-    /// disconnect GC hook (C-L8). Falls back to a short-lived connection in
+    /// disconnect GC hook. Falls back to a short-lived connection in
     /// single-pipe mode or if <c>_pipe</c> is busy/disconnected. Best-effort —
     /// failures are swallowed.</summary>
     public async Task CancelScanAsync(CancellationToken ct = default)
@@ -1064,7 +1225,7 @@ public sealed class BackendAdapter : ILiveExportSource
             await cancelPipe.ConnectAsync(2000, ct).ConfigureAwait(false);
             await cancelPipe.SendAsync(
                 PipeCommands.CancelScan, null,
-                ProtocolJsonContext.Default.RpcEnvelopeCancelScanResult, ct).ConfigureAwait(false);
+                ProtocolJsonContext.Default.RpcEnvelopeCancelScanResult, ct, CancelReadTimeout).ConfigureAwait(false);
         }
         catch { /* best-effort: the scan will still time out / disconnect-abort */ }
     }
@@ -1100,7 +1261,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `refineValueScan` — C-M8 lossless overload accepting pre-encoded
+    /// `refineValueScan` — lossless overload accepting pre-encoded
     /// <see cref="JsonElement"/> bounds so 64-bit integers never pass through double.
     /// </summary>
     public async Task<RefineValueScanResult> RefineValueScanAsync(
@@ -1236,7 +1397,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     // -----------------------------------------------------------------------
-    // Phase 29 — Snapshot & Diff.
+    // Snapshot & Diff.
     // -----------------------------------------------------------------------
 
     /// <summary>
@@ -1275,12 +1436,12 @@ public sealed class BackendAdapter : ILiveExportSource
         }
         if (instanceCap.HasValue) args["instanceCap"] = Int(instanceCap.Value);
         if (arrayCap.HasValue)    args["arrayCap"]    = Int(arrayCap.Value);
-        // Phase 30a — total decoded-instance budget (0 = unlimited). Bounds
+        // Total decoded-instance budget (0 = unlimited). Bounds
         // decode time + memory; the DLL sorts the plan low-population-first so
         // truncation drops high-population noise classes.
         if (instanceDecodeBudget.HasValue) args["instanceDecodeBudget"] = Int(instanceDecodeBudget.Value);
         if (includeSystemAssemblies) args["includeSystemAssemblies"] = Bool(true);
-        // Phase 29f (Layer B) — reference-array element inner-field capture.
+        // Reference-array element inner-field capture.
         if (arrayElementFields) args["arrayElementFields"] = Bool(true);
         if (elementFieldCap.HasValue) args["elementFieldCap"] = Int(elementFieldCap.Value);
         if (arrayElementTargets is { Count: > 0 })
@@ -1312,7 +1473,7 @@ public sealed class BackendAdapter : ILiveExportSource
         };
         if (limit.HasValue) args["limit"] = Int(limit.Value);
 
-        // C-L8: Capture per-call telemetry atomically inside PipeClient's
+        // Capture per-call telemetry atomically inside PipeClient's
         // single-flight gate rather than reading mutable instance properties
         // after the call returns (prevents interleaving races on shared pipes).
         var (env, telemetry) = await PipeFor(PipeCommands.SnapshotChunk).SendWithTelemetryAsync(
@@ -1323,10 +1484,10 @@ public sealed class BackendAdapter : ILiveExportSource
         result.ReadMs        = telemetry.ReadMs;
         result.ParseMs       = telemetry.ParseMs;
         result.ResponseChars = telemetry.ResponseChars;
-        // Phase 30a — re-expand the deduped wire (schema-once + per-instance value
+        // Re-expand the deduped wire (schema-once + per-instance value
         // arrays) back into the inline SnapshotFieldEntry model the rest of the UI
         // + SQLite expect. No-op for old (non-deduped) chunks.
-        // Phase 30d telemetry — time the re-expansion so the capture summary can
+        // Time the re-expansion so the capture summary can
         // tell it apart from the server-decode + pipe cost inside `fetch`.
         var expandSw = Stopwatch.StartNew();
         result.NormalizeDeduped();

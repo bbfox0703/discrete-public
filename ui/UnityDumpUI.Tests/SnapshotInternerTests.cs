@@ -1,4 +1,4 @@
-// SnapshotInternerTests — Phase 29g-1.
+// SnapshotInternerTests — metadata string interning.
 //
 // Verifies SnapshotInterner collapses the duplicated metadata strings (field
 // Name/Type/From, class Assembly/Namespace/Name, Parent.*, array ElementType,

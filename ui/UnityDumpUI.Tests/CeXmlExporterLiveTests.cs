@@ -259,7 +259,7 @@ public class CeXmlExporterLiveTests
     [Fact]
     public async Task RenderLive_EngineInternalTypes_NotRecursed()
     {
-        // Phase 31-6 — a deep Copy-CE-XML walk must NOT recurse into Unity DOTS
+        // A deep Copy-CE-XML walk must NOT recurse into Unity DOTS
         // / native / pointer types (the recursion that exploded into the ECS
         // graph and CTD'd Core Keeper). They appear as watchable pointer leaves
         // but their children are never walked. Gameplay fields still recurse.
@@ -566,9 +566,8 @@ public class CeXmlExporterLiveTests
     [Fact]
     public async Task RenderLive_EnforceMinStringLength_FloorsShortStringsOnly()
     {
-        // A short string (< floor) reserves the floor's worth of UTF-16 buffer;
-        // a string already at/above the floor is left exactly as decoded.
-        // <Length> is emitted in BYTES = (chars + 1) * 2 (incl. the NUL pair).
+        // A short string (< floor) is read up to the floor; a string already
+        // at/above the floor is left exactly as decoded. <Length> is in CHARACTERS.
         const string baseAddr = "0x000000000000B900";
         var live = new FakeLive();
         live.AddInstance(baseAddr, new List<WalkedField>
@@ -581,22 +580,22 @@ public class CeXmlExporterLiveTests
                     String = new string('x', 50), StringLength = 50 },
         });
 
-        // Floor OFF (baseline): short reserves (3+1)*2 = 8, long (50+1)*2 = 102.
+        // Floor OFF (baseline): each string's own length.
         var off = ExportOptions.Defaults with { LiveData = true, PointerSize = 8 };
         string xmlOff = await CeXmlExporter.RenderAsync(
             baseAddr, RootClass(), ancestors: null, "Assembly-CSharp", off, live,
             TestContext.Current.CancellationToken);
-        Assert.Contains("<Length>8</Length>", xmlOff);
-        Assert.Contains("<Length>102</Length>", xmlOff);
+        Assert.Contains("<Length>3</Length>", xmlOff);
+        Assert.Contains("<Length>50</Length>", xmlOff);
 
-        // Floor ON at 32: short is raised to (32+1)*2 = 66; long (>= 32) unchanged.
+        // Floor ON at 32: short is raised to 32; long (>= 32) unchanged.
         var on = off with { EnforceMinStringLength = true, MinStringLength = 32 };
         string xmlOn = await CeXmlExporter.RenderAsync(
             baseAddr, RootClass(), ancestors: null, "Assembly-CSharp", on, live,
             TestContext.Current.CancellationToken);
-        Assert.Contains("<Length>66</Length>", xmlOn);      // short floored
-        Assert.Contains("<Length>102</Length>", xmlOn);     // long untouched
-        Assert.DoesNotContain("<Length>8</Length>", xmlOn); // no un-floored short
+        Assert.Contains("<Length>32</Length>", xmlOn);      // short floored
+        Assert.Contains("<Length>50</Length>", xmlOn);      // long untouched
+        Assert.DoesNotContain("<Length>3</Length>", xmlOn); // no un-floored short
     }
 
     // ---- Feature 2: fill empty / null array slots ------------------------
@@ -750,7 +749,7 @@ public class CeXmlExporterLiveTests
     {
         // A String[] with a null middle slot. Fill ON → every slot (incl. the
         // null one) is a String deref group whose length is the array MAX
-        // (10 chars → (10+1)*2 = 22 bytes). Fill OFF → the null slot is a
+        // (10 chars). Fill OFF → the null slot is a
         // "<null>" leaf and populated slots keep their own length.
         const string baseAddr = "0x000000000000B900";
         const string arrayObj = "0x0000000000800000";
@@ -786,8 +785,8 @@ public class CeXmlExporterLiveTests
             TestContext.Current.CancellationToken);
         Assert.DoesNotContain("&lt;null&gt;", xmlOn);                // null slot now a deref group
         Assert.Equal(3, CountOccurrences(xmlOn, "<VariableType>String</VariableType>"));
-        Assert.Contains("<Length>22</Length>", xmlOn);               // uniform max length (10 chars)
-        Assert.DoesNotContain("<Length>6</Length>", xmlOn);          // no per-slot (2-char) length
+        Assert.Contains("<Length>10</Length>", xmlOn);               // uniform max length
+        Assert.DoesNotContain("<Length>2</Length>", xmlOn);          // no per-slot (2-char) length
     }
 
     [Fact]
@@ -943,11 +942,11 @@ public class CeXmlExporterLiveTests
     [Fact]
     public async Task RenderLive_X86_NonEmptyList_ReadsFourByteItemsPointer()
     {
-        // Regression for E-H1: on 32-bit Mono targets (PointerSize == 4),
+        // On 32-bit Mono targets (PointerSize == 4),
         // List<T>._items sits at +0x8 (4 bytes) and _size sits right next to it
-        // at +0xC (4 bytes). Reading 8 bytes swept _size into the upper 32 bits
-        // of the pointer (_items | (_size << 32)), causing WalkArrayAsync to fail
-        // on every non-empty List<T>.
+        // at +0xC (4 bytes). Reading 8 bytes would sweep _size into the upper 32
+        // bits of the pointer (_items | (_size << 32)) and make WalkArrayAsync
+        // fail on every non-empty List<T>.
         const string baseAddr = "0x0000000010000000";
         const string listObj  = "0x0000000012340000";
         const string itemsArr = "0x0000000020001000";
@@ -1050,7 +1049,7 @@ public class CeXmlExporterLiveTests
     [Fact]
     public async Task RenderLive_Dictionary_MissingPairIndex_FallsBackToPointerLeaf()
     {
-        // E-L11: older DLL responses without per-pair `index` must fall back to a
+        // Older DLL responses without per-pair `index` must fall back to a
         // pointer leaf rather than stacking every pair onto Entry[0].
         const string baseAddr = "0x000000000000B900";
         var live = new FakeLive();

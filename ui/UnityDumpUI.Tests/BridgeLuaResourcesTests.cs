@@ -12,6 +12,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
 using Xunit;
 
@@ -35,13 +36,13 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void LoadOrder_HasExpectedFiles_InDependencyOrder()
     {
-        // utils first (unity_dump requires it). Then the action-dependency
+        // utils first (unity_dump loads it). Then the action-dependency
         // helpers the Send-to-CE-Table / Create-AA actions embed on demand.
         // UI-only lua (dissect/scene/addrfind) is intentionally NOT here —
         // those features run over the pipe from DiscreteUI, never from a CT.
         Assert.Equal(new[]
         {
-            "utils.lua",
+            "discrete_utils.lua",
             "unity_dump.lua",
             "unity_invoke.lua",
             "unity_symbols.lua",
@@ -53,7 +54,7 @@ public class BridgeLuaResourcesTests
     public void CoreFiles_AreUtilsThenUnityDump()
     {
         // "Inject Discrete Bridge" embeds exactly these (DLL inject + pipe).
-        Assert.Equal(new[] { "utils.lua", "unity_dump.lua" }, BridgeLuaResources.CoreFiles);
+        Assert.Equal(new[] { "discrete_utils.lua", "unity_dump.lua" }, BridgeLuaResources.CoreFiles);
     }
 
     [Fact]
@@ -71,7 +72,7 @@ public class BridgeLuaResourcesTests
     }
 
     [Theory]
-    [InlineData("utils.lua")]
+    [InlineData("discrete_utils.lua")]
     [InlineData("unity_dump.lua")]
     [InlineData("unity_invoke.lua")]
     [InlineData("unity_symbols.lua")]
@@ -105,7 +106,7 @@ public class BridgeLuaResourcesTests
     }
 
     [Theory]
-    [InlineData("utils.lua")]
+    [InlineData("discrete_utils.lua")]
     [InlineData("unity_dump.lua")]
     [InlineData("unity_invoke.lua")]
     [InlineData("unity_symbols.lua")]
@@ -135,7 +136,7 @@ public class BridgeLuaResourcesTests
     {
         var pairs = BridgeLuaResources.ReadAll(BridgeLuaResources.CoreFiles);
         Assert.Equal(2, pairs.Count);
-        Assert.Equal("utils.lua",      pairs[0].FileName);
+        Assert.Equal("discrete_utils.lua",      pairs[0].FileName);
         Assert.Equal("unity_dump.lua", pairs[1].FileName);
     }
 
@@ -173,11 +174,11 @@ public class BridgeLuaResourcesTests
     }
 
     [Fact]
-    public void CeTableBootstrap_ChecksInjectDllAsBoolean_AndMatchesUtilsBackendDetection()
+    public void CeTableBootstrap_LeavesInjectionToUnityDump_AndMatchesUtilsBackendDetection()
     {
-        // E-M3 + E-L9 regression test for scripts/ce_table_bootstrap.lua (Mode-B CT template):
-        // - Must NOT check `injectDLL(...) == nil` (CE returns boolean `false` on failure).
-        // - Must use basename extraction + full IL2CPP/Mono module list matching utils.lua.
+        // Pins scripts/ce_table_bootstrap.lua (Mode-B CT template):
+        // - Must not inject by itself: unity_dump.lua reports what injectDLL really did.
+        // - Must use basename extraction + full IL2CPP/Mono module list matching discrete_utils.lua.
         // - Must reset DISCRETE_HAD_ERROR on bootstrap() and teardown() entry.
         // - Must stay LF-only (pre-commit hook / CE TableFile safety).
         string? scriptsDir = FindScriptsDir();
@@ -187,17 +188,17 @@ public class BridgeLuaResourcesTests
         string content = File.ReadAllText(Path.Combine(scriptsDir!, "ce_table_bootstrap.lua"));
 
         Assert.DoesNotContain("\r", content);
-        Assert.DoesNotContain("injectDLL(dllPath) == nil", content);
-        Assert.Contains("if not injectDLL(dllPath) then", content);
+        Assert.DoesNotContain("injectDLL(", content);
+        Assert.Contains("DISCRETE_DLL_PATH", content);
 
-        // Backend detection parity with utils.lua M.detectBackend()
+        // Backend detection parity with discrete_utils.lua M.detectBackend()
         Assert.Contains("userassembly.dll", content);
         Assert.Contains("mono-2.0-sgen.dll", content);
         Assert.Contains("mono-2.0-boehm.dll", content);
         Assert.Contains("reinitializeSymbolhandler", content);
         Assert.Contains("raw:match(\"([^\\\\/]+)$\")", content);
 
-        // E-L9: both public entry points reset DISCRETE_HAD_ERROR; teardown does not call _ensureDir
+        // Both public entry points reset DISCRETE_HAD_ERROR; teardown does not call _ensureDir
         int bootstrapIdx = content.IndexOf("function bootstrap()", StringComparison.Ordinal);
         int teardownIdx  = content.IndexOf("function teardown()",  StringComparison.Ordinal);
         Assert.True(bootstrapIdx >= 0 && teardownIdx > bootstrapIdx);
@@ -212,7 +213,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void MonoRegisterSymbolHelpers_HasPrimitiveAliases_PositionalSigSplit_AndAmbiguityReject()
     {
-        // E-M5 regression check on the embedded mono_registersymbol_helpers.lua:
+        // Pins the embedded mono_registersymbol_helpers.lua:
         // - Primitive alias table maps Mono shorthands (int/single/string/bool) to System.*.
         // - Positional signature parser splits parameter lists instead of unordered substring matching.
         // - Both discrete_mono_registerSymbolEx and discrete_mono_registerSymbolBySignatureMatch
@@ -226,16 +227,16 @@ public class BridgeLuaResourcesTests
         Assert.Contains("[\"string\"]", content);
         Assert.Contains("_discrete_split_sig_params", content);
         Assert.Contains("ambiguous overload match", content);
-        Assert.Contains("ambiguous signature match", content);
+        Assert.Contains("_discrete_register_unique", content);
     }
 
     [Theory]
-    [InlineData("utils.lua")]
+    [InlineData("discrete_utils.lua")]
     [InlineData("unity_symbols.lua")]
     [InlineData("unity_invoke.lua")]
     public void PipeRpcScripts_UseBoundedTimeout_ConnectToPipe_AndWorkerThreadPump(string fileName)
     {
-        // E-M4 regression check: CE Lua bridge pipe RPC must never block CE's GUI
+        // CE Lua bridge pipe RPC must never block CE's GUI
         // thread without a finite timeout. Verify all three pipe-speaking scripts
         // use CE's connectToPipe (native overlapped timeout + OnTimeout + destroy),
         // createThread + pump polling, and explicit timeout errors.
@@ -245,16 +246,19 @@ public class BridgeLuaResourcesTests
         Assert.Contains("connectToPipe", content);
         Assert.Contains("createThread", content);
         Assert.Contains("OnTimeout", content);
-        Assert.Contains("_closePipeOnce", content);
+        Assert.Contains("state.conn.close()", content);
         Assert.Contains("p.destroy()", content);
         Assert.Contains("pipe RPC timed out after", content);
         Assert.Contains("kDefaultRpcTimeoutMs", content);
+        // The process's own pipe first; the legacy name only behind the proof.
+        Assert.Contains("local kOwnPipePrefix        = \"" + Constants.PipeNamePrefix + "\"", content);
+        Assert.Contains("local kLegacyPipe           = \"" + Constants.LegacyPipeName + "\"", content);
     }
 
     [Fact]
     public void UnityInvoke_ScalesRpcTimeout_WithMainThreadTimeoutMs()
     {
-        // E-M4: callMethod with main_thread=true must grant mainThreadTimeoutMs + headroom
+        // callMethod with main_thread=true must grant mainThreadTimeoutMs + headroom
         // (and clamp main_thread_timeout_ms to [1, 60000]) so legitimate main-thread
         // waits don't spuriously time out on the Lua side while stalled games still abort.
         string content = BridgeLuaResources.Read("unity_invoke.lua");
@@ -268,7 +272,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void LuaErrorPaths_AlwaysUseUnconditionalErr_AndRejectAmbiguousSigFilter()
     {
-        // E-L8: per docs/lua-logging.md, errors must ALWAYS print (never DEBUG-gated
+        // Per docs/lua-logging.md, errors must ALWAYS print (never DEBUG-gated
         // warn) and set DISCRETE_HAD_ERROR. Verify both unity_dump.lua's
         // discreteShutdown failure and unity_symbols.lua's ambiguous sigFilter path.
         string dump = BridgeLuaResources.Read("unity_dump.lua");
@@ -286,7 +290,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void LuaJsonCodecs_HandleSurrogatePairs_ControlEscapes_AndNonFiniteNumbers()
     {
-        // E-L7: both unity_symbols.lua and unity_invoke.lua must decode UTF-16
+        // Both unity_symbols.lua and unity_invoke.lua must decode UTF-16
         // surrogate pairs into 4-byte UTF-8 (never CESU-8), escape backslashes/
         // control chars in outgoing requests, and encode NaN/Infinity as JSON null.
         foreach (string file in new[] { "unity_symbols.lua", "unity_invoke.lua" })

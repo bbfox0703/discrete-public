@@ -1,4 +1,4 @@
-// SpcQueryViewModelTests — Phase 29d-6.
+// SpcQueryViewModelTests — SPC Query tab view model.
 //
 // Exercises the SpcQueryViewModel above SpcQueryEngine — focuses on:
 //   * Selection-row sync with the shared snapshot pool
@@ -41,7 +41,7 @@ public class SpcQueryViewModelTests : IDisposable
 
     /// <summary>Build a SnapshotViewModel (the SPC VM depends on it)
     /// against a temp dir-scoped UserSettings. Same shape as the
-    /// Phase 29c persistence tests.</summary>
+    /// snapshot persistence tests.</summary>
     private (SnapshotViewModel snapVm, SpcQueryViewModel spc) BuildVms()
     {
         var settings = new UserSettings
@@ -95,7 +95,7 @@ public class SpcQueryViewModelTests : IDisposable
                 ValueDisplay    = value,
             };
         }
-        // Phase 29g-2: FieldIndex is lazy (no public setter) — inject via the
+        // FieldIndex is lazy (no public setter) — inject via the
         // test seam so the engine sees the controlled fixture dict.
         env.SetFieldIndexForTest(idx);
         return env;
@@ -373,7 +373,7 @@ public class SpcQueryViewModelTests : IDisposable
     {
         var (_, spc) = BuildVms();
         string? captured = null;
-        spc.CopyToClipboardAsync = text => { captured = text; return Task.CompletedTask; };
+        spc.CopyToClipboardAsync = text => { captured = text; return Task.FromResult(true); };
 
         var match = new SpcMatch
         {
@@ -391,6 +391,14 @@ public class SpcQueryViewModelTests : IDisposable
         await spc.CopyClassFieldAsync(match);
         Assert.Equal("Mortal.Core.GameStat._value", captured);
         Assert.Contains("Copied:", spc.StatusMessage);
+
+        spc.CopyToClipboardAsync = _ => Task.FromResult(false);
+        await spc.CopyClassFieldAsync(match);
+        Assert.Contains("previous content", spc.StatusMessage);
+        await spc.CopyInstanceAddressAsync(match);
+        Assert.Contains("previous content", spc.StatusMessage);
+        await spc.CopyValueSequenceAsync(match);
+        Assert.Contains("previous content", spc.StatusMessage);
     }
 
     [Fact]
@@ -398,7 +406,7 @@ public class SpcQueryViewModelTests : IDisposable
     {
         var (_, spc) = BuildVms();
         string? captured = null;
-        spc.CopyToClipboardAsync = text => { captured = text; return Task.CompletedTask; };
+        spc.CopyToClipboardAsync = text => { captured = text; return Task.FromResult(true); };
 
         var match = new SpcMatch
         {
@@ -422,7 +430,7 @@ public class SpcQueryViewModelTests : IDisposable
     {
         var (_, spc) = BuildVms();
         bool fired = false;
-        spc.CopyToClipboardAsync = _ => { fired = true; return Task.CompletedTask; };
+        spc.CopyToClipboardAsync = _ => { fired = true; return Task.FromResult(true); };
 
         var match = new SpcMatch
         {

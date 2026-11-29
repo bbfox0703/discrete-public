@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Drive the AOBMaker CE plugin pipe directly to verify Phase 22's
+    Drive the AOBMaker CE plugin pipe directly to verify the
     bridge-inject pipeline. Doesn't require a Unity game — just CE 7.6+
     with the AOBMaker plugin loaded and any cheat table open.
 
@@ -208,7 +208,7 @@ if ($Full) {
 
     # Match BridgeLuaResources.LoadOrder verbatim.
     $loadOrder = @(
-        'utils.lua',
+        'discrete_utils.lua',
         'unity_dump.lua',
         'unity_invoke.lua',
         'unity_symbols.lua',
@@ -262,11 +262,11 @@ local function loadEmbedded(name)
   if not fn then error('[Discrete] parse error in ' .. name .. ': ' .. tostring(err)) end
   return fn
 end
-package.preload['utils'] = loadEmbedded('utils.lua')
+loadEmbedded('discrete_utils.lua')
 local files = { 'unity_dump.lua','unity_invoke.lua','unity_symbols.lua',
                 'mono_registersymbol_helpers.lua' }
 for _, n in ipairs(files) do loadEmbedded(n)() end
-local U = require('utils')
+local U = require('discrete_utils')
 local ok, build = pcall(function() return U.callDLL('Discrete_GetBuildNumber','uint32') end)
 if ok then print(string.format('[Discrete] Load Discrete Bridge: ready — DLL build %d', build)) end
 _G.discrete_bridgeLoaded = true

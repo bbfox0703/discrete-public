@@ -53,20 +53,23 @@ fi
 repo_root=$(git rev-parse --show-toplevel)
 checker="$repo_root/tools/check_no_local_paths.py"
 if [ -f "$checker" ]; then
-    py_cmd=""
-    if command -v py >/dev/null 2>&1; then
-        py_cmd="py"
+    # uv first: the project's Python is uv's, and a machine can hold no other.
+    py_cmd=()
+    if command -v uv >/dev/null 2>&1; then
+        py_cmd=(uv run --project "$repo_root" --no-sync python)
+    elif command -v py >/dev/null 2>&1; then
+        py_cmd=(py)
     elif command -v python3 >/dev/null 2>&1; then
-        py_cmd="python3"
+        py_cmd=(python3)
     elif command -v python >/dev/null 2>&1; then
-        py_cmd="python"
+        py_cmd=(python)
     fi
-    if [ -z "$py_cmd" ]; then
-        printf 'pre-commit: no Python interpreter on PATH -- cannot run identity guard.\n' >&2
+    if [ "${#py_cmd[@]}" -eq 0 ]; then
+        printf 'pre-commit: neither uv nor a Python interpreter is on PATH -- cannot run identity guard.\n' >&2
         exit 2
     fi
     set +e
-    "$py_cmd" -I "$checker" --staged
+    "${py_cmd[@]}" -I "$checker" --staged
     rc=$?
     set -e
     if [ "$rc" -ne 0 ]; then

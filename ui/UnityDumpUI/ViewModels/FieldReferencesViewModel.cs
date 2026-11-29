@@ -1,4 +1,4 @@
-// FieldReferencesViewModel.cs — Phase 28.
+// FieldReferencesViewModel.cs — Field → Methods cross-reference.
 //
 // Drives the "Find methods that touch this field…" modal: calls the
 // `findFieldReferences` RPC for the supplied field, surfaces the resulting
@@ -24,6 +24,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -131,7 +132,7 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
 
     /// <summary>Clipboard delegate wired by the View code-behind so this VM
     /// stays Avalonia-agnostic.</summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand(CanExecute = nameof(CanRefresh))]
     private async Task RefreshAsync()
@@ -228,25 +229,28 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
 
     private bool CanRefresh() => !IsBusy && !BulkBusyElsewhere;
 
+    private Task CopyAsync(Func<string, Task<bool>> copy, string text) =>
+        ClipboardCopy.ReportAsync(copy, text, () => ErrorMessage, e => ErrorMessage = e);
+
     [RelayCommand]
     private Task CopyClassAsync(FieldReferenceRowVm? row) =>
         (CopyToClipboardAsync is { } f && row is not null)
-            ? f($"{row.Namespace}.{row.Class}".TrimStart('.')) : Task.CompletedTask;
+            ? CopyAsync(f, $"{row.Namespace}.{row.Class}".TrimStart('.')) : Task.CompletedTask;
 
     [RelayCommand]
     private Task CopyMethodAsync(FieldReferenceRowVm? row) =>
         (CopyToClipboardAsync is { } f && row is not null && !string.IsNullOrEmpty(row.Method))
-            ? f(row.Method) : Task.CompletedTask;
+            ? CopyAsync(f, row.Method) : Task.CompletedTask;
 
     [RelayCommand]
     private Task CopyAddressAsync(FieldReferenceRowVm? row) =>
         (CopyToClipboardAsync is { } f && row is not null && !string.IsNullOrEmpty(row.Address))
-            ? f(row.Address) : Task.CompletedTask;
+            ? CopyAsync(f, row.Address) : Task.CompletedTask;
 
     [RelayCommand]
     private Task CopyHitAddressAsync(FieldReferenceRowVm? row) =>
         (CopyToClipboardAsync is { } f && row is not null && !string.IsNullOrEmpty(row.HitAddress))
-            ? f(row.HitAddress) : Task.CompletedTask;
+            ? CopyAsync(f, row.HitAddress) : Task.CompletedTask;
 
     /// <summary>
     /// Hand the row's <b>method-entry</b> address to CE's disassembler via the
@@ -286,17 +290,18 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
                          + "this works on IL2CPP targets.";
             return;
         }
-        if (_aobMaker is null || !_aobMaker.IsAvailable)
+        if (_aobMaker is null) return;
+        AobMakerResult went = await _aobMaker.NavigateDisassemblerAsync(addr).ConfigureAwait(true);
+        if (went.Ok)
         {
-            ErrorMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded, then retry.";
-            return;
-        }
-        bool ok = await _aobMaker.NavigateDisassemblerAsync(addr, default).ConfigureAwait(true);
-        if (!ok)
-            ErrorMessage = "Couldn't reach CE's disassembler — open CE with the AOBMaker plugin loaded, then retry.";
-        else
+            ErrorMessage = null;
             _logger.Write(Constants.LogCategoryView,
                 $"goto {what} in CE: {row.ClassQualified}::{row.Method} @ {addr}");
+        }
+        else
+        {
+            ErrorMessage = $"CE disassembler: {went.DescribeFailure()}";
+        }
     }
 }
 

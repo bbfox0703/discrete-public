@@ -1,4 +1,4 @@
-// ArrayPivotEngine — Phase 29f-3 (Layer B).
+// ArrayPivotEngine — reference-array element pivot (Layer B).
 //
 // The sibling of PivotEngine for REFERENCE-type array elements. Where
 // PivotEngine groups whole instances of a class by a key field, this engine
@@ -22,7 +22,7 @@
 // collisions surfaced as usual).
 //
 // Requires Layer B capture: each SnapshotArrayElement must carry its own
-// Fields[] (DLL arrayElementFields=true, Phase 29f-2). Elements without inner
+// Fields[] (DLL arrayElementFields=true). Elements without inner
 // fields — pre-Layer-B snapshots, primitive arrays, or element_class_error
 // slots — are skipped (they can't be keyed by an inner field).
 //

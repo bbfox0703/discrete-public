@@ -1,18 +1,17 @@
 ﻿<#
 .SYNOPSIS
-    Phase 28b-v3.1 step 1 — sample lazy-init slots to discover the
+    Sample lazy-init slots to inspect the
     IL2CPP MetadataInitializerEntry layout.
 
 .DESCRIPTION
-    Phase 28b-v3.0's `IL2CPPLazyInitSlotScanner` finds every
+    `IL2CPPLazyInitSlotScanner` finds every
     `lea reg, [rip+SLOT]; call rel32` 2-instruction sequence in
     GameAssembly.dll's `.text`. The slot at SLOT_ADDR ends up holding
     an Il2CppClass* after `il2cpp_codegen_initialize_method` runs.
 
-    v3.0 maps slot → class by reading the slot's current value (only
-    works for already-populated slots). v3.1 needs to map slot → class
-    STATICALLY so the never-executed-lambda case works too. To design
-    v3.1, we need to know the layout of the metadata-initializer entry
+    Reading the slot's current value maps slot → class only for slots that
+    are already populated. Mapping a never-executed lambda's slot STATICALLY
+    needs the layout of the metadata-initializer entry
     that the runtime function reads when called via this pattern.
 
     This script asks the DLL for a sample of N slots and dumps:

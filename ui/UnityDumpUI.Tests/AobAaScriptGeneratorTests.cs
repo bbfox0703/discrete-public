@@ -1,17 +1,12 @@
-// AobAaScriptGeneratorTests.cs — regression coverage for the Phase 18c
-// generator, hardened mid-Phase-22f-live-smoke after a P1 surfaced
-// against BongoCat (Mono):
+// AobAaScriptGeneratorTests.cs — AOB-based AA script generation.
 //
-//   The original codepath always emitted `aobscanmodule(name, MODULE,
-//   pattern)`. For Mono JIT methods the runtime VirtualAllocs each
-//   compiled method's code page and getMethodAobPattern returns an
-//   empty ModuleName — the generated AA script became
-//   `aobscanmodule(name, , pattern)`, which CE accepts syntactically
-//   but never matches, so the symbol stays unresolved and the user
-//   sees `[discrete] <symbol> NOT FOUND (AOB scan failed)`.
-//
-// Fix: detect empty ModuleName and emit `aobscan(name, pattern)`
-// instead. Tests below pin both the IL2CPP-style (module present)
+// For Mono JIT methods the runtime VirtualAllocs each
+// compiled method's code page and getMethodAobPattern returns an
+// empty ModuleName; `aobscanmodule(name, , pattern)` is accepted
+// syntactically by CE but never matches, so the symbol stays unresolved
+// and the user sees `[discrete] <symbol> NOT FOUND (AOB scan failed)`.
+// Tests below pin both the IL2CPP-style (module present, AOB scan)
+// and the Mono-style (module empty, bridge call) outputs.
 // and the Mono-style (module empty) outputs.
 
 using System;
@@ -45,18 +40,14 @@ public class AobAaScriptGeneratorTests
         MethodName       = "Abs",
         ClassName        = "Mathf",
         Namespace        = "UnityEngine",
-        Assembly         = "UnityEngine.CoreModule",  // Phase 22f follow-up: needed for bridge-call AA
+        Assembly         = "UnityEngine.CoreModule",  // needed for bridge-call AA
         HumanSuffix      = "int32",
         Signature        = "(System.Int32)",
         Pattern          = "55 48 8B EC 48 83 EC 30 48 89 75 F8 48 8B F1 85 F6",
         // Mono JIT: ModuleName empty (JIT VirtualAllocs code pages; no
-        // .dll module owns the address). Two fix iterations:
-        //  - First fix (commit 90...): emit aobscan() instead of
-        //    aobscanmodule(name, , ...). Worked for unique patterns
-        //    but failed for multi-instance JIT (BongoCat live smoke).
-        //  - Second fix (this commit): switch entire Mono path to
-        //    bridge-call AA via registerMethodSymbol — DLL-side
-        //    mono_compile_method is overload-precise.
+        // .dll module owns the address). Takes the bridge-call AA via
+        // registerMethodSymbol — DLL-side
+        // mono_compile_method is overload-precise.
         ModuleName       = "",
         Address          = "0x0000018C5C470E30",
         ModuleOffset     = "0x0000000000000000",
@@ -83,16 +74,27 @@ public class AobAaScriptGeneratorTests
     }
 
     [Fact]
+    public void Build_MonoJit_FailedRegistrationRaises_BeforeAnythingIsScheduled()
+    {
+        string s = AobAaScriptGenerator.Build(new[] { MonoJitOverload(), Il2cppOverload() });
+        string enable = s.Substring(0, s.IndexOf("[DISABLE]", StringComparison.Ordinal));
+
+        int guard = enable.IndexOf("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then", StringComparison.Ordinal);
+        int call  = enable.IndexOf("registered = registerMethodSymbol('Mathf_Abs_int32'", StringComparison.Ordinal);
+        int fail  = enable.IndexOf("if not registered then", StringComparison.Ordinal);
+        int undo  = enable.IndexOf("local names, held = { 'Mathf_Abs_int32' }, {}", StringComparison.Ordinal);
+        int err   = enable.IndexOf("error('[Discrete] a symbol could not be registered", StringComparison.Ordinal);
+        int defer = enable.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < call && call < fail && fail < undo && undo < err && err < defer, s);
+    }
+
+    [Fact]
     public void Build_MonoJitOverload_UsesBridgeCall_NotAobscan()
     {
-        // Phase 22f live-smoke regression (second iteration). Surfaced
-        // 2026-05-12 against BongoCat. First fix replaced
-        // `aobscanmodule(name, , pattern)` with `aobscan(name, pattern)`
-        // — worked for unique patterns but failed for multi-instance
-        // JIT (Mono routinely compiles the same source method N times
-        // with identical prologues). Real fix: switch the entire Mono
-        // path to a bridge-call AA — DLL's mono_compile_method is
-        // overload-precise.
+        // An AOB scan cannot pick the right method here: Mono routinely
+        // compiles the same source method N times with identical prologues.
+        // The Mono path is a bridge-call AA — the DLL's mono_compile_method
+        // is overload-precise.
         string s = AobAaScriptGenerator.Build(new[] { MonoJitOverload() });
 
         // Mono JIT path must NOT emit ANY aobscan/aobscanmodule for the
@@ -107,15 +109,15 @@ public class AobAaScriptGeneratorTests
             s);
 
         // Action-driven: the Mono-JIT AA self-loads unity_symbols.lua from the
-        // CT (guarded on registerMethodSymbol) instead of relying on the
+        // CT (once per version of the file) instead of relying on the
         // bootstrap to pre-load it.
-        Assert.Contains("if _G.registerMethodSymbol == nil then", s);
+        Assert.Contains("if type(ran) ~= 'table' or ran.code ~= code or ran.fn ~= _G.registerMethodSymbol then", s);
         Assert.Contains("findTableFile('unity_symbols.lua')", s);
 
         // Bridge-loaded guard required — without the bridge,
         // registerMethodSymbol is undefined and the entry would
         // silently no-op (worse: misleading "OK" status from CE).
-        Assert.Contains("if not _G.discrete_bridgeLoaded then", s);
+        Assert.Contains("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then", s);
         Assert.Contains("Load Discrete Bridge", s);
 
         // Trailing comment annotates "Mono JIT — resolved via bridge".
@@ -137,9 +139,10 @@ public class AobAaScriptGeneratorTests
         Assert.Contains("[DISABLE]", s);
         int disableIdx = s.IndexOf("[DISABLE]", StringComparison.Ordinal);
         string disableBlock = s.Substring(disableIdx);
-        Assert.Contains("pcall(unregisterSymbol, 'Mathf_Abs_int32')", disableBlock);
-        // The {$asm} unregistersymbol() directive is for AOB path only.
-        Assert.DoesNotContain("unregistersymbol(Mathf_Abs_int32)", disableBlock);
+        Assert.Contains("local names, held = { 'Mathf_Abs_int32' }, {}", disableBlock);
+        Assert.Contains("pcall(unregisterSymbol, name)", disableBlock);
+        // The {$asm} directive removes a symbol whoever else has it.
+        Assert.DoesNotContain("unregistersymbol(", disableBlock);
     }
 
     [Fact]
@@ -178,16 +181,20 @@ public class AobAaScriptGeneratorTests
     [Fact]
     public void Build_BridgeHelperBlock_PresentRegardlessOfModule()
     {
-        // The shared discrete_logScan helper at the top of [ENABLE]
-        // doesn't depend on which scan form is used — it just reads
-        // the registered symbol. Both paths should still wire it.
+        // The confirmation does not depend on which scan form is used — it just
+        // reads the registered symbol.
         string monoScript   = AobAaScriptGenerator.Build(new[] { MonoJitOverload() });
         string il2cppScript = AobAaScriptGenerator.Build(new[] { Il2cppOverload() });
 
         foreach (var script in new[] { monoScript, il2cppScript })
         {
-            Assert.Contains("if _G.discrete_logScan == nil then", script);
-            Assert.Contains("_G.discrete_logScan(\"Mathf_Abs_int32\")", script);
+            Assert.Contains("  logScan(\"Mathf_Abs_int32\")", script);
+            // A global helper would stay in CE's Lua state and serve the scripts of
+            // another version of this generator.
+            Assert.Contains("local function logScan(name)", script);
+            Assert.Contains("local function runAfterAsm(fn)", script);
+            Assert.DoesNotContain("discrete_logScan", script);
+            Assert.DoesNotContain("discrete_runAfterAsm", script);
         }
     }
 
@@ -196,20 +203,18 @@ public class AobAaScriptGeneratorTests
     {
         // Regression: CE runs {$lua} blocks during the assemble phase, BEFORE
         // the {$asm} aobscanmodule/registersymbol directives execute, so an
-        // inline `discrete_logScan` could not see the freshly-registered symbol
+        // inline `logScan` could not see the freshly-registered symbol
         // and printed "NOT FOUND (AOB scan failed)" even though the scan worked.
         // The confirmation must run inside a deferred one-shot timer.
         string s = AobAaScriptGenerator.Build(new[] { UniqueIl2cppOverload() });
 
-        // The deferral helper is defined idempotently.
-        Assert.Contains("if _G.discrete_runAfterAsm == nil then", s);
         Assert.Contains("createTimer(nil)", s);
 
         // The logScan call is wrapped in the deferred callback, not emitted
         // inline at the top level of the post-asm {$lua} block.
-        Assert.Contains("_G.discrete_runAfterAsm(function()", s);
-        int deferIdx = s.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
-        int logIdx   = s.IndexOf("_G.discrete_logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
+        Assert.Contains("runAfterAsm(function()", s);
+        int deferIdx = s.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
+        int logIdx   = s.IndexOf("  logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
         Assert.True(deferIdx >= 0 && logIdx > deferIdx,
             "logScan must appear inside the deferred runAfterAsm callback");
 
@@ -229,8 +234,8 @@ public class AobAaScriptGeneratorTests
         // deferred callback, not inline (where the anchor isn't resolvable yet).
         string s = AobAaScriptGenerator.Build(new[] { UniqueIl2cppOverload(injectionOffset: 5) });
 
-        int deferIdx  = s.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
-        int regIdx    = s.IndexOf("registerSymbol(\"Mathf_Abs_int32\", b + 5)", StringComparison.Ordinal);
+        int deferIdx  = s.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
+        int regIdx    = s.IndexOf("registerSymbol(\"Mathf_Abs_int32\", b + 5, true)", StringComparison.Ordinal);
         Assert.True(deferIdx >= 0 && regIdx > deferIdx,
             "offset registerSymbol must appear inside the deferred runAfterAsm callback");
     }
@@ -264,11 +269,11 @@ public class AobAaScriptGeneratorTests
         Assert.Contains("WARNING:", s);
         Assert.Contains("NOT guaranteed unique", s);
         Assert.DoesNotContain("verified unique", s);
-        // The warning sits immediately after the guard (before the helper comment).
+        // The warning sits immediately after the guard, before the scan.
         int guard   = s.IndexOf("if syntaxcheck then return end", StringComparison.Ordinal);
         int warning = s.IndexOf("WARNING:", StringComparison.Ordinal);
-        int helper  = s.IndexOf("discrete: AA helper", StringComparison.Ordinal);
-        Assert.True(guard < warning && warning < helper);
+        int scan    = s.IndexOf("{$asm}", StringComparison.Ordinal);
+        Assert.True(guard < warning && warning < scan);
     }
 
     [Fact]
@@ -295,10 +300,10 @@ public class AobAaScriptGeneratorTests
         Assert.Contains("aobscanmodule(Mathf_Abs_int32_aob, GameAssembly.dll,", s);
         Assert.Contains("registersymbol(Mathf_Abs_int32_aob)", s);
         Assert.Contains("getAddressSafe(\"Mathf_Abs_int32_aob\")", s);
-        Assert.Contains("registerSymbol(\"Mathf_Abs_int32\", b + 5)", s);
-        // DISABLE tears down both the anchor (asm) and the entry symbol (lua).
-        Assert.Contains("unregistersymbol(Mathf_Abs_int32_aob)", s);
-        Assert.Contains("pcall(unregisterSymbol, 'Mathf_Abs_int32')", s);
+        Assert.Contains("registerSymbol(\"Mathf_Abs_int32\", b + 5, true)", s);
+        // DISABLE tears down both the entry symbol and the anchor.
+        Assert.Contains("local names, held = { 'Mathf_Abs_int32', 'Mathf_Abs_int32_aob' }, {}", s);
+        Assert.DoesNotContain("unregistersymbol(", s);
     }
 
     [Fact]
@@ -307,8 +312,8 @@ public class AobAaScriptGeneratorTests
         // docs/lua-logging.md: the first [ENABLE] {$lua} resets the shared flag
         // after the syntaxcheck guard. Because the AOB scan result isn't known
         // until AFTER the {$asm} pass, the close-tail lives at the END of the
-        // deferred discrete_runAfterAsm callback — NOT at the end of the
-        // synchronous block. discrete_logScan flags a NOT-FOUND so the window
+        // deferred runAfterAsm callback — NOT at the end of the
+        // synchronous block. logScan flags a NOT-FOUND so the window
         // stays up on a failed scan; its success line is DEBUG-gated.
         string s = AobAaScriptGenerator.Build(new[] { Il2cppOverload() });
 
@@ -323,8 +328,8 @@ public class AobAaScriptGeneratorTests
         // AFTER the logScan call and BEFORE the callback's closing "end)".
         Assert.Contains(
             "synchronize(function() local e = getLuaEngine(); if e then e.Close() end end)", s);
-        int deferIdx = s.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
-        int logIdx   = s.IndexOf("_G.discrete_logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
+        int deferIdx = s.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
+        int logIdx   = s.IndexOf("  logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
         int closeIdx = s.IndexOf("if e then e.Close() end", StringComparison.Ordinal);
         int endIdx   = s.IndexOf("end)", closeIdx, StringComparison.Ordinal);
         Assert.True(deferIdx >= 0 && logIdx > deferIdx && closeIdx > logIdx && endIdx > closeIdx,
@@ -355,9 +360,9 @@ public class AobAaScriptGeneratorTests
     [Fact]
     public void Build_DisableLuaBlock_ResetsHadErrorFlag_AndBridgeGuardUsesError()
     {
-        // E-L1: [DISABLE] {$lua} must reset _G.DISCRETE_HAD_ERROR = false so a
+        // [DISABLE] {$lua} must reset _G.DISCRETE_HAD_ERROR = false so a
         // prior failed [ENABLE] does not keep CE's Lua Engine open on disable.
-        // E-L2: Mono JIT precondition failure must call error() so CE rejects
+        // Mono JIT precondition failure must call error() so CE rejects
         // ticking the checkbox enabled.
         string s = AobAaScriptGenerator.Build(new[] { MonoJitOverload() });
 

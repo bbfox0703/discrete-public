@@ -1,5 +1,5 @@
-// pin_probe_dll.cpp — test-only DLL used by discrete_dll_test (A-H1) to verify
-// at the real Windows OS loader level (x64 + x86 WOW64) that:
+// pin_probe_dll.cpp — test-only DLL: discrete_dll_test verifies with it, at the
+// real Windows OS loader level (x64 + x86 WOW64), that:
 //   1. PinModuleContaining() pins the DLL during DLL_PROCESS_ATTACH.
 //   2. External FreeLibrary() calls do not deadlock under loader lock, do not
 //      fire DLL_PROCESS_DETACH, and do not unmap code under a live worker thread.
@@ -47,7 +47,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
             }
             break;
         case DLL_PROCESS_DETACH:
-            // Intentional no-op under loader lock (mirrors main.cpp A-H1).
+            // Intentional no-op under loader lock, as in main.cpp.
             g_detachCount.fetch_add(1, std::memory_order_relaxed);
             break;
         default:

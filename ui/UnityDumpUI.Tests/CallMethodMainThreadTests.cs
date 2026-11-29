@@ -1,4 +1,4 @@
-// CallMethodMainThreadTests.cs — Phase 20-MT wire-shape pins.
+// CallMethodMainThreadTests.cs — main-thread wire-shape pins.
 //
 // Verifies that BackendAdapter.CallMethodAsync correctly toggles the
 // `main_thread` / `main_thread_timeout_ms` args based on its parameters,
@@ -57,11 +57,11 @@ public class CallMethodMainThreadTests
     [Fact]
     public async Task CallMethod_DefaultPath_OmitsMainThreadField()
     {
-        // Phase 19 callers (Math.Abs / String.Concat) shouldn't pay the
-        // queue+wait overhead. The legacy default of `mainThread: false`
-        // must not include `main_thread` in the wire args — the DLL
-        // doesn't care, but the absence is a regression guard against
-        // accidental opt-in via a future code change.
+        // Callers of pure-managed methods (Math.Abs / String.Concat) shouldn't
+        // pay the queue+wait overhead: the default `mainThread: false`
+        // must not include `main_thread` in the wire args. The DLL
+        // doesn't care, but the absence guards against
+        // accidental opt-in.
         CancellationToken ct = TestContext.Current.CancellationToken;
         string response = """
         {
@@ -101,7 +101,7 @@ public class CallMethodMainThreadTests
     {
         // The opt-in path must thread `main_thread: true` AND, if the
         // caller passes a custom timeout, ship that too. Together these
-        // are the two args the DLL handler reads for Phase 20-MT.
+        // are the two args the DLL handler reads for main-thread dispatch.
         CancellationToken ct = TestContext.Current.CancellationToken;
         string response = """
         {

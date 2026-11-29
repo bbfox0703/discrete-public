@@ -1,4 +1,4 @@
-// WindowsProxyInstaller.cs — Phase 12c implementation of IProxyInstaller.
+// WindowsProxyInstaller.cs — Windows implementation of IProxyInstaller.
 //
 // Source files come from the directory containing DiscreteUI.exe (resolved
 // via Environment.ProcessPath, same as WindowsDllInjector — works under
@@ -26,6 +26,14 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
     private const string WinmmDll   = "winmm.dll";
     private const string MonoDll    = "Discrete-Mono.dll";
     private const string Il2cppDll  = "Discrete-IL2CPP.dll";
+    private static readonly string[] OurFileNames = { VersionDll, WinmmDll, MonoDll, Il2cppDll };
+
+    // An install writes "<dll>.discrete.tmp" and parks what it replaces as
+    // "<dll>.discrete.bak". A DLL the running game has mapped can be renamed but
+    // not deleted, so a backup may have to stay behind until the game is closed.
+    private const string StagedSuffix   = ".discrete.tmp";
+    private const string BackupSuffix   = ".discrete.bak";
+    private const string LeftoverFilter = ".discrete.*";
 
     private readonly Func<bool, string>    _sourceDirProvider;
     private readonly Func<string, bool>    _isOurDll;
@@ -242,52 +250,37 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
                 $"really want the {proxyName} proxy, or install the other proxy kind instead.", st0);
         }
 
-        // A-L17: Atomic staged install. Copy every required DLL to `<name>.discrete.tmp`
-        // first, commit each via File.Move(overwrite: true) (backing up existing files
-        // for rollback if any move fails — e.g. game is running and holds a file lock),
-        // and only remove the mutually-exclusive other Discrete proxy AFTER all new
-        // files have landed cleanly.
+        // Staged install: copy every required DLL next to its target, then move each
+        // into place, parking whatever it replaces. Every parked file stays until the
+        // last step that can fail is done, so a failure anywhere (a locked file, a
+        // full disk) restores the folder to what it was.
+        RemoveLeftovers(dstDir);
         var stagedFiles = new List<(string Name, string TmpPath, string DstPath)>(required.Length);
         var backups     = new List<(string BakPath, string DstPath)>(required.Length);
         var createdNew  = new List<string>(required.Length);
         try
         {
-            // Phase 1: stage all files into the target directory. Any source/disk/ACL
-            // failure aborts before a single live DLL in the game directory is modified.
             foreach (string f in required)
             {
                 string srcPath = Path.Combine(srcDir, f);
                 string dstPath = Path.Combine(dstDir, f);
-                string tmpPath = dstPath + ".discrete.tmp";
-                File.Copy(srcPath, tmpPath, overwrite: true);
+                string tmpPath = dstPath + StagedSuffix;
+                // Listed before the copy: one that fails half-way leaves a file too.
                 stagedFiles.Add((f, tmpPath, dstPath));
+                File.Copy(srcPath, tmpPath, overwrite: true);
             }
 
-            // Phase 2: commit staged files (move existing file to .bak first so any
-            // mid-install failure can roll back cleanly without leaving mixed versions).
             foreach (var (_, tmpPath, dstPath) in stagedFiles)
             {
-                if (File.Exists(dstPath))
-                {
-                    string bakPath = dstPath + ".discrete.bak";
-                    File.Move(dstPath, bakPath, overwrite: true);
-                    backups.Add((bakPath, dstPath));
-                }
-                else
-                {
-                    createdNew.Add(dstPath);
-                }
+                if (File.Exists(dstPath)) backups.Add((Park(dstPath), dstPath));
+                else                      createdNew.Add(dstPath);
                 File.Move(tmpPath, dstPath, overwrite: true);
             }
 
-            // Phase 3: all required files are in place. Clean up backups and drop the
-            // mutually-exclusive OTHER Discrete proxy (never touching a foreign DLL).
-            foreach (var (bakPath, _) in backups)
-            {
-                try { if (File.Exists(bakPath)) File.Delete(bakPath); } catch { /* best-effort */ }
-            }
+            // The other Discrete proxy kind is mutually exclusive with the new one; a
+            // foreign DLL of that name is not ours to touch. The last step that can fail.
             string otherPath = Path.Combine(dstDir, otherProxy);
-            if (File.Exists(otherPath) && _isOurDll(otherPath)) File.Delete(otherPath);
+            if (File.Exists(otherPath) && _isOurDll(otherPath)) backups.Add((Park(otherPath), otherPath));
         }
         catch (Exception ex)
         {
@@ -315,10 +308,52 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
             return new ProxyOperationResult(false, $"copy failed: {ex.Message}", st0);
         }
 
+        // Past this point there is no rollback. What a running game still maps is left in place.
+        RemoveLeftovers(dstDir);
+
         var st = DetectSync(gameExePath);
         string backendList = isX86 ? MonoDll : "Discrete-{Mono,IL2CPP}.dll";
         return new ProxyOperationResult(true,
             $"Installed {proxyName} + {backendList} in {dstDir}", st);
+    }
+
+    /// <summary>
+    /// Rename a file out of the way and return its new path. An earlier backup of the
+    /// same file that is still mapped by a running game cannot be overwritten, so the
+    /// name is numbered when needed.
+    /// </summary>
+    private static string Park(string path)
+    {
+        string bak = path + BackupSuffix;
+        for (int n = 2; File.Exists(bak); ++n)
+        {
+            bak = $"{path}.discrete.{n}.bak";
+        }
+        File.Move(path, bak);
+        return bak;
+    }
+
+    /// <summary>
+    /// Delete the staged copies and backups of our own files. Best-effort; returns the
+    /// names of the ones that could not be deleted.
+    /// </summary>
+    private static List<string> RemoveLeftovers(string dir)
+    {
+        var kept = new List<string>();
+        foreach (string name in OurFileNames)
+        {
+            string[] found;
+            try { found = Directory.GetFiles(dir, name + LeftoverFilter); }
+            catch { continue; }
+            foreach (string path in found)
+            {
+                if (!path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
+                    !path.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)) continue;
+                try { File.Delete(path); }
+                catch { kept.Add(Path.GetFileName(path)); }
+            }
+        }
+        return kept;
     }
 
     private ProxyOperationResult UninstallSync(string gameExePath)
@@ -329,12 +364,12 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
             return new ProxyOperationResult(false, "game .exe not found", st0);
         }
         string dstDir = Path.GetDirectoryName(gameExePath) ?? string.Empty;
-        string[] toRemove = { VersionDll, WinmmDll, MonoDll, Il2cppDll };
         int removed = 0;
         var skipped = new List<string>();
+        List<string> leftovers;
         try
         {
-            foreach (string f in toRemove)
+            foreach (string f in OurFileNames)
             {
                 string p = Path.Combine(dstDir, f);
                 if (!File.Exists(p)) continue;
@@ -346,6 +381,7 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
                 File.Delete(p);
                 ++removed;
             }
+            leftovers = RemoveLeftovers(dstDir);
         }
         catch (Exception ex)
         {
@@ -356,9 +392,13 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
         string skipNote = skipped.Count == 0
             ? string.Empty
             : $" Left {string.Join(", ", skipped)} alone — not installed by Discrete.";
+        if (leftovers.Count > 0)
+        {
+            skipNote += $" {string.Join(", ", leftovers)} still in use — uninstall again after closing the game.";
+        }
         return new ProxyOperationResult(true,
             removed == 0
-                ? (skipped.Count == 0
+                ? (skipNote.Length == 0
                     ? "Nothing to uninstall (no proxy files present)"
                     : $"Nothing removed.{skipNote}")
                 : $"Removed {removed} file(s) from {dstDir}.{skipNote}", st);

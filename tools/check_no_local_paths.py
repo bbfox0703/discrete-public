@@ -4,10 +4,10 @@ Ported from the sibling project UE5CEDumper (tools/check_no_local_paths.py);
 the dated incidents quoted below happened there, and are kept because they
 explain why each rule exists.
 
-    py tools/check_no_local_paths.py
-    py tools/check_no_local_paths.py --staged    # scan staged index blobs only (for pre-commit hook)
-    py tools/check_no_local_paths.py --list      # show every hit, do not exit 1
-    py tools/check_no_local_paths.py --selftest  # the cannot-run controls only (every run does them first)
+    uv run python tools/check_no_local_paths.py
+    uv run python tools/check_no_local_paths.py --staged    # scan staged index blobs only (for pre-commit hook)
+    uv run python tools/check_no_local_paths.py --list      # show every hit, do not exit 1
+    uv run python tools/check_no_local_paths.py --selftest  # the cannot-run controls only (every run does them first)
 
 Exit codes: 0 nothing found; 1 (EXIT_FINDING) a tracked/staged file or an unpushed commit
 message/diff carries a path or an identifier; 2 (EXIT_CANNOT_RUN) the tree was never
@@ -69,10 +69,8 @@ ALLOWED = {"public", "default", "all", "username", "user", "you", "youruser",
 
 # A second, NARROWER pattern that ALLOWED does not get to excuse.
 #
-# ⚠ Found 2026-09-06 in docs/archive/todo-completed-build-937.md, which had carried
-# `…/C:/Users/user/.claude/projects/<project>/memory/<file>.md` since it was archived. PATTERN
-# matched it and then waved it through, because `user` is a legitimate generic stand-in and the
-# path genuinely reads like one.
+# PATTERN waves `…/C:/Users/user/.claude/projects/<project>/memory/<file>.md` through, because `user`
+# is a legitimate generic stand-in and the path genuinely reads like one.
 #
 # The account name is the wrong thing to key on. What makes that path certainly-real and certainly
 # wrong is where it CONTINUES: `.claude/projects/` is a per-session Claude Code directory, and a
@@ -82,9 +80,8 @@ ALLOWED = {"public", "default", "all", "username", "user", "you", "youruser",
 # ⚠ It must NOT fire on the correct form: `%USERPROFILE%\.claude\projects\…` has no drive
 # letter, so this pattern does not match, which is exactly the distinction being drawn.
 # Exclude path separators from each intermediate segment so the regex has a
-# unique decomposition per path and runs in linear time (A-M12: without
-# excluding `/` and `\`, non-matching long paths like `"C:/" + "a/"*25 + "x"`
-# trigger exponential backtracking).
+# unique decomposition per path and runs in linear time: with them
+# allowed, a long non-matching path like `"C:/" + "a/"*25 + "x"` backtracks exponentially.
 _NO_SEP = r'[^\s:*?"<>|' + chr(92) + chr(92) + r'/]'
 SESSION_DIR_PATTERN = re.compile(
     r"[A-Za-z]:" + _SEP + r"(?:" + _NO_SEP + r"{0,120}" + _SEP +
@@ -118,7 +115,7 @@ SKIP = ("tools/check_no_local_paths.py",)
 # half because they need no knowledge at all.
 MIN_IDENTIFIER_LEN = 4
 
-# A-L18: Common OS / CI / generic words that frequently appear as USERNAME,
+# Common OS / CI / generic words that frequently appear as USERNAME,
 # COMPUTERNAME, USERDOMAIN, or $HOME leaf on CI runners (e.g. GitHub Actions
 # `runner` matching `xunit.runner.visualstudio`, or `admin` / `build` / `corp`).
 # Users can also opt out individual identifiers via DISCRETE_IDENTITY_ALLOW
@@ -254,7 +251,7 @@ def unpushed_commit_messages(git=GIT, root=ROOT):
 def unpushed_commit_added_lines(git=GIT, root=ROOT):
     """(sha, path, line) for added lines in every local commit not yet on any remote branch.
 
-    A-L18: Scanning only the working tree and commit messages misses a leak that
+    Scanning only the working tree and commit messages misses a leak that
     was committed locally and then cleaned up in a subsequent commit (or only in
     the working tree) before push. Inspecting the added patch lines of every
     unpushed commit closes that hole before `git push` publishes history.
@@ -293,7 +290,7 @@ def unpushed_commit_added_lines(git=GIT, root=ROOT):
 
 
 def staged_files(git=GIT, root=ROOT):
-    """Staged added/copied/modified/renamed paths relative to `root` (A-L18)."""
+    """Staged added/copied/modified/renamed paths relative to `root`."""
     try:
         r = subprocess.run(
             git + ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
@@ -315,7 +312,7 @@ def staged_files(git=GIT, root=ROOT):
 
 
 def read_staged_blob(path, git=GIT, root=ROOT):
-    """Read staged index contents for `path` via `git show :<path>` (A-L18)."""
+    """Read staged index contents for `path` via `git show :<path>`."""
     try:
         r = subprocess.run(
             git + ["show", ":" + path],
@@ -339,9 +336,9 @@ def _scan_line(line, ident_patterns, self_scan=False):
         for m in PATTERN.finditer(line):
             if m.group(1).lower() in ALLOWED:
                 continue
-            # ⚠ REDACT THE ACCOUNT SEGMENT. This branch used to print m.group(0) and
-            # the raw line, i.e. it echoed the account name it had just caught -- which
-            # is how a caught leak gets laundered into a commit message or a CI log.
+            # ⚠ REDACT THE ACCOUNT SEGMENT. Printing m.group(0) or the raw line
+            # would echo the account name this just caught, and launder the leak
+            # into a commit message or a CI log.
             found.append((mask_account(m), mask_account_line(line)))
         # ALLOWED deliberately does NOT apply here -- see SESSION_DIR_PATTERN.
         for m in SESSION_DIR_PATTERN.finditer(line):
@@ -373,15 +370,14 @@ def tracked_files(git=GIT, root=ROOT):
         raise CannotRun("`git ls-files -z` listed a path that is not UTF-8") from None
     if not out.strip():
         raise CannotRun("`git ls-files` listed no file")
-    # ⚠ Everything is returned, INCLUDING this file. It used to be dropped here, which made the
-    # gate blind to a real account name sitting in one of its own docstrings (found on the public
-    # tip, not by the gate). The two REGEX branches are suppressed for it in run() instead --
-    # that is the narrow thing SKIP was ever needed for.
+    # ⚠ Everything is returned, INCLUDING this file: dropping it would blind the gate to a real
+    # account name in one of its own docstrings. run() suppresses only the two REGEX branches
+    # for it -- the narrow thing SKIP is for.
     return [f for f in out.split("\0") if f]
 
 
 def _run_staged(list_only, git, root):
-    """Scan staged index blobs only (invoked by .githooks/pre-commit -- A-L18)."""
+    """Scan staged index blobs only (what .githooks/pre-commit runs)."""
     try:
         files = staged_files(git, root)
     except CannotRun as e:
@@ -457,7 +453,7 @@ def run(argv, git=GIT, root=ROOT):
             for frag, redacted in _scan_line(line, ident_patterns, self_scan=False):
                 msg_hits.append((sha, frag, redacted))
 
-    # Added DIFF lines of unpushed commits (A-L18) -- catches leaks that were
+    # Added DIFF lines of unpushed commits -- catches leaks that were
     # committed locally and later overwritten only in the working tree or a
     # follow-up commit before push.
     try:
@@ -475,7 +471,7 @@ def run(argv, git=GIT, root=ROOT):
               f"nor in any unpushed commit message or diff.")
         return EXIT_OK
 
-    # A-L18: Print ALL non-empty finding groups (never early-return on msg_hits
+    # Print ALL non-empty finding groups (never early-return on msg_hits
     # before showing file/diff hits) and honor --list across every branch.
     if msg_hits:
         print(f"FOUND {len(msg_hits)} leak(s) in UNPUSHED commit MESSAGE(S):")
@@ -588,7 +584,7 @@ def _expect(what, want, call, must_say=(), must_not_say=()):
 
 
 def _test_runtime_ident_filters():
-    """Verify A-L18 common-word deny-list and DISCRETE_IDENTITY_ALLOW opt-out."""
+    """Verify the common-word deny-list and the DISCRETE_IDENTITY_ALLOW opt-out."""
     keys = ("USERNAME", "COMPUTERNAME", "USERDOMAIN", "USERPROFILE", "HOME", "DISCRETE_IDENTITY_ALLOW")
     saved = {k: os.environ.get(k) for k in keys}
     try:

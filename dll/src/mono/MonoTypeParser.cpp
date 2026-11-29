@@ -16,7 +16,7 @@ namespace {
 char* SehTypeGetName(fn_type_get_name fn, MonoType* type) {
     __try {
         return fn(type);
-    } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+    } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
         return nullptr;
     }
 }

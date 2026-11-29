@@ -36,17 +36,17 @@ bool SehAssemblyForeach(fn_assembly_foreach fn, EnumCtx* ctx, unsigned long& out
         fn(&OnAssembly, ctx);
         return true;
     } __except ((code = GetExceptionCode()),
-                Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+                Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         outFaultCode = code;
         return false;
     }
 }
 #pragma warning(pop)
 
-// B-M6 — OnAssembly runs INSIDE Mono's mono_assemblies_lock. It MUST be
-// noexcept and swallow all C++ exceptions (e.g. std::bad_alloc under x86
-// address-space pressure) locally so no exception ever unwinds across the
-// runtime lock frame and leaks mono_assemblies_lock permanently.
+// OnAssembly runs INSIDE Mono's mono_assemblies_lock. It MUST be noexcept and
+// swallow all C++ exceptions (e.g. std::bad_alloc under x86 address-space
+// pressure) locally so no exception ever unwinds across the runtime lock frame and
+// leaks mono_assemblies_lock permanently.
 void OnAssembly(void* asmPtr, void* userData) noexcept {
     auto* ctx = static_cast<EnumCtx*>(userData);
     if (ctx == nullptr || ctx->out == nullptr || ctx->callbackFailed) return;
@@ -106,6 +106,12 @@ std::vector<AssemblyEntry> EnumerateAssemblies() {
     }
 
     std::lock_guard<std::mutex> lock(g_enumMutex);
+    // Checked under the lock: the holder before us may be the one that faulted.
+    if (RuntimeHealth::HasFaulted()) {
+        Discrete::Log::Write(MagicStrings::LogCategoryWalk,
+            "EnumerateAssemblies: refused, " + RuntimeHealth::FormatReason());
+        return out;
+    }
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) {
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,

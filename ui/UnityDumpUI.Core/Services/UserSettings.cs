@@ -1,9 +1,7 @@
-// UserSettings.cs — Phase 29c-2.
+// UserSettings.cs — JSON-persisted per-user preferences.
 //
-// JSON-persisted per-user preferences. Currently scoped to the snapshot
-// store (Phase 29c needs: custom DB directory, auto-save toggle, prune
-// threshold), but the file is meant to be the single home for any future
-// user-facing setting so we don't sprout one settings file per feature.
+// The single home for every user-facing setting, so features don't
+// sprout one settings file each.
 //
 // Schema is intentionally loose: every property is nullable / has a
 // default so a corrupt or partial JSON falls back cleanly. AOT-safe via
@@ -19,19 +17,19 @@ namespace UnityDumpUI.Core.Services;
 /// behaves as if the user never set it.</summary>
 public sealed class UserSettings
 {
-    /// <summary>Phase 29c: override directory for per-game snapshot DBs.
+    /// <summary>Override directory for per-game snapshot DBs.
     /// <c>null</c> = use the platform default
     /// (<c>%LOCALAPPDATA%\discrete\snapshots\</c> on Windows).</summary>
     [JsonPropertyName("snapshot_db_directory")]
     public string? SnapshotDbDirectory { get; set; }
 
-    /// <summary>Phase 29c: auto-save every captured snapshot to disk
+    /// <summary>Auto-save every captured snapshot to disk
     /// without an explicit click. Default <c>false</c> — user opts in
     /// via Settings dialog so wide snaps don't fill the disk unexpectedly.</summary>
     [JsonPropertyName("auto_save_snapshots")]
     public bool AutoSaveSnapshots { get; set; }
 
-    /// <summary>Phase 29c: auto-prune threshold in bytes. When the
+    /// <summary>Auto-prune threshold in bytes. When the
     /// per-game DB exceeds this size, the oldest snapshots are deleted
     /// until under the threshold (always preserving at least 1).
     /// Default 200 MB. <c>0</c> = pruning disabled.
@@ -74,6 +72,32 @@ public sealed class UserSettings
     [JsonPropertyName("export_enforce_min_string_length")] public bool  ExportEnforceMinStringLength { get; set; }
     [JsonPropertyName("export_min_string_length")]         public int?  ExportMinStringLength        { get; set; }
     [JsonPropertyName("export_fill_empty_array_slots")]    public bool  ExportFillEmptyArraySlots    { get; set; }
+    [JsonPropertyName("export_editable_string_records")]   public bool  ExportEditableStringRecords  { get; set; }
+    [JsonPropertyName("export_enum_drop_downs")]           public bool? ExportEnumDropDowns          { get; set; }
+
+    /// <summary>"Auto-activate" for scripts pushed into CE. Off by default: CE runs a
+    /// ticked script before it answers, and an unticked one is the user's to start.</summary>
+    [JsonPropertyName("push_auto_activate")] public bool PushAutoActivate { get; set; }
+
+    /// <summary>The CE folder pushed scripts go into; null or blank =
+    /// <see cref="DefaultPushFolder"/>.</summary>
+    [JsonPropertyName("push_folder")] public string? PushFolder { get; set; }
+
+    /// <summary>Pushed scripts go to the root of CE's address list instead.</summary>
+    [JsonPropertyName("push_folder_off")] public bool PushFolderOff { get; set; }
+
+    /// <summary>The folder in force; null = none.</summary>
+    [JsonIgnore]
+    public string? EffectivePushFolder =>
+        PushFolderOff ? null : string.IsNullOrWhiteSpace(PushFolder) ? DefaultPushFolder : PushFolder.Trim();
+
+    /// <summary>A name no table is likely to use for anything else: AOBMaker plugins
+    /// before v20260930 take the first record of that name anywhere in the table.</summary>
+    public const string DefaultPushFolder = "Discrete (pushed)";
+
+    /// <summary>The "update AOBMaker" hints that were shown, space-separated, so each
+    /// is shown once.</summary>
+    [JsonPropertyName("aobmaker_hints_shown")] public string? AobMakerHintsShown { get; set; }
 
     /// <summary>Deep clone for safe mutation in the Settings dialog
     /// without affecting the active in-memory copy until the user hits
@@ -100,6 +124,12 @@ public sealed class UserSettings
         ExportEnforceMinStringLength = ExportEnforceMinStringLength,
         ExportMinStringLength        = ExportMinStringLength,
         ExportFillEmptyArraySlots    = ExportFillEmptyArraySlots,
+        PushAutoActivate             = PushAutoActivate,
+        PushFolder                   = PushFolder,
+        PushFolderOff                = PushFolderOff,
+        AobMakerHintsShown           = AobMakerHintsShown,
+        ExportEditableStringRecords  = ExportEditableStringRecords,
+        ExportEnumDropDowns          = ExportEnumDropDowns,
     };
 }
 

@@ -4,7 +4,7 @@
     smoke test through the named pipe.
 
 .DESCRIPTION
-    End-to-end Phase 2 acceptance helper. Steps:
+    End-to-end injection + pipe acceptance helper. Steps:
         1. Validate the PID exists (and the user passed -Backend or -Auto)
         2. Auto-detect backend from loaded modules if -Auto is set (default)
         3. Call .\tools\Inject-Dll.ps1 with the chosen backend

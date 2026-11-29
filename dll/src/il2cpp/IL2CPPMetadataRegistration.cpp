@@ -27,10 +27,10 @@
 //   offset  0x70  size_t metadataUsagesCount     (8 bytes — no padding)
 //   offset  0x78  ptr    metadataUsages
 //
-// B-M7 — every module read (PE headers, section scan chunks, types[] entries)
-// goes through Memory::SafeRead / SafeReadBytes (1 MiB chunks with 128 B
-// overlap and 4 KiB page-by-page fallback on AC-stripped pages) so PAGE_NOACCESS
-// or PAGE_GUARD pages inside GameAssembly.dll never AV the game process.
+// Every module read (PE headers, section scan chunks, types[] entries) goes
+// through Memory::SafeRead / SafeReadBytes (1 MiB chunks with 128 B overlap and
+// 4 KiB page-by-page fallback on AC-stripped pages) so PAGE_NOACCESS or
+// PAGE_GUARD pages inside GameAssembly.dll never AV the game process.
 
 #include "IL2CPPMetadataRegistration.h"
 
@@ -58,13 +58,9 @@ struct State {
     const std::uint8_t*     reg                 = nullptr;
     const void* const*      types               = nullptr;
     std::size_t             typesCount          = 0;
-    // Phase 28b-v3.1 — metadataUsages array (registration + 0x78,
-    // count at +0x70).
-    const void* const*      metadataUsages      = nullptr;
-    std::size_t             metadataUsagesCount = 0;
 };
 
-// B-L1: Lock-free publish-once on success; 1s throttled retry on failure.
+// Lock-free publish-once on success; 1s throttled retry on failure.
 std::atomic<const State*> g_foundState{nullptr};
 std::mutex                g_findMu;
 std::uint64_t             g_lastFailTickMs = 0;
@@ -73,10 +69,8 @@ constexpr std::uint32_t kMaxCount32    = 1u << 27;        // 134M, generous
 constexpr std::uint64_t kMaxCount64    = 1ull << 32;
 constexpr std::size_t   kRegBytes      = 0x80;
 constexpr std::size_t   kScanChunkBytes = 1024u * 1024u;  // 1 MiB
-// Real Unity games always have a substantial type system. SaGa F2R's
-// metadata references type#15031+, so 100 is a comfortable lower bound that
-// still kills the structural false positives observed in build #48
-// (typesCount=1).
+// A real Unity game has thousands of types, so 100 is a comfortable lower bound
+// that still kills structural false positives (typesCount=1).
 constexpr std::uint32_t kMinTypesCount = 100;
 
 // Validate one types[] entry. Returns:
@@ -181,7 +175,7 @@ bool DoFind(State& outState) {
     // Diagnostic: log up to N near-misses where typesCount looks plausible.
     constexpr int kMaxNearMissLogs = 8;
     int nearMisses = 0;
-    std::vector<std::uint8_t> scratch;
+    OwnMemory::Vector<std::uint8_t> scratch;
     scratch.reserve(kScanChunkBytes);
 
     for (const auto& sec : sections) {
@@ -237,25 +231,13 @@ bool DoFind(State& outState) {
                     outState.typesCount = typesCnt;
                     outState.types = reinterpret_cast<const void* const*>(typesPtr);
 
-                    // Phase 28b-v3.1 — pull metadataUsages too (offsets 0x70/0x78).
-                    std::uint64_t usagesCnt = 0;
-                    std::memcpy(&usagesCnt, pLocal + 0x70, 8);
-                    std::uintptr_t usagesPtr = 0;
-                    std::memcpy(&usagesPtr, pLocal + 0x78, 8);
-                    outState.metadataUsagesCount = static_cast<std::size_t>(usagesCnt);
-                    outState.metadataUsages =
-                        reinterpret_cast<const void* const*>(usagesPtr);
-
                     char line[256];
                     ::_snprintf_s(line, sizeof(line), _TRUNCATE,
-                        "MetadataRegistration: hit at 0x%p, types=0x%p count=%u, "
-                        "metadataUsages=0x%p count=%llu "
+                        "MetadataRegistration: hit at 0x%p, types=0x%p count=%u "
                         "(scanned %zu bytes across %zu sections)",
                         static_cast<const void*>(pReal),
                         reinterpret_cast<const void*>(typesPtr),
                         typesCnt,
-                        reinterpret_cast<const void*>(usagesPtr),
-                        static_cast<unsigned long long>(usagesCnt),
                         scanBytes, sections.size());
                     Log::Write(MagicStrings::LogCategoryInit, line);
                     hitFound = true;
@@ -307,8 +289,6 @@ bool Find() {
 const void*        GetBase()                { const State* s = EnsureFound(); return s ? s->reg                 : nullptr; }
 const void* const* TypesArray()             { const State* s = EnsureFound(); return s ? s->types               : nullptr; }
 std::size_t        TypesCount()             { const State* s = EnsureFound(); return s ? s->typesCount          : 0u; }
-const void* const* MetadataUsagesArray()    { const State* s = EnsureFound(); return s ? s->metadataUsages      : nullptr; }
-std::size_t        MetadataUsagesCount()    { const State* s = EnsureFound(); return s ? s->metadataUsagesCount : 0u; }
 
 std::uint8_t GetTypeTag(std::int32_t typeIndex) {
     const State* s = EnsureFound();

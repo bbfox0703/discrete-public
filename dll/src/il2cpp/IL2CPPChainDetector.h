@@ -1,4 +1,4 @@
-// IL2CPPChainDetector.h — Phase 28b-v2 chain detector.
+// IL2CPPChainDetector.h — class-pointer chain detector.
 //
 // Recognises the 2-hop class-pointer indirection IL2CPP AOT code uses
 // when reading or writing a static field:
@@ -16,21 +16,13 @@
 //
 // Why this exists
 // ---------------
-// v1's RIP scanner returned 0 matches for ~every IL2CPP static field
-// because `static_fields` is heap-allocated by the runtime (outside
-// GameAssembly.dll) — no machine instruction can RIP-relative-address
-// a runtime address. v2 walks the 2-hop chain the compiler actually
-// emits, leveraging the fact that the `Il2CppClass*` IS in `.data` /
-// `.rdata` and IS RIP-addressable.
-//
-// Pattern reference
-// -----------------
-// AOBMaker's `RipReferenceScanner` (single-hop) provides the
-// displacement-first candidate-scan pattern and chunk-overlap rules;
-// the 2-hop chain logic here is greenfield. See
-// `docs/lessons-learned.md` §"Phase 28b IL2CPP — `static_fields` is
-// runtime-heap-allocated" for the root-cause that motivated this
-// redesign.
+// A direct RIP-relative scan cannot see most IL2CPP static fields:
+// `static_fields` is heap-allocated by the runtime, outside
+// GameAssembly.dll, and no machine instruction can RIP-relative-address a
+// runtime address. The `Il2CppClass*` IS in `.data` / `.rdata` and IS
+// RIP-addressable, so this detector walks the 2-hop chain the compiler
+// actually emits. See `docs/lessons-learned.md` on
+// `static_fields` being runtime-heap-allocated.
 //
 // Register tracking caveats
 // -------------------------
@@ -40,9 +32,7 @@
 //   will only match one path (the one we tracked). Unusual in practice
 //   — IL2CPP's translated C++ keeps the chain tight.
 // * Sub-register aliasing (rax / eax / ax / al all share storage) is
-//   handled by comparing registers in their 64-bit canonical form
-//   (Zydis' ZydisRegisterGetLargestEnclosing in the legacy C++; the
-//   Rust port's decode adapter canonicalises the same way).
+//   handled by comparing registers in their 64-bit canonical form.
 // * The forward trace caps at 8 instructions per candidate. Compilers
 //   sometimes insert a null-check (`test rax, rax` / `jz null_path`)
 //   between hops — 8 is enough slack for that without admitting false
@@ -95,13 +85,16 @@ struct ChainScanStats {
 /// Returns 0-N matches. Caps internally at `matchLimit`. The `stats`
 /// out-param (optional) reports diagnostic counters for the log line.
 /// When `cancelled` is non-null, receives true iff cooperative cancellation
-/// stopped the scan early (D-L6).
+/// stopped the scan early. When `truncated` is non-null, receives true iff more
+/// chains may exist than were returned: the scan stopped at `matchLimit`, or
+/// memory ran out.
 std::vector<ChainMatch> DetectFieldAccessChains(
     const std::vector<ClassPointerSlot>& classPointerSlots,
     std::size_t                          staticFieldsOffset,
     std::size_t                          targetFieldOffset,
     std::size_t                          matchLimit,
     ChainScanStats*                      stats,
-    bool*                                cancelled = nullptr);
+    bool*                                cancelled = nullptr,
+    bool*                                truncated = nullptr);
 
 }  // namespace Discrete::IL2CPP

@@ -1,4 +1,4 @@
-// PivotBrowseClassesWindow.axaml.cs — Class Pivot UI/UX overhaul Wave B.
+// PivotBrowseClassesWindow.axaml.cs — Class Pivot dialog code-behind.
 using System.Collections;
 using System.Collections.Generic;
 using Avalonia.Controls;

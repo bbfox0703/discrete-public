@@ -1,6 +1,6 @@
-// UserSettingsStoreTests — Phase 29c-2.
+// UserSettingsStoreTests — settings.json persistence.
 //
-// Detailed coverage as requested: round-trip, defaults, partial JSON
+// Coverage: round-trip, defaults, partial JSON
 // backward-compat, malformed JSON fallback, missing-file fallback,
 // permission-denied path, atomic write (no half-file on crash), the
 // tmp-file cleanup contract, and the FileLogger integration so we

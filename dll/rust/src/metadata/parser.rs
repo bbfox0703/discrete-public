@@ -10,8 +10,9 @@
 //! * Arithmetic that is undefined behaviour in C++ on signed overflow uses
 //!   `wrapping_*` (the two's-complement result MSVC produces) where the value
 //!   is only compared afterwards; every such spot carries a comment.
-//! * The lazy child→parent nested-type map is built under a `OnceLock`
-//!   instead of an unsynchronised `mutable` member, so a `Parser` is `Sync`.
+//! * The lazy lookup indices sit behind a `OnceLock` (C++: an unsynchronised
+//!   `mutable` member), so a `Parser` is `Sync`. Out of memory is not fatal: an
+//!   index that cannot be built is replaced by a linear scan.
 //!
 //! Strings are raw bytes: heap strings are ASCIIZ bounded by the heap end and
 //! are never validated or converted as UTF-8. Every returned slice borrows the
@@ -322,7 +323,7 @@ impl std::fmt::Debug for MappedFile {
 }
 
 /// Backing storage for `global-metadata.dat`: read-only file mapping when
-/// loaded from disk on Windows (D-L4, avoids duplicating up to 256 MiB into
+/// loaded from disk on Windows (avoids duplicating up to 256 MiB into
 /// the game's private working set), or an owned `Vec<u8>` for in-memory
 /// buffers / fallback reads.
 #[derive(Debug, Default)]
@@ -388,7 +389,8 @@ fn open_and_size(path: &[u16]) -> Option<(win32::OwnedHandle, usize)> {
 
     // NUL-terminated copy of the (already truncated) path, passed unchanged.
     // An empty path becomes CreateFileW(""), which fails just like C++.
-    let mut wpath: Vec<u16> = Vec::with_capacity(path.len() + 1);
+    let mut wpath: Vec<u16> = Vec::new();
+    wpath.try_reserve_exact(path.len() + 1).ok()?;
     wpath.extend_from_slice(path);
     wpath.push(0);
 
@@ -490,7 +492,37 @@ fn map_or_read_file(path: &[u16]) -> Option<MetadataBacking> {
     }
 }
 
-/// FNV-1a 64-bit hash of `(ns, 0xFF, name)` for the lazy type-by-name index (D-L12).
+/// Hash-to-TypeDef chains of `find_type_by_name`: `first` maps a hash to the
+/// lowest TypeDef index that has it, `next[i]` is the following index with the
+/// same hash (-1 ends the chain).
+#[derive(Debug)]
+struct TypeNameIndex {
+    first: HashMap<u64, i32>,
+    next: Vec<i32>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes every index build on this thread fail, as if out of memory.
+    pub(super) static FAIL_INDEX_BUILDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The value of a lazy index, built on first use. A failed build (out of
+/// memory) is not remembered: the caller falls back to a linear scan and the
+/// next call tries again.
+fn cached_or_build<T>(cell: &OnceLock<T>, build: impl FnOnce() -> Option<T>) -> Option<&T> {
+    if let Some(v) = cell.get() {
+        return Some(v);
+    }
+    #[cfg(test)]
+    if FAIL_INDEX_BUILDS.get() {
+        return None;
+    }
+    let v = build()?;
+    Some(cell.get_or_init(|| v))
+}
+
+/// FNV-1a 64-bit hash of `(ns, 0xFF, name)` for the lazy type-by-name index.
 fn hash_ns_name(ns: &[u8], name: &[u8]) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -517,6 +549,8 @@ fn hash_ns_name(ns: &[u8], name: &[u8]) -> u64 {
 #[derive(Debug, Default)]
 pub struct Parser {
     loaded: bool,
+    /// The file's bytes were obtained, whether or not they were accepted.
+    file_read: bool,
     version: i32,
     /// Owns or maps the whole file (read-only).
     data: MetadataBacking,
@@ -532,7 +566,7 @@ pub struct Parser {
 
     // Segment 2 — populated for v24 / v27 / v29 / v31 / v32-v39.
     tables_loaded: bool,
-    /// D-M3: true when any v38+ table failed section.size == section.count * stride
+    /// True when any v38+ table failed section.size == section.count * stride
     /// (or size % stride == 0), type_index_size inference failed, or TypeDef[0]
     /// validation demoted the file to strings-only.
     tables_degraded: bool,
@@ -564,11 +598,11 @@ pub struct Parser {
 
     /// Lazy child→parent map (C++: `mutable declaringTypeMap_`).
     declaring_type_map: OnceLock<Vec<i32>>,
-    /// D-L12: lazy FNV-1a(ns, 0xFF, name) → ascending TypeDef indices.
-    type_by_name_map: OnceLock<HashMap<u64, Vec<i32>>>,
-    /// D-L12: lazy per-image `(method_start, method_end)` ranges.
+    /// Lazy FNV-1a(ns, 0xFF, name) → TypeDef index chains.
+    type_by_name_map: OnceLock<TypeNameIndex>,
+    /// Lazy per-image `(method_start, method_end)` ranges.
     image_method_ranges: OnceLock<Vec<(i32, i32)>>,
-    /// D-L12: lazy `global_field_index` → first matching FieldDefault row index.
+    /// Lazy `global_field_index` → first matching FieldDefault row index.
     field_default_map: OnceLock<HashMap<i32, u32>>,
 }
 
@@ -608,6 +642,7 @@ impl Parser {
     }
 
     fn load_from_data(&mut self, data: MetadataBacking) -> bool {
+        self.file_read = true;
         self.data = data;
         if !self.load_header() {
             self.data = MetadataBacking::Empty;
@@ -647,17 +682,23 @@ impl Parser {
         self.loaded
     }
 
+    /// True when the file was read, even if its header was then rejected. Tells
+    /// a load that can never succeed from one that may succeed later.
+    pub fn file_read(&self) -> bool {
+        self.file_read
+    }
+
     pub fn version(&self) -> i32 {
         self.version
     }
 
-    /// D-M3: true when any metadata table was zeroed/demoted due to stride/count
+    /// True when any metadata table was zeroed/demoted due to stride/count
     /// validation failure (e.g. v38+ variable-width index drift).
     pub fn tables_degraded(&self) -> bool {
         self.tables_degraded
     }
 
-    /// D-L2: true when the loaded metadata version has a supported
+    /// True when the loaded metadata version has a supported
     /// TypeDefinition table layout (v24/27/29/31-39); false for strings-only
     /// versions (v16-23/25/26/28/30) or when unloaded.
     pub fn type_tables_supported(&self) -> bool {
@@ -1026,7 +1067,7 @@ impl Parser {
             log_md("MetadataParser: tables out of bounds");
             return false;
         }
-        // D-M3: After bounds checking, validate EVERY v38+ table's byte size
+        // After bounds checking, validate EVERY v38+ table's byte size
         // against `section.count * stride` (and `size % stride == 0`) so drifted
         // TDIS/TIS/PIS/GCIS never silently misalign method/field/param/image rows.
         if self.version >= 38 {
@@ -1125,7 +1166,7 @@ impl Parser {
             self.detect_v24_variant();
         }
 
-        // Phase D-5.1 — images table read, deferred until after v24
+        // Images table read, deferred until after v24
         // sub-version detection. v24.0/v24.1 headers have
         // rgctxEntriesOffset/Count between typeDefinitions and images, so
         // images stay 0/0 there. v38+ already populated them above.
@@ -1416,30 +1457,49 @@ impl Parser {
     }
 
     /// C++ `FindTypeByName`: first type whose name and namespace match.
-    /// D-L12: builds a lazy `OnceLock` hash index preserving exact first-match order.
     pub fn find_type_by_name(&self, ns: &[u8], name: &[u8]) -> Option<TypeDefView<'_>> {
         if !self.tables_loaded {
             return None;
         }
-        let index = self.type_by_name_map.get_or_init(|| {
-            let count = self.type_definition_count();
-            let mut map: HashMap<u64, Vec<i32>> = HashMap::new();
-            let _ = map.try_reserve(count as usize);
-            for i in 0..count {
-                if let Some(v) = self.get_type_definition(i as i32) {
-                    map.entry(hash_ns_name(v.ns, v.name))
-                        .or_default()
-                        .push(i as i32);
-                }
+        let Some(index) = cached_or_build(&self.type_by_name_map, || self.build_type_name_index()) else {
+            return self.find_type_by_name_linear(ns, name);
+        };
+        let mut idx = *index.first.get(&hash_ns_name(ns, name))?;
+        while idx >= 0 {
+            if let Some(v) = self.get_type_definition(idx)
+                && v.name == name
+                && v.ns == ns
+            {
+                return Some(v);
             }
-            map
-        });
-        let key = hash_ns_name(ns, name);
-        let candidates = index.get(&key)?;
-        candidates
-            .iter()
-            .filter_map(|&idx| self.get_type_definition(idx))
+            idx = *index.next.get(idx as usize)?;
+        }
+        None
+    }
+
+    fn find_type_by_name_linear(&self, ns: &[u8], name: &[u8]) -> Option<TypeDefView<'_>> {
+        (0..self.type_definition_count())
+            .filter_map(|i| self.get_type_definition(i as i32))
             .find(|v| v.name == name && v.ns == ns)
+    }
+
+    fn build_type_name_index(&self) -> Option<TypeNameIndex> {
+        let count = self.type_definition_count() as usize;
+        // Both reserved for every type up front, so nothing below reallocates.
+        let mut first = HashMap::new();
+        first.try_reserve(count).ok()?;
+        let mut next = Vec::new();
+        next.try_reserve_exact(count).ok()?;
+        next.resize(count, -1i32);
+        // Backwards, so each chain ends up ascending with the lowest index first.
+        for i in (0..count).rev() {
+            if let Some(v) = self.get_type_definition(i as i32)
+                && let Some(later) = first.insert(hash_ns_name(v.ns, v.name), i as i32)
+            {
+                next[i] = later;
+            }
+        }
+        Some(TypeNameIndex { first, next })
     }
 
     /// C++ `EnumerateTypeFields`.
@@ -1793,19 +1853,20 @@ impl Parser {
         }
     }
 
-    fn cached_image_method_ranges(&self) -> &[(i32, i32)] {
-        self.image_method_ranges.get_or_init(|| {
+    fn cached_image_method_ranges(&self) -> Option<&Vec<(i32, i32)>> {
+        cached_or_build(&self.image_method_ranges, || {
             let count = self.image_count();
             let mut ranges = Vec::new();
-            let _ = ranges.try_reserve(count as usize);
-            for i in 0..count {
-                let (_, type_start, type_count, _) = self.image_row_fields(i as i32);
-                if !try_push(&mut ranges, self.compute_image_method_range(type_start, type_count)) {
-                    break;
-                }
-            }
-            ranges
+            ranges.try_reserve_exact(count as usize).ok()?;
+            ranges.extend((0..count).map(|i| self.image_method_range(i as i32)));
+            Some(ranges)
         })
+    }
+
+    /// `(method_start, method_end)` of image row `idx`, which must exist.
+    fn image_method_range(&self, idx: i32) -> (i32, i32) {
+        let (_, type_start, type_count, _) = self.image_row_fields(idx);
+        self.compute_image_method_range(type_start, type_count)
     }
 
     /// C++ `GetImage`.
@@ -1818,11 +1879,10 @@ impl Parser {
             return None;
         }
         let (name_index, type_start, type_count, token) = self.image_row_fields(idx);
-        let (method_start, method_end) = self
-            .cached_image_method_ranges()
-            .get(idx as usize)
-            .copied()
-            .unwrap_or((0, 0));
+        let (method_start, method_end) = match self.cached_image_method_ranges() {
+            Some(ranges) => ranges.get(idx as usize).copied().unwrap_or((0, 0)),
+            None => self.image_method_range(idx),
+        };
         Some(ImageDefView {
             index: idx,
             name: self.get_heap_string(name_index as i32),
@@ -1851,17 +1911,16 @@ impl Parser {
 
     /// C++ `FindImageContainingMethod`: first image whose
     /// [methodStart, methodEnd) covers `global_method_idx`.
-    /// D-L12: scans the lazy cached per-image ranges instead of re-walking
-    /// every type in the file on every call.
     pub fn find_image_containing_method(&self, global_method_idx: i32) -> Option<ImageDefView<'_>> {
         if !self.tables_loaded || self.image_count() == 0 {
             return None;
         }
-        let idx = self
-            .cached_image_method_ranges()
-            .iter()
-            .position(|&(ms, me)| me > ms && global_method_idx >= ms && global_method_idx < me)?;
-        self.get_image(idx as i32)
+        let covers = |(ms, me): (i32, i32)| me > ms && global_method_idx >= ms && global_method_idx < me;
+        let idx = match self.cached_image_method_ranges() {
+            Some(ranges) => ranges.iter().position(|&r| covers(r))? as i32,
+            None => (0..self.image_count() as i32).find(|&i| covers(self.image_method_range(i)))?,
+        };
+        self.get_image(idx)
     }
 
     // --- nested types -------------------------------------------------------------
@@ -1877,22 +1936,38 @@ impl Parser {
         if type_def_idx < 0 || type_def_idx as u32 >= total {
             return -1;
         }
-        let map = self
-            .declaring_type_map
-            .get_or_init(|| self.build_declaring_type_map(total));
-        map.get(type_def_idx as usize).copied().unwrap_or(-1)
+        match cached_or_build(&self.declaring_type_map, || self.build_declaring_type_map(total)) {
+            Some(map) => map.get(type_def_idx as usize).copied().unwrap_or(-1),
+            None => self.declaring_type_index_linear(type_def_idx, total),
+        }
     }
 
-    fn build_declaring_type_map(&self, total: u32) -> Vec<i32> {
+    fn build_declaring_type_map(&self, total: u32) -> Option<Vec<i32>> {
         let mut map = Vec::new();
-        if map.try_reserve_exact(total as usize).is_err() {
-            return map;
-        }
+        map.try_reserve_exact(total as usize).ok()?;
         map.resize(total as usize, -1i32);
+        self.for_each_nested_type(total, |child, parent| map[child as usize] = parent);
+        Some(map)
+    }
+
+    fn declaring_type_index_linear(&self, type_def_idx: i32, total: u32) -> i32 {
+        let mut found = -1;
+        // The last parent wins, as in the map.
+        self.for_each_nested_type(total, |child, parent| {
+            if child as i32 == type_def_idx {
+                found = parent;
+            }
+        });
+        found
+    }
+
+    /// Calls `visit(child, parent)` for every row of the nestedTypeIndices[]
+    /// table that names an existing type (`child < total`), in parent order.
+    fn for_each_nested_type(&self, total: u32, mut visit: impl FnMut(u32, i32)) {
         let nto = self.nested_types_offset;
         let nts = self.nested_types_size;
         if !(nto > 0 && nts > 0 && nto as u64 + nts as u64 <= self.data.len() as u64) {
-            return map;
+            return;
         }
         let nested_count = (nts as u32) / 4;
         let nested_base = nto as usize;
@@ -1922,18 +1997,20 @@ impl Parser {
             for k in nested_start as u32..end {
                 let child = rd_i32(&self.data, nested_base + k as usize * 4);
                 if child >= 0 && (child as u32) < total {
-                    map[child as usize] = pi as i32;
+                    visit(child as u32, pi as i32);
                 }
             }
         }
-        map
     }
 
     // --- field defaults -----------------------------------------------------------
 
-    /// C++ `TryDecodeStringDefault`: decodes the FieldDefault blob at
-    /// `data_index` as an ECMA-335 compressed-length string, sanitised to
-    /// valid UTF-8 the same way (malformed sequences become U+FFFD).
+    /// Decodes the FieldDefault blob at `data_index` as a length-prefixed
+    /// string when it looks like one, sanitised to valid UTF-8 (malformed
+    /// sequences become U+FFFD). The caller does not know the constant's type,
+    /// so a blob that is not string-shaped yields `None`, and so does a null
+    /// string. The length is libil2cpp's compressed int32 from v28 on and a raw
+    /// little-endian int32 before.
     /// `Cow::Borrowed` points into the file buffer whenever sanitising left
     /// the bytes unchanged; `Cow::Owned` only when a replacement happened.
     pub fn try_decode_string_default(&self, data_index: i32) -> Option<Cow<'_, [u8]>> {
@@ -1950,38 +2027,12 @@ impl Parser {
         }
         let base = &self.data[base_off..base_off + avail as usize];
 
-        // ECMA-335 §II.23.2 compressed *signed* integer — the unsigned bits
-        // give 2*length (low bit is the sign), so right-shift by 1.
-        let b0 = base[0];
-        if b0 == 0xFF {
-            return Some(Cow::Borrowed(&[])); // null-string sentinel
-        }
-        let (encoded, header_len): (u32, i32) = if (b0 & 0x80) == 0 {
-            (u32::from(b0), 1)
-        } else if (b0 & 0xC0) == 0x80 {
-            if avail < 2 {
-                return None;
-            }
-            ((u32::from(b0 & 0x3F) << 8) | u32::from(base[1]), 2)
-        } else if (b0 & 0xE0) == 0xC0 {
-            if avail < 4 {
-                return None;
-            }
-            (
-                (u32::from(b0 & 0x1F) << 24)
-                    | (u32::from(base[1]) << 16)
-                    | (u32::from(base[2]) << 8)
-                    | u32::from(base[3]),
-                4,
-            )
+        let (length, header_len) = if self.version >= 28 {
+            read_compressed_length(base)?
         } else {
-            return None;
+            let raw: [u8; 4] = base.get(..4)?.try_into().ok()?;
+            (u32::try_from(i32::from_le_bytes(raw)).ok()?, 4)
         };
-        // bit 0 == 1 means negative — invalid for a string length.
-        if (encoded & 1) != 0 {
-            return None;
-        }
-        let length = encoded >> 1;
         if length == 0 {
             return Some(Cow::Borrowed(&[]));
         }
@@ -1992,6 +2043,12 @@ impl Parser {
             return None;
         }
         let p = &base[header_len as usize..header_len as usize + length as usize];
+
+        // Before v28 every small int constant is also a plausible length, so the
+        // bytes must be clean text to count as a string.
+        if self.version < 28 && (p.contains(&0) || std::str::from_utf8(p).is_err()) {
+            return None;
+        }
 
         // Heuristic on the first 32 bytes only.
         let sample = length.min(32);
@@ -2013,7 +2070,7 @@ impl Parser {
             }
         }
 
-        let out = sanitize_utf8(p);
+        let out = sanitize_utf8(p)?;
         if out == p {
             Some(Cow::Borrowed(p))
         } else {
@@ -2041,7 +2098,7 @@ impl Parser {
     }
 
     /// C++ `FindFieldDefault`: the FieldDefault row for a global field index
-    /// (first match). D-L12: builds a lazy `OnceLock` index for O(1) lookup.
+    /// (first match).
     pub fn find_field_default(&self, global_field_index: i32) -> Option<FieldDefaultBlob<'_>> {
         if !self.tables_loaded {
             return None;
@@ -2055,18 +2112,21 @@ impl Parser {
             return None;
         }
 
-        let index = self.field_default_map.get_or_init(|| {
+        let index = cached_or_build(&self.field_default_map, || {
             let mut map = HashMap::new();
-            let _ = map.try_reserve(row_count as usize);
+            // Room for every row, so no insert below reallocates.
+            map.try_reserve(row_count as usize).ok()?;
             for i in 0..row_count {
                 let (field_index, _, _) = self.read_field_default_row(i, row_size);
-                // Preserve exact linear-scan first-match semantics on duplicates.
+                // First match, as in the linear scan.
                 map.entry(field_index).or_insert(i);
             }
-            map
+            Some(map)
         });
-
-        let &row_idx = index.get(&global_field_index)?;
+        let row_idx = match index {
+            Some(index) => *index.get(&global_field_index)?,
+            None => self.find_field_default_row_linear(global_field_index, row_count, row_size)?,
+        };
         let (field_index, type_index, data_index) =
             self.read_field_default_row(row_idx, row_size);
         let mut data: &[u8] = &[];
@@ -2085,6 +2145,15 @@ impl Parser {
         })
     }
 
+    fn find_field_default_row_linear(
+        &self,
+        global_field_index: i32,
+        row_count: u32,
+        row_size: usize,
+    ) -> Option<u32> {
+        (0..row_count).find(|&i| self.read_field_default_row(i, row_size).0 == global_field_index)
+    }
+
     /// v38 parameters.count (C++ `parametersCount_`); 0 before v38.
     pub fn parameters_section_count(&self) -> i64 {
         self.parameters_count
@@ -2101,19 +2170,60 @@ impl Parser {
     }
 }
 
+/// libil2cpp's `ReadCompressedInt32` for a string length: the value and the
+/// bytes it took, or `None` for a negative length (an odd encoding, which
+/// includes the -1 of a null string and the 0xFF lead), a lead byte of no
+/// string this decoder accepts (0xF0 and 0xFE lengths are beyond its cap), or a
+/// truncated blob.
+fn read_compressed_length(base: &[u8]) -> Option<(u32, i32)> {
+    let b0 = *base.first()?;
+    let (encoded, header_len) = if (b0 & 0x80) == 0 {
+        (u32::from(b0), 1)
+    } else if (b0 & 0xC0) == 0x80 {
+        ((u32::from(b0 & 0x3F) << 8) | u32::from(*base.get(1)?), 2)
+    } else if (b0 & 0xE0) == 0xC0 {
+        let rest = base.get(1..4)?;
+        (
+            (u32::from(b0 & 0x1F) << 24)
+                | (u32::from(rest[0]) << 16)
+                | (u32::from(rest[1]) << 8)
+                | u32::from(rest[2]),
+            4,
+        )
+    } else {
+        return None;
+    };
+    if (encoded & 1) != 0 {
+        return None;
+    }
+    Some((encoded >> 1, header_len))
+}
+
 /// The UTF-8 sanitiser from C++ `TryDecodeStringDefault`, byte for byte:
 /// ASCII passes, a lead byte with the right number of continuation bytes
 /// passes (overlong 3/4-byte forms and surrogates included, exactly as the
 /// C++ accepts them), anything else becomes U+FFFD and advances one byte.
-fn sanitize_utf8(p: &[u8]) -> Vec<u8> {
+/// `None` when the result cannot be allocated.
+fn sanitize_utf8(p: &[u8]) -> Option<Vec<u8>> {
+    // Measured first, so the result is allocated once at its exact size (every
+    // byte of a malformed run becomes three).
+    let mut len = 0usize;
+    for_each_sanitized(p, |s| len += s.len());
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).ok()?;
+    for_each_sanitized(p, |s| out.extend_from_slice(s));
+    Some(out)
+}
+
+/// Calls `emit` with the pieces of the sanitised form of `p`, in order.
+fn for_each_sanitized(p: &[u8], mut emit: impl FnMut(&[u8])) {
     const REPLACEMENT: [u8; 3] = [0xEF, 0xBF, 0xBD];
     let length = p.len();
-    let mut out = Vec::with_capacity(length);
     let mut i = 0usize;
     while i < length {
         let c = p[i];
         if c < 0x80 {
-            out.push(c);
+            emit(&p[i..=i]);
             i += 1;
             continue;
         }
@@ -2124,22 +2234,21 @@ fn sanitize_utf8(p: &[u8]) -> Vec<u8> {
         } else if (c & 0xF8) == 0xF0 && c <= 0xF4 {
             3
         } else {
-            out.extend_from_slice(&REPLACEMENT);
+            emit(&REPLACEMENT);
             i += 1;
             continue;
         };
         if i + need >= length {
-            out.extend_from_slice(&REPLACEMENT);
+            emit(&REPLACEMENT);
             i += 1;
             continue;
         }
         if !p[i + 1..=i + need].iter().all(|&b| (b & 0xC0) == 0x80) {
-            out.extend_from_slice(&REPLACEMENT);
+            emit(&REPLACEMENT);
             i += 1;
             continue;
         }
-        out.extend_from_slice(&p[i..=i + need]);
+        emit(&p[i..=i + need]);
         i += need + 1;
     }
-    out
 }

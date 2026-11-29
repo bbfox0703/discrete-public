@@ -4,9 +4,8 @@
 //
 // Once located, the runtime types[] table maps a metadata FieldDefault's
 // `typeIndex` to an `Il2CppType*`, whose tag byte tells us how the field's
-// default value blob was encoded (compressed-int / raw LE / float / string).
-// This unlocks type-aware decode for non-enum const literals — see Phase 5
-// segment 2d follow-up in plan.md.
+// default value blob was encoded (compressed-int / raw LE / float / string),
+// which makes type-aware decode of const literals possible.
 #pragma once
 
 #include <cstddef>
@@ -33,15 +32,5 @@ std::size_t        TypesCount();
 // Returns 0 on failure (registration missing, index out of range,
 // unreadable type pointer).
 std::uint8_t GetTypeTag(std::int32_t typeIndex);
-
-// Phase 28b-v3.1 — `metadataUsages` array exposure.
-// Layout at registration + 0x70 (count u64) + 0x78 (ptr).
-// Each entry is `void**` — pointing to a SLOT that AOT code reads to
-// get a resolved metadata pointer (Il2CppClass* / Il2CppType* / etc.).
-// The lazy-init slots `IL2CPPLazyInitSlotScanner` finds in `.text` are
-// EXACTLY the slots pointed to by entries of this array. Decoding a
-// metadata-usage token's `index` field selects the entry directly.
-const void* const* MetadataUsagesArray();
-std::size_t        MetadataUsagesCount();
 
 }  // namespace Discrete::IL2CPP::MetadataRegistration

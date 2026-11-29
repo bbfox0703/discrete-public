@@ -171,6 +171,20 @@ const char* BackendName(Backend b) noexcept {
     }
 }
 
+Backend ProbeBackend(std::wstring* monoModuleName) {
+    // IL2CPP wins if both somehow appear (shouldn't happen).
+    if (ModuleHelper::GetModuleBase(MagicStrings::ModuleIL2CPP) != nullptr) {
+        return Backend::IL2CPP;
+    }
+    for (const wchar_t* name : {MagicStrings::ModuleMonoBdwgc, MagicStrings::ModuleMonoLegacy}) {
+        if (ModuleHelper::GetModuleBase(name) != nullptr) {
+            if (monoModuleName != nullptr) *monoModuleName = name;
+            return Backend::Mono;
+        }
+    }
+    return Backend::Unknown;
+}
+
 DetectionResult Detect() {
     DetectionResult r;
 
@@ -188,16 +202,7 @@ DetectionResult Detect() {
         }
     }
 
-    // Backend sniff. IL2CPP wins if both somehow appear (shouldn't happen).
-    if (ModuleHelper::GetModuleBase(MagicStrings::ModuleIL2CPP) != nullptr) {
-        r.backend = Backend::IL2CPP;
-    } else if (ModuleHelper::GetModuleBase(MagicStrings::ModuleMonoBdwgc) != nullptr) {
-        r.backend = Backend::Mono;
-        r.monoModuleName = MagicStrings::ModuleMonoBdwgc;
-    } else if (ModuleHelper::GetModuleBase(MagicStrings::ModuleMonoLegacy) != nullptr) {
-        r.backend = Backend::Mono;
-        r.monoModuleName = MagicStrings::ModuleMonoLegacy;
-    }
+    r.backend = ProbeBackend(&r.monoModuleName);
 
     // Engine metadata (cheap file reads; safe even if backend == Unknown).
     r.unityVersion    = ExtractUnityVersion(r.gameDataDir);

@@ -2,17 +2,15 @@ using System.Collections.Generic;
 
 namespace UnityDumpUI.Core.Services;
 
-/// <summary>Phase 29g-1 — per-snapshot string interning.
+/// <summary>Per-snapshot string interning.
 /// <para/>
 /// A freshly deserialized snapshot holds millions of <see cref="SnapshotFieldEntry"/>
 /// objects, each with its own distinct <c>string</c> instances for the field
 /// Name / Type / declaring-type (From) and the owning class's Assembly /
 /// Namespace / Name — even though the distinct <em>values</em> number only a
 /// few thousand (<c>"System.Int32"</c>, <c>"MainGame/PLY_WORK"</c>, <c>"_hp"</c>…
-/// repeated across every instance). Phase 29g-0b measured ~5.2 GB of
-/// <see cref="string"/> across ~55M objects pre-29g-2; the bulk that survives
-/// the FieldIndex removal is these duplicated metadata strings in the Classes
-/// tree.
+/// repeated across every instance). These duplicates are the bulk of the
+/// strings retained by the Classes tree.
 /// <para/>
 /// <see cref="Intern"/> walks the tree once after deserialize and collapses each
 /// distinct metadata value to a single shared instance using a <em>local</em>
@@ -60,7 +58,7 @@ public static class SnapshotInterner
         f.Name = P(pool, f.Name);
         f.Type = P(pool, f.Type);
         if (f.From is { } from) f.From = P(pool, from);
-        // Phase 30a-2: the compacted value text (ValueRaw) repeats heavily across
+        // The compacted value text (ValueRaw) repeats heavily across
         // instances (0 / 1 / true / false / common ints + floats), so dedup it
         // too — unlike the inherently-unique Ptr / Address / StringValue, which
         // we still leave alone.
@@ -68,7 +66,7 @@ public static class SnapshotInterner
         if (f.ArrayElements is { } arr)
         {
             if (arr.ElementType is { } et) arr.ElementType = P(pool, et);
-            // Layer B (Phase 29f): reference-array element inner fields nest one
+            // Layer B: reference-array element inner fields nest one
             // level — dedup their Name/Type/From against the same pool.
             foreach (var el in arr.Elements)
             {

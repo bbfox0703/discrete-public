@@ -1,4 +1,4 @@
-// ClassShortlistEngineTests — Phase 29e-3.
+// ClassShortlistEngineTests — class shortlist scoring.
 //
 // Covers the Stage 0 class-scoring engine:
 //   * instance-count aggregation (incl. chunked class entries)
@@ -364,5 +364,29 @@ public class ClassShortlistEngineTests
 
         Assert.DoesNotContain("more", row.FieldPreviewDisplay);
         Assert.Equal("f0, f1, f2", row.FieldPreviewDisplay);
+    }
+
+    [Fact]
+    public void Run_BudgetTruncatedClass_IsMarkedAndExplained()
+    {
+        var full = MakeEnv(MakeClass("Game.Big", "asm", Inst("0x1", IntF("a", 1), IntF("b", 2))));
+        var cut  = MakeClass("Game.Big", "asm");
+        cut.Instances = null;
+        cut.Truncated = "instance_budget";
+        var empty = MakeClass("Game.Empty", "asm");
+
+        var rows = ClassShortlistEngine.Run(
+            new ClassShortlistQuery { Snapshots = new[] { full, MakeEnv(cut, empty) } });
+
+        var big = RowFor(rows, "Game.Big");
+        Assert.True(big.IsTruncated);
+        Assert.Equal(1, big.TruncatedSnaps);
+        Assert.Equal("Instances not captured in 1 of 2 snapshot(s): instance_budget.", big.TruncatedNote);
+        Assert.Contains("⚠", big.InstancesDisplay);
+
+        var none = RowFor(rows, "Game.Empty");
+        Assert.False(none.IsTruncated);
+        Assert.Null(none.TruncatedNote);
+        Assert.DoesNotContain("⚠", none.InstancesDisplay);
     }
 }

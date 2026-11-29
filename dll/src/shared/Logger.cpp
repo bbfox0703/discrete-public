@@ -39,6 +39,7 @@ namespace {
 std::mutex g_mutex;
 fs::path g_logRoot;          // <base>\<pid>
 bool g_initialized = false;
+std::atomic<bool> g_abandoned{false};
 std::atomic<bool> g_sweepDone{false};
 
 const std::unordered_set<std::wstring>& KnownCategories() {
@@ -59,8 +60,8 @@ fs::path LogBaseDirectory() {
     if (n > 0 && n < MAX_PATH) {
         return fs::path(buf) / MagicStrings::LogRootSubpath;
     }
-    // A-L11: use non-throwing temp_directory_path(ec) so Log::Init() inside
-    // DllMain can never throw std::filesystem::filesystem_error.
+    // The non-throwing temp_directory_path(ec), so Log::Init() inside DllMain can
+    // never throw std::filesystem::filesystem_error.
     std::error_code ec;
     fs::path base = fs::temp_directory_path(ec);
     if (ec || base.empty()) {
@@ -302,7 +303,12 @@ void SweepLogBase(const fs::path& base, const std::wstring& ownPid, SweepCounts&
 
 }  // namespace
 
+void AbandonForProcessExit() noexcept {
+    g_abandoned.store(true);
+}
+
 void Init() {
+    if (g_abandoned.load()) return;
     try {
         std::lock_guard lock(g_mutex);
         if (g_initialized) return;
@@ -317,6 +323,7 @@ void Init() {
 }
 
 void Write(std::wstring_view category, std::string_view message) {
+    if (g_abandoned.load()) return;
     try {
         std::lock_guard lock(g_mutex);
         if (!g_initialized) return;
@@ -332,10 +339,10 @@ void Write(std::wstring_view category, std::string_view message) {
 
         RotateIfNeeded(dir);
 
-        // A-L11: Open with FILE_APPEND_DATA + full sharing (including DELETE)
-        // and emit the full formatted line in a single WriteFile call. The
-        // kernel guarantees FILE_APPEND_DATA writes land atomically at EOF
-        // across separate Logger copies (proxy / backend / second DLL) and
+        // Open with FILE_APPEND_DATA + full sharing (including DELETE) and emit
+        // the full formatted line in a single WriteFile call. The kernel
+        // guarantees FILE_APPEND_DATA writes land atomically at EOF across
+        // separate Logger copies (proxy / backend / second DLL) and
         // FILE_SHARE_DELETE allows concurrent rotation without sharing errors.
         fs::path file = dir / MagicStrings::LogCurrentFileName;
         std::string line = Timestamp();

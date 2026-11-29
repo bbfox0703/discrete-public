@@ -7,15 +7,19 @@
 #include "MainThreadDispatcher.h"
 #include "PipeLineBuffer.h"
 #include "PipeSecurity.h"
+#include "RuntimeGate.h"
 #include "ScanCancel.h"
 
 #include <windows.h>
+#include <process.h>   // _beginthreadex
 
 #include <algorithm>
 #include <atomic>
+#include <cwchar>
 #include <mutex>
+#include <optional>
 #include <string>
-#include <thread>  // Phase 22f: detached worker thread per client
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -28,39 +32,174 @@ namespace {
 
 std::mutex g_mutex;
 std::unordered_map<std::string, Handler> g_handlers;
-// A-L20: Command names marked as heavy batch/scan/xref/snapshot RPCs.
+// Command names passed to MarkHeavyCommands.
 std::unordered_set<std::string> g_heavyCommands;
-// Per-client disconnect hooks keyed by name (idempotent by key — A-L2).
-// Fires once per accepted-client lifetime. Read-mostly: written at init,
+// Per-client disconnect hooks keyed by name. Read-mostly: written at init,
 // snapshotted under g_mutex on every disconnect.
 std::vector<std::pair<std::string, DisconnectHook>> g_disconnectHooks;
-std::thread g_worker;
+
+// Serializes Start and Stop.
+std::mutex g_lifecycleMutex;
 std::atomic<bool> g_running{false};
+// Manual-reset event, signalled while the server is stopped. Created once and
+// never closed: client workers wait on it without synchronization and can
+// outlive the drain in Stop().
 HANDLE g_stopEvent = nullptr;
-// In-flight per-client ServeClient threads. The acceptor increments this
-// synchronously BEFORE detaching each worker, and the worker decrements it
-// at exit. Stop() waits for it to reach zero so a subsequent FreeLibrary
-// (the "Unload Discrete DLL" path) can't unmap the module while a client
-// thread is still running its code — that race was the unload-time CTD.
+// The clients served at a time, whichever name they came in by.
+//
+// The limit is on all names together, and an instance is offered only while a slot is
+// free: a client that cannot be served is refused at its open, as a full pipe refuses
+// it. Connected and left unanswered, a client without a read timeout would hang.
+constexpr int kMaxClients = 4;
+
+// Counts the slots and shows the count to waiting acceptors: exactly one of the two
+// manual-reset events is signalled. They have the lifetime of g_stopEvent.
+class ClientSlots {
+public:
+    // Creates the events on the first call.
+    bool Init() noexcept {
+        if (freeEvent_ == nullptr) freeEvent_ = ::CreateEventW(nullptr, TRUE, TRUE, nullptr);
+        if (fullEvent_ == nullptr) fullEvent_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        return freeEvent_ != nullptr && fullEvent_ != nullptr;
+    }
+    HANDLE FreeEvent() const noexcept { return freeEvent_; }
+    HANDLE FullEvent() const noexcept { return fullEvent_; }
+
+    bool TryAcquire() noexcept {
+        ::AcquireSRWLockExclusive(&lock_);
+        const bool got = used_ < kMaxClients;
+        if (got && ++used_ == kMaxClients) {
+            ::ResetEvent(freeEvent_);
+            ::SetEvent(fullEvent_);
+        }
+        ::ReleaseSRWLockExclusive(&lock_);
+        return got;
+    }
+    void Release() noexcept {
+        ::AcquireSRWLockExclusive(&lock_);
+        --used_;
+        ::ResetEvent(fullEvent_);
+        ::SetEvent(freeEvent_);
+        ::ReleaseSRWLockExclusive(&lock_);
+    }
+
+private:
+    SRWLOCK lock_ = SRWLOCK_INIT;
+    int     used_ = 0;
+    HANDLE  freeEvent_ = nullptr;
+    HANDLE  fullEvent_ = nullptr;
+};
+
+ClientSlots g_slots;
+// In-flight per-client workers. Incremented on the acceptor thread before the
+// worker is detached and decremented as the worker's last act, so once the
+// acceptors are gone the count covers every live worker.
 std::atomic<int> g_activeClients{0};
-// C-L6: Per-worker connection id (0 off-worker / in unit tests).
+
+// One pipe name and the thread that offers instances of it. The names do not wait
+// for each other: whatever happens to one, the other is served.
+struct Endpoint {
+    explicit Endpoint(const char* tag) noexcept : label(tag) {}
+
+    const char* const label;
+    // Null while the name is not to be served.
+    std::atomic<const wchar_t*> name{nullptr};
+    // A raw handle, not a std::thread: process exit runs this module's static
+    // destructors with the server still up, and destroying a joinable std::thread
+    // ends the process with a fast-fail. Kept after a Stop() that timed out, so
+    // the next Start() can tell whether that thread is gone.
+    HANDLE thread = nullptr;
+    // Manual-reset event, signalled once the running acceptor knows whether it got
+    // the name. Same lifetime as g_stopEvent.
+    HANDLE firstInstanceEvent = nullptr;
+    // Instances of this process, from CreateNamedPipeW to after CloseHandle.
+    std::atomic<int> openInstances{0};
+};
+
+Endpoint g_own{"own"};          // MagicStrings::PipeNamePrefix + pid
+Endpoint g_legacy{"legacy"};    // MagicStrings::LegacyPipeName
+// g_own.name points here unless a test set another name.
+wchar_t g_ownNameBuffer[64] = {};
+
+// Per-worker connection id (0 off-worker).
 thread_local std::uint64_t t_currentClientId = 0;
-// A-L20: True once this client worker has dispatched any heavy command.
+// True once this client worker has dispatched any heavy command.
 thread_local bool t_clientRanHeavyRpc = false;
+
+#if defined(DISCRETE_PIPE_SERVER_TESTING)
+std::atomic<bool> g_testNames{false};
+std::atomic<void (*)()> g_testBeforeDispatch{nullptr};
+#endif
 
 constexpr DWORD kPipeBufferSize = 64 * 1024;
 
-// Upper bound on how long Stop() waits for the acceptor thread. It normally
-// exits in milliseconds once g_stopEvent is signalled; this only exists so the
-// DllMain/loader-lock path can never deadlock. Matches the ~2 s cap already
-// used below for in-flight client workers.
+// Upper bound on each wait in Stop(), so it can never block its caller for good
+// behind a thread that is stalled in an OS call.
 constexpr DWORD kWorkerExitTimeoutMs = 2000;
 
-void LogPipe(const std::string& msg) {
-    Log::Write(MagicStrings::LogCategoryPipe, msg);
+// Callable from catch blocks and noexcept code: building the text may itself run
+// out of memory, and a lost log line is better than a lost game.
+void LogPipe(const char* text, const char* detail = "") noexcept {
+    try {
+        Log::Write(MagicStrings::LogCategoryPipe, std::string(text) + detail);
+    } catch (...) {
+    }
+}
+void LogPipe(const std::string& text) noexcept { LogPipe(text.c_str()); }
+
+// One named-pipe instance, disconnected and closed on destruction.
+class PipeInstance {
+public:
+    PipeInstance(HANDLE h, Endpoint& endpoint) noexcept : handle_(h), endpoint_(&endpoint) {
+        if (Valid()) endpoint_->openInstances.fetch_add(1, std::memory_order_acq_rel);
+    }
+    PipeInstance(PipeInstance&& other) noexcept
+        : handle_(std::exchange(other.handle_, INVALID_HANDLE_VALUE)), endpoint_(other.endpoint_) {}
+    PipeInstance& operator=(PipeInstance&&) = delete;
+    ~PipeInstance() noexcept { Close(); }
+
+    bool   Valid() const noexcept { return handle_ != INVALID_HANDLE_VALUE; }
+    HANDLE Get() const noexcept { return handle_; }
+
+    void Close() noexcept {
+        if (!Valid()) return;
+        ::DisconnectNamedPipe(handle_);
+        ::CloseHandle(handle_);
+        handle_ = INVALID_HANDLE_VALUE;
+        endpoint_->openInstances.fetch_sub(1, std::memory_order_acq_rel);
+    }
+
+private:
+    HANDLE    handle_;
+    Endpoint* endpoint_;
+};
+
+// One slot of g_slots, given back on destruction.
+class ClientSlot {
+public:
+    ClientSlot() noexcept = default;
+    ClientSlot(ClientSlot&& other) noexcept : held_(std::exchange(other.held_, false)) {}
+    ClientSlot& operator=(ClientSlot&&) = delete;
+    ~ClientSlot() noexcept { Release(); }
+
+    bool TryAcquire() noexcept {
+        held_ = g_slots.TryAcquire();
+        return held_;
+    }
+    void Release() noexcept {
+        if (std::exchange(held_, false)) g_slots.Release();
+    }
+
+private:
+    bool held_ = false;
+};
+
+// Sleeps, but wakes at once when the server is stopped.
+void WaitOrStop(DWORD ms) noexcept {
+    ::WaitForSingleObject(g_stopEvent, ms);
 }
 
-// Write `data` then a newline without copying large response buffers (A-L4).
+// Write `data` then a newline without copying large response buffers.
 // Mutates the moved `data` in-place to append '\n' and writes in bounded chunks
 // so peak memory stays 1x (critical on 32-bit targets) and buffers > 2 GiB
 // never truncate DWORD counts. Returns false on failure / disconnect.
@@ -110,12 +249,12 @@ bool WriteLine(HANDLE pipe, std::string data) {
 enum class ReadLineResult {
     Ok,
     Closed,
-    TooLarge,
+    TooLarge,   // the line was skipped; the stream is at the next one
+    Flooded,
 };
 
 // Read until '\n' or disconnect, preserving bytes after '\n' in `rxBuf` for
-// subsequent pipelined requests (A-M2). Reports TooLarge explicitly so the
-// caller can emit a -32600 JSON-RPC error before closing (A-L5).
+// subsequent pipelined requests.
 ReadLineResult ReadLine(HANDLE pipe, Discrete::PipeFraming::LineBuffer& rxBuf, std::string& out) {
     using Discrete::PipeFraming::LineBuffer;
 
@@ -124,6 +263,7 @@ ReadLineResult ReadLine(HANDLE pipe, Discrete::PipeFraming::LineBuffer& rxBuf, s
         auto st = rxBuf.TryPopLine(out);
         if (st == LineBuffer::ExtractStatus::LineReady) return ReadLineResult::Ok;
         if (st == LineBuffer::ExtractStatus::TooLarge)  return ReadLineResult::TooLarge;
+        if (st == LineBuffer::ExtractStatus::Flooded)   return ReadLineResult::Flooded;
     }
 
     char buf[1024];
@@ -162,6 +302,10 @@ ReadLineResult ReadLine(HANDLE pipe, Discrete::PipeFraming::LineBuffer& rxBuf, s
             result = ReadLineResult::TooLarge;
             break;
         }
+        if (st == LineBuffer::ExtractStatus::Flooded) {
+            result = ReadLineResult::Flooded;
+            break;
+        }
     }
     ::CloseHandle(ov.hEvent);
     return result;
@@ -177,363 +321,438 @@ json BuildError(json id, int code, const std::string& message) {
 json Dispatch(const json& request) {
     json id = request.contains("id") ? request["id"] : json(nullptr);
 
-    if (!request.contains("cmd") || !request["cmd"].is_string()) {
-        return BuildError(id, -32600, "missing cmd");
-    }
-    std::string cmd = request["cmd"].get<std::string>();
-
-    Handler handler;
-    bool isHeavy = false;
-    {
-        std::lock_guard lock(g_mutex);
-        auto it = g_handlers.find(cmd);
-        if (it != g_handlers.end()) handler = it->second;
-        isHeavy = g_heavyCommands.contains(cmd);
-    }
-    if (!handler) return BuildError(id, -32601, "unknown cmd: " + cmd);
-    if (isHeavy) t_clientRanHeavyRpc = true;
-
-    // C-L5: Treat omitted, null, or non-object "args" as an empty JSON object
-    // instead of passing null into handlers (where args.value(...) throws 306).
-    json args = (request.contains("args") && request["args"].is_object())
-        ? request["args"]
-        : json::object();
     try {
+        if (!request.contains("cmd") || !request["cmd"].is_string()) {
+            return BuildError(id, -32600, "missing cmd");
+        }
+        const std::string cmd = request["cmd"].get<std::string>();
+
+        Handler handler;
+        bool isHeavy = false;
+        {
+            std::lock_guard lock(g_mutex);
+            auto it = g_handlers.find(cmd);
+            if (it != g_handlers.end()) handler = it->second;
+            isHeavy = g_heavyCommands.contains(cmd);
+        }
+        if (!handler) return BuildError(id, -32601, "unknown cmd: " + cmd);
+        if (isHeavy) t_clientRanHeavyRpc = true;
+
+        // An omitted, null or non-object "args" is an empty object: handlers
+        // call args.value(...), which throws on anything else.
+        const json noArgs = json::object();
+        const json& args = (request.contains("args") && request["args"].is_object())
+            ? request["args"]
+            : noArgs;
         json result = handler(args);
         return json{{"id", std::move(id)}, {"result", std::move(result)}};
     } catch (const std::exception& ex) {
         return BuildError(id, -32000, ex.what());
+    } catch (...) {
+        // Not only std::exception gets here: an IL2CPP export can throw the
+        // runtime's own exception type.
+        return BuildError(id, -32000, "non-standard C++ exception");
     }
 }
 
-void ServeClient(HANDLE pipe) {
-    LogPipe("client connected");
-    // Per-client disconnect monitor (A-M1). A long scan handler runs
-    // SYNCHRONOUSLY on this thread, so while it's running we can't notice the
-    // pipe breaking until it returns (could be minutes). A side thread polls
-    // THIS client's pipe ONLY while THIS client's worker owns a ScanCancel::Scope
-    // (`clientScanDepth > 0`) — never on global scan activity. That guarantees:
-    //   1. A second client (e.g. a CE bridge burst) disconnecting during a
-    //      non-scan RPC never cancels another client's active scan.
-    //   2. PeekNamedPipe never races this worker's own overlapped ReadFile.
-    std::atomic<int> clientScanDepth{0};
-    Discrete::ScanCancel::ClientSlotGuard clientSlotGuard(clientScanDepth);
-    std::atomic<bool> monitorStop{false};
-    std::thread monitor([pipe, &monitorStop, &clientScanDepth]() {
-        while (!monitorStop.load(std::memory_order_relaxed)) {
-            if (clientScanDepth.load(std::memory_order_acquire) > 0) {
-                DWORD avail = 0;
-                if (!::PeekNamedPipe(pipe, nullptr, 0, nullptr, &avail, nullptr)) {
-                    DWORD e = ::GetLastError();
-                    if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED ||
-                        e == ERROR_INVALID_HANDLE) {
-                        Discrete::ScanCancel::RequestCancel();
-                        break;
-                    }
-                }
-            }
-            // Snapshot the handle: Stop() may clear g_stopEvent while this
-            // monitor is still alive (its client is mid-scan and outlived the
-            // drain). A NULL handle makes WaitForSingleObject return WAIT_FAILED
-            // *immediately*, which is neither WAIT_OBJECT_0 nor a delay — the
-            // loop would then spin at 100% CPU for the rest of the scan. Treat
-            // anything that is not a clean signal as "sleep, then re-check".
-            HANDLE stopEvt = g_stopEvent;
-            const DWORD w = stopEvt ? ::WaitForSingleObject(stopEvt, 150)
-                                    : WAIT_FAILED;
-            if (w == WAIT_OBJECT_0) break;
-            if (w != WAIT_TIMEOUT) ::Sleep(150);   // never busy-wait
+// Watches one connection for its client going away while a scan runs.
+//
+// A scan handler runs synchronously on the worker thread, which therefore cannot
+// notice a broken pipe until the handler returns, possibly minutes later. The
+// pipe is probed only while this connection's own scan runs, so PeekNamedPipe
+// never races the worker's overlapped ReadFile.
+//
+// RAII, because the thread reads the worker's stack: whatever leaves ServeClient
+// has to stop and join it first.
+class DisconnectMonitor {
+public:
+    DisconnectMonitor(HANDLE pipe, ScanCancel::ClientToken& token) noexcept
+        : pipe_(pipe), token_(token), done_(::CreateEventW(nullptr, TRUE, FALSE, nullptr)) {
+        if (done_ == nullptr) {
+            LogPipe("no disconnect monitor for this client: CreateEventW failed");
+            return;
         }
-    });
+        try {
+            thread_ = std::thread([this]() noexcept { Run(); });
+        } catch (...) {
+            // The client is served; a scan it abandons runs to its end.
+            LogPipe("no disconnect monitor for this client: thread creation failed");
+        }
+    }
+    ~DisconnectMonitor() noexcept {
+        if (thread_.joinable()) {
+            ::SetEvent(done_);
+            thread_.join();
+        }
+        if (done_ != nullptr) ::CloseHandle(done_);
+    }
+    DisconnectMonitor(const DisconnectMonitor&)            = delete;
+    DisconnectMonitor& operator=(const DisconnectMonitor&) = delete;
+
+private:
+    void Run() noexcept {
+        while (::WaitForSingleObject(done_, kPollMs) == WAIT_TIMEOUT) {
+            if (token_.ActiveCount() == 0) continue;
+            DWORD avail = 0;
+            if (::PeekNamedPipe(pipe_, nullptr, 0, nullptr, &avail, nullptr)) continue;
+            const DWORD e = ::GetLastError();
+            if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED ||
+                e == ERROR_INVALID_HANDLE) {
+                token_.RequestCancel();
+                return;
+            }
+        }
+    }
+
+    static constexpr DWORD kPollMs = 150;
+
+    HANDLE                   pipe_;
+    ScanCancel::ClientToken& token_;
+    HANDLE                   done_;
+    std::thread              thread_;
+};
+
+void ServeClient(HANDLE pipe) {
+    // Connections opened by one program share an owner, which is how cancelScan
+    // reaches a scan that runs on another of its connections.
+    ULONG ownerPid = 0;
+    if (!::GetNamedPipeClientProcessId(pipe, &ownerPid)) ownerPid = 0;
+    LogPipe("client connected, pid ", std::to_string(ownerPid).c_str());
+
+    ScanCancel::ClientToken     token(ownerPid);
+    ScanCancel::ClientSlotGuard slot(token);
+    DisconnectMonitor           monitor(pipe, token);
+
     Discrete::PipeFraming::LineBuffer rxBuf;
     while (g_running.load()) {
         std::string line;
-        ReadLineResult rl = ReadLine(pipe, rxBuf, line);
+        const ReadLineResult rl = ReadLine(pipe, rxBuf, line);
         if (rl == ReadLineResult::TooLarge) {
-            LogPipe("request exceeded 1 MiB line cap — sending -32600 and closing");
-            WriteLine(pipe, BuildError(nullptr, -32600, "request too large").dump());
+            LogPipe("request exceeded the line cap: skipped, answered -32600");
+            if (!WriteLine(pipe, BuildError(nullptr, -32600, "request too large").dump())) break;
+            continue;
+        }
+        if (rl == ReadLineResult::Flooded) {
+            LogPipe("endless request line: client dropped");
             break;
         }
         if (rl != ReadLineResult::Ok) break;
         if (line.empty()) continue;
 
+#if defined(DISCRETE_PIPE_SERVER_TESTING)
+        if (auto hook = g_testBeforeDispatch.load()) hook();
+#endif
+
         json request;
         try {
             request = json::parse(line);
         } catch (const std::exception& ex) {
-            LogPipe(std::string("parse error: ") + ex.what());
-            WriteLine(pipe, BuildError(nullptr, -32700, "invalid json").dump());
+            LogPipe("parse error: ", ex.what());
+            if (!WriteLine(pipe, BuildError(nullptr, -32700, "invalid json").dump())) break;
             continue;
         }
 
         json response = Dispatch(request);
-        // Use error_handler_t::replace so invalid UTF-8 in any field becomes
-        // U+FFFD instead of throwing. Also wrap in try/catch as a final
-        // safety net — uncaught exceptions in the pipe worker would otherwise
-        // tear down the host process.
+        // error_handler_t::replace: invalid UTF-8 in a field becomes U+FFFD
+        // instead of an exception.
         std::string serialized;
         try {
             serialized = response.dump(-1, ' ', false, json::error_handler_t::replace);
         } catch (const std::exception& ex) {
-            LogPipe(std::string("response dump failed: ") + ex.what());
+            LogPipe("response dump failed: ", ex.what());
             const json reqId = request.contains("id") ? request["id"] : json(nullptr);
             serialized = BuildError(reqId, -32603,
                                     std::string("response serialization failed: ") + ex.what()).dump();
         }
         if (!WriteLine(pipe, std::move(serialized))) break;
     }
-    monitorStop.store(true, std::memory_order_relaxed);
-    if (monitor.joinable()) monitor.join();
-    LogPipe("client disconnected");
+    LogPipe("client disconnected, pid ", std::to_string(ownerPid).c_str());
 }
 
-// Phase 22f live-smoke follow-up (2026-05-12, build #284): bumped
-// from 1 to 4 concurrent clients. Phase 11 / 18d ran in
-// "either-bridge-or-DiscreteUI" mode where single-instance was safe
-// (and useful — prevented game-relaunch ghost-pipe confusion). Phase
-// 22's design is "DiscreteUI persistent + CE-Lua-bridge bursts",
-// which contend for the single slot — bridge io.open() returns
-// ERROR_PIPE_BUSY ("Invalid argument" via Lua's CRT translation) the
-// moment DiscreteUI is connected. The fix is twofold:
-//   1. nMaxInstances=kMaxPipeInstances so the kernel allows multiple
-//      live instances of the alive game's DLL.
-//   2. Each accepted client runs on a DETACHED worker thread so the
-//      main loop returns to CreateNamedPipeW immediately and the
-//      NEXT client's connect doesn't wait for the first client's
-//      session to end (could be hours for a held DiscreteUI).
-// Handlers are read-mostly (Mono / IL2CPP runtime walks, address
-// caches); concurrent invocations are tolerated — worst-case race is
-// a duplicate cache fill, not corruption. If a real data race shows
-// up under load we add a per-handler mutex; defensive design isn't
-// worth the complexity until a concrete scenario demands it.
-// Ghost-pipe trade-off (original concern): only relevant during
-// game-relaunch, and DiscreteUI's ConnectWithRetryAsync already
-// tolerates the transient "Pipe is broken" hits that path produces.
-constexpr DWORD kMaxPipeInstances = 4;
-std::atomic<bool> g_acceptorAlive{false};
-
-void WorkerThread() {
-    struct AcceptorAliveGuard {
-        ~AcceptorAliveGuard() noexcept {
-            g_acceptorAlive.store(false, std::memory_order_release);
+void RunDisconnectHooks() {
+    // Snapshot under the mutex so registration cannot race with the iteration.
+    std::vector<std::pair<std::string, DisconnectHook>> hooks;
+    {
+        std::lock_guard lock(g_mutex);
+        hooks = g_disconnectHooks;
+    }
+    for (const auto& entry : hooks) {
+        if (!entry.second) continue;
+        try {
+            entry.second();
+        } catch (const std::exception& ex) {
+            LogPipe("disconnect hook threw: ", ex.what());
+        } catch (...) {
+            LogPipe("disconnect hook threw a non-std exception");
         }
-    } aliveGuard;
+    }
+}
 
+// Body of a client worker thread. noexcept: an exception leaving a thread entry
+// point ends the game, so one that the request loop did not handle costs this
+// client its connection and nothing else.
+void ClientWorker(PipeInstance pipe, ClientSlot slot, std::uint64_t clientId) noexcept {
+    t_currentClientId   = clientId;
+    t_clientRanHeavyRpc = false;
+    try {
+        ServeClient(pipe.Get());
+    } catch (const std::exception& ex) {
+        LogPipe("client worker aborted: ", ex.what());
+    } catch (...) {
+        LogPipe("client worker aborted: non-std exception");
+    }
+    // Before the hooks, which may take their time: the slot is free for the
+    // next client meanwhile.
+    pipe.Close();
+    slot.Release();
+
+    // Hooks do real runtime work (a GC drain). Never while the server is being
+    // stopped, with the game still mutating the heap during teardown.
+    if (g_running.load()) {
+        try {
+            RunDisconnectHooks();
+        } catch (...) {
+            LogPipe("disconnect hooks aborted");
+        }
+    }
+    t_currentClientId   = 0;
+    t_clientRanHeavyRpc = false;
+    g_activeClients.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+// Several clients are connected at once as a matter of course: the UI holds its
+// connections for hours while CE bridge scripts connect for single requests. So
+// each accepted client gets its own worker thread and the acceptor goes straight
+// back to offering the next instance. Handlers are read-mostly; the worst race
+// between two of them is a duplicate cache fill.
+constexpr DWORD kMaxPipeInstances = kMaxClients;   // per name
+
+constexpr DWORD kRetryMinMs = 250;
+constexpr DWORD kRetryMaxMs = 2000;
+
+// Logs a failing operation at most once per interval.
+class ThrottledFailureLog {
+public:
+    void Report(const std::string& text) {
+        const std::uint64_t nowMs = ::GetTickCount64();
+        if (lastMs_ != 0 && nowMs - lastMs_ < kIntervalMs) {
+            ++suppressed_;
+            return;
+        }
+        std::string msg = text;
+        if (suppressed_ > 0) msg += " (suppressed " + std::to_string(suppressed_) + " repeats)";
+        LogPipe(msg);
+        lastMs_     = nowMs;
+        suppressed_ = 0;
+    }
+    void Reset() noexcept {
+        lastMs_     = 0;
+        suppressed_ = 0;
+    }
+
+private:
+    static constexpr std::uint64_t kIntervalMs = 10000;
+    std::uint64_t lastMs_     = 0;
+    std::size_t   suppressed_ = 0;
+};
+
+enum class Offer {
+    Client,      // a client is connected
+    Withdrawn,   // none came before the server was stopped or the slots ran out
+    Gone,        // one came and left again
+    Failed,
+};
+
+// Offers `pipe` to clients until one connects, the slots run out or the server is
+// stopped.
+Offer OfferInstance(HANDLE pipe) {
+    OVERLAPPED ov{};
+    ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (ov.hEvent == nullptr) {
+        LogPipe("CreateEventW failed in the acceptor");
+        WaitOrStop(100);
+        return Offer::Failed;
+    }
+
+    Offer result = Offer::Failed;
+    if (::ConnectNamedPipe(pipe, &ov)) {
+        result = Offer::Client;
+    } else {
+        const DWORD err = ::GetLastError();
+        if (err == ERROR_PIPE_CONNECTED) {
+            result = Offer::Client;
+        } else if (err == ERROR_NO_DATA) {
+            result = Offer::Gone;
+        } else if (err == ERROR_IO_PENDING) {
+            HANDLE waits[3] = { ov.hEvent, g_stopEvent, g_slots.FullEvent() };
+            const DWORD which = ::WaitForMultipleObjects(3, waits, FALSE, INFINITE);
+            // CancelIoEx is asynchronous: wait until the kernel is done with the
+            // stack-resident OVERLAPPED. A client may have won against the cancel.
+            if (which != WAIT_OBJECT_0) ::CancelIoEx(pipe, &ov);
+            DWORD bytes = 0;
+            if (::GetOverlappedResult(pipe, &ov, &bytes, TRUE)) {
+                result = Offer::Client;
+            } else if (which != WAIT_OBJECT_0) {
+                result = Offer::Withdrawn;
+            }
+        }
+    }
+    ::CloseHandle(ov.hEvent);
+    return result;
+}
+
+void SpawnClientWorker(PipeInstance pipe, ClientSlot slot) {
+    static std::atomic<std::uint64_t> s_nextClientId{1};
+    const std::uint64_t clientId = s_nextClientId.fetch_add(1, std::memory_order_relaxed);
+    g_activeClients.fetch_add(1, std::memory_order_acq_rel);
+    try {
+        std::thread([p = std::move(pipe), s = std::move(slot), clientId]() mutable noexcept {
+            ClientWorker(std::move(p), std::move(s), clientId);
+        }).detach();
+    } catch (...) {
+        g_activeClients.fetch_sub(1, std::memory_order_acq_rel);
+        LogPipe("failed to spawn a client worker thread");
+    }
+}
+
+void AcceptLoop(Endpoint& endpoint) {
     Discrete::PipeSecurity::ScopedPipeSecurityAttributes pipeSec;
     if (!pipeSec.IsValid()) {
         LogPipe("WARN: failed to construct user+SYSTEM pipe security descriptor; using default DACL");
     }
 
-    LogPipe("pipe server started");
-    bool firstInstance = true;
-    std::uint64_t lastCreateFailLogMs = 0;
-    std::size_t suppressedCreateFails = 0;
-    constexpr std::uint64_t kCreateFailLogThrottleMs = 10000;
+    ThrottledFailureLog failures;
+    bool refusalLogged = false;
+    DWORD retryMs = kRetryMinMs;
+    // The instance for the next client. While no slot is free it is kept parked:
+    // disconnected, so that nobody can open it, and the name stays this process's.
+    std::optional<PipeInstance> next;
 
     while (g_running.load()) {
-        HANDLE pipe = ::CreateNamedPipeW(
-            MagicStrings::PipeName,
+        HANDLE freeOrStop[2] = { g_stopEvent, g_slots.FreeEvent() };
+        const bool full = ::WaitForSingleObject(g_slots.FreeEvent(), 0) != WAIT_OBJECT_0;
+        if (full) {
+            if (next) ::DisconnectNamedPipe(next->Get());
+            // Without any instance one has to be made all the same, for the name.
+            if (next || endpoint.openInstances.load(std::memory_order_acquire) > 0) {
+                ::WaitForMultipleObjects(2, freeOrStop, FALSE, INFINITE);
+                continue;
+            }
+        }
+        if (next) {
+            const Offer offer = OfferInstance(next->Get());
+            ClientSlot slot;
+            if (offer == Offer::Client && g_running.load() && slot.TryAcquire()) {
+                PipeInstance pipe = std::move(*next);
+                next.reset();
+                SpawnClientWorker(std::move(pipe), std::move(slot));
+            } else if (offer == Offer::Failed) {
+                next.reset();
+            } else {
+                // Also a client that took the other name's last slot's place: it is
+                // refused here, and not connected and left waiting.
+                ::DisconnectNamedPipe(next->Get());
+            }
+            continue;
+        }
+
+        // FILE_FLAG_FIRST_PIPE_INSTANCE while this process owns no instance: the
+        // name is then either free or someone else's, and it must not be shared
+        // with another process. The legacy name belongs to whichever game came
+        // first, and nothing restarts this server, so a refusal is retried for as
+        // long as the server is meant to run.
+        const bool firstInstance = endpoint.openInstances.load(std::memory_order_acquire) == 0;
+        const HANDLE created = ::CreateNamedPipeW(
+            endpoint.name.load(),
             Discrete::PipeSecurity::MakePipeOpenMode(firstInstance),
             Discrete::PipeSecurity::MakePipeMode(),
-            kMaxPipeInstances,                                  // nMaxInstances
+            kMaxPipeInstances,
             kPipeBufferSize, kPipeBufferSize, 0, pipeSec.Get());
-        if (pipe == INVALID_HANDLE_VALUE) {
-            DWORD err = ::GetLastError();
-            // A-M3: FILE_FLAG_FIRST_PIPE_INSTANCE returns ERROR_ACCESS_DENIED
-            // when another process already owns \\.\pipe\DiscreteBfx. Refuse to
-            // hijack or silently share the pipe name.
-            if (firstInstance && err == ERROR_ACCESS_DENIED) {
-                LogPipe("CreateNamedPipeW rejected (ERROR_ACCESS_DENIED on "
-                        "FILE_FLAG_FIRST_PIPE_INSTANCE) — pipe name already "
-                        "owned by another process; stopping pipe server");
-                g_running.store(false);
-                break;
+        const DWORD err = created != INVALID_HANDLE_VALUE ? ERROR_SUCCESS : ::GetLastError();
+        if (err == ERROR_SUCCESS) next.emplace(created, endpoint);
+        ::SetEvent(endpoint.firstInstanceEvent);
+        if (!next) {
+            std::string msg = std::string(endpoint.label) + " pipe: CreateNamedPipeW failed: " +
+                              std::to_string(err);
+            const bool refused = firstInstance && err == ERROR_ACCESS_DENIED;
+            if (refused) {
+                msg += " (the pipe name is owned by another process; retrying until it is free)";
+            } else if (err == ERROR_PIPE_BUSY) {
+                msg += " (all " + std::to_string(kMaxPipeInstances) + " slots in use)";
             }
-            // A-L6: throttle repeated slot-full / transient creation failures
-            // instead of writing a log line every 500 ms.
-            const std::uint64_t nowMs = ::GetTickCount64();
-            if (lastCreateFailLogMs == 0 ||
-                (nowMs - lastCreateFailLogMs) >= kCreateFailLogThrottleMs) {
-                std::string msg = "CreateNamedPipeW failed: " + std::to_string(err);
-                if (err == ERROR_PIPE_BUSY) {
-                    msg += " (ERROR_PIPE_BUSY — all " + std::to_string(kMaxPipeInstances) +
-                           " slots in use)";
-                }
-                if (suppressedCreateFails > 0) {
-                    msg += " (suppressed " + std::to_string(suppressedCreateFails) + " repeats)";
-                    suppressedCreateFails = 0;
-                }
-                LogPipe(msg);
-                lastCreateFailLogMs = nowMs;
-            } else {
-                ++suppressedCreateFails;
-            }
-            ::Sleep(500);
+            // Another game may hold the legacy name for hours: that is said once.
+            if (!refused || !refusalLogged) failures.Report(msg);
+            refusalLogged = refused;
+            // A full pipe frees up whenever a client leaves, so it is not backed off.
+            const bool busy = err == ERROR_PIPE_BUSY;
+            WaitOrStop(busy ? kRetryMinMs : retryMs);
+            retryMs = busy ? kRetryMinMs : (std::min)(retryMs * 2, kRetryMaxMs);
             continue;
         }
-        firstInstance = false;
-        lastCreateFailLogMs = 0;
-        suppressedCreateFails = 0;
+        if (refusalLogged) LogPipe(endpoint.label, " pipe: the name is ours now");
+        failures.Reset();
+        refusalLogged = false;
+        retryMs = kRetryMinMs;
+    }
+}
 
-        OVERLAPPED ov{};
-        ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (ov.hEvent == nullptr) {
-            // A-L6: never pass a NULL event to WaitForMultipleObjects (would
-            // return WAIT_FAILED immediately and busy-spin).
-            LogPipe("CreateEventW failed in WorkerThread: " + std::to_string(::GetLastError()));
-            ::CloseHandle(pipe);
-            ::Sleep(100);
-            continue;
-        }
-
-        BOOL connected = ::ConnectNamedPipe(pipe, &ov);
-        DWORD err = ::GetLastError();
-        bool ready = false;
-        if (!connected && err == ERROR_PIPE_CONNECTED) {
-            ready = true;
-        } else if (!connected && err == ERROR_IO_PENDING) {
-            HANDLE waits[2] = { ov.hEvent, g_stopEvent };
-            DWORD which = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-            if (which == WAIT_OBJECT_0) {
-                DWORD bytes = 0;
-                ready = ::GetOverlappedResult(pipe, &ov, &bytes, FALSE) != FALSE;
-            } else {
-                ::CancelIoEx(pipe, &ov);
-                // Drain the cancellation (bWait=TRUE) before ov leaves scope —
-                // CancelIoEx is async; the kernel may still write the
-                // completion status into the stack-resident OVERLAPPED.
-                DWORD bytes = 0;
-                ::GetOverlappedResult(pipe, &ov, &bytes, TRUE);
-            }
-        }
-
-        ::CloseHandle(ov.hEvent);
-
-        if (!g_running.load()) {
-            ::CloseHandle(pipe);
-            break;
-        }
-
-        if (ready) {
-            // Detach a worker thread per accepted client. ServeClient
-            // is the per-client request-response loop (lifetime =
-            // until client disconnects). Detaching means the main
-            // WorkerThread loop immediately returns to
-            // CreateNamedPipeW for the next client — concurrent
-            // DiscreteUI + bridge slot in cleanly.
-            //
-            // Lifetime / cleanup (A-L2): on Stop(), g_running becomes false,
-            // g_stopEvent is signalled, in-flight scans are cancelled and
-            // pending main-thread work is aborted, and Stop() waits up to
-            // kWorkerExitTimeoutMs (2 s) for g_activeClients to drain to 0
-            // before closing g_stopEvent.
-            //
-            // Disconnect hooks fire AFTER ::DisconnectNamedPipe so the
-            // OS-side pipe object is already torn down — backends are
-            // free to take their time inside the hook (e.g. a Mono GC
-            // drain after a heavy RPC) without holding the pipe slot open
-            // against the next ::CreateNamedPipeW in the main loop. Hooks
-            // run on the per-client worker thread which is about to exit
-            // anyway, so no extra thread cost.
-            // Count this worker BEFORE detaching (synchronously, on the
-            // acceptor thread) so that once Stop() has joined the acceptor,
-            // g_activeClients reflects every live worker — no spawn can slip
-            // in after Stop() starts waiting.
-            g_activeClients.fetch_add(1, std::memory_order_relaxed);
-            static std::atomic<std::uint64_t> g_nextClientId{1};
-            const std::uint64_t workerClientId = g_nextClientId.fetch_add(1, std::memory_order_relaxed);
-            try {
-              std::thread([pipe, workerClientId]() {
-                // C-L6 + A-L20: Bind this worker's unique connection id and
-                // reset its per-client heavy-RPC latch for the full lifetime
-                // of its RPCs AND disconnect hooks.
-                struct ClientWorkerStateGuard {
-                    explicit ClientWorkerStateGuard(std::uint64_t id) noexcept {
-                        t_currentClientId   = id;
-                        t_clientRanHeavyRpc = false;
-                    }
-                    ~ClientWorkerStateGuard() noexcept {
-                        t_currentClientId   = 0;
-                        t_clientRanHeavyRpc = false;
-                    }
-                } clientStateGuard(workerClientId);
-                // Exception barrier for the WHOLE thread body. This is a detached
-                // std::thread, so anything escaping its function calls
-                // std::terminate and takes the GAME process down with it. Dispatch
-                // guards handler exceptions, but plenty of allocation happens
-                // outside that guard — ReadLine growing its buffer, the json
-                // id/cmd extraction in Dispatch itself, and even BuildError inside
-                // Dispatch's own catch (which re-throws if the original exception
-                // was bad_alloc). A DLL sharing a 32-bit game's 2 GB address space
-                // can genuinely hit bad_alloc on a large scan response. Losing one
-                // client beats killing the game.
-                try {
-                  ServeClient(pipe);
-                } catch (const std::exception& ex) {
-                  LogPipe(std::string("client worker aborted: ") + ex.what());
-                } catch (...) {
-                  LogPipe("client worker aborted: non-std exception");
-                }
-                  ::DisconnectNamedPipe(pipe);
-                  ::CloseHandle(pipe);
-
-                  // Run disconnect hooks ONLY for a genuine mid-session client
-                  // disconnect — NOT during shutdown / unload. The hooks do
-                  // real runtime work (the IL2CPP one calls gc_collect on this
-                  // worker thread); running that while the DLL is being torn
-                  // down + unloaded, with the game main thread still mutating
-                  // the heap, crashes the game. When g_running is already false
-                  // the server is stopping, so skip them entirely (the whole
-                  // DLL is about to go away — any cleanup they'd do is moot).
-                  if (g_running.load()) {
-                      // Snapshot the hook list under the mutex so a concurrent
-                      // RegisterDisconnectHook (unlikely after init but cheap to
-                      // be safe) doesn't race with iteration.
-                      std::vector<std::pair<std::string, DisconnectHook>> hooks;
-                      {
-                          std::lock_guard lock(g_mutex);
-                          hooks = g_disconnectHooks;
-                      }
-                      for (const auto& entry : hooks) {
-                          if (!entry.second) continue;
-                          try {
-                              entry.second();
-                          } catch (const std::exception& ex) {
-                              LogPipe(std::string("disconnect hook '") + entry.first +
-                                      "' threw: " + ex.what());
-                          } catch (...) {
-                              LogPipe(std::string("disconnect hook '") + entry.first +
-                                      "' threw non-std exception");
-                          }
-                      }
-                  }
-                  // Last thing the worker does: it's now leaving DLL-owned work.
-                  g_activeClients.fetch_sub(1, std::memory_order_relaxed);
-              }).detach();
-            } catch (const std::exception& ex) {
-                g_activeClients.fetch_sub(1, std::memory_order_relaxed);
-                LogPipe(std::string("failed to spawn client worker thread: ") + ex.what());
-                ::DisconnectNamedPipe(pipe);
-                ::CloseHandle(pipe);
-            } catch (...) {
-                g_activeClients.fetch_sub(1, std::memory_order_relaxed);
-                LogPipe("failed to spawn client worker thread: non-std exception");
-                ::DisconnectNamedPipe(pipe);
-                ::CloseHandle(pipe);
-            }
-        } else {
-            ::DisconnectNamedPipe(pipe);
-            ::CloseHandle(pipe);
+unsigned __stdcall AcceptorThread(void* arg) noexcept {
+    Endpoint& endpoint = *static_cast<Endpoint*>(arg);
+    LogPipe(endpoint.label, " pipe: server started");
+    while (g_running.load()) {
+        try {
+            AcceptLoop(endpoint);
+        } catch (const std::exception& ex) {
+            LogPipe("acceptor recovered from: ", ex.what());
+            WaitOrStop(kRetryMaxMs);
+        } catch (...) {
+            LogPipe("acceptor recovered from a non-std exception");
+            WaitOrStop(kRetryMaxMs);
         }
     }
-    LogPipe("pipe server stopped");
+    LogPipe(endpoint.label, " pipe: server stopped");
+    return 0;
+}
+
+// The callers of these hold g_lifecycleMutex.
+
+// Drops the handle of an acceptor that has ended. False while it still runs.
+bool ReapAcceptor(Endpoint& endpoint, DWORD waitMs) noexcept {
+    if (endpoint.thread == nullptr) return true;
+    if (::WaitForSingleObject(endpoint.thread, waitMs) != WAIT_OBJECT_0) return false;
+    ::CloseHandle(endpoint.thread);
+    endpoint.thread = nullptr;
+    return true;
+}
+
+bool SpawnAcceptor(Endpoint& endpoint) noexcept {
+    endpoint.thread = reinterpret_cast<HANDLE>(
+        ::_beginthreadex(nullptr, 0, &AcceptorThread, &endpoint, 0, nullptr));
+    return endpoint.thread != nullptr;
+}
+
+// Creates `handle` when it does not exist yet.
+bool EnsureEvent(HANDLE& handle) noexcept {
+    if (handle == nullptr) handle = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    return handle != nullptr;
+}
+
+void ChooseNames() noexcept {
+#if defined(DISCRETE_PIPE_SERVER_TESTING)
+    if (g_testNames.load()) return;
+#endif
+    ::_snwprintf_s(g_ownNameBuffer, _countof(g_ownNameBuffer), _TRUNCATE, L"%ls%lu",
+                   MagicStrings::PipeNamePrefix, ::GetCurrentProcessId());
+    g_own.name.store(g_ownNameBuffer);
+    g_legacy.name.store(MagicStrings::LegacyPipeName);
 }
 
 }  // namespace
 
 void RegisterHandler(std::string name, Handler handler) {
+    Handler gated = RuntimeGate::Wrap(name, std::move(handler));
     std::lock_guard lock(g_mutex);
-    g_handlers[std::move(name)] = std::move(handler);
+    g_handlers[std::move(name)] = std::move(gated);
 }
 
 void MarkHeavyCommands(std::initializer_list<const char*> names) {
@@ -548,8 +767,7 @@ void MarkHeavyCommands(std::initializer_list<const char*> names) {
 void RegisterDisconnectHook(std::string key, DisconnectHook hook) {
     if (!hook) return;
     std::lock_guard lock(g_mutex);
-    // A-L2: Idempotent by key — update existing entry in-place to preserve order
-    // without appending duplicate hooks.
+    // Idempotent by key: replace in place, which also preserves the order.
     for (auto& entry : g_disconnectHooks) {
         if (entry.first == key) {
             entry.second = std::move(hook);
@@ -590,96 +808,111 @@ bool CurrentClientRanHeavyRpc() noexcept {
 }
 
 bool Start() {
-    // A-L6: refuse restart if a previous Stop() timed out and detached a still-
-    // running acceptor thread (otherwise flipping g_running=true would run two
-    // acceptors concurrently).
-    if (g_acceptorAlive.load(std::memory_order_acquire)) {
-        LogPipe("PipeServer::Start: previous acceptor thread still alive — refusing restart");
+    std::lock_guard lifecycle(g_lifecycleMutex);
+    if (g_running.load()) return false;
+    // Two acceptors would serve the same name side by side.
+    if (!ReapAcceptor(g_own, 0)) {
+        LogPipe("PipeServer::Start: previous acceptor thread still alive - refusing restart");
         return false;
     }
+    const bool legacyReaped = ReapAcceptor(g_legacy, 0);
 
-    bool expected = false;
-    if (!g_running.compare_exchange_strong(expected, true)) return false;
-
-    g_stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!g_stopEvent) {
-        g_running = false;
+    if (!EnsureEvent(g_stopEvent) || !EnsureEvent(g_own.firstInstanceEvent) ||
+        !EnsureEvent(g_legacy.firstInstanceEvent)) {
         return false;
     }
+    if (!g_slots.Init()) return false;
+    ChooseNames();
+    ::ResetEvent(g_stopEvent);
+    ::ResetEvent(g_own.firstInstanceEvent);
+    ::ResetEvent(g_legacy.firstInstanceEvent);
+    g_running.store(true);
 
-    g_acceptorAlive.store(true, std::memory_order_release);
-    try {
-        g_worker = std::thread(WorkerThread);
-    } catch (...) {
-        // A-L6: roll back state cleanly on thread-spawn failure so Start()
-        // never leaks g_stopEvent, leaves g_running=true, or throws into DllMain.
-        g_acceptorAlive.store(false, std::memory_order_release);
-        ::CloseHandle(g_stopEvent);
-        g_stopEvent = nullptr;
-        g_running = false;
+    if (!SpawnAcceptor(g_own)) {
+        g_running.store(false);
+        ::SetEvent(g_stopEvent);
         LogPipe("PipeServer::Start: failed to spawn acceptor thread");
         return false;
+    }
+    // Nothing that goes wrong with the legacy name fails the start. An acceptor of
+    // the previous run that has not ended sees the new run and goes on.
+    if (legacyReaped && g_legacy.name.load() != nullptr && !SpawnAcceptor(g_legacy)) {
+        LogPipe("PipeServer::Start: failed to spawn the legacy acceptor thread");
     }
     return true;
 }
 
 void Stop() {
-    if (!g_running.exchange(false)) return;
-    if (g_stopEvent) ::SetEvent(g_stopEvent);
-    // Arm cooperative scan cancel AND wake any worker blocked in
-    // MainThreadDispatcher::SubmitAndWait (A-M8) before draining clients.
-    Discrete::ScanCancel::RequestCancel();
+    std::lock_guard lifecycle(g_lifecycleMutex);
+    if (!g_running.exchange(false)) {
+        ReapAcceptor(g_own, 0);
+        ReapAcceptor(g_legacy, 0);
+        return;
+    }
+    ::SetEvent(g_stopEvent);
+    // Wake workers that are busy in a scan, or blocked in
+    // MainThreadDispatcher::SubmitAndWait, before draining.
+    Discrete::ScanCancel::RequestCancelAll();
     Discrete::MainThreadDispatcher::AbortPending();
 
-    if (g_worker.joinable()) {
-        // BOUNDED wait, never a bare join(). Normally Stop() runs off-DllMain
-        // via Discrete_Shutdown() (the module is pinned in main.cpp and
-        // DLL_PROCESS_DETACH is a no-op), so g_stopEvent wakes the acceptor
-        // within milliseconds and WaitForSingleObject returns WAIT_OBJECT_0.
-        // Keeping the bounded wait defends against any caller that ever invokes
-        // Stop() while a thread is stalled in an OS call.
-        const DWORD w = ::WaitForSingleObject(g_worker.native_handle(),
-                                              kWorkerExitTimeoutMs);
-        if (w == WAIT_OBJECT_0) {
-            g_worker.join();   // already terminated — returns immediately
-        } else {
-            g_worker.detach();
-            LogPipe("PipeServer::Stop: worker did not exit within "
-                    "the timeout — detached rather than deadlocking");
+    const std::uint64_t deadline = ::GetTickCount64() + kWorkerExitTimeoutMs;
+    for (Endpoint* endpoint : {&g_own, &g_legacy}) {
+        const std::uint64_t now = ::GetTickCount64();
+        if (!ReapAcceptor(*endpoint, now < deadline ? static_cast<DWORD>(deadline - now) : 0)) {
+            LogPipe("PipeServer::Stop: acceptor did not exit within the timeout: ", endpoint->label);
         }
     }
 
-    // Re-abort any item queued by a worker in the brief window while the
-    // acceptor was exiting, then drain in-flight ServeClient workers with a
-    // real wall-clock deadline (2 s).
+    // Once more, for an item that a worker queued while the acceptor was exiting.
     Discrete::MainThreadDispatcher::AbortPending();
-    Discrete::MainThreadDispatcher::WaitUntilZeroWithDeadline(
-        g_activeClients, kWorkerExitTimeoutMs, /*pollSleepMs=*/5);
-
-    // Only reclaim the event once the drain actually succeeded. Client workers
-    // and their disconnect monitors read g_stopEvent without synchronisation, so
-    // closing it while any of them is still alive is a use-after-close: the
-    // monitor either waits on a NULL handle (WAIT_FAILED, handled above) or — far
-    // worse — on a recycled handle value that now names an unrelated kernel
-    // object. If the drain timed out, deliberately leak this one event handle;
-    // one HANDLE for the remaining process lifetime is cheaper than that race,
-    // and Start() allocates a fresh one if the server is ever restarted.
-    if (g_activeClients.load(std::memory_order_relaxed) == 0) {
-        if (g_stopEvent) {
-            ::CloseHandle(g_stopEvent);
-            g_stopEvent = nullptr;
-        }
-    } else {
-        LogPipe("PipeServer::Stop: clients still active after drain — "
-                "leaking the stop event rather than closing it under them");
+    if (!Discrete::MainThreadDispatcher::WaitUntilZeroWithDeadline(
+            g_activeClients, kWorkerExitTimeoutMs, /*pollSleepMs=*/5)) {
+        LogPipe("PipeServer::Stop: clients still active after the drain");
     }
-    // Note (A-L3): do NOT ClearDisconnectHooks() here — Discrete_StopPipe ->
-    // Discrete_StartPipe must preserve hooks registered by Discrete_Init().
-    // Discrete_Shutdown() owns ClearDisconnectHooks().
+    // Disconnect hooks stay registered: a StopPipe -> StartPipe cycle keeps what
+    // Discrete_Init registered. Discrete_Shutdown clears them.
+}
+
+std::wstring PipeNameForProcess(std::uint32_t pid) {
+    return MagicStrings::PipeNamePrefix + std::to_wstring(pid);
+}
+
+bool OwnsPipeName() noexcept {
+    return g_running.load() && g_own.openInstances.load(std::memory_order_acquire) > 0;
+}
+
+bool OwnsLegacyPipeName() noexcept {
+    return g_running.load() && g_legacy.openInstances.load(std::memory_order_acquire) > 0;
+}
+
+void WaitForFirstInstance(std::uint32_t timeoutMs) noexcept {
+    HANDLE waits[2] = {nullptr, nullptr};
+    {
+        std::lock_guard lifecycle(g_lifecycleMutex);
+        if (!g_running.load()) return;
+        waits[0] = g_own.firstInstanceEvent;
+        waits[1] = g_stopEvent;
+    }
+    // Both events are never closed, so waiting without the mutex is safe, and a
+    // concurrent Stop() is not held up.
+    ::WaitForMultipleObjects(2, waits, FALSE, timeoutMs);
 }
 
 bool IsRunning() noexcept {
     return g_running.load();
 }
+
+#if defined(DISCRETE_PIPE_SERVER_TESTING)
+namespace Testing {
+
+void SetPipeNames(const wchar_t* own, const wchar_t* legacy) noexcept {
+    g_testNames.store(own != nullptr);
+    g_own.name.store(own);
+    g_legacy.name.store(legacy);
+}
+void SetBeforeDispatch(void (*hook)()) noexcept { g_testBeforeDispatch.store(hook); }
+
+}  // namespace Testing
+#endif
 
 }  // namespace Discrete::PipeServer

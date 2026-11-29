@@ -1282,4 +1282,19 @@ public class PlayerLocatorTests
         }
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
+
+    [Fact]
+    public async Task UserClassScan_GetAssembliesError_IsReportedInNotes()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var fp = await TeleportFakePipe.StartAsync(
+            new[] { """{ "error": "mono runtime not resolved", "count": 0, "assemblies": [] }""" }, ct);
+        try
+        {
+            PlayerLocateResult r = await new PlayerLocator(fp.Adapter)
+                .LocateAsync(Only(classes: true), ct).ConfigureAwait(true);
+            Assert.Contains("mono runtime not resolved", string.Join("|", r.Notes));
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
 }

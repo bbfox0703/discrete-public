@@ -22,12 +22,9 @@
 //     +header + 2*ptr  _data        (IDictionary*)
 //     +header + 3*ptr  _innerException
 //
-// These offsets were hard-coded as x64 constants (0x10 / 0x14 / 0x18 / 0x20)
-// across ExportAPI.cpp + MonoMethodInvoker.cpp before Phase 12d. Switching
-// to constexpr expressions in sizeof(void*) lets the same source compile
-// correctly for both the x64 and x86 Mono backends — no per-arch macros.
-// IL2CPP is x64-only (no shipping 32-bit targets), but the IL2CPP code
-// paths that share these offsets pick up the right values automatically.
+// The offsets are constexpr expressions in sizeof(void*) so the same source
+// compiles correctly for the x64 and the x86 Mono backend — no per-arch macros.
+// IL2CPP is x64-only (no shipping 32-bit targets) and shares them.
 #pragma once
 
 #include <cstddef>
@@ -51,7 +48,7 @@ inline constexpr std::size_t kArrayMaxLengthOffset = kObjectHeader + kPointerSiz
 inline constexpr std::size_t kArrayDataOffset      = kObjectHeader + 2 * kPointerSize;
 
 // System.Exception._message (the field we decode for managed-exception
-// reporting in Phase 19c's invoker). Skips _className.
+// reporting). Skips _className.
 inline constexpr std::size_t kExceptionMessageOffset = kObjectHeader + kPointerSize;
 
 // ECMA-335 FieldAttributes flags used across both Mono and IL2CPP walkers.
@@ -60,7 +57,7 @@ inline constexpr std::uint32_t kFieldAttrLiteral = 0x40u;
 
 // Normalize any runtime field offset (int on Mono, size_t on IL2CPP where
 // THREAD_STATIC_FIELD_OFFSET is (size_t)-1) into a unified int32_t with -1 as
-// the sentinel for thread-static / invalid offsets (B-M4).
+// the sentinel for thread-static / invalid offsets.
 template <typename T>
 inline constexpr std::int32_t NormalizeFieldOffset32(T raw) noexcept {
     if constexpr (std::is_signed_v<T>) {
@@ -82,8 +79,8 @@ enum class StaticFieldStorageKind : int {
     ThreadStatic,
 };
 
-// Classify whether a field has addressable per-domain/per-class static storage
-// (B-M4). Rejects non-static fields, ECMA-335 Literal (const) fields which have
+// Classify whether a field has addressable per-domain/per-class static storage.
+// Rejects non-static fields, ECMA-335 Literal (const) fields which have
 // no static storage (offset 0 or -1 would alias slot 0 or underflow base-1),
 // and [ThreadStatic] fields whose offset sentinel is -1 / (size_t)-1.
 inline constexpr StaticFieldStorageKind ClassifyStaticFieldStorage(
@@ -102,6 +99,36 @@ inline constexpr const char* StaticFieldStorageReason(StaticFieldStorageKind kin
         case StaticFieldStorageKind::ThreadStatic: return "thread_static";
     }
     return "unknown";
+}
+
+struct StaticFieldFacts {
+    std::uint32_t flags  = 0;
+    std::int32_t  offset = -1;  // normalised, see NormalizeFieldOffset32
+};
+
+struct StaticStorageResult {
+    StaticFieldStorageKind kind = StaticFieldStorageKind::NotStatic;
+    StaticFieldFacts       facts;
+    bool                   prepared = false;  // `prepare` ran and succeeded
+};
+
+// Where a static field lives, on a runtime that only knows once `prepare()` has
+// created the class's static storage: Mono replaces the offset of a special
+// static ([ThreadStatic], [ContextStatic]) with -1 while it creates the runtime
+// vtable, and until then the field carries an ordinary layout offset. So the
+// facts are read again afterwards. `prepare` is skipped when the first read
+// already rules the field out.
+template <typename ReadFn, typename PrepareFn>
+inline StaticStorageResult ResolveStaticStorage(ReadFn&& read, PrepareFn&& prepare) {
+    StaticStorageResult r;
+    r.facts = read();
+    r.kind  = ClassifyStaticFieldStorage(r.facts.flags, r.facts.offset);
+    if (r.kind != StaticFieldStorageKind::Regular) return r;
+    r.prepared = prepare();
+    if (!r.prepared) return r;
+    r.facts = read();
+    r.kind  = ClassifyStaticFieldStorage(r.facts.flags, r.facts.offset);
+    return r;
 }
 
 }  // namespace Discrete::ManagedLayout

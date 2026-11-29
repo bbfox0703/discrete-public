@@ -6,7 +6,7 @@ that times out means the GUI thread is blocked. Reports the longest continuous
 unresponsive stretch, which is what separates "pumps every ~200 ms between
 sleeps" (PASS) from "frozen for the whole 3 s retry budget" (FAIL).
 
-usage: python ce_watchdog.py [seconds] [probe_timeout_ms]
+usage: uv run python ce_watchdog.py [seconds] [probe_timeout_ms]
 """
 import ctypes
 import ctypes.wintypes as wt

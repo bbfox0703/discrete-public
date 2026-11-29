@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
-"""Phase R1 regression gate: metadata-cli output must match the recorded golden hashes.
+"""Metadata parser regression gate: metadata-cli output must match the recorded golden hashes.
 
-Until R1 was closed, tools/verify/metadata_rust_diff.py ran every check below
-through two binaries -- metadata-cli.exe (Rust parser, dll/rust/src/metadata)
-and metadata-cli-legacy.exe (the legacy C++ MetadataParser.cpp) -- and required
-byte-identical exit code, stdout and stderr (7 fixtures, 1589 checks, 0
-differences; docs/rust-core.md "R1 gate"). The legacy parser was then deleted
-(git history: last in 5748299), so this script
-compares the Rust build against SHA-256 hashes of that proven output instead,
-stored in metadata_golden.json next to this file.
+Every check below runs metadata-cli.exe (Rust parser, dll/rust/src/metadata)
+and compares exit code, stdout and stderr (or the files it wrote), as SHA-256,
+with metadata_golden.json next to this file. How the recorded output was proven
+is in docs/rust-core.md ("Fallback / removal").
 
-    py -I tools/verify/metadata_golden.py                    # fixtures from the list below
-    py -I tools/verify/metadata_golden.py <global-metadata.dat> [...]
-    py -I tools/verify/metadata_golden.py --cli-dir build/cli-debug/bin -j 7
-    py -I tools/verify/metadata_golden.py --record           # rewrite entries (see below)
+    uv run python -I tools/verify/metadata_golden.py                    # fixtures from the list below
+    uv run python -I tools/verify/metadata_golden.py <global-metadata.dat> [...]
+    uv run python -I tools/verify/metadata_golden.py --cli-dir build/cli-debug/bin -j 7
+    uv run python -I tools/verify/metadata_golden.py --record           # add missing entries (see below)
 
 Fixtures: DISCRETE_METADATA_FIXTURES (';'-separated global-metadata.dat paths)
 or, when that is unset, the git-ignored tools/verify/fixtures.local.txt (one
-path per line; template fixtures.example.txt). Build metadata-cli first with
-`build.cmd cli` (build/cli-release/bin/).
+path per line; template fixtures.example.txt) and the golden samples of the
+private repository (golden_samples.py), which keep an entry testable after the
+game itself has updated. Build metadata-cli first with
+`build.cmd cli` (build/cli-release/bin/); `build.cmd test` builds it itself.
 
 Entries are keyed by the SHA-256 of the global-metadata.dat file plus the
 GameAssembly.dll next to it (types / symbols read the binary too), and every
@@ -29,20 +27,28 @@ keyed by position ("type[017]"), never by a game's class / method / field
 names; each entry carries only the game's folder name as a hint (as
 r2_golden.json does). A mismatch prints the real label from the local run.
 
-Coverage, per fixture (as the differential had it):
+An entry's `not_recorded` list names checks whose hash was dropped because the
+behaviour they cover changed and no copy of that game build was at hand to
+record the new output from. They run and are reported as not recorded, and fail
+nothing; a check that is in neither list is an error.
+
+Coverage, per fixture:
   dump-parser          every public Parser method, plus out-of-range probes
+  check-identity       exit code only: each type is found by image + token and by
+                       its declaring chain, and none of them finds another type
   info / stats / types (with and without GameAssembly enrichment) /
   methods / images     the user-facing JSON commands
   type <ns> <name>     well-known types + a deterministic sample of types
   method <ns> <t> <m>  a deterministic sample of methods (parameters)
-  symbols              the D-5 symbol pipeline: console output (output prefix
+  symbols              the symbol pipeline: console output (output prefix
                        masked) and its three output files
 
---record overwrites the entries of every fixture it runs. Only record from a
-build whose output you have independently proven correct -- a changed hash
-means the behaviour changed, and recording it silently blesses the change.
---exe checks another binary against the recorded hashes (e.g. a checkout's
-legacy build) and skips the Rust-marker guard.
+--record adds the entries (and the `not_recorded` checks) that have no hash yet
+and refuses to touch a recorded one; --record --rebaseline overwrites those too
+and prints every change. Only record from a build whose output you have
+independently proven correct -- a changed hash means the behaviour changed, and
+recording it blesses the change. --exe checks another binary against the
+recorded hashes and skips the Rust-marker guard.
 
 Exit code: 0 = every checked fixture matches, 1 = mismatch, 2 = setup error or
 nothing was actually compared.
@@ -63,6 +69,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))   # `python -I` leaves the script's own folder out
+from golden_samples import load_fixtures  # noqa: E402
+
 REPO = HERE.parents[1]
 GOLDEN = HERE / "metadata_golden.json"
 EXE = "metadata-cli.exe"
@@ -94,6 +103,7 @@ class Result:
     errors: list[str] = field(default_factory=list)
     status: str = "PASS"            # PASS / FAIL / SKIP / REC
     notes: list[str] = field(default_factory=list)
+    not_recorded: list[str] = field(default_factory=list)   # check labels, not compared
     seconds: float = 0.0
 
 
@@ -202,6 +212,10 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
         return p.stdout
 
     run("dump-parser", "dump-parser", ["dump-parser", spec], must_succeed=True)
+    # Its own verdict, so it has no recorded hash: every type leads back to itself.
+    p = subprocess.run([str(exe), "check-identity", spec], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if p.returncode != 0:
+        res.errors.append(f"check-identity: exit code {p.returncode}: {p.stdout[:300]!r} {p.stderr[:300]!r}")
     run("info", "info", ["info", spec], must_succeed=True)
     run("stats", "stats", ["stats", spec])
     run("types-no-binary", "types --no-binary", ["--no-binary", "types", spec])
@@ -240,25 +254,6 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
     return res
 
 
-def load_fixtures() -> list[str]:
-    """$DISCRETE_METADATA_FIXTURES (';'-separated) if set, else the git-ignored
-    tools/verify/fixtures.local.txt (one path per line, '#' comments; template:
-    fixtures.example.txt). Inlined in each harness because `py -I` does not put
-    the script's directory on sys.path."""
-    env = os.environ.get("DISCRETE_METADATA_FIXTURES", "")
-    if env:
-        return [p for p in env.split(";") if p]
-    local = Path(__file__).resolve().parent / "fixtures.local.txt"
-    if not local.is_file():
-        return []
-    out = []
-    for line in local.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            out.append(line)
-    return out
-
-
 def judge(res: Result, golden: dict) -> None:
     if res.errors:
         res.status = "FAIL"
@@ -272,7 +267,9 @@ def judge(res: Result, golden: dict) -> None:
     have = {c.key: c for c in res.checks}
     want_checks = want.get("checks", {})
     for k in sorted(set(have) | set(want_checks)):
-        if k not in want_checks:
+        if k not in want_checks and k in want.get("not_recorded", ()):
+            res.not_recorded.append(f"{k} ({have[k].label})")
+        elif k not in want_checks:
             res.notes.append(f"{k} ({have[k].label}): not in the golden entry")
         elif k not in have:
             res.notes.append(f"{k}: in the golden entry but not produced by this run")
@@ -291,7 +288,8 @@ def main() -> int:
     ap.add_argument("--exe", help="check this binary instead (skips the Rust-marker guard; not with --record)")
     ap.add_argument("-j", "--jobs", type=int, default=max(1, min(4, os.cpu_count() or 1)))
     ap.add_argument("--record", action="store_true",
-                    help="add missing fixture entries into metadata_golden.json (refuses to overwrite changed entries without --rebaseline)")
+                    help="add missing fixture entries and not-recorded checks into metadata_golden.json "
+                         "(refuses to overwrite changed hashes without --rebaseline)")
     ap.add_argument("--rebaseline", action="store_true",
                     help="with --record: explicitly allow overwriting existing changed golden entries and print the diff")
     args = ap.parse_args()
@@ -312,7 +310,7 @@ def main() -> int:
     fixtures = args.fixtures or load_fixtures()
     if not fixtures:
         print("no fixtures: pass global-metadata.dat paths, set DISCRETE_METADATA_FIXTURES, "
-              "or list them in tools/verify/fixtures.local.txt", file=sys.stderr)
+              "list them in tools/verify/fixtures.local.txt, or check out the private repository (golden_samples.py)", file=sys.stderr)
         return 2
     missing = [f for f in fixtures if not Path(f).is_file()]
     if missing:
@@ -326,11 +324,12 @@ def main() -> int:
             unique.append(Path(f).absolute())
 
     golden_doc = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {"entries": {}}
-    golden_doc.setdefault("about", (
+    golden_doc["about"] = (
         "SHA-256 per metadata-cli check, recorded from the Rust parser after metadata_rust_diff.py "
-        "proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299). "
+        "proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299); "
+        "the symbols* checks were recorded again after method pointers were looked up by token RID. "
         "Entries are keyed by sha256(global-metadata.dat)+sha256(GameAssembly.dll); checks by "
-        "position, never by game names. Maintained by tools/verify/metadata_golden.py --record."))
+        "position, never by game names. Maintained by tools/verify/metadata_golden.py --record.")
     golden = golden_doc.setdefault("entries", {})
     if not golden and not args.record:
         print(f"{GOLDEN} has no entries -- nothing to compare against", file=sys.stderr)
@@ -356,6 +355,8 @@ def main() -> int:
     fails = sum(r.status == "FAIL" for r in results)
     for r in results:
         print(f"[{r.status}] {len(r.checks):4d} checks {r.seconds:6.1f}s  {r.fixture}")
+        if r.not_recorded:
+            print(f"    - not recorded, not compared: {', '.join(r.not_recorded)}")
         for n in r.notes[:20]:
             print(f"    - {n}")
         if len(r.notes) > 20:
@@ -375,6 +376,18 @@ def main() -> int:
                 added += 1
                 continue
             old_checks = old_entry.get("checks", {})
+            # Checks without a hash are filled in; that overwrites nothing.
+            filled = [k for k in old_entry.get("not_recorded", []) if k in new_checks and k not in old_checks]
+            for k in filled:
+                old_checks[k] = new_checks[k]
+            if filled:
+                left = [k for k in old_entry["not_recorded"] if k not in old_checks]
+                del old_entry["not_recorded"]
+                if left:
+                    old_entry["not_recorded"] = left
+                old_entry["checks"] = {k: old_checks[k] for k in [*new_checks, *old_checks] if k in old_checks}
+                old_checks = old_entry["checks"]
+                print(f"\n[FILLED] {r.fixture}: {', '.join(filled)}")
             diffs: list[str] = []
             label_by_key = {c.key: c.label for c in r.checks}
             for k in sorted(set(old_checks) | set(new_checks)):
@@ -385,7 +398,10 @@ def main() -> int:
                 elif old_checks[k] != new_checks[k]:
                     diffs.append(f"  ~ {k} ({label_by_key.get(k, k)}): {old_checks[k][:16]}.. -> {new_checks[k][:16]}..")
             if not diffs:
-                unchanged += 1
+                if filled:
+                    added += 1
+                else:
+                    unchanged += 1
                 continue
             if not args.rebaseline:
                 blocked.append(f"{r.fixture} ({r.key[:16]}..): {len(diffs)} check(s) changed:\n" + "\n".join(diffs[:20]))
@@ -409,7 +425,7 @@ def main() -> int:
 
     compared = sum(r.status == "PASS" for r in results)
     skips = sum(r.status == "SKIP" for r in results)
-    checks = sum(len(r.checks) for r in results if r.status == "PASS")
+    checks = sum(len(r.checks) - len(r.not_recorded) for r in results if r.status == "PASS")
     print(f"\n{len(results)} fixture(s): {compared} matched golden ({checks} checks), {skips} skipped, "
           f"{fails} failed, {time.perf_counter() - t0:.1f}s")
     if fails:

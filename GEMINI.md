@@ -8,7 +8,7 @@ Guidance for Gemini when working in this repository.
 
 ## 2. Additional Workflow Rules
 
-- **Activity log (`docs/dev-log.md`)**: Record session activities in [docs/dev-log.md](docs/dev-log.md). This file is an **append-only** chronological log — only add new entries, never modify or rewrite existing older entries (at most archive older entries into `docs/archive/` if the file grows too large; see the sibling `UE5CEDumper` repo's `docs/dev-log.md` for reference style).
+- **Activity log (`docs/dev-log.md`)**: Record what shipped in [docs/dev-log.md](docs/dev-log.md), in the format its header gives. It is **append-only** — add entries, never rewrite older ones; a full file is split into `docs/archive/`.
 - **Clean verification build**: Test builds MUST go through `.\build.cmd publish` and complete with **zero errors and zero warnings**.
 - **Prefer Python for test tools/scripts**: Avoid PowerShell, JavaScript, or VBScript for ad-hoc test tools or helper scripts because antivirus software frequently blocks built-in OS interpreters. Use **Python** instead, and handle encoding explicitly on Windows (watch out for heredoc / console code-page encoding issues — prefer UTF-8 `.py` files or explicit `encoding="utf-8"`).
 - **Vendor repos**: External repositories under `vendor/` are managed and updated via `.\sync_vendor.ps1`; do not hand-edit cloned vendor sources.

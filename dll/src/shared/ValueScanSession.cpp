@@ -1,21 +1,17 @@
-// ValueScanSession.cpp — implementation of the Phase 27b session container.
+// ValueScanSession.cpp — implementation of the value-scan session container.
 
 #include "ValueScanSession.h"
 
 namespace Discrete::ValueScan {
 
 SessionManager& SessionManager::Instance() {
-    // Heap-allocated, intentionally leaked singleton. The DLL holds up to
-    // 50K candidates per session × multiple sessions × ~200 bytes of
-    // string metadata each — easily 10+ MB of small allocations. Running
-    // the C++ destructor chain over those at process exit can take long
-    // enough to make the game APPEAR to hang during shutdown (observed
-    // live 2026-05-20 on 活俠傳 after a value scan).
+    // Heap-allocated, intentionally leaked singleton. Sessions hold tens of
+    // thousands of candidates with string metadata each — easily 10+ MB of small
+    // allocations — and running the destructor chain over those at process exit
+    // can make the game APPEAR to hang during shutdown.
     //
     // The leak is harmless: Windows reclaims the entire process heap on
-    // termination, so we don't need to free anything. The destructor chain
-    // only matters for FreeLibrary unload, which we never do in practice
-    // (the DLL stays loaded until the game exits).
+    // termination, and the DLL stays loaded until then (ModuleLifecycle pins it).
     static SessionManager* inst = new SessionManager();
     return *inst;
 }
@@ -65,8 +61,7 @@ std::size_t SessionManager::DropForOwner(std::uint64_t ownerClientId) {
     return dropped;
 }
 
-void SessionManager::ExpireOldSessions() {
-    auto now = std::chrono::steady_clock::now();
+void SessionManager::ExpireOldSessions(std::chrono::steady_clock::time_point now) {
     std::lock_guard<std::mutex> lk(mu_);
     ExpireOldSessionsLocked(now);
 }

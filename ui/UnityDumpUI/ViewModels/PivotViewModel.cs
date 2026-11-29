@@ -1,4 +1,4 @@
-// PivotViewModel — Phase 29e-2.
+// PivotViewModel — Class Pivot tab.
 //
 // Drives the "Class Pivot" tab. Shares the Snapshot tab's envelope
 // pool — exactly like SpcQueryViewModel — so the user takes / saves /
@@ -11,12 +11,9 @@
 // tuple". Sidesteps both cross-session and intra-session address
 // drift — see docs/class-pivot.md for the full design.
 //
-// Stage 0 (class shortlist with stability metrics) + Stage 1 (auto-
-// key discovery) are NOT in this VM yet — 29e-3 and 29e-4 respectively.
-// v1 is "manual class + manual K + manual V": the user types the FQN
-// + comma-separated field names; AutoCompleteBox suggestions come
-// from KnownClasses / KnownFieldNames sourced from currently-hydrated
-// snapshots.
+// Stage 0 (class shortlist with stability metrics) and Stage 1 (auto-
+// key discovery) help pick the class and the fields; both can also be
+// typed by hand (FQN + comma-separated field names).
 //
 // Cross-session / cross-build banner is repurposed from SPC's
 // "instance fields suppressed" wording — pivot is *built for* cross-
@@ -33,6 +30,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -87,7 +85,7 @@ public sealed partial class PivotViewModel : ObservableObject
     private List<PivotSnapshotRow> SelectedRows()
         => SelectionRows.Where(r => r.Include).ToList();
 
-    // ── Stage 0: class shortlist (29e-3) ───────────────────────────────
+    // ── Stage 0: class shortlist ────────────────────────────────
 
     /// <summary>Assemblies seen across hydrated snapshots — drives the
     /// shortlist's assembly AutoCompleteBox so the user can narrow to
@@ -101,7 +99,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
     private List<ClassShortlistRow> _allShortlistRows = new();
 
-    /// <summary>Currently-selected shortlist row — drives the 29i-1
+    /// <summary>Currently-selected shortlist row — drives the
     /// class-structure detail panel. Selecting a row repopulates
     /// <see cref="ShortlistFields"/> so the user reads the class's full
     /// field shape without switching <see cref="ClassFqn"/> + re-hydrating.</summary>
@@ -171,7 +169,7 @@ public sealed partial class PivotViewModel : ObservableObject
     partial void OnShortlistShowPartialChanged(bool value)   => RebuildShortlistView();
     partial void OnClassNameFilterChanged(string value)      => RebuildShortlistView();
 
-    // ── Stage 1: field key auto-discovery (29e-4) ──────────────────────
+    // ── Stage 1: field key auto-discovery ───────────────────────
 
     /// <summary>Filtered scored-field list shown in the Stage 1 DataGrid.
     /// Unfiltered set in <see cref="_allFieldScores"/>.</summary>
@@ -212,9 +210,8 @@ public sealed partial class PivotViewModel : ObservableObject
     [ObservableProperty] private string _modeBanner   = string.Empty;
 
     /// <summary>
-    /// Gate for the merged status / error / mode banner. The three used to be
-    /// three stacked Borders, and the status one carried no IsVisible at all,
-    /// so it held ~27 px open even with nothing to say.
+    /// Gate for the merged status / error / mode banner: ungated, it would
+    /// hold ~27 px open with nothing to say.
     /// <para>
     /// It has to be an OR over all three, not a status-only gate: the
     /// "Pick at least 1 snapshot." preflight sets <see cref="ErrorMessage"/>
@@ -231,7 +228,7 @@ public sealed partial class PivotViewModel : ObservableObject
     partial void OnStatusMessageChanged(string value) => OnPropertyChanged(nameof(HasBanner));
     partial void OnErrorMessageChanged(string value)  => OnPropertyChanged(nameof(HasBanner));
     partial void OnModeBannerChanged(string value)    => OnPropertyChanged(nameof(HasBanner));
-    // Wave A — now that the engine compute runs off the UI thread (Task.Run),
+    // The engine compute runs off the UI thread (Task.Run), so
     // the UI stays responsive DURING a run, so a second click could start a
     // concurrent run that races on Results. Notify every gated command's
     // CanExecute when IsRunning flips so the buttons grey out while busy.
@@ -292,7 +289,7 @@ public sealed partial class PivotViewModel : ObservableObject
                             "or open “Pick key/value…” to rank fields.";
     }
 
-    // ── Layer B: array inner-pivot (29f-4) ─────────────────────────────
+    // ── Layer B: array inner-pivot ──────────────────────────────
 
     /// <summary>When on, Run pivots the ELEMENTS of <see cref="ArrayFieldName"/>
     /// (a reference-type array on the class) by an inner element field via
@@ -326,7 +323,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
     partial void OnArrayFieldNameChanged(string value) => RefreshKnownElementFieldNames();
 
-    // ── 29i-2: array element-field scored picker ───────────────────────
+    // ── Array element-field scored picker ───────────────────────
 
     /// <summary>Filtered scored-field list for the array element fields —
     /// Stage 1 ranking applied to the inner fields of <see cref="ArrayFieldName"/>'s
@@ -479,7 +476,7 @@ public sealed partial class PivotViewModel : ObservableObject
         StatusMessage = $"Added '{field.FieldName}' to inner value fields.";
     }
 
-    // ── 29i-4: value-driven class location (Find by value) ─────────────
+    // ── Value-driven class location (Find by value) ─────────────
 
     /// <summary>Delta mode (find a field whose value universe MOVED by a
     /// cross-snap delta) vs exact mode (find a field carrying a value).</summary>
@@ -693,7 +690,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally { _suggestKeyAndRunActive = false; }
     }
 
-    // ── 29i-3: unsupervised "likely game-state" ranking + preview ──────
+    // ── Unsupervised "likely game-state" ranking + preview ──────
 
     /// <summary>Ranked candidate classes (stable key + drifting value) —
     /// the filtered view. Unfiltered set in <see cref="_allInterestRows"/>.</summary>
@@ -892,14 +889,15 @@ public sealed partial class PivotViewModel : ObservableObject
 
     /// <summary>Clipboard hook installed by MainWindow — same pattern
     /// as SpcQuery. Receives a single string to copy.</summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand]
     public async Task CopyKeyTupleAsync(PivotResultRow? row)
     {
         if (row is null || CopyToClipboardAsync is null) return;
-        await CopyToClipboardAsync(row.KeyTupleDisplay).ConfigureAwait(true);
-        StatusMessage = $"Copied key tuple: {row.KeyTupleDisplay}";
+        StatusMessage = await CopyToClipboardAsync(row.KeyTupleDisplay).ConfigureAwait(true)
+            ? $"Copied key tuple: {row.KeyTupleDisplay}"
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -917,8 +915,9 @@ public sealed partial class PivotViewModel : ObservableObject
             sb.Append(row.PerValueFieldSequences[v].FieldName).Append(": ");
             sb.Append(string.Join(" → ", row.PerValueFieldSequences[v].Values.Select(s => s ?? "—")));
         }
-        await CopyToClipboardAsync(sb.ToString()).ConfigureAwait(true);
-        StatusMessage = "Copied value sequence.";
+        StatusMessage = await CopyToClipboardAsync(sb.ToString()).ConfigureAwait(true)
+            ? "Copied value sequence."
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -930,8 +929,9 @@ public sealed partial class PivotViewModel : ObservableObject
             var addr = row.AddressPerSnap[i];
             if (!string.IsNullOrEmpty(addr))
             {
-                await CopyToClipboardAsync(addr!).ConfigureAwait(true);
-                StatusMessage = $"Copied instance address: {addr}";
+                StatusMessage = await CopyToClipboardAsync(addr!).ConfigureAwait(true)
+                    ? $"Copied instance address: {addr}"
+                    : ClipboardCopy.FailedText;
                 return;
             }
         }
@@ -1023,9 +1023,13 @@ public sealed partial class PivotViewModel : ObservableObject
                 evicted++;
             }
 
+            int truncated = _allShortlistRows.Count(r => r.IsTruncated);
+            string truncNote = truncated > 0
+                ? $" ⚠ {truncated:N0} class(es) have uncaptured instances (snapshot budget)."
+                : string.Empty;
             ShortlistStatus =
                 $"Analyzed {_allShortlistRows.Count:N0} class(es) in {sw.ElapsedMilliseconds} ms — " +
-                $"{ClassShortlist.Count:N0} shown. Double-click a row to set Class FQN.";
+                $"{ClassShortlist.Count:N0} shown. Double-click a row to set Class FQN.{truncNote}";
             _logger.Write(SnapshotStore.LogCategory,
                 $"PivotShortlist: snaps={selected.Count} asm='{AssemblyFilter}' → {_allShortlistRows.Count} classes in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
@@ -1051,7 +1055,8 @@ public sealed partial class PivotViewModel : ObservableObject
         {
             if (!ShortlistShowSynthetic && row.IsSynthetic) continue;
             if (!ShortlistShowPartial && row.Presence < row.SnapCount) continue;
-            if (row.FieldCount < 2) continue;   // nothing to key+value on
+            // Nothing to key+value on, unless the fields are only unknown.
+            if (row.FieldCount < 2 && !row.IsTruncated) continue;
             if (nameFilter is not null &&
                 row.ClassFqn.IndexOf(nameFilter, StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
@@ -1209,7 +1214,7 @@ public sealed partial class PivotViewModel : ObservableObject
         if (field is not null) AddFieldNameToValues(field.FieldName);
     }
 
-    /// <summary>29i-1: add a field (by name — from the structure-browser
+    /// <summary>Add a field (by name — from the structure-browser
     /// detail panel's context menu) to the Key fields list.</summary>
     public void AddFieldNameToKeys(string name)
     {
@@ -1505,7 +1510,7 @@ public sealed partial class PivotViewModel : ObservableObject
         RefreshKnownFieldNamesForClass();
     }
 
-    /// <summary>Phase 29e-7 — pull the distinct class / assembly list
+    /// <summary>Pull the distinct class / assembly list
     /// from the open per-game DB (no blob hydration) and refresh the
     /// autocomplete. Wired to run right after the DB opens on connect,
     /// so the Class FQN + Assembly boxes suggest names immediately —
@@ -1530,7 +1535,7 @@ public sealed partial class PivotViewModel : ObservableObject
                     if (!SnapshotEnvelope.ClassFqnEquals(fqn, ClassFqn)) continue;
                     if (c.Instances is not null)
                     {
-                        // Phase 31 — EnumerateFlatFields also surfaces inline
+                        // EnumerateFlatFields also surfaces inline
                         // struct components (_position.x) as pickable fields.
                         foreach (var inst in c.Instances)
                             foreach (var (name, _) in SnapshotEnvelope.EnumerateFlatFields(inst.Fields))

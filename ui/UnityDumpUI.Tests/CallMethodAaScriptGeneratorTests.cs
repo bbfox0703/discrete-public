@@ -1,8 +1,8 @@
-// CallMethodAaScriptGeneratorTests.cs — Phase 22e verification.
+// CallMethodAaScriptGeneratorTests.cs — shape of the generated script.
 //
 // Pin the lua-side shape of the generated AA script. We don't actually
-// run the script through a Lua interpreter — Phase 22f's E2E smoke
-// will do that live in CE — but we do assert every load-bearing
+// run the script through a Lua interpreter,
+// but we do assert every load-bearing
 // substring is present + correctly substituted: the bridge-loaded guard
 // prepends the [ENABLE], the args[] table is built from arg* helpers,
 // the call site uses the right namespace/class/method, the opts table
@@ -33,17 +33,30 @@ public class CallMethodAaScriptGeneratorTests
         Assert.True(s.IndexOf("[ENABLE]", StringComparison.Ordinal)
                   < s.IndexOf("[DISABLE]", StringComparison.Ordinal));
 
-        // Bridge-loaded guard — E-L2: aborts via error() so CE rejects enabling
+        // Bridge-loaded guard: aborts via error() so CE rejects enabling
         // the checkbox instead of ticking it enabled on precondition failure.
-        Assert.Contains("if not _G.discrete_bridgeLoaded then", s);
+        Assert.Contains("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then", s);
         Assert.Contains("error('[Discrete] Enable \"Load Discrete Bridge\" first')", s);
         Assert.Contains("error('[Discrete] unity_invoke.lua missing from CT", s);
 
         // Action-driven: the AA self-loads its lua dependency from the CT
         // (the Send-to-CE-Table action embedded unity_invoke.lua), guarded on
-        // the callUnityMethod global so it loads once per table.
-        Assert.Contains("if _G.callUnityMethod == nil then", s);
+        // the file's text so each version of it loads once.
+        Assert.Contains("if type(ran) ~= 'table' or ran.code ~= code or ran.fn ~= _G.callUnityMethod then", s);
         Assert.Contains("findTableFile('unity_invoke.lua')", s);
+    }
+
+    [Fact]
+    public void Build_UnticksItself_LastAndFromATimer()
+    {
+        string s = CallMethodAaScriptGenerator.Build(
+            "mscorlib", "System", "Math", "Abs", signatureMatch: null, instanceAddress: null, args: NoArgs());
+        string enable = s[..s.IndexOf("[DISABLE]", StringComparison.Ordinal)];
+        int shown = enable.IndexOf("prettyPrint(r)", StringComparison.Ordinal);
+        int timer = enable.IndexOf("createTimer(nil, false)", StringComparison.Ordinal);
+        int untick = enable.IndexOf("entry.Active = false", StringComparison.Ordinal);
+        Assert.True(shown >= 0 && shown < timer && timer < untick, s);
+        Assert.DoesNotContain("Active", s[s.IndexOf("[DISABLE]", StringComparison.Ordinal)..]);
     }
 
     [Fact]
@@ -102,6 +115,11 @@ public class CallMethodAaScriptGeneratorTests
     [InlineData("System.Int32",   "-7",     "argInt32(-7)")]
     [InlineData("System.UInt32",  "4000000000", "argUInt32(4000000000)")]
     [InlineData("System.Int64",   "9000000000", "argInt64(9000000000)")]
+    [InlineData("System.Int64",   "9223372036854775807",  "argInt64(9223372036854775807)")]
+    [InlineData("System.Int64",   "-9223372036854775808", "argInt64(0x8000000000000000)")]
+    [InlineData("System.UInt64",  "9223372036854775807",  "argUInt64(9223372036854775807)")]
+    [InlineData("System.UInt64",  "9223372036854775808",  "argUInt64(0x8000000000000000)")]
+    [InlineData("System.UInt64",  "18446744073709551615", "argUInt64(0xFFFFFFFFFFFFFFFF)")]
     [InlineData("System.IntPtr",  "0xDEADBEEF", "argAddress('0xDEADBEEF')")]
     public void Build_PrimitiveArg_MapsToCorrectArgBuilder(string clrType, string raw, string expected)
     {
@@ -246,7 +264,7 @@ public class CallMethodAaScriptGeneratorTests
     [Fact]
     public void Build_StringArgWithNulFollowedByDigits_EmitsThreeDigitEscape()
     {
-        // E-L3: Lua \ddd reads up to 3 decimal digits, so "\0" + "12" must be
+        // Lua \ddd reads up to 3 decimal digits, so "\0" + "12" must be
         // escaped as \00012 (NUL + "12"), never \012 (form feed).
         string s = CallMethodAaScriptGenerator.Build(
             "asm", "", "C", "M", null, null,
@@ -264,7 +282,7 @@ public class CallMethodAaScriptGeneratorTests
     public void Build_NonFiniteFloatOrDouble_EmitsValidLuaDivisionExpression(
         string clrType, string raw, string expected)
     {
-        // E-L3: bare NaN/Infinity evaluate to nil in Lua; emit 0/0, 1/0, -1/0.
+        // Bare NaN/Infinity evaluate to nil in Lua; emit 0/0, 1/0, -1/0.
         string s = CallMethodAaScriptGenerator.Build(
             "asm", "", "C", "M", null, null,
             new[] { new CallMethodArg { TypeName = clrType, ValueText = raw } });
@@ -283,7 +301,7 @@ public class CallMethodAaScriptGeneratorTests
     public void Build_InvalidNumericOrBoolOrCharArg_ThrowsInsteadOfSilentlyEmittingZero(
         string clrType, string badRaw)
     {
-        // E-L3: unparseable scalar input must throw so MethodCallViewModel shows
+        // Unparseable scalar input must throw so MethodCallViewModel shows
         // an error rather than emitting a script that calls the method with 0.
         Assert.Throws<ArgumentException>(() => CallMethodAaScriptGenerator.Build(
             "asm", "", "C", "M", null, null,

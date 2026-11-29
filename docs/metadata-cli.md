@@ -52,7 +52,9 @@ metadata-cli <subcommand> <spec> [args]
 
 Output is **line-oriented JSON** to stdout. Errors and diagnostic
 notes go to stderr. Exit code 0 on success, non-zero on parse
-failure.
+failure. A `note — … at least one table failed its size / layout check`
+line means the parser dropped a table it could not trust: the command
+still succeeds, but types, fields, methods or images may be missing.
 
 Global options:
 
@@ -412,6 +414,17 @@ structural shape" — no false positives on generic Win32 DLLs.
 
 Foundation for the planned Phase D-4 (method-pointer resolution)
 and D-5 (`symbols` subcommand → `.dd64` / Ghidra / IDA outputs).
+
+#### `check-identity` — every type leads back to itself
+
+```powershell
+metadata-cli check-identity "Game Name"
+```
+
+Resolves every type by image + token, and every enum (plus a sample of the rest) by its
+declaring chain, the way the DLL's `getEnumValues` does, and exits 1 when one of them is
+not found or is another type. `enums_name_only_wrong` counts the enums for which a lookup
+by name alone would have answered with another type.
 
 #### `code-modules` — offline `Il2CppCodeRegistration::codeGenModules` walker
 

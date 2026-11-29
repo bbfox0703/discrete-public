@@ -1,6 +1,5 @@
 // ExportSettingsPersistenceTests — guards the CE-export-knob persistence
-// contracts the MainWindowViewModel debounced-save relies on (added with the
-// UE5-style collapse/flatten port). The confirmed review finding was that the
+// contracts the MainWindowViewModel debounced-save relies on: the
 // export save must NOT clobber the snapshot keys the Snapshot tab owns, and an
 // OLDER settings.json missing the new keys must NOT flip true-default toggles
 // off. These tests lock those data-model contracts (the VM wiring routes
@@ -65,6 +64,8 @@ public class ExportSettingsPersistenceTests : IDisposable
             ExportRecordColorEven     = "0080FF",
             ExportRecordColorOdd      = "FF8000",
             ExportCeXmlBaseAddress    = "0xDEADBEEF",
+            ExportEditableStringRecords = true,
+            ExportEnumDropDowns       = false,
         };
         await store.SaveAsync(s, TestContext.Current.CancellationToken);
         UserSettings r = await store.LoadAsync(TestContext.Current.CancellationToken);
@@ -87,6 +88,8 @@ public class ExportSettingsPersistenceTests : IDisposable
         Assert.Equal("0080FF", r.ExportRecordColorEven);
         Assert.Equal("FF8000", r.ExportRecordColorOdd);
         Assert.Equal("0xDEADBEEF", r.ExportCeXmlBaseAddress);
+        Assert.True(r.ExportEditableStringRecords);
+        Assert.False(r.ExportEnumDropDowns);
     }
 
     // ---- Older settings.json (no export keys) ---------------------------
@@ -118,6 +121,9 @@ public class ExportSettingsPersistenceTests : IDisposable
         browser.ApplyExportSettings(loaded);
         Assert.True(browser.CollapsePointerNodes);     // NOT flipped off
         Assert.True(browser.UseLiveData);
+        Assert.Null(loaded.ExportEnumDropDowns);
+        Assert.True(browser.EnumDropDowns);
+        Assert.True(browser.CurrentExportOptions.EnumDropDowns);
         Assert.Equal(1, browser.DrilldownDepth);
         Assert.Equal(16, browser.ArrayLimit);
         Assert.Equal("0080FF", browser.RecordColorEven); // default preserved
@@ -135,8 +141,12 @@ public class ExportSettingsPersistenceTests : IDisposable
             ExportRecordColors    = true,
             ExportRecordColorEven = "ABCDEF",
             ExportDrilldownDepth  = 5,
+            ExportEditableStringRecords = true,
+            ExportEnumDropDowns = false,
         };
         UserSettings c = s.Clone();
+        Assert.False(c.ExportEnumDropDowns);
+        Assert.True(c.ExportEditableStringRecords);
         Assert.Equal(@"D:\x", c.SnapshotDbDirectory);
         Assert.True(c.ExportFlattenValueStructs);
         Assert.True(c.ExportRecordColors);
@@ -188,9 +198,15 @@ public class ExportSettingsPersistenceTests : IDisposable
             ExportDrilldownDepth      = 2,
             ExportArrayLimit          = 32,
             ExportCollapsePointerNodes = false,
+            ExportEditableStringRecords = true,
+            ExportEnumDropDowns = false,
         };
         var browser = BuildBrowser();
+        Assert.False(browser.EditableStringRecords);   // off unless the user turns it on
         browser.ApplyExportSettings(s);
+        Assert.True(browser.EditableStringRecords);
+        Assert.True(browser.CurrentExportOptions.EditableStringRecords);
+        Assert.False(browser.CurrentExportOptions.EnumDropDowns);
 
         Assert.True(browser.DescShowOffset);
         Assert.True(browser.FlattenLeafRecords);
@@ -207,6 +223,8 @@ public class ExportSettingsPersistenceTests : IDisposable
         Assert.True(s2.ExportDescShowOffset);
         Assert.True(s2.ExportFlattenLeafRecords);
         Assert.True(s2.ExportCollapseChain);
+        Assert.True(s2.ExportEditableStringRecords);
+        Assert.False(s2.ExportEnumDropDowns);
         Assert.Equal("112233", s2.ExportRecordColorEven);
         Assert.Equal(2, s2.ExportDrilldownDepth);
         Assert.False(s2.ExportCollapsePointerNodes);

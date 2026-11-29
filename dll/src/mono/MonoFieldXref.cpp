@@ -1,17 +1,12 @@
-// MonoFieldXref.cpp — Phase 28a implementation.
+// MonoFieldXref.cpp — findFieldReferences for Mono.
 //
-// IL walker: enumerates every class in `image`, iterates each class's
-// declared methods, fetches the method's IL bytecode via
-// `mono_method_get_header` + `mono_method_header_get_code`, then walks the
-// bytecode op-by-op. At each `ldfld` / `stfld` / `ldsfld` / `stsfld`
-// (plus the address-loading variants `ldflda` / `ldsflda`, which count as
-// reads), we read the 4-byte little-endian metadata token operand:
-//   * FieldDef (0x04xxxxxx): direct comparison against `target.token`.
-//   * MemberRef (0x0Axxxxxx, B-M8): resolved once per unique token via
-//     `mono_field_from_token` (memoized across the walk) and matched against
-//     the target field's identity (field pointer, same-image FieldDef token,
-//     or same-image declaring definition `(ns, Outer/Inner)` + field name for
-//     closed generic instantiations like `Singleton<Player>.instance`).
+// Walks the IL of every declared method of every class in `image`. At each
+// `ldfld` / `stfld` / `ldsfld` / `stsfld` (plus the address-loading variants
+// `ldflda` / `ldsflda`, which count as reads) the 4-byte metadata token operand
+// is compared with the target:
+//   * FieldDef (0x04xxxxxx): token equality.
+//   * MemberRef (0x0Axxxxxx): the raw metadata row is compared by field name and
+//     declaring type (FieldXref::MatchMemberRefField), memoised per token.
 //
 // Generic methods are scanned once at the open-generic level — instantiated
 // versions share the same IL body, so a token match in the open generic
@@ -27,6 +22,7 @@
 #include "../shared/FieldXrefHelpers.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
+#include "../shared/Memory.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/ScanCancel.h"
 #include "../shared/SehFilter.h"
@@ -118,7 +114,7 @@ std::size_t IlOpAdvance(const std::uint8_t* p, std::size_t remaining,
 
     int operandLen = kOpLen1[op];
     if (operandLen == -1) {
-        // B-L11: overflow-safe switch advance on both x64 and 32-bit x86.
+        // Overflow-safe on 32-bit x86, where count * 4 can wrap.
         if (remaining < 5) return 0;
         std::uint32_t count = ReadTokenLE(p + 1);
         return FieldXref::SafeIlSwitchAdvance(count, remaining);
@@ -133,18 +129,24 @@ std::size_t IlOpAdvance(const std::uint8_t* p, std::size_t remaining,
 #pragma warning(disable: 4509)
 MonoMethod* SehNextMethod(fn_class_get_methods fn, MonoClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoMethodHeader* SehGetHeader(fn_method_get_header fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_method_get_header", GetExceptionCode());
+        return nullptr;
+    }
 }
 const std::uint8_t* SehGetCode(fn_method_header_get_code fn,
                                MonoMethodHeader* h,
                                std::uint32_t* size, std::uint32_t* stack) {
     __try {
         return reinterpret_cast<const std::uint8_t*>(fn(h, size, stack));
-    } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+    } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
         if (size  != nullptr) *size  = 0;
         if (stack != nullptr) *stack = 0;
         return nullptr;
@@ -152,78 +154,81 @@ const std::uint8_t* SehGetCode(fn_method_header_get_code fn,
 }
 void SehFreeHeader(fn_metadata_free_mh fn, MonoMethodHeader* h) {
     __try { fn(h); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {}
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {}
 }
 MonoClassField* SehNextField(fn_class_get_fields fn, MonoClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("mono_class_get_fields", code);
         return nullptr;
     }
 }
 std::uint32_t SehGetFieldToken(fn_class_get_field_token fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 const char* SehFieldName(fn_field_get_name fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehFieldFlags(fn_field_get_flags fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 int SehFieldOffset(fn_field_get_offset fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 MonoType* SehFieldType(fn_field_get_type fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-MonoClassField* SehFieldFromToken(fn_field_from_token fn,
-                                  MonoImage* img,
-                                  std::uint32_t tok,
-                                  MonoClass** outKlass) {
-    __try { return fn(img, tok, outKlass, nullptr); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
-        if (outKlass) *outKlass = nullptr;
-        return nullptr;
-    }
+const MonoTableInfo* SehTableInfo(fn_image_get_table_info fn, MonoImage* img, int table) {
+    __try { return fn(img, table); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-MonoClass* SehFieldGetParent(fn_field_get_parent fn, MonoClassField* f) {
-    __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+int SehTableRows(fn_table_info_get_rows fn, const MonoTableInfo* t) {
+    __try { return fn(t); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
-MonoImage* SehClassImage(fn_class_get_image fn, MonoClass* k) {
+bool SehDecodeRowCol(fn_metadata_decode_row_col fn, const MonoTableInfo* t, int row0,
+                     std::uint32_t col, std::uint32_t* out) {
+    __try { *out = fn(t, row0, col); return true; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+const char* SehHeapPtr(fn_metadata_heap fn, MonoImage* img, std::uint32_t idx) {
+    __try { return fn(img, idx); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+std::uint32_t SehClassTypeToken(fn_class_get_type_token fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 const char* SehClassName(fn_class_get_name fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassNs(fn_class_get_namespace fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClass* SehClassNesting(fn_class_get_nesting_type fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehMethodName(fn_method_get_name fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehMethodToken(fn_method_get_token fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 std::uint32_t SehMethodFlags(fn_method_get_flags fn, MonoMethod* m, std::uint32_t* iflags) {
     __try { return fn(m, iflags); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 #pragma warning(pop)
 
@@ -261,14 +266,14 @@ void DescribeClassCanonical(MonoClass* k, std::string& outNs, std::string& outNa
 }
 
 struct ResolvedField {
-    MonoClass*                   klass    = nullptr;
-    MonoClassField*              field    = nullptr;
-    std::uint32_t                token    = 0;
-    bool                         isStatic = false;
-    std::string                  typeName;
-    int                          offset   = 0;
-    FieldXref::MonoFieldIdentity identity;
-    std::string                  error;
+    MonoClass*                 klass    = nullptr;
+    MonoClassField*            field    = nullptr;
+    std::uint32_t              token    = 0;
+    bool                       isStatic = false;
+    std::string                typeName;
+    int                        offset   = 0;
+    FieldXref::MemberRefTarget memberRef;
+    std::string                error;
 };
 
 ResolvedField ResolveTargetField(MonoImage* image,
@@ -339,59 +344,95 @@ ResolvedField ResolveTargetField(MonoImage* image,
         return out;
     }
 
-    out.identity.fieldPtr   = out.field;
-    out.identity.imagePtr   = (r.class_get_image != nullptr) ? SehClassImage(r.class_get_image, out.klass) : image;
-    out.identity.fieldToken = out.token;
-    out.identity.fieldName  = fieldName;
-    DescribeClassCanonical(out.klass, out.identity.ns, out.identity.className);
+    out.memberRef.fieldName = fieldName;
+    if (r.class_get_type_token != nullptr) {
+        const std::uint32_t typeToken = SehClassTypeToken(r.class_get_type_token, out.klass);
+        if ((typeToken & FieldXref::kTokenTableMask) == MonoTokenTypeDef) {
+            out.memberRef.typeDefRow = typeToken & ~FieldXref::kTokenTableMask;
+        }
+    }
+    DescribeClassCanonical(out.klass, out.memberRef.ns, out.memberRef.className);
     return out;
 }
 
-// B-M8: resolve a MemberRef (`0x0Axxxxxx`) operand once per unique token in
-// `image`, returning true iff it resolves to `target.identity`. Memoized so
-// repeated references pay a single hash lookup.
-bool MemberRefMatchesTarget(MonoImage* image,
+// Raw metadata rows of one image, for FieldXref::MatchMemberRefField. Reads
+// table cells and heaps only, so nothing here loads a type.
+class ImageMetadata {
+public:
+    explicit ImageMetadata(MonoImage* image) : image_(image) {}
+
+    std::uint32_t Rows(int table) {
+        const MonoTableInfo* t = Table(table);
+        if (t == nullptr) return 0u;
+        const int n = SehTableRows(GetResolver().table_info_get_rows, t);
+        return (n > 0) ? static_cast<std::uint32_t>(n) : 0u;
+    }
+
+    bool Cell(int table, std::uint32_t row1, int col, std::uint32_t& out) {
+        const MonoTableInfo* t = Table(table);
+        return t != nullptr && row1 != 0u &&
+            SehDecodeRowCol(GetResolver().metadata_decode_row_col, t,
+                            static_cast<int>(row1 - 1u), static_cast<std::uint32_t>(col), &out);
+    }
+
+    bool String(std::uint32_t heapIndex, std::string& out) {
+        const char* p = SehHeapPtr(GetResolver().metadata_string_heap, image_, heapIndex);
+        if (p == nullptr) return false;
+        out.clear();
+        // Chunked so a string at the end of the mapping is not over-read.
+        char buf[64];
+        for (std::size_t off = 0; off < 4096u; ) {
+            const auto addr = reinterpret_cast<std::uintptr_t>(p) + off;
+            const std::size_t toPageEnd = 4096u - static_cast<std::size_t>(addr & 4095u);
+            const std::size_t n = (toPageEnd < sizeof(buf)) ? toPageEnd : sizeof(buf);
+            if (!Memory::SafeReadBytes(reinterpret_cast<const void*>(addr), buf, n)) return false;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (buf[i] == '\0') return true;
+                out.push_back(buf[i]);
+            }
+            off += n;
+        }
+        return false;
+    }
+
+    std::size_t Blob(std::uint32_t heapIndex, std::uint8_t* dst, std::size_t cap) {
+        const char* p = SehHeapPtr(GetResolver().metadata_blob_heap, image_, heapIndex);
+        if (p == nullptr) return 0u;
+        const auto addr = reinterpret_cast<std::uintptr_t>(p);
+        const std::size_t toPageEnd = 4096u - static_cast<std::size_t>(addr & 4095u);
+        if (Memory::SafeReadBytes(p, dst, cap)) return cap;
+        if (toPageEnd < cap && Memory::SafeReadBytes(p, dst, toPageEnd)) return toPageEnd;
+        return 0u;
+    }
+
+    static bool Available() {
+        const auto& r = GetResolver();
+        return r.image_get_table_info != nullptr && r.table_info_get_rows != nullptr &&
+               r.metadata_decode_row_col != nullptr && r.metadata_string_heap != nullptr &&
+               r.metadata_blob_heap != nullptr;
+    }
+
+private:
+    const MonoTableInfo* Table(int table) {
+        return SehTableInfo(GetResolver().image_get_table_info, image_, table);
+    }
+    MonoImage* image_;
+};
+
+// Memoised per token: `cache` lives for one image walk.
+bool MemberRefMatchesTarget(ImageMetadata& md,
                             std::uint32_t tok,
-                            const FieldXref::MonoFieldIdentity& target,
+                            const FieldXref::MemberRefTarget& target,
                             std::unordered_map<std::uint32_t, bool>& cache,
                             std::size_t& unresolvedMemberRefs) {
     auto it = cache.find(tok);
     if (it != cache.end()) return it->second;
 
-    const auto& r = GetResolver();
-    if (r.field_from_token == nullptr) {
-        ++unresolvedMemberRefs;
-        cache.emplace(tok, false);
-        return false;
-    }
-
-    MonoClass* retKlass = nullptr;
-    MonoClassField* rf = SehFieldFromToken(r.field_from_token, image, tok, &retKlass);
-    if (rf == nullptr) {
-        ++unresolvedMemberRefs;
-        cache.emplace(tok, false);
-        return false;
-    }
-    if (retKlass == nullptr && r.field_get_parent != nullptr) {
-        retKlass = SehFieldGetParent(r.field_get_parent, rf);
-    }
-
-    FieldXref::MonoFieldIdentity cand;
-    cand.fieldPtr = rf;
-    if (retKlass != nullptr) {
-        cand.imagePtr = (r.class_get_image != nullptr) ? SehClassImage(r.class_get_image, retKlass) : nullptr;
-        DescribeClassCanonical(retKlass, cand.ns, cand.className);
-    }
-    if (r.class_get_field_token != nullptr) {
-        cand.fieldToken = SehGetFieldToken(r.class_get_field_token, rf);
-    }
-    if (r.field_get_name != nullptr) {
-        if (const char* fn = SehFieldName(r.field_get_name, rf)) {
-            cand.fieldName = fn;
-        }
-    }
-
-    const bool matched = FieldXref::MatchesMonoFieldIdentity(cand, target);
+    const FieldXref::MemberRefMatch m = ImageMetadata::Available()
+        ? FieldXref::MatchMemberRefField(md, tok, target)
+        : FieldXref::MemberRefMatch::Unknown;
+    if (m == FieldXref::MemberRefMatch::Unknown) ++unresolvedMemberRefs;
+    const bool matched = (m == FieldXref::MemberRefMatch::Yes);
     cache.emplace(tok, matched);
     return matched;
 }
@@ -474,13 +515,13 @@ FindFieldRefsResult FindFieldReferences(MonoImage*         image,
     if (!target.error.empty()) { result.error = std::move(target.error); return result; }
     result.fieldToken = target.token;
 
-    // B-M8: per-walk memo of MemberRef (0x0Axxxxxx) tokens in `image`.
+    ImageMetadata metadata(image);
     std::unordered_map<std::uint32_t, bool> memberRefCache;
     std::size_t unresolvedMemberRefs = 0;
     auto tokenMatches = [&](std::uint32_t tok) -> bool {
         if (tok == target.token) return true;
         if (FieldXref::IsMemberRefToken(tok)) {
-            return MemberRefMatchesTarget(image, tok, target.identity,
+            return MemberRefMatchesTarget(metadata, tok, target.memberRef,
                                           memberRefCache, unresolvedMemberRefs);
         }
         return false;
@@ -548,23 +589,9 @@ FindFieldRefsResult FindFieldReferences(MonoImage*         image,
         }
     }
 
-    // B-M8: surface a clear advisory when the declaring class is generic and
-    // either mono_field_from_token was unbound or open-generic MemberRef
-    // tokens (using type parameters like !0) couldn't be resolved without a
-    // generic context.
-    if (FieldXref::IsGenericTypeName(target.identity.className)) {
-        if (r.field_from_token == nullptr) {
-            result.note =
-                "Declaring class is generic: references to fields on generic types use "
-                "MemberRef (0x0A) tokens in IL, and this Mono runtime does not export "
-                "mono_field_from_token — results may miss generic references.";
-        } else if (unresolvedMemberRefs > 0 && result.matches.empty()) {
-            result.note =
-                "Declaring class is generic: closed-generic MemberRef (0x0A) references "
-                "were scanned via mono_field_from_token, but open-generic self-references "
-                "(bound to type parameters like !0) require a generic context and may not "
-                "appear here.";
-        }
+    if (unresolvedMemberRefs > 0) {
+        result.note = FieldXref::IncompleteMemberRefNote(unresolvedMemberRefs,
+                                                         ImageMetadata::Available());
     }
 
     result.ok = true;

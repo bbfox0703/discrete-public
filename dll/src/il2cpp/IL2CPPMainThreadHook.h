@@ -1,4 +1,4 @@
-// IL2CPPMainThreadHook.h — Phase 20-MT (IL2CPP backend).
+// IL2CPPMainThreadHook.h — main-thread hook, IL2CPP backend.
 //
 // Mirror of MonoMainThreadHook for the IL2CPP backend. Detours
 // `il2cpp_runtime_invoke` so we can piggyback our main-thread queue

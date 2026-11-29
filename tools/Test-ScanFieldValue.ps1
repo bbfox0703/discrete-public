@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    Phase 27a — Unity-aware value scan (scanFieldValue) smoke test.
+    Unity-aware value scan (scanFieldValue) smoke test.
 
 .DESCRIPTION
-    Exercises the new `scanFieldValue` pipe RPC in both modes:
+    Exercises the `scanFieldValue` pipe RPC in both modes:
       * global       — walks committed RW pages and filters non-managed
-                       hits via whatIsAt (Phase 17). Slower First Scan
+                       hits via whatIsAt. Slower First Scan
                        but no class hint required.
       * class-scoped — uses findInstances + per-field SafeRead. Requires
                        a class spec but completes in <100ms typical.

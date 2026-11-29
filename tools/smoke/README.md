@@ -1,6 +1,6 @@
 # tools/smoke — headless live-smoke harness
 
-Drives the injected DLL over `\\.\pipe\DiscreteBfx` directly, so the live-smoke
+Drives the injected DLL over `\\.\pipe\DiscreteBfx_<pid>` directly, so the live-smoke
 items in [../../docs/audit-2026-08-13-smoke.md](../../docs/audit-2026-08-13-smoke.md)
 can be run **without DiscreteUI and without Cheat Engine**. Python 3 only (stdlib
 + ctypes); no PowerShell (AV heuristics flag it on this dev box).
@@ -19,8 +19,11 @@ auto-runs `Discrete_Init` + `Discrete_StartPipe`
 ```bash
 cp dist/version.dll dist/Discrete-Mono.dll dist/Discrete-IL2CPP.dll "<game folder>/"
 "C:/Program Files (x86)/Steam/steam.exe" -applaunch <appid>
-python tools/smoke/probe.py <exe-name-substring>
+uv run python tools/smoke/probe.py <exe-name-substring>
 ```
+
+With several games running, set `DISCRETE_PID` (or pass `dh.Rpc(pid=...)`): each game
+serves a pipe of its own, and `dh` refuses to guess.
 
 `dh.inject(pid, dll)` is there for targets without a proxy (x64 LoadLibraryW
 injection); 32-bit targets need `dist/x86/inject-x86.exe <pid> <dll>` instead.
@@ -55,6 +58,12 @@ working tree, and a stale DLL silently tests old code.
 - Run Python with `-u` when backgrounding, or buffered output is lost on kill.
 
 ## CE-side items (G2 / G5 / G3-P3)
+
+> `ce/job*.lua` and `ce/ce_table_bootstrap_test.lua` are the record of the
+> 2026-08-13 session and are kept as they ran. They need the scripts of commit
+> `82ec400` (a `scripts/utils.lua` that `require("utils")` finds, with
+> `U.dllPath`) and that session's paths; check that commit out to repeat them.
+> `dispatcher.lua` depends on neither.
 
 These need one manual step, because CE only auto-runs Lua from its own install
 directory and a `.CT`'s table script prompts on load. In Cheat Engine open

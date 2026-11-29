@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Dump every field of an IL2CPP type from global-metadata.dat (Phase 5
-    segment 2). Includes const literals that the IL2CPP runtime strips from
+    Dump every field of an IL2CPP type from global-metadata.dat.
+    Includes const literals that the IL2CPP runtime strips from
     its field iterator.
 
 .PARAMETER Namespace / Name

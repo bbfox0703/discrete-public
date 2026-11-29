@@ -31,8 +31,7 @@ struct DataSection {
 // Walk the PE headers + section table, return every section flagged
 // MEM_READ and NOT MEM_EXECUTE. Matches IL2CPPFieldXref.cpp's
 // EnumerateExecutableSections pattern (same SafeRead guard against
-// AC-stripped headers, though headers are below 4 KB so this is
-// defensive — never observed live).
+// AC-stripped headers).
 std::vector<DataSection> EnumerateDataSections(void* moduleBase) {
     std::vector<DataSection> out;
     if (moduleBase == nullptr) return out;
@@ -103,13 +102,13 @@ std::vector<ClassPointerSlot> EnumerateClassPointerSlots(
     // here — every slot is 8-byte aligned at section start, so chunk
     // boundaries fall on slot boundaries when `want` is a multiple of 8.
     constexpr std::size_t kChunkSize = 1024u * 1024u;
-    std::vector<std::uint8_t> buf;
+    OwnMemory::Vector<std::uint8_t> buf;
     buf.reserve(kChunkSize);
 
-    // B-L5: Anti-cheat page-strip tolerance via SafePeScan::ScanReadableSpans —
-    // when a 1 MiB chunk read fails due to a single PAGE_NOACCESS / PAGE_GUARD
-    // page, falls back to 4 KiB page-by-page reads so readable pages BEFORE
-    // the bad page are never dropped.
+    // Anti-cheat page-strip tolerance via SafePeScan::ScanReadableSpans: when a
+    // 1 MiB chunk read fails on a single PAGE_NOACCESS / PAGE_GUARD page, it falls
+    // back to 4 KiB page-by-page reads so readable pages BEFORE the bad page are
+    // never dropped.
     std::size_t failedReads = 0;
     std::size_t totalScanned = 0;
 

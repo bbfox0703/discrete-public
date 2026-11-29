@@ -1,11 +1,11 @@
 // PathResolver.h — argument-path simplification for metadata-cli.
 //
-// Every subcommand used to demand the full path to the artefact it parses
-// (`...\game_Data\il2cpp_data\Metadata\global-metadata.dat`, or
-// `...\GameAssembly.dll`). Both live at fixed, well-known offsets from a
+// The artefacts the subcommands parse
+// (`...\game_Data\il2cpp_data\Metadata\global-metadata.dat`,
+// `...\GameAssembly.dll`) live at fixed, well-known offsets from a
 // Unity game's install root, so the CLI can find them itself.
 //
-// A <spec> argument is now resolved in this order:
+// A <spec> argument is resolved in this order:
 //
 //   1. Existing FILE            → used verbatim. If the user names a file
 //                                 that isn't there, that's a hard failure —

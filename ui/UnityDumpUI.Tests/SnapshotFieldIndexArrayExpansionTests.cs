@@ -1,4 +1,4 @@
-// SnapshotFieldIndexArrayExpansionTests — Phase 29e-1b.
+// SnapshotFieldIndexArrayExpansionTests — array elements in the index.
 //
 // Verifies that BuildFieldIndex fans out captured array elements as
 // pseudo-rows keyed by {fieldName}[{index}], on top of the existing
@@ -67,7 +67,7 @@ public class SnapshotFieldIndexArrayExpansionTests
         => new() { Address = address, Fields = fields.ToList() };
 
     private static SnapshotFieldEntry IntArrayField(
-        string name, ulong offset, int length, int captured, params int[] values)
+        string name, int offset, int length, int captured, params int[] values)
     {
         var fe = new SnapshotFieldEntry
         {

@@ -1,13 +1,15 @@
-// MonoMethodFinder.cpp — Phase 18 findMethodInstances (Mono).
+// MonoMethodFinder.cpp — findMethodInstances (Mono).
 
 #include "MonoMethodFinder.h"
 
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/MethodSignatureFormat.h"
+#include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "MonoClassWalker.h"
 #include "MonoDomain.h"
+#include "MonoGenericGuard.h"
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
@@ -28,49 +30,52 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 #pragma warning(push)
 #pragma warning(disable: 4509)
 MonoMethod* SehNextMethod(fn_class_get_methods fn, MonoClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehMethodName(fn_method_get_name fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehMethodToken(fn_method_get_token fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 std::uint32_t SehMethodFlags(fn_method_get_flags fn, MonoMethod* m, std::uint32_t* iflags) {
-    __try { return fn(m, iflags); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __try { return fn(m, iflags); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 MonoMethodSignature* SehMethodSig(fn_method_signature fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_method_signature", GetExceptionCode());
+        return nullptr;
+    }
 }
 std::uint32_t SehSigParamCount(fn_signature_get_param_count fn, MonoMethodSignature* s) {
-    __try { return fn(s); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __try { return fn(s); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 MonoType* SehSigNextParam(fn_signature_get_params fn, MonoMethodSignature* s, void** iter) {
-    __try { return fn(s, iter); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(s, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoType* SehSigReturnType(fn_signature_get_return_type fn, MonoMethodSignature* s) {
-    __try { return fn(s); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(s); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 void SehMethodParamNames(fn_method_get_param_names fn, MonoMethod* m, const char** out) {
-    __try { fn(m, out); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { /* leave out[] zero */ }
+    __try { fn(m, out); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { /* leave out[] zero */ }
 }
 void* SehCompile(fn_compile_method fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_compile_method", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehClassName(fn_class_get_name fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassNs(fn_class_get_namespace fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClass* SehClassNestingType(fn_class_get_nesting_type fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
-}
-int SehClassIsGeneric(fn_class_is_generic fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
-}
-int SehMethodIsGeneric(fn_method_is_generic fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
 
@@ -112,7 +117,7 @@ FindMethodResult FindMethodInstances(MonoClass* klass,
     }
 
     // Capture the class's Outer/Inner display name + outermost namespace once
-    // (B-L12) so nested types round-trip cleanly back into FindClass.
+    // so nested types round-trip cleanly back into FindClass.
     std::string classDisplay;
     std::string classNs;
     {
@@ -139,17 +144,9 @@ FindMethodResult FindMethodInstances(MonoClass* klass,
         }
     }
 
-    // B-L9: Open generic type definitions cannot be JIT-compiled without
-    // concrete type arguments (and older Mono builds may raise a managed
-    // exception inside mono_compile_method).
-    bool classIsOpenGeneric = false;
-    if (r.class_is_generic != nullptr) {
-        classIsOpenGeneric = (SehClassIsGeneric(r.class_is_generic, klass) != 0);
-    } else if (classDisplay.find('`') != std::string::npos &&
-               classDisplay.find('<') == std::string::npos &&
-               classDisplay.find('[') == std::string::npos) {
-        classIsOpenGeneric = true;
-    }
+    // Open generic definitions cannot be JIT-compiled without type arguments
+    // (older Mono builds raise a managed exception inside mono_compile_method).
+    const bool classIsOpenGeneric = IsOpenGenericClass(klass);
 
     void* iter = nullptr;
     for (;;) {
@@ -224,12 +221,10 @@ FindMethodResult FindMethodInstances(MonoClass* klass,
         }
 
         // JIT-compile so callers can register a CE symbol or AOB-scan the
-        // resulting bytes. Skip abstract methods and open generic definitions
-        // (B-L9); leave address=nullptr so the UI still shows the overload.
-        const bool methodIsOpenGeneric =
-            (r.method_is_generic != nullptr && SehMethodIsGeneric(r.method_is_generic, m) != 0);
+        // resulting bytes. Skip abstract methods and open generic definitions;
+        // leave address=nullptr so the UI still shows the overload.
         if (r.compile_method != nullptr && !ov.isAbstract &&
-            !classIsOpenGeneric && !methodIsOpenGeneric) {
+            !classIsOpenGeneric && !IsOpenGenericMethod(m)) {
             void* p = SehCompile(r.compile_method, m);
             if (p != nullptr) {
                 ov.address  = p;

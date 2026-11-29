@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-// --- Phase R0: core -------------------------------------------------------
+// --- Core ---------------------------------------------------------------------
 
 // Log categories passed to the sink. The C++ side maps these to
 // Discrete::MagicStrings::LogCategory*.
@@ -43,11 +43,10 @@ void dc_core_set_log_sink(dc_log_sink_fn sink);
 // ("discrete_core 0.1.0 (cargo)" when built by cargo outside CMake).
 const char* dc_core_version(void);
 
-// --- Phase R1: IL2CPP global-metadata.dat parser ---------------------------
+// --- IL2CPP global-metadata.dat parser ----------------------------------------
 //
-// Rust port of the former C++ Discrete::IL2CPP::Metadata::Parser. The C++
-// class (MetadataParser.h) is now a thin wrapper over these functions
-// (MetadataParserRs.cpp), so every consumer keeps its API.
+// The C++ class Discrete::IL2CPP::Metadata::Parser (MetadataParser.h) is a thin
+// wrapper over these functions (MetadataParserRs.cpp).
 //
 // Return conventions:
 //   * int32_t "found" results: 1 = value written to *out, 0 = std::nullopt
@@ -134,8 +133,11 @@ DcMetadata* dc_md_load_path_w(const uint16_t* path, size_t len);
 void        dc_md_free(DcMetadata* md);  // NULL is a no-op
 
 int32_t  dc_md_loaded(const DcMetadata* md);   // 0 / 1
-int32_t  dc_md_tables_degraded(const DcMetadata* md);  // 0 / 1 (D-M3)
-int32_t  dc_md_type_tables_supported(const DcMetadata* md);  // 0 / 1 (D-L2)
+// 0 / 1: the file was read, whether or not its header was then accepted. A
+// handle that is not loaded but was read can never load.
+int32_t  dc_md_file_read(const DcMetadata* md);
+int32_t  dc_md_tables_degraded(const DcMetadata* md);  // 0 / 1
+int32_t  dc_md_type_tables_supported(const DcMetadata* md);  // 0 / 1
 int32_t  dc_md_version(const DcMetadata* md);
 // "v24.0" / "v24.1" / "v24" for v24 metadata, empty otherwise. Static memory.
 DcBytes  dc_md_v24_sub_version_label(const DcMetadata* md);
@@ -174,7 +176,7 @@ size_t   dc_md_enumerate_images(const DcMetadata* md, DcImageDef* out, size_t ca
 int32_t  dc_md_find_image_containing_method(const DcMetadata* md, int32_t global_method_idx,
                                             DcImageDef* out);
 
-// --- Phase R2: shared SEH read shim ------------------------------------------
+// --- Shared SEH read shim -----------------------------------------------------
 //
 // Rust never dereferences foreign (game) memory. When a Rust module needs
 // bytes from the host process it calls back into C++, which copies them under
@@ -183,18 +185,20 @@ int32_t  dc_md_find_image_containing_method(const DcMetadata* md, int32_t global
 // unspecified). `ctx` is passed through untouched.
 typedef int32_t (*dc_read_fn)(void* ctx, uintptr_t addr, uint8_t* dst, size_t len);
 
-// Optional cooperative cancellation callback (D-L6). Polled by long Rust scans
+// Optional cooperative cancellation callback. Polled by long Rust scans
 // at chunk / method boundaries; non-zero stops the scan early and marks the
 // returned handle as cancelled.
 typedef int32_t (*dc_cancel_fn)(void* ctx);
 
-// --- Phase R2: AOB pattern builder (port of shared/AobPattern.cpp) -----------
+// --- AOB pattern builder -----------------------------------------------------
 
 typedef struct DcAobResult {
     size_t  length;               // bytes the pattern covers (after terminal trim)
     size_t  instruction_count;
     size_t  rel_branch_count;     // CALL/JMP/Jcc relative immediates wildcarded
-    size_t  rip_rel_count;        // RIP-relative ModRM disp32 wildcarded
+    size_t  rip_rel_count;        // RIP-relative ModRM disp32 wildcarded (64-bit mode)
+    size_t  abs_addr_count;       // absolute disp32 / moffs32 wildcarded (32-bit mode)
+    size_t  addr_candidate_count; // entries written to candidates_out
     size_t  bailed_at;            // valid when decoder_bailed
     size_t  requested_length;     // the `len` passed in
     size_t  pattern_len;          // bytes written to pattern_out
@@ -216,15 +220,24 @@ int32_t dc_aob_build_pattern(const uint8_t* bytes, size_t len, int32_t stop_at_t
 
 // Same as dc_aob_build_pattern with an explicit ISA mode (`bitness`: 32 for x86
 // protected mode, 64 for x86-64 long mode; any other value zeroes *out and
-// returns 0). Used by the x86 Mono DLL so 0x40..0x4F decode as INC/DEC r32 and
-// 0xA0..0xA3 / SIB base=5 decode with 32-bit absolute addresses (D-H1).
+// returns 0). In 32-bit mode 0x40..0x4F decode as INC/DEC r32, and 0xA0..0xA3,
+// mod=00 rm=101 and SIB base=101 are absolute addresses, wildcarded.
+//
+// candidates_out (32-bit mode) receives the ascending byte offsets of the
+// 4-byte operands that were left literal but may hold an absolute address
+// (`push imm32`, `mov r32, imm32`, `mov eax, [ecx + disp32]`, ...). The caller
+// decides from the operand's value whether it is one, because that takes a look
+// at the process memory map. It needs len / 5 entries, which always holds the
+// full list; a smaller capacity returns 0. In 64-bit mode there are none, and it
+// may be NULL with capacity 0.
 int32_t dc_aob_build_pattern_mode(const uint8_t* bytes, size_t len,
                                   int32_t stop_at_terminal, uint32_t bitness,
                                   char* pattern_out, size_t pattern_cap,
                                   uint8_t* mask_out, size_t mask_cap,
+                                  size_t* candidates_out, size_t candidates_cap,
                                   DcAobResult* out);
 
-// --- Phase R2: GroupMatch SDR (port of shared/GroupMatch.h) ------------------
+// --- GroupMatch SDR (port of shared/GroupMatch.h) -----------------------------
 //
 // Slots in CSR form: slot s's leaf-index list is
 // leaves[offsets[s] .. offsets[s+1]), so `offsets` has n_slots + 1 entries
@@ -239,7 +252,7 @@ int32_t dc_gm_has_distinct_assignment(const size_t* offsets, const int32_t* leav
 int32_t dc_gm_resolve_assignment(const size_t* offsets, const int32_t* leaves,
                                  size_t n_slots, int32_t n_leaves, int32_t* out);
 
-// --- Phase R2: value-scan refine comparator (port of shared/ValueRefine.cpp) -
+// --- Value-scan refine comparator (port of shared/ValueRefine.cpp) ------------
 
 // dt = numeric Discrete::Memory::ValueDataType (Int8=0 .. Double=9); any other
 // value drops. scan_type is ASCII (ptr, len). cur / prev / arg_lo / arg_hi are
@@ -250,7 +263,7 @@ int32_t dc_value_refine_compare(int32_t dt, const uint8_t* scan_type, size_t sca
                                 const uint8_t* arg_lo, const uint8_t* arg_hi,
                                 double tolerance);
 
-// --- Phase R2: IL2CPP static-field chain detector -----------------------------
+// --- IL2CPP static-field chain detector ---------------------------------------
 // (port of il2cpp/IL2CPPChainDetector.cpp; Zydis -> iced-x86)
 
 typedef struct DcChainMatch {
@@ -284,7 +297,7 @@ DcChainResult* dc_chain_detect(uintptr_t module_base, dc_read_fn read, void* rea
                                const uintptr_t* slots, size_t n_slots,
                                size_t static_fields_offset, size_t target_field_offset,
                                size_t match_limit);
-// D-L6: Same as dc_chain_detect with an optional cooperative cancel callback.
+// Same as dc_chain_detect with an optional cooperative cancel callback.
 DcChainResult* dc_chain_detect_cancellable(uintptr_t module_base, dc_read_fn read, void* read_ctx,
                                            const uintptr_t* slots, size_t n_slots,
                                            size_t static_fields_offset, size_t target_field_offset,
@@ -293,11 +306,11 @@ DcChainResult* dc_chain_detect_cancellable(uintptr_t module_base, dc_read_fn rea
 size_t  dc_chain_result_len(const DcChainResult* r);                // 0 for NULL
 int32_t dc_chain_result_get(const DcChainResult* r, size_t i, DcChainMatch* out);  // 1 / 0
 void    dc_chain_result_stats(const DcChainResult* r, DcChainStats* out);         // zeroes for NULL
-int32_t dc_chain_result_cancelled(const DcChainResult* r);          // 0 / 1 (D-L6)
-int32_t dc_chain_result_truncated(const DcChainResult* r);          // 0 / 1 (D-L3)
+int32_t dc_chain_result_cancelled(const DcChainResult* r);          // 0 / 1
+int32_t dc_chain_result_truncated(const DcChainResult* r);          // 0 / 1
 void    dc_chain_result_free(DcChainResult* r);                                    // NULL ok
 
-// --- Phase R2: IL2CPP field-xref scan kernels ---------------------------------
+// --- IL2CPP field-xref scan kernels -------------------------------------------
 // (port of il2cpp/IL2CPPFieldXrefScan.cpp; Zydis -> iced-x86 via the chain
 // detector's decoder adapter.) The two pure loops behind IL2CPPFieldXref: the
 // caller passes its own arrays (copied by Rust before the call returns); code
@@ -337,16 +350,23 @@ typedef struct DcXrefInstResult DcXrefInstResult;
 // overlap; an unreadable page is skipped via 4 KiB fallback).
 DcXrefRipResult* dc_xref_rip_scan(const DcXrefSection* sections, size_t n, uintptr_t target,
                                   dc_read_fn read, void* read_ctx);
-// D-L6: Same as dc_xref_rip_scan with an optional cooperative cancel callback.
+// Same as dc_xref_rip_scan with an optional cooperative cancel callback.
 DcXrefRipResult* dc_xref_rip_scan_cancellable(const DcXrefSection* sections, size_t n,
                                               uintptr_t target,
                                               dc_read_fn read, void* read_ctx,
                                               dc_cancel_fn cancel, void* cancel_ctx);
 size_t  dc_xref_rip_result_len(const DcXrefRipResult* r);                        // 0 for NULL
 int32_t dc_xref_rip_result_get(const DcXrefRipResult* r, size_t i, DcXrefRipHit* out);  // 1 / 0
-int32_t dc_xref_rip_result_cancelled(const DcXrefRipResult* r);                  // 0 / 1 (D-L6)
-int32_t dc_xref_rip_result_truncated(const DcXrefRipResult* r);                  // 0 / 1 (D-L3)
+int32_t dc_xref_rip_result_cancelled(const DcXrefRipResult* r);                  // 0 / 1
+int32_t dc_xref_rip_result_truncated(const DcXrefRipResult* r);                  // 0 / 1
 void    dc_xref_rip_result_free(DcXrefRipResult* r);                             // NULL ok
+// The real instruction start of a dc_xref_rip_scan hit: `ip`, or `ip + 1` when a
+// linear decode from func_start (a known instruction boundary at or before `ip`)
+// shows that the byte at `ip` ends the previous instruction instead of being a
+// REX prefix. `ip` whenever that cannot be told (0 func_start, unreadable code,
+// NULL `read`, internal panic).
+uintptr_t dc_xref_rip_hit_start(uintptr_t func_start, uintptr_t ip,
+                                dc_read_fn read, void* read_ctx);
 
 // ScanInstanceAccesses: linear-decodes each range (stops at the first 0xCC or
 // decode failure; an unreadable range is skipped) and reports every visible
@@ -355,15 +375,15 @@ void    dc_xref_rip_result_free(DcXrefRipResult* r);                            
 // operand.
 DcXrefInstResult* dc_xref_inst_scan(const DcXrefRange* ranges, size_t n, size_t field_offset,
                                     dc_read_fn read, void* read_ctx);
-// D-L6: Same as dc_xref_inst_scan with an optional cooperative cancel callback.
+// Same as dc_xref_inst_scan with an optional cooperative cancel callback.
 DcXrefInstResult* dc_xref_inst_scan_cancellable(const DcXrefRange* ranges, size_t n,
                                                 size_t field_offset,
                                                 dc_read_fn read, void* read_ctx,
                                                 dc_cancel_fn cancel, void* cancel_ctx);
 size_t  dc_xref_inst_result_len(const DcXrefInstResult* r);                         // 0 for NULL
 int32_t dc_xref_inst_result_get(const DcXrefInstResult* r, size_t i, DcXrefInstHit* out);  // 1 / 0
-int32_t dc_xref_inst_result_cancelled(const DcXrefInstResult* r);                   // 0 / 1 (D-L6)
-int32_t dc_xref_inst_result_truncated(const DcXrefInstResult* r);                   // 0 / 1 (D-L3)
+int32_t dc_xref_inst_result_cancelled(const DcXrefInstResult* r);                   // 0 / 1
+int32_t dc_xref_inst_result_truncated(const DcXrefInstResult* r);                   // 0 / 1
 void    dc_xref_inst_result_free(DcXrefInstResult* r);                              // NULL ok
 
 #ifdef __cplusplus

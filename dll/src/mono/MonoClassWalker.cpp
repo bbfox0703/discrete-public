@@ -1,6 +1,7 @@
 // MonoClassWalker.cpp — implementation.
 
 #include "MonoClassWalker.h"
+#include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
 #include "../shared/Logger.h"
@@ -9,6 +10,7 @@
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "MonoDomain.h"
+#include "MonoGenericGuard.h"
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
@@ -26,17 +28,20 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 template <typename R, typename A>
 R SehCall(R (*fn)(A), A arg) {
     __try { return fn(arg); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return R{}; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return R{}; }
 }
 MonoClass* SehNesting(fn_class_get_nesting_type fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClass* SehNextNested(fn_class_get_nested_types fn, MonoClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_nested_types", GetExceptionCode());
+        return nullptr;
+    }
 }
 std::uint32_t SehMethodFlags(fn_method_get_flags fn, MonoMethod* m, std::uint32_t* iflags) {
     __try { return fn(m, iflags); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 #pragma warning(pop)
 
@@ -89,81 +94,96 @@ MonoClass* FindNestedByName(MonoClass* outer, const std::string& nestedName) {
 // Each *_Seh helper wraps a single Mono call; SEH cannot cohabit a frame with
 // destructors, so the helpers stay leaf-only.
 const MonoTableInfo* SehGetTable(fn_image_get_table_info fn, MonoImage* img, int idx) {
-    __try { return fn(img, idx); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, idx); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehGetRows(fn_table_info_get_rows fn, const MonoTableInfo* t) {
-    __try { return fn(t); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return -1; }
+    __try { return fn(t); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return -1; }
 }
 MonoClass* SehClassGet(fn_class_get fn, MonoImage* img, std::uint32_t tok) {
-    __try { return fn(img, tok); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, tok); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoClass* SehClassFromName(fn_class_from_name fn, MonoImage* img, const char* ns, const char* nm) {
-    __try { return fn(img, ns, nm); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, ns, nm); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_from_name", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoClass* SehParent(fn_class_get_parent fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClassField* SehNextField(fn_class_get_fields fn, MonoClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("mono_class_get_fields", code);
         return nullptr;
     }
 }
 MonoMethod* SehNextMethod(fn_class_get_methods fn, MonoClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoClass* SehClassFromMonoType(fn_class_from_mono_type fn, MonoType* t) {
-    __try { return fn(t); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(t); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_from_mono_type", GetExceptionCode());
+        return nullptr;
+    }
 }
 int SehClassIsEnum(fn_class_is_enum fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 int SehClassIsValueType(fn_class_is_valuetype fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 MonoType* SehEnumBasetype(fn_class_enum_basetype fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClass* SehGetElementClass(fn_class_get_element_class fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehClassValueSize(fn_class_value_size fn, MonoClass* k) {
     __try { std::uint32_t align = 0; return fn(k, &align); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 MonoClass* SehObjectGetClass(fn_object_get_class fn, MonoObject* o) {
-    __try { return fn(o); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(o); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassNameProbe(fn_class_get_name fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoVTable* SehVTable(fn_class_vtable fn, MonoDomain* d, MonoClass* k) {
     unsigned long code = 0;
     __try { return fn(d, k); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("mono_class_vtable", code);
         return nullptr;
     }
 }
 void* SehStaticData(fn_vtable_get_static_data fn, MonoVTable* v) {
-    __try { return fn(v); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(v); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 void* SehCompile(fn_compile_method fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_compile_method", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoImage* SehClassImageProbe(fn_class_get_image fn, MonoClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehImageNameProbe(fn_image_get_name fn, MonoImage* img) {
-    __try { return fn(img); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // Copy a NUL-terminated runtime name into a bounded local buffer under SEH so
 // arbitrary garbage pointers never AV off mapped memory, then validate as
-// printable ASCII or strict UTF-8 (B-M5: allows CJK / Unicode obfuscated names
+// printable ASCII or strict UTF-8 (allows CJK / Unicode obfuscated names
 // while still rejecting control chars, invalid UTF-8, empty or unterminated
 // garbage).
 bool SehCopyNameBounded(const char* s, char* out, std::size_t cap) noexcept {
@@ -192,9 +212,8 @@ bool SehNameLooksSane(const char* s) {
 // holds a ThreadAttachGuard) so it never nests attach/detach. A genuine
 // MonoClass has a sane type name AND belongs to an image whose own name is sane.
 // A managed-heap object misread as a class derefs klass->image to garbage, which
-// has no sane image name — the image round-trip is the discriminator the
-// original name-only check lacked. Image accessors absent (older runtime) →
-// name-sanity stands alone.
+// has no sane image name — the image round-trip is the discriminator a name check
+// alone lacks. Image accessors absent (older runtime) → name-sanity stands alone.
 bool KlassLooksValid_Attached(MonoClass* klass) {
     const auto& r = GetResolver();
     if (klass == nullptr || r.class_get_name == nullptr) return false;
@@ -207,7 +226,24 @@ bool KlassLooksValid_Attached(MonoClass* klass) {
     return true;
 }
 
+// Assembly of a class. The caller holds a ThreadAttachGuard.
+std::string AssemblyOf_Attached(MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_image == nullptr || r.image_get_name == nullptr) return {};
+    MonoImage* img = SehClassImageProbe(r.class_get_image, klass);
+    const char* name = (img != nullptr) ? SehImageNameProbe(r.image_get_name, img) : nullptr;
+    return SehNameLooksSane(name) ? std::string(name) : std::string{};
+}
+
 }  // namespace
+
+std::string ClassAssembly(MonoClass* klass) {
+    const auto& r = GetResolver();
+    MonoDomain* domain = (klass != nullptr && r.resolved) ? GetRootDomain() : nullptr;
+    if (domain == nullptr) return {};
+    ThreadAttachGuard guard(domain);
+    return guard.Attached() ? AssemblyOf_Attached(klass) : std::string{};
+}
 
 std::vector<ClassEntry> EnumerateClasses(MonoImage* image) {
     std::vector<ClassEntry> out;
@@ -264,15 +300,14 @@ MonoClass* FindClass(MonoImage* image, const std::string& ns, const std::string&
         MonoClass* k = SehClassFromName(r.class_from_name, image, ns.c_str(), name.c_str());
         if (k != nullptr) return k;
 
-        // Phase 31-6 (b) — nested-type fallback. A nested type's FQN comes
-        // across with a '.' separator (e.g. "CharacterData.NonSerialized"),
-        // which callers split as ns="CharacterData", name="NonSerialized".
-        // But "CharacterData" is the ENCLOSING TYPE, not a namespace, so the
-        // direct lookup fails. Retry: treat the last dot-segment of `ns` as
-        // the outer type (its own namespace = the remaining head), resolve it,
-        // then find the nested `name` via mono_class_get_nested_types. Handles
-        // one level of nesting — the common case (CE expands these; we should
-        // too). Failure-only, so top-level lookups are unaffected.
+        // Nested-type fallback. A nested type's FQN comes across with a '.'
+        // separator (e.g. "CharacterData.NonSerialized"), which callers split as
+        // ns="CharacterData", name="NonSerialized". But "CharacterData" is the
+        // ENCLOSING TYPE, not a namespace, so the direct lookup fails. Retry: treat
+        // the last dot-segment of `ns` as the outer type (its own namespace = the
+        // remaining head), resolve it, then find the nested `name` via
+        // mono_class_get_nested_types. One level of nesting; failure-only, so
+        // top-level lookups are unaffected.
         if (!ns.empty() && r.class_get_nested_types != nullptr) {
             std::size_t dot = ns.rfind('.');
             std::string nsHead   = (dot == std::string::npos) ? std::string() : ns.substr(0, dot);
@@ -325,6 +360,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     if (!KlassLooksValid_Attached(klass)) return result;
 
     DescribeClass(klass, 0, result.info.self);
+    const bool maybeOpenGeneric = result.info.self.name.find('`') != std::string::npos;
 
     if (r.class_get_parent != nullptr) {
         if (MonoClass* parent = SehParent(r.class_get_parent, klass)) {
@@ -336,11 +372,9 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     // second time after a forced class setup (below). `mono_class_get_fields`
     // returns NOTHING for a class whose metadata hasn't been set up yet — a
     // class only ever reached via a field-type reference / Inspector drilldown
-    // (never JIT-touched). The find-instances path implicitly sets up its
-    // target through `mono_class_vtable`, which is why a top-level inspected
-    // class shows every field but a nested element class (e.g. 活俠傳
-    // Mortal.Core.StatConvertData reached through StatConvertCollectionData.
-    // _list) came back with only the inherited m_CachedPtr.
+    // (never JIT-touched, e.g. the element class of a list field), which would
+    // then show its inherited fields only. The find-instances path sets up its
+    // target implicitly through `mono_class_vtable`.
     auto collectFields = [&]() {
         if (r.class_get_fields == nullptr) return;
         void* iter = nullptr;
@@ -368,21 +402,38 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                     if (r.class_is_enum != nullptr) {
                         fe.isEnum = SehClassIsEnum(r.class_is_enum, fc) != 0;
                     }
+                    auto nameEnum = [&fe](MonoClass* target) {
+                        ClassEntry e;
+                        if (!KlassLooksValid_Attached(target) || !DescribeClass(target, 0, e)) return;
+                        fe.enumAssembly = AssemblyOf_Attached(target);
+                        fe.enumNs       = std::move(e.ns);
+                        fe.enumName     = std::move(e.name);
+                    };
+                    // Not a static: each literal of an enum is of that enum itself.
+                    if (fe.isEnum && (fe.flags & 0x10u) == 0) nameEnum(fc);
                     if (fe.isEnum && r.class_enum_basetype != nullptr) {
                         MonoType* base = SehEnumBasetype(r.class_enum_basetype, fc);
                         if (base != nullptr) fe.underlyingTypeName = TypeName(base);
                     }
-                    // Phase 31-2 (Phase B) — remember the field's runtime class
-                    // for inline value-type STRUCT fields (not enums) so the
-                    // decode paths can recurse into the struct's members by
-                    // class pointer (exact, nested-type-safe). Primitives also
-                    // match isValueType but the decode-site gate excludes them
-                    // (they decode to a scalar value, never a bare pointer).
+                    // Remember the field's runtime class for inline value-type
+                    // STRUCT fields (not enums) so the decode paths can recurse
+                    // into the struct's members by class pointer (exact,
+                    // nested-type-safe). Primitives also match isValueType but the
+                    // decode-site gate excludes them (they decode to a scalar
+                    // value, never a bare pointer).
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
 
-                    // C-M4 — for 1D array fields (`T[]`), resolve element class
-                    // metadata once here so snapshot array walks know the exact
-                    // stride + value-type / enum classification without guessing.
+                    // A generic definition has no layout to ask for, and its name does not
+                    // tell it from an instantiation.
+                    if (fe.isValueType && !maybeOpenGeneric && (fe.flags & 0x10u) == 0
+                        && r.class_value_size != nullptr) {
+                        fe.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+                            SehClassValueSize(r.class_value_size, fc));
+                    }
+
+                    // For 1D array fields (`T[]`), resolve element class metadata
+                    // once here so snapshot array walks know the exact stride +
+                    // value-type / enum classification without guessing.
                     if (fe.typeName.size() >= 2 &&
                         fe.typeName[fe.typeName.size() - 1] == ']' &&
                         fe.typeName[fe.typeName.size() - 2] == '[' &&
@@ -399,6 +450,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                             } else {
                                 if (r.class_is_enum != nullptr) {
                                     fe.arrayElemIsEnum = SehClassIsEnum(r.class_is_enum, ec) != 0;
+                                    if (fe.arrayElemIsEnum) nameEnum(ec);
                                 }
                                 if (fe.arrayElemIsEnum && r.class_enum_basetype != nullptr) {
                                     MonoType* ebase = SehEnumBasetype(r.class_enum_basetype, ec);
@@ -423,21 +475,25 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     collectFields();
 
     // One-shot force-setup: if the class reported NO own fields, resolve it via
-    // a SINGLE mono_class_vtable(rootDomain, klass) — the same safe per-class
-    // call find-instances already makes (ExportAPI CmdFindInstances), NOT the
-    // batched 17K-call form that wedged BDWGC on the reverse-lookup path. This
-    // sets up the field table so the retry sees the real fields. Only fires on
-    // the rare empty-field case, so already-set-up classes pay nothing.
+    // a SINGLE mono_class_vtable(rootDomain, klass). This sets up the field table
+    // so the retry sees the real fields. Only fires on the rare empty-field case,
+    // so already-set-up classes pay nothing.
     //
-    // GATED on forceSetup: bulk metadata scanners (searchSymbols / dumpClassInfo)
-    // pass false because mono_class_vtable from the worker thread deadlocks the
-    // BDWGC GC, and a bulk scan hits thousands of never-set-up classes — each
-    // one a freeze roll. One call from a single-class drilldown is safe; a
-    // thousand from a bulk scan is not. (Core Keeper freeze, 2026-06-06.)
+    // GATED on forceSetup: mono_class_vtable from the worker thread can deadlock
+    // the BDWGC GC. One call for a single-class drilldown is safe; a bulk metadata
+    // scan hits thousands of never-set-up classes, each one a roll of the dice, so
+    // bulk scanners pass false.
     if (forceSetup && result.info.fields.empty() && r.class_vtable != nullptr) {
         if (SehVTable(r.class_vtable, domain, klass) != nullptr) {
             collectFields();
         }
+    }
+
+    if (!maybeOpenGeneric && !result.info.fields.empty()
+        && r.class_is_valuetype != nullptr && r.class_value_size != nullptr
+        && SehClassIsValueType(r.class_is_valuetype, klass) != 0) {
+        result.info.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+            SehClassValueSize(r.class_value_size, klass));
     }
 
     if (r.class_get_methods != nullptr) {
@@ -465,6 +521,31 @@ MonoClass* ClassOfObject(std::uintptr_t objPtr) {
     const auto& r = GetResolver();
     if (!r.resolved || r.object_get_class == nullptr) return nullptr;
     return SehObjectGetClass(r.object_get_class, reinterpret_cast<MonoObject*>(objPtr));
+}
+
+std::string ClassLeafName(MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_name == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_name, klass));
+}
+
+std::string ClassNamespace(MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_namespace == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_namespace, klass));
+}
+
+bool ClassIsValueType(MonoClass* klass) {
+    const auto& r = GetResolver();
+    return klass != nullptr && r.class_is_valuetype != nullptr &&
+           SehClassIsValueType(r.class_is_valuetype, klass) != 0;
+}
+
+MonoVTable* ClassVTable(MonoClass* klass) {
+    const auto& r = GetResolver();
+    MonoDomain* domain = GetRootDomain();
+    if (klass == nullptr || domain == nullptr || r.class_vtable == nullptr) return nullptr;
+    return SehVTable(r.class_vtable, domain, klass);
 }
 
 bool ProbeKlassValid(MonoClass* klass) {
@@ -505,28 +586,32 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
     }
     if (match == nullptr) return out;
 
-    std::uint32_t flags = (r.field_get_flags != nullptr) ? SehCall(r.field_get_flags, match) : 0u;
-    std::int32_t offset = (r.field_get_offset != nullptr)
-        ? Discrete::ManagedLayout::NormalizeFieldOffset32(SehCall(r.field_get_offset, match))
-        : -1;
     MonoType* matchType = (r.field_get_type != nullptr) ? SehCall(r.field_get_type, match) : nullptr;
-    std::string typeName = (matchType != nullptr) ? TypeName(matchType) : std::string{};
-    out.offset   = offset;
-    out.flags    = flags;
-    out.typeName = typeName;
+    out.typeName = (matchType != nullptr) ? TypeName(matchType) : std::string{};
 
-    // B-M4: reject non-static, const/literal (0x40), and [ThreadStatic] (-1)
-    // fields before touching vtable/static_data so we never return base-1 or
-    // alias offset 0 of static storage.
-    const auto kind = Discrete::ManagedLayout::ClassifyStaticFieldStorage(flags, offset);
-    if (kind != Discrete::ManagedLayout::StaticFieldStorageKind::Regular) {
-        out.reason = Discrete::ManagedLayout::StaticFieldStorageReason(kind);
+    MonoVTable* vt = nullptr;
+    const auto storage = Discrete::ManagedLayout::ResolveStaticStorage(
+        [&]() {
+            Discrete::ManagedLayout::StaticFieldFacts facts;
+            if (r.field_get_flags != nullptr) facts.flags = SehCall(r.field_get_flags, match);
+            if (r.field_get_offset != nullptr) {
+                facts.offset = Discrete::ManagedLayout::NormalizeFieldOffset32(
+                    SehCall(r.field_get_offset, match));
+            }
+            return facts;
+        },
+        [&]() {
+            vt = SehVTable(r.class_vtable, domain, klass);
+            return vt != nullptr;
+        });
+    out.flags  = storage.facts.flags;
+    out.offset = storage.facts.offset;
+    if (storage.kind != Discrete::ManagedLayout::StaticFieldStorageKind::Regular) {
+        out.reason = Discrete::ManagedLayout::StaticFieldStorageReason(storage.kind);
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
             std::string("ResolveStaticFieldAddress: rejected (") + out.reason + ")");
         return out;
     }
-
-    MonoVTable* vt = SehVTable(r.class_vtable, domain, klass);
     if (vt == nullptr) {
         out.reason = "vtable_null";
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
@@ -542,12 +627,12 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
     }
 
     out.ok       = true;
-    out.address  = static_cast<std::uint8_t*>(base) + static_cast<std::size_t>(offset);
+    out.address  = static_cast<std::uint8_t*>(base) + static_cast<std::size_t>(out.offset);
     return out;
 }
 
-// Phase 29a-v3 — batch static-base resolver. Calls vtable + static_data
-// once per class; caller computes per-field addresses locally.
+// A class's static storage base: vtable + static_data once per class. Per-field
+// addresses are base + f.offset.
 void* ResolveStaticBaseAddress(MonoClass* klass) {
     if (klass == nullptr) return nullptr;
     const auto& r = GetResolver();
@@ -582,8 +667,8 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) return out;
 
-    // B-L9: scan all overloads first so ambiguity is detected BEFORE calling
-    // mono_compile_method (avoiding side-effectful JIT on ambiguous lookups).
+    // Scan all overloads first so an ambiguous lookup is detected BEFORE
+    // mono_compile_method, which has side effects.
     MonoMethod* match = nullptr;
     std::size_t matchCount = 0;
     void* iter = nullptr;
@@ -609,26 +694,7 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
         return out;
     }
 
-    // B-L9: never JIT-compile an open generic class or open generic method
-    // (older Mono runtimes may raise a managed exception inside compile_method).
-    bool isOpenGeneric = false;
-    if (r.class_is_generic != nullptr && SehCall(r.class_is_generic, klass) != 0) {
-        isOpenGeneric = true;
-    } else if (r.class_is_generic == nullptr && r.class_get_name != nullptr) {
-        if (const char* cn = SehCall(r.class_get_name, klass)) {
-            std::string cname(cn);
-            if (cname.find('`') != std::string::npos &&
-                cname.find('<') == std::string::npos &&
-                cname.find('[') == std::string::npos) {
-                isOpenGeneric = true;
-            }
-        }
-    }
-    if (!isOpenGeneric && r.method_is_generic != nullptr &&
-        SehCall(r.method_is_generic, match) != 0) {
-        isOpenGeneric = true;
-    }
-    if (isOpenGeneric) {
+    if (IsOpenGenericClass(klass) || IsOpenGenericMethod(match)) {
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
             "CompileMethodByName: skipped open generic method '" + methodName + "'");
         return out;
@@ -649,7 +715,7 @@ namespace {
 #pragma warning(push)
 #pragma warning(disable: 4509)
 const char* SehFieldData(fn_field_get_data fn, MonoClassField* f) {
-    __try { return fn(f); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(f); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
 }  // namespace

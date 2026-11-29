@@ -1,4 +1,4 @@
-// SnapshotStreamStatsTests — Phase 30b. With IL2CPP game-side streaming decode,
+// SnapshotStreamStatsTests — with IL2CPP game-side streaming decode,
 // the final decode stats + truncation + post-stream game memory ship on the LAST
 // (done=true) chunk instead of the snapshotBegin response. These tests verify the
 // SnapshotChunkResult model parses those fields, and that a non-final / non-

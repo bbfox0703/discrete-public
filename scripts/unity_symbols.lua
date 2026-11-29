@@ -3,8 +3,8 @@
 --                     fields and method addresses.
 -- ============================================================
 --
--- Phase 11. Run AFTER unity_dump.lua has injected the DLL. Adds CE
--- symbols using the Architecture.md naming convention so cheat tables
+-- Run AFTER unity_dump.lua has injected the DLL. Adds CE symbols using the
+-- Archiutecture.md naming convention so cheat tables
 -- can reference fields by readable name (e.g. via
 -- `[Unity:Assembly-CSharp:MainGame.PLY_WORK.HP] = 999`).
 --
@@ -15,20 +15,20 @@
 --   --   if you don't want unused methods compiled into the address space.
 --   registerClassSymbols("Assembly-CSharp", "", "Player", {compileMethods=false})
 --
---   -- Phase 18: register every overload of a single method, with each
+--   -- Register every overload of a single method, with each
 --   -- one disambiguated by its parameter types:
 --   registerMethodOverloads("UnityEngine.CoreModule", "UnityEngine", "Vector3", "Set")
 --   -- Optional sigFilter narrows on the rendered signature substring:
 --   registerMethodOverloads("Assembly-CSharp", "", "Foo", "Bar", {sigFilter="Vector3"})
 --
--- Naming convention (Architecture.md §"Symbol Registration Pattern"):
+-- Naming convention (Archiutecture.md §"Symbol Registration Pattern"):
 --   Unity:{Asm}:{Ns}.{Cls}.s_{Field}    -> static field absolute address
 --   Unity:{Asm}:{Ns}.{Cls}.m_{Method}   -> method native address (when known)
 --
--- Method names previously used `::` as the separator. CE's symbol resolver
--- treats `::` as ambiguous and falls through to a slow Mono-runtime
--- enumeration that can hang the UI for minutes. The `.m_` form mirrors
--- `.s_` for static fields and resolves through the fast local-symbol path.
+-- Method names use `.m_` and never `::`: CE's symbol resolver treats `::`
+-- as ambiguous and falls through to a slow Mono-runtime enumeration that
+-- can hang the UI for minutes. The `.m_` form mirrors `.s_` for static
+-- fields and resolves through the fast local-symbol path.
 --
 -- Backend differences:
 --   IL2CPP: every method has a baked-in address; getClassInfo returns it
@@ -40,7 +40,7 @@
 --           Override via opts.compileMethods=false to register only the
 --           statics + already-JIT'd methods (m.address already populated).
 --
--- Ships its own inline pipe RPC + JSON parser (below) so the file
+-- Ships its own inline pipe transport + JSON parser (below) so the file
 -- stays drop-in standalone — no extra require needed.
 
 -- Logging convention (docs/lua-logging.md): log()/warn() print only when the
@@ -57,24 +57,285 @@ local function err(fmt, ...)
     print(string.format(TAG .. " ERROR " .. fmt, ...))
 end
 
--- Minimal pipe RPC + JSON parser (duplicated to keep this script standalone).
-local PIPE      = [[\\.\pipe\DiscreteBfx]]
-local PIPE_NAME = "DiscreteBfx"
+-- ---------- Pipe transport: BEGIN --------------------------------------
+--
+-- The same text in every bridge file that talks to the pipe, so that each stays a
+-- drop-in file of its own (tools/verify/test_lua_bridge_scripts.py compares them).
+--
+-- Each game serves a pipe named after its process id. An older DLL serves only the
+-- legacy name, which one game at a time can own, so there a request goes out only
+-- after a handshake ON THE SAME CONNECTION has shown that it leads to the process
+-- opened in CE. A connection never changes the process it leads to.
+
+local kPipeRoot             = [[\\.\pipe\]]
+local kOwnPipePrefix        = "DiscreteBfx_"
+local kLegacyPipe           = "DiscreteBfx"
+local kHandshakeRequest     = '{"id":0,"cmd":"handshake","args":{}}\n'
+
+-- AA {$lua} blocks run on CE's GUI thread, so pipe I/O must never block for good
+-- when the DLL's handler stalls.
 local kDefaultRpcTimeoutMs  = 10000
 local kConnectRetryBudgetMs = 3000
--- Keep CE's window alive while we block. CE's Lua `sleep` is a bare Win32
--- Sleep and pumps NOTHING, so every sleep in a retry loop must be paired with
--- this or Cheat Engine freezes for the loop's whole duration.
+-- For a handshake: the DLL's first one detects the runtime and may take seconds.
+local kHandshakeTimeoutMs   = 5000
+local kProofAttempts        = 2
+
+-- Keep CE's window responsive while we block.
+--
+-- CE's Lua `sleep` is a bare Win32 Sleep and pumps NOTHING, so every sleep in a
+-- retry loop must be paired with this or Cheat Engine freezes for the loop's whole
+-- duration.
 --
 -- Prefers processMessagesPaintOnly: celua.txt labels plain processMessages
--- "Warning, not recommended" (other Lua scripts and timers run during it and
--- can modify locals underneath us), and paint-only ignores mouse/keyboard so
--- it cannot re-enter our own handlers. Feature-tested, not version-gated -- an
--- undefined global is nil in Lua, not an error.
+-- "Warning, not recommended" (other Lua scripts and timers run during it and can
+-- modify locals underneath us), and paint-only ignores mouse/keyboard so it cannot
+-- re-enter our own handlers. Feature-tested, not version-gated: an undefined global
+-- is nil in Lua, not an error.
 local function pump()
     local f = rawget(_G, "processMessagesPaintOnly") or rawget(_G, "processMessages")
     if type(f) == "function" then pcall(f) end
 end
+
+local function _nowMs()
+    local tc = rawget(_G, "getTickCount")
+    if type(tc) == "function" then
+        local ok, v = pcall(tc)
+        if ok and type(v) == "number" then return v end
+    end
+    return math.floor(os.clock() * 1000)
+end
+
+local function _elapsedMs(startMs, fallbackMs)
+    local cur = _nowMs()
+    if cur >= startMs then return cur - startMs end
+    return fallbackMs
+end
+
+-- Poll interval while a worker owns the pipe. Most RPCs answer within a few
+-- milliseconds, so the first 50 ms poll at 1 ms and a batch of hundreds of RPCs
+-- is not paced by a fixed interval; a handler that takes longer is polled at
+-- 20 ms so a long wait does not spin CE's GUI thread.
+local kPollFastWindowMs = 50
+local kPollFastMs       = 1
+local kPollSlowMs       = 20
+local function _pollIntervalMs(elapsedMs)
+    if elapsedMs < kPollFastWindowMs then return kPollFastMs end
+    return kPollSlowMs
+end
+
+local function _openedPid()
+    local f = rawget(_G, "getOpenedProcessID")
+    local pid = type(f) == "function" and f() or 0
+    return math.tointeger(pid) or 0
+end
+
+-- Is an executable of this name loaded in the opened process? nil = unknown.
+local function _hasModule(exe)
+    if enumModules == nil then return nil end
+    local ok, mods = pcall(enumModules)
+    if not ok or type(mods) ~= "table" or #mods == 0 then return nil end
+    for _, m in ipairs(mods) do
+        local raw = m.Name or m.name or ""
+        if (raw:match("([^\\/]+)$") or raw):lower() == exe:lower() then return true end
+    end
+    return false
+end
+
+-- Does this handshake answer come from the opened process? `true`, or `false, why`.
+-- A process id settles it. A DLL too old to send one is believed unless something
+-- it does send belongs to another process.
+local function _answersFor(resp, pid)
+    local function int(key)
+        return math.tointeger(tonumber(resp:match('"' .. key .. '"%s*:%s*(%d+)')))
+    end
+    if int("build") == nil or resp:match('"backend"%s*:%s*"([^"]+)"') == nil then
+        return false, "unexpected handshake answer: " .. resp:sub(1, 200)
+    end
+    local function other(what, got, want)
+        return false, string.format("the pipe answers for another process (%s is %s there, %s here)",
+                                    what, tostring(got), tostring(want))
+    end
+    local itsPid = int("pid")
+    if itsPid ~= nil then
+        if itsPid ~= pid then return other("the process id", itsPid, pid) end
+        return true
+    end
+    local ptr = int("game_pointer_size")
+    if ptr ~= nil and targetIs64Bit then
+        local want = targetIs64Bit() and 8 or 4
+        if ptr ~= want then return other("the pointer size", ptr, want) end
+    end
+    -- A JSON escape or a non-ASCII name is spelled differently by the two sides.
+    local exe = resp:match('"game_module"%s*:%s*"([^"]+)"')
+    if exe ~= nil and not exe:find("[\\\128-\255]") and _hasModule(exe) == false then
+        return false, "the pipe answers for another process (" .. exe .. ")"
+    end
+    return true
+end
+
+-- One connection: request(payload, timeoutMs, state) -> line | nil, why, and close().
+-- CE's connectToPipe does overlapped I/O with a timeout of its own.
+local function _connectCe(name, timeoutMs)
+    local ok, pipe = pcall(rawget(_G, "connectToPipe"), name, timeoutMs)
+    if not ok or pipe == nil then return nil end
+    local conn, timedOut = {}, false
+    pcall(function() pipe.OnTimeout = function() timedOut = true end end)
+    function conn.close()
+        local p = pipe
+        pipe = nil
+        if p ~= nil then pcall(function() p.destroy() end) end
+    end
+    function conn.request(payload, ms, state)
+        local function failed(why)
+            if timedOut or state.aborted then
+                return nil, "pipe RPC timed out after " .. tostring(ms) .. " ms"
+            end
+            return nil, why
+        end
+        pcall(function() pipe.Timeout = ms end)
+        local okW, written = pcall(function() return pipe.writeString(payload, false) end)
+        if not okW or written == nil then return failed("pipe write failed") end
+        local bytes, n, gotNewline = {}, 0, false
+        while not state.aborted do
+            local okR, b = pcall(function() return pipe.readByte() end)
+            if not okR or b == nil then break end
+            if b == 10 then gotNewline = true; break end
+            if b ~= 13 then
+                n = n + 1
+                bytes[n] = string.char(b)
+            end
+        end
+        if timedOut or state.aborted or not gotNewline or n == 0 then
+            return failed("empty or truncated pipe response")
+        end
+        return table.concat(bytes)
+    end
+    return conn
+end
+
+-- Without connectToPipe (a very old CE). No timeout there.
+local function _connectStdIo(name)
+    local f = io.open(kPipeRoot .. name, "r+b")
+    if f == nil then return nil end
+    local conn = {}
+    function conn.close() pcall(function() f:close() end) end
+    function conn.request(payload)
+        local okW, why = f:write(payload)
+        if not okW then return nil, "pipe write failed: " .. tostring(why) end
+        f:flush()
+        local resp = f:read("*l")
+        if resp == nil then return nil, "empty pipe response" end
+        return resp
+    end
+    return conn
+end
+
+-- A connection that leads to process `pid`, its pipe name and, for a legacy one, the
+-- handshake answer that proved it; else `nil, why`. Called in a loop: a legacy pipe that
+-- belongs to another process is asked once (`state.legacyRefused`), one that does not
+-- answer is asked kProofAttempts times. `state.proofMs` adds up the time that may take.
+local function _connectTo(pid, timeoutMs, state)
+    local connect = type(rawget(_G, "connectToPipe")) == "function" and _connectCe or _connectStdIo
+    local own = kOwnPipePrefix .. tostring(pid)
+    local conn = connect(own, timeoutMs)
+    if conn ~= nil then
+        state.conn = conn
+        return conn, own
+    end
+    local why = "cannot open pipe " .. kPipeRoot .. own
+    if state.legacyRefused then return nil, why .. "; " .. state.legacyRefused end
+    conn = connect(kLegacyPipe, timeoutMs)
+    if conn == nil then return nil, why end
+    state.conn = conn
+    state.proofMs = (state.proofMs or 0) + kHandshakeTimeoutMs
+    local resp, problem = conn.request(kHandshakeRequest, kHandshakeTimeoutMs, state)
+    local proven = false
+    if resp ~= nil then proven, problem = _answersFor(resp, pid) end
+    if proven then return conn, kLegacyPipe, resp end
+    conn.close()
+    problem = kPipeRoot .. kLegacyPipe .. ": " .. tostring(problem)
+    state.unanswered = (state.unanswered or 0) + (resp == nil and 1 or 0)
+    if resp ~= nil or state.unanswered >= kProofAttempts then state.legacyRefused = problem end
+    return nil, why .. "; " .. problem
+end
+
+local function _transact(payload, pid, timeoutMs, state)
+    local start, slept = _nowMs(), 0
+    local conn, name, proof
+    while not state.aborted do
+        conn, name, proof = _connectTo(pid, timeoutMs, state)
+        local budget = kConnectRetryBudgetMs + (state.proofMs or 0)
+        if conn ~= nil or _elapsedMs(start, slept) >= budget then break end
+        if type(sleep) == "function" then sleep(200) end
+        slept = slept + 200
+        if not state.inWorker then pump() end
+    end
+    if state.aborted or conn == nil then
+        if conn ~= nil then conn.close() end
+        return nil, name or "pipe RPC aborted"
+    end
+    if proof ~= nil and payload == kHandshakeRequest then
+        conn.close()
+        return proof, nil, name
+    end
+    local resp, why = conn.request(payload, timeoutMs, state)
+    conn.close()
+    return resp, why, name
+end
+
+-- Send one NDJSON request line to the opened process's pipe. Returns the answer's
+-- line, nil and the name of the pipe that gave it; or `nil, why`. The wait is bounded
+-- (default 10000 ms, clamped to [500, 120000]).
+--
+-- Over the legacy name every request costs a handshake first. The proof is not kept for
+-- the next request: that is another connection, and by then the name may lead to another
+-- game; a pid proven once says nothing about who answers now.
+--
+-- The exchange runs in a worker thread while the calling GUI thread polls with
+-- `sleep` + pump(), so CE never freezes on a stalled DLL handler.
+local function pipeTransact(line, timeoutMs)
+    local budget = tonumber(timeoutMs) or kDefaultRpcTimeoutMs
+    if budget < 500 then budget = 500 elseif budget > 120000 then budget = 120000 end
+    local payload = tostring(line) .. "\n"
+    local pid = _openedPid()
+    if pid == 0 then return nil, "no process is opened in Cheat Engine" end
+
+    if type(createThread) == "function" and type(sleep) == "function" then
+        local state = { done = false, aborted = false, inWorker = true }
+        local okT, th = pcall(createThread, function()
+            local okCall, r, e, n = pcall(_transact, payload, pid, budget, state)
+            if okCall then
+                state.resp, state.err, state.name = r, e, n
+            else
+                state.err = tostring(r)
+            end
+            state.done = true
+        end)
+        if okT and th ~= nil then
+            local tStart, tElapsed = _nowMs(), 0
+            while not state.done do
+                local waited = _elapsedMs(tStart, tElapsed)
+                if waited >= budget + kConnectRetryBudgetMs + (state.proofMs or 0) then
+                    state.aborted = true
+                    if state.conn ~= nil then state.conn.close() end
+                    pcall(function() th.terminate() end)
+                    return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
+                end
+                local step = _pollIntervalMs(waited)
+                sleep(step)
+                tElapsed = tElapsed + step
+                pump()
+            end
+            return state.resp, state.err, state.name
+        end
+    end
+
+    -- No worker thread: the transaction blocks this thread, so give CE's message
+    -- queue a timeslice to refill first.
+    if type(sleep) == "function" then sleep(1) end
+    return _transact(payload, pid, budget, { done = false, aborted = false, inWorker = false })
+end
+-- ---------- Pipe transport: END ----------------------------------------
 
 local nextId = 0
 
@@ -93,7 +354,28 @@ local function escapeStr(s)
     return '"' .. out .. '"'
 end
 
--- E-L7: Full JSON value parser with proper escape decoding (\n/\r/\t/\b/\f/
+-- Numbers are written and read with a dot whatever C numeric locale another
+-- script of this CE session has set: string.format and tonumber both follow it.
+local function localePoint()
+    return string.format("%.1f", 0.5):match("^0(.-)5$") or "."
+end
+local function formatFloat(v)
+    local s, dp = string.format("%.17g", v), localePoint()
+    local i, j = s:find(dp, 1, true)
+    if dp ~= "." and i then s = s:sub(1, i - 1) .. "." .. s:sub(j + 1) end
+    return s
+end
+-- Text that already holds a decimal point other than the dot is no number, so
+-- "1,000" is never 1.
+local function parseNumber(v)
+    if type(v) ~= "string" then return tonumber(v) end
+    local dp = localePoint()
+    if dp == "." then return tonumber(v) end
+    if v:find(dp, 1, true) then return nil end
+    return tonumber(v) or tonumber((v:gsub("%.", function() return dp end)))
+end
+
+-- Full JSON value parser with proper escape decoding (\n/\r/\t/\b/\f/
 -- \uXXXX including UTF-16 surrogate pairs to valid UTF-8) and strict error
 -- reporting on malformed tokens instead of `#m` on nil.
 local function parseValue(s, i)
@@ -180,162 +462,27 @@ local function parseValue(s, i)
     else
         local m = s:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", i)
         if m == nil then error("bad value at " .. tostring(i)) end
-        return tonumber(m), i + #m
+        return parseNumber(m), i + #m
     end
-end
-
-local function _nowMs()
-    local tc = rawget(_G, "getTickCount")
-    if type(tc) == "function" then
-        local ok, v = pcall(tc)
-        if ok and type(v) == "number" then return v end
-    end
-    return math.floor(os.clock() * 1000)
-end
-
-local function _elapsedMs(startMs, fallbackMs)
-    local cur = _nowMs()
-    if cur >= startMs then return cur - startMs end
-    return fallbackMs
-end
-
-local function _closePipeOnce(state)
-    local p = state.pipe
-    state.pipe = nil
-    if p ~= nil then pcall(function() p.destroy() end) end
-end
-
--- E-M4: Bounded-timeout pipe transaction. Prefers CE's connectToPipe (native
--- overlapped timeout + CancelIo) inside createThread with GUI pump polling so
--- a stalled DLL handler cannot freeze Cheat Engine indefinitely.
-local function pipeTransact(line, timeoutMs)
-    local budget = tonumber(timeoutMs) or kDefaultRpcTimeoutMs
-    if budget < 500 then budget = 500 elseif budget > 120000 then budget = 120000 end
-    local payload = line .. "\n"
-
-    local ceConnect = rawget(_G, "connectToPipe")
-    local ceThread  = rawget(_G, "createThread")
-    local ceSleep   = rawget(_G, "sleep")
-
-    local function transactCePipe(state)
-        local pipe = nil
-        local cStart = _nowMs()
-        local cElapsed = 0
-        while not state.aborted do
-            local okC, p = pcall(ceConnect, PIPE_NAME, budget)
-            if okC and p ~= nil then pipe = p; break end
-            if _elapsedMs(cStart, cElapsed) >= kConnectRetryBudgetMs then break end
-            if type(ceSleep) == "function" then ceSleep(200) end
-            cElapsed = cElapsed + 200
-            if not state.inWorker then pump() end
-        end
-        if pipe == nil then return nil, "pipe open failed: " .. PIPE end
-        state.pipe = pipe
-        if state.aborted then
-            _closePipeOnce(state)
-            return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
-        end
-        local timedOut = false
-        pcall(function() pipe.OnTimeout = function() timedOut = true end end)
-        local okW, written = pcall(function() return pipe.writeString(payload, false) end)
-        if not okW or written == nil then
-            _closePipeOnce(state)
-            if timedOut or state.aborted then
-                return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
-            end
-            return nil, "pipe write failed"
-        end
-        local bytes, n, gotNewline = {}, 0, false
-        while not state.aborted do
-            local okR, b = pcall(function() return pipe.readByte() end)
-            if not okR or b == nil then break end
-            if b == 10 then gotNewline = true; break end
-            if b ~= 13 then n = n + 1; bytes[n] = string.char(b) end
-        end
-        _closePipeOnce(state)
-        if timedOut or state.aborted then
-            return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
-        end
-        if not gotNewline or n == 0 then
-            return nil, "empty or truncated response"
-        end
-        return table.concat(bytes), nil
-    end
-
-    local function transactStdIo(state)
-        local f, fe
-        local cStart = _nowMs()
-        local cElapsed = 0
-        while not state.aborted do
-            f, fe = io.open(PIPE, "r+b")
-            if f ~= nil then break end
-            if _elapsedMs(cStart, cElapsed) >= kConnectRetryBudgetMs then break end
-            if type(ceSleep) == "function" then ceSleep(200) end
-            cElapsed = cElapsed + 200
-            if not state.inWorker then pump() end
-        end
-        if f == nil then return nil, "pipe open: " .. tostring(fe) end
-        local okW, wErr = f:write(payload)
-        if not okW then
-            pcall(function() f:close() end)
-            return nil, "pipe write: " .. tostring(wErr)
-        end
-        f:flush()
-        local resp = f:read("*l")
-        pcall(function() f:close() end)
-        if resp == nil then return nil, "empty response" end
-        return resp, nil
-    end
-
-    local runner = (type(ceConnect) == "function") and transactCePipe or transactStdIo
-
-    if type(ceThread) == "function" and type(ceSleep) == "function" then
-        local state = { done = false, aborted = false, inWorker = true,
-                        resp = nil, err = nil, pipe = nil }
-        local okT, th = pcall(ceThread, function()
-            local okCall, r, e = pcall(runner, state)
-            if okCall then state.resp, state.err = r, e
-            else           state.err = tostring(r) end
-            state.done = true
-        end)
-        if okT and th ~= nil then
-            local totalDeadline = budget + kConnectRetryBudgetMs
-            local tStart, tElapsed = _nowMs(), 0
-            while not state.done do
-                if _elapsedMs(tStart, tElapsed) >= totalDeadline then
-                    state.aborted = true
-                    _closePipeOnce(state)
-                    pcall(function() th.terminate() end)
-                    return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
-                end
-                ceSleep(20)
-                tElapsed = tElapsed + 20
-                pump()
-            end
-            return state.resp, state.err
-        end
-    end
-
-    return runner({ done = false, aborted = false, inWorker = false, pipe = nil })
 end
 
 local function rpc(cmd, args, timeoutMs)
-    -- Yield to CE's Windows message pump every RPC. registerClassSymbols on
-    -- a 300+ method class issues that many back-to-back pipe round-trips on
-    -- CE's main thread; without this CE appears hung for the duration of
-    -- the loop. BOTH calls are needed and they do different jobs: pump()
-    -- drains the message queue, while sleep(1) yields the timeslice so the
-    -- queue actually refills. CE's `sleep` is a bare Win32 Sleep and pumps
-    -- nothing on its own. Per-method cost is ~1 ms, so 330 methods ~= +330 ms.
+    -- Drain CE's Windows message queue every RPC. registerClassSymbols on a
+    -- 300+ method class issues that many back-to-back pipe round-trips on CE's
+    -- main thread; without this CE appears hung for the duration of the loop.
+    -- The timeslice that lets the queue refill comes from pipeTransact's wait,
+    -- whose shortest poll is one sleep(1) -- up to one Windows timer tick.
     pump()
-    if sleep then sleep(1) end
     nextId = nextId + 1
     local parts = {}
     for k, v in pairs(args or {}) do
         local val
         if type(v) == "number" then
-            if v ~= v or v == math.huge or v == -math.huge then val = "null"
-            else val = tostring(v) end
+            if math.type(v) == "integer" then val = string.format("%d", v)
+            elseif v ~= v or v == math.huge or v == -math.huge then
+                error(TAG .. " rpc(" .. tostring(cmd) .. "): '" .. tostring(k) ..
+                      "' is a non-finite number")
+            else val = formatFloat(v) end
         elseif type(v) == "boolean" then
             val = v and "true" or "false"
         else
@@ -359,15 +506,18 @@ end
 
 -- ---------- Symbol registration ---------------------------------------
 
--- Backend cache — handshake is cheap but we only need to ask once per
--- session; subsequent registerClassSymbols calls reuse the value.
-local cachedBackend = nil
+-- Backend per opened process: this chunk outlives a game, and the next one may
+-- use the other backend. An answer without a backend is asked for again.
+local cachedBackend = {}
 
 local function detectBackend()
-    if cachedBackend ~= nil then return cachedBackend end
+    local pid = getOpenedProcessID and getOpenedProcessID() or 0
+    if cachedBackend[pid] ~= nil then return cachedBackend[pid] end
     local hs = rpc("handshake", {})
-    cachedBackend = (hs.result and hs.result.backend) or "?"
-    return cachedBackend
+    local backend = hs.result and hs.result.backend
+    if backend == nil then return "?" end
+    cachedBackend = { [pid] = backend }
+    return backend
 end
 
 --- Register CE symbols for every static field and method of the given
@@ -552,8 +702,8 @@ function registerMethodOverloads(assembly, ns, name, method, opts)
     return registered
 end
 
---- Phase 22 follow-up: register ONE specific overload under a caller-
---- chosen short symbol name. Same DLL path as registerMethodOverloads
+--- Register ONE specific overload under a caller-chosen short symbol name.
+--- Same DLL path as registerMethodOverloads
 --- (findMethodInstances → mono_compile_method server-side / AOT
 --- pointer for IL2CPP) but trims the result to the first match
 --- against `sigFilter` and uses the caller's name verbatim instead of
@@ -589,10 +739,15 @@ function registerMethodSymbol(symbolName, assembly, ns, className, methodName, s
     }
     if sigFilter and sigFilter ~= "" then args.signatureMatch = sigFilter end
 
-    local resp = rpc("findMethodInstances", args)
+    local okRpc, resp = pcall(rpc, "findMethodInstances", args)
+    if not okRpc then
+        err("%s: %s", symbolName, tostring(resp))
+        return false
+    end
     if resp.error or (resp.result and resp.result.error) then
-        err("findMethodInstances failed for %s: %s",
-            symbolName, resp.error or resp.result.error)
+        local e = resp.error or resp.result.error
+        if type(e) == "table" then e = e.message or e.code end
+        err("findMethodInstances failed for %s: %s", symbolName, tostring(e))
         return false
     end
     local r = resp.result
@@ -601,35 +756,46 @@ function registerMethodSymbol(symbolName, assembly, ns, className, methodName, s
         return false
     end
 
-    -- E-L8: Multiple matches with a non-empty sigFilter means the filter was
-    -- ambiguous — always surface via err() (unconditional, sets
-    -- DISCRETE_HAD_ERROR) and refuse to silently pick the first overload.
-    -- With nil/empty filter, the first compiled match is by design.
-    if #r.matches > 1 and sigFilter and sigFilter ~= "" then
-        err("%s: sigFilter '%s' is ambiguous — matched %d overloads (refusing to pick first):",
-            symbolName, sigFilter, #r.matches)
-        for i, m in ipairs(r.matches) do
-            err("  [%d] %s%s  @ %s", i, methodName,
-                m.signature or "", tostring(m.address))
+    -- Only a compiled match has an address to register. Abstract methods and
+    -- open generic definitions come back with compiled=false (Foo<T>(string)
+    -- renders the same signature as its sibling Foo(string)), so they are not
+    -- candidates and cannot make the filter ambiguous.
+    local usable = {}
+    for _, m in ipairs(r.matches) do
+        local addr = m.address
+        if m.compiled and addr and addr ~= "" then
+            local addrInt = tonumber((addr:gsub("^0x", "")), 16)
+            if addrInt and addrInt ~= 0 then
+                usable[#usable + 1] = { match = m, address = addrInt }
+            end
         end
+    end
+    if #usable == 0 then
+        err("%s: all matched overloads were uncompiled/abstract", symbolName)
         return false
     end
 
-    for _, m in ipairs(r.matches) do
-        local addr = m.address
-        if m.compiled and addr and addr ~= "0x0" and addr ~= "" then
-            local addrInt = tonumber(addr:gsub("^0x", ""), 16)
-            if addrInt and addrInt ~= 0 then
-                registerSymbol(symbolName, addrInt, true)
-                log("%s = %X  // %s%s", symbolName, addrInt,
-                    methodName, m.signature or "")
-                return true
+    -- A non-empty sigFilter that leaves two addresses is ambiguous: refuse
+    -- instead of silently picking one. With no filter, the first compiled match
+    -- is by design.
+    if sigFilter and sigFilter ~= "" then
+        for i = 2, #usable do
+            if usable[i].address ~= usable[1].address then
+                err("%s: sigFilter '%s' is ambiguous — matched %d overloads (refusing to pick first):",
+                    symbolName, sigFilter, #usable)
+                for n, u in ipairs(usable) do
+                    err("  [%d] %s%s  @ %s", n, methodName,
+                        u.match.signature or "", tostring(u.match.address))
+                end
+                return false
             end
         end
     end
 
-    err("%s: all matched overloads were uncompiled/abstract", symbolName)
-    return false
+    local hit = usable[1]
+    registerSymbol(symbolName, hit.address, true)
+    log("%s = %X  // %s%s", symbolName, hit.address, methodName, hit.match.signature or "")
+    return true
 end
 
 log("Loaded. registerClassSymbols(asm, ns, cls) — bulk class symbols.")

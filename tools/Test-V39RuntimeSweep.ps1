@@ -1,16 +1,14 @@
 ﻿<#
 .SYNOPSIS
     One-shot v32+ runtime sweep — proves what works on a v32+ IL2CPP target
-    even when MetadataParser hard-rejects the on-disk metadata.dat.
+    independently of parsing the on-disk metadata.dat.
 
 .DESCRIPTION
-    Phase 5 segment 2d cross-version follow-up. The structural-shape
-    Il2CppMetadataRegistration scan (`il2cppGetMetadataRegistration`)
-    landed verified on v39 in the 2026-05-07 sweep. This script extends
-    that to the broader runtime API surface — does class enumeration,
+    Covers the structural-shape
+    Il2CppMetadataRegistration scan (`il2cppGetMetadataRegistration`) and
+    the broader runtime API surface: class enumeration,
     field iteration, instance scanning, walkInstance decoding,
-    findMethodInstances, and callMethod all work on v32+ where the
-    metadata.dat parser refuses the file?
+    findMethodInstances and callMethod.
 
     Each step is independent — failures land as ERROR lines but the
     sweep continues so you see the full picture in one shot.
@@ -124,7 +122,7 @@ try {
         }
     }
 
-    # ---- 8. findMethodInstances Mathf.Abs (Phase 18) ------------------
+    # ---- 8. findMethodInstances Mathf.Abs ------------------------------
     Section 'findMethodInstances UnityEngine.Mathf.Abs'
     $meth = Send-Cmd 'findMethodInstances' @{ assembly = 'UnityEngine.CoreModule'; namespace = 'UnityEngine'; name = 'Mathf'; method = 'Abs' }
     if ($meth.error) {
@@ -136,7 +134,7 @@ try {
         }
     }
 
-    # ---- 9. callMethod Mathf.Abs(int:-7) (Phase 19) -------------------
+    # ---- 9. callMethod Mathf.Abs(int:-7) -------------------------------
     Section 'callMethod UnityEngine.Mathf.Abs(System.Int32)'
     $call = Send-Cmd 'callMethod' @{
         assembly       = 'UnityEngine.CoreModule'

@@ -348,13 +348,17 @@ invariants to keep lookups accurate around these objects:
      `klass->element_class` equals `klass` (generic instantiation) or a valid
      element class (array), and `klass->name` points to a plausible
      NUL-terminated string. Mono additionally requires `vtable->domain == rootDomain`.
-   - Validated dynamic klasses are memoized into an extended dynamic class set
-     shared across `WhatIsAt`, `ReverseLookupIndex`, and `FindAllInstances`.
-   - **Coverage note**: Mono discovers dynamic generic/array klasses on the fly
-     during `WhatIsAt`, `FindAllInstances`, and `ReverseLookupIndex::Build`
-     (cheap because `MonoVTable::domain` filters non-vtables first). On IL2CPP,
-     `WhatIsAt` and `WhatIsAtAcceptingArrays` discover dynamic klasses on first
-     sight and feed them into the shared `dynamicClassSet` so subsequent
-     `FindAllInstances` / `ReverseLookupIndex::Build` sweeps include them at
-     full memory-bandwidth speed without per-qword `VirtualQuery` overhead.
+   - Verdicts are memoized per backend (`DynamicKlassMemo`), positive and negative,
+     both capped. Once the negative side is full, a batch lookup stops probing
+     unknown words and a single lookup only probes words near the known klasses,
+     so the total number of probes is bounded.
+   - **Coverage**: Mono discovers dynamic klasses on the fly in every walk (cheap,
+     because `MonoVTable::domain` filters non-vtables first). IL2CPP has no such
+     filter, so `FindAllInstances` and `ReverseLookupIndex::Build` first find every
+     existing dynamic klass by its own struct — a word equal to a known image
+     pointer at the calibrated `image` offset — in one extra heap pass, and then
+     sweep for TypeDef and dynamic klasses alike.
+   - `ReverseLookupIndex` covers generic and array klasses. `FindAllInstances`
+     records TypeDef classes plus, on request, the generic instantiations of the
+     images in `DynamicKlassScope`; never arrays.
 

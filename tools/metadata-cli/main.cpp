@@ -1,4 +1,4 @@
-// metadata-cli — Phase 13. Standalone parser for IL2CPP global-metadata.dat
+// metadata-cli — standalone parser for IL2CPP global-metadata.dat
 // files. Dumps assemblies / classes / fields / strip-stats from a metadata
 // blob WITHOUT injecting into any process.
 //
@@ -24,12 +24,14 @@
 // per-PID log dirs aren't created for a CLI invocation.
 
 #include "../../dll/src/il2cpp/MetadataParser.h"
+#include "../../dll/src/il2cpp/MetadataTypeMatch.h"
 #include "PEParser.h"
 #include "RegistrationFinder.h"
 #include "CodeGenModulesFinder.h"
 #include "SymbolPipeline.h"
 #include "PathResolver.h"
 #include "FieldOffsets.h"
+#include "LoadMetadata.h"
 
 #include <algorithm>
 #include <fstream>
@@ -182,15 +184,14 @@ std::unique_ptr<BinaryEnrichment> LoadBinaryEnrichment(const std::wstring& gaPat
 
 int CmdInfo(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — file missing, not metadata, sanity mismatch, "
                    "or unsupported version (>31 needs the v38 section-based header — see "
                    "docs/il2cpp-metadata-crosscheck.md)\n", stderr);
         return 1;
     }
-    // Phase 14c shipped v24 / v29 / v31 type-table parsing. v27 (Unity 2020)
-    // still skipped — no test target locally. Anything else falls through
-    // to the strings-only path with a stderr note.
+    // A version whose type tables the parser does not read leaves the count 0
+    // and gets the strings-only path with a stderr note.
     std::uint32_t typeCount = p.TypeDefinitionCount();
     bool typeTablesParsed = typeCount > 0;
     std::string v24Label = p.v24SubVersionLabel();
@@ -243,7 +244,7 @@ int CmdInfo(const std::wstring& path) {
 
 int CmdStats(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 31]\n", stderr);
         return 1;
@@ -302,7 +303,7 @@ int CmdStats(const std::wstring& path) {
 
 int CmdTypes(const std::wstring& path, const BinaryEnrichment* enr) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 31]\n", stderr);
         return 1;
@@ -330,12 +331,10 @@ int CmdTypes(const std::wstring& path, const BinaryEnrichment* enr) {
     return 0;
 }
 
-// Phase D-5.1 smoke — list every Image (assembly DLL) in the metadata.
-// Used to validate the new MetadataParser image-table read across the
-// v29 / v31 / v39 corpus before D-5.2's cross-linker leans on it.
+// List every Image (assembly DLL) in the metadata.
 int CmdImages(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand\n", stderr);
         return 1;
     }
@@ -363,7 +362,7 @@ int CmdImages(const std::wstring& path) {
 
 int CmdMethods(const std::wstring& path) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 39]\n", stderr);
         return 1;
@@ -372,7 +371,7 @@ int CmdMethods(const std::wstring& path) {
     // FQN for usability (declaringTypeIndex is otherwise opaque without
     // a follow-up GetTypeDefinition call). Parameter types stay as
     // raw indices — they reference the runtime Il2CppType table which
-    // lives in the binary, not metadata.dat (deferred to Phase D).
+    // lives in the binary, not metadata.dat.
     std::uint32_t count = p.MethodDefinitionCount();
     for (std::uint32_t i = 0; i < count; ++i) {
         auto md = p.GetMethodDefinition(static_cast<std::int32_t>(i));
@@ -402,7 +401,7 @@ int CmdMethod(const std::wstring& path,
               const std::string& typeName,
               const std::string& methodName) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics\n", stderr);
         return 1;
     }
@@ -459,7 +458,7 @@ int CmdMethod(const std::wstring& path,
 int CmdType(const std::wstring& path, const std::string& ns, const std::string& name,
             const BinaryEnrichment* enr) {
     Parser p;
-    if (!p.LoadFromPath(path)) {
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics, "
                    "or check version is in [16, 31]\n", stderr);
         return 1;
@@ -786,18 +785,15 @@ int CmdCodeModules(const std::wstring& path) {
 // Produces three files: <prefix>.dd64, <prefix>.ghidra.txt, <prefix>.idc.
 // Stdout is a JSON stats summary so the caller can see resolution rate
 // (resolved / total methods) without having to count file rows.
-// --- Phase R1: dump-parser ---------------------------------------------------
+// --- dump-parser --------------------------------------------------------------
 //
 // Walk of the whole public Parser API, one JSON line per record, plus
-// out-of-range probes for every getter. Every row is walked except three
-// calls that are O(n^2) through the legacy parser and therefore sampled
-// (FindFieldDefault, FindTypeByName, FindImageContainingMethod — see the
-// comments at each). Not meant for humans: tools/verify/metadata_golden.py
-// hashes its output and compares it with hashes recorded when the Rust parser
-// was proven byte-identical to the legacy C++ one (the R1 differential,
-// metadata_rust_diff.py, ran it through both), so any behavioural change
-// surfaces — including string literals, which no other subcommand prints.
-// Keep it deterministic: no timestamps, no paths.
+// out-of-range probes for every getter. Every row is walked, except that the
+// lookup calls (FindFieldDefault, FindTypeByName, FindImageContainingMethod) are
+// sampled. Not meant for humans: tools/verify/metadata_golden.py compares a hash
+// of its output with a recorded one, so any behavioural change surfaces,
+// including string literals, which no other subcommand prints. The sampling is
+// part of that output. Keep it deterministic: no timestamps, no paths.
 
 namespace {
 
@@ -847,6 +843,111 @@ void PutFieldDefault(std::int32_t fieldIdx, const Parser& p) {
 }
 
 }  // namespace
+
+// --- check-identity -----------------------------------------------------------
+//
+// The proof behind getEnumValues: the identity of a type (image + token, or image +
+// declaring chain, or the chain alone) leads back to that type and to no other. Every
+// type by token, every enum and a sample of the rest by chain. Exit code 1 when one
+// leads to another type, or when the route that must find it does not.
+
+namespace {
+
+// The parser's query surface over rows read once: a chain search visits every row.
+struct CachedParser {
+    using TypeDefView = Parser::TypeDefView;
+    std::vector<TypeDefView>          types;
+    std::vector<std::int32_t>         parents;
+    std::vector<Parser::ImageDefView> images;
+
+    explicit CachedParser(const Parser& p) {
+        for (std::uint32_t t = 0; t < p.TypeDefinitionCount(); ++t) {
+            auto td = p.GetTypeDefinition(static_cast<std::int32_t>(t));
+            types.push_back(td ? *td : TypeDefView{});
+            parents.push_back(p.GetDeclaringTypeIndex(static_cast<std::int32_t>(t)));
+        }
+        images = p.EnumerateImages();
+    }
+    std::uint32_t TypeDefinitionCount() const { return static_cast<std::uint32_t>(types.size()); }
+    std::uint32_t ImageCount() const { return static_cast<std::uint32_t>(images.size()); }
+    std::int32_t  GetDeclaringTypeIndex(std::int32_t i) const { return parents.at(static_cast<std::size_t>(i)); }
+    const TypeDefView* GetTypeDefinition(std::int32_t i) const {
+        return i >= 0 && static_cast<std::size_t>(i) < types.size() ? &types[static_cast<std::size_t>(i)] : nullptr;
+    }
+    const Parser::ImageDefView* GetImage(std::int32_t i) const {
+        return i >= 0 && static_cast<std::size_t>(i) < images.size() ? &images[static_cast<std::size_t>(i)] : nullptr;
+    }
+};
+
+}  // namespace
+
+int CmdCheckIdentity(const std::wstring& path) {
+    namespace M = Discrete::IL2CPP::Metadata;
+    Parser p;
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
+        std::fputs("metadata-cli: load failed\n", stderr);
+        return 1;
+    }
+    const CachedParser mp(p);
+    std::size_t enums = 0, nestedEnums = 0, nameOnlyMiss = 0, nameOnlyWrong = 0;
+    std::size_t byToken = 0, byChain = 0, chainAmbiguous = 0, alone = 0, aloneAmbiguous = 0, wrong = 0, lost = 0;
+    const auto fail = [](const char* how, const Parser::TypeDefView& t, std::int32_t got) {
+        std::fprintf(stderr, "check-identity: %s: type %d (%s.%s) led to %d\n",
+                     how, t.index, t.ns.c_str(), t.name.c_str(), got);
+    };
+
+    for (const auto& t : mp.types) {
+        M::TypeIdentity id;
+        for (const auto& im : mp.images) {
+            if (t.index >= im.typeStart && t.index < im.typeStart + static_cast<std::int32_t>(im.typeCount)) id.image = im.name;
+        }
+        std::int32_t outer = t.index;
+        id.chain.push_back(t.name);
+        for (std::int32_t up; (up = mp.GetDeclaringTypeIndex(outer)) >= 0; outer = up) {
+            id.chain.insert(id.chain.begin(), mp.GetTypeDefinition(up)->name);
+        }
+        id.ns = mp.GetTypeDefinition(outer)->ns;
+
+        if (!id.image.empty()) {
+            M::TypeIdentity byTok = id;
+            byTok.token      = t.token;
+            byTok.chainKnown = false;
+            const auto m = M::FindTypeDefinition(mp, byTok);
+            if (m.type && m.type->index == t.index) ++byToken;
+            else if (m.type) { ++wrong; fail("token", t, m.type->index); }
+            else { ++lost; fail("token", t, -1); }
+        }
+        if (!t.IsEnum()) {
+            if (t.index % 97 != 0) continue;
+        } else {
+            ++enums;
+            if (id.chain.size() > 1) ++nestedEnums;
+            const auto named = p.FindTypeByName(t.ns, t.name);
+            if (!named) ++nameOnlyMiss;
+            else if (named->index != t.index) ++nameOnlyWrong;
+        }
+        const auto chain = M::FindTypeDefinition(mp, id);
+        if (chain.type && chain.type->index == t.index) ++byChain;
+        else if (chain.ambiguous) ++chainAmbiguous;
+        else if (chain.type) { ++wrong; fail("chain", t, chain.type->index); }
+        else { ++lost; fail("chain", t, -1); }
+
+        M::TypeIdentity bare = id;
+        bare.image.clear();
+        const auto m = M::FindTypeDefinition(mp, bare);
+        if (m.type && m.type->index == t.index) ++alone;
+        else if (m.ambiguous) ++aloneAmbiguous;
+        else if (m.type) { ++wrong; fail("chain alone", t, m.type->index); }
+        else { ++lost; fail("chain alone", t, -1); }
+    }
+    std::printf("{\"types\":%zu,\"enums\":%zu,\"nested_enums\":%zu,"
+                "\"enums_name_only_missing\":%zu,\"enums_name_only_wrong\":%zu,"
+                "\"by_token\":%zu,\"by_chain\":%zu,\"chain_ambiguous\":%zu,"
+                "\"chain_alone\":%zu,\"chain_alone_ambiguous\":%zu,\"wrong\":%zu,\"lost\":%zu}\n",
+                mp.types.size(), enums, nestedEnums, nameOnlyMiss, nameOnlyWrong,
+                byToken, byChain, chainAmbiguous, alone, aloneAmbiguous, wrong, lost);
+    return wrong == 0 && lost == 0 ? 0 : 1;
+}
 
 int CmdDumpParser(const std::wstring& path) {
     constexpr std::int32_t kI32Max = 0x7FFFFFFF;
@@ -988,10 +1089,8 @@ int CmdDumpParser(const std::wstring& path) {
             PutJsonString(params[k].name);
             std::printf(",%d,%u]", params[k].typeIndex, params[k].token);
         }
-        // FindImageContainingMethod re-walks every image's types per call
-        // (O(methods x types) — hours on a 40k-type v39 file through the
-        // legacy parser), so only every 61st method, plus the first/last of
-        // each image via the image records below, is resolved.
+        // Sampled: the edges of every image are resolved with the image records
+        // below.
         if (m % 61u == 0u || m + 1u == nMeth) {
             auto img = p.FindImageContainingMethod(static_cast<std::int32_t>(m));
             std::printf("],\"image\":%d}\n", img ? img->index : -1);
@@ -1126,9 +1225,8 @@ int CmdSymbols(int argc, wchar_t** argv) {
            && writeFile(L".idc", ida);
     if (!ok) return 1;
 
-    // D-M6 diagnostic: surface any divergence between token-RID indexing and
-    // the legacy (globalIdx - image.methodStart) formula to stderr only when
-    // non-zero so fixtures with zero mismatches keep identical console output.
+    // Methods whose token RID is not their position in the image. Other dumpers
+    // index by position, so the note explains a difference in their output.
     if (r->methodsIndexMismatch > 0) {
         std::fprintf(stderr,
                      "metadata-cli: note — %zu method(s) had token RID index != "
@@ -1444,6 +1542,7 @@ void Usage(std::FILE* out) {
         "  metadata-cli resolve       <spec>       show what <spec> maps to\n"
         "  metadata-cli dump-parser   <spec>       full parser API walk (JSON lines) for\n"
         "                                          tools/verify/metadata_golden.py\n"
+        "  metadata-cli check-identity <spec>      every type is found by its identity alone\n"
         "  metadata-cli steam-vdf                  list Steam VDF: name -> install folder\n"
         "  metadata-cli steam-games                same, as JSON lines (for scripts)\n"
         "  metadata-cli --help                     this text\n\n"
@@ -1606,6 +1705,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     else if (sub == L"methods") return run(kMeta, [](const std::wstring& p) { return CmdMethods(p); });
     else if (sub == L"images")  return run(kMeta, [](const std::wstring& p) { return CmdImages(p); });
+    else if (sub == L"check-identity") return run(kMeta, [](const std::wstring& p) { return CmdCheckIdentity(p); });
     else if (sub == L"dump-parser") return run(kMeta, [](const std::wstring& p) { return CmdDumpParser(p); });
     else if (sub == L"method") {
         if (argc < 6) { Usage(stderr); return 2; }

@@ -1,6 +1,5 @@
-//! Group-scan SDR matcher (Phase R2) — behaviourally identical port of the
-//! former header-only C++ in `dll/src/shared/GroupMatch.h` (removed when R2
-//! closed; git history, last in aae48d3).
+//! Group-scan SDR matcher — behaviourally identical port of the header-only
+//! C++ `GroupMatch.h`, called "legacy" below (git history, last in aae48d3).
 //!
 //! Given, per candidate object, each slot's list of matching leaf indices,
 //! decide whether every slot can be given a DISTINCT leaf (a System of
@@ -27,7 +26,7 @@
 //! * `seen` is allocated once and reset through a "touched" list instead of
 //!   being re-allocated zeroed for every slot (same contents, less work).
 //!
-//! The C ABI (`dc_gm_*`) is the "Phase R2: GroupMatch SDR" section of
+//! The C ABI (`dc_gm_*`) is the "GroupMatch SDR" section of
 //! `include/discrete_core.h`: slots arrive in CSR form and the C++ wrapper
 //! `dll/src/shared/GroupMatchRs.cpp` flattens `std::vector<SlotMatches>`.
 

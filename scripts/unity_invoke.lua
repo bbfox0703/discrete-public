@@ -2,13 +2,12 @@
 -- unity_invoke.lua — call managed Unity methods via the DLL pipe.
 -- ============================================================
 --
--- Phase 19e. Sibling of `unity_symbols.lua`. Closes the long-standing
--- CLAUDE.md goal:
--- invoke managed methods (Mono JIT or IL2CPP AOT) from CE Lua with
--- marshaled args + typed return values + managed-exception capture.
+-- Sibling of `unity_symbols.lua`: invoke managed methods (Mono JIT or
+-- IL2CPP AOT) from CE Lua with marshaled args + typed return values +
+-- managed-exception capture.
 --
--- Wire spec: docs/lua-invoke.md. Same `\\.\pipe\DiscreteBfx` protocol
--- as the sibling scripts; assumes the DLL is already injected (run
+-- Wire spec: docs/lua-invoke.md. Talks to the opened game's own pipe, as the
+-- sibling scripts do; assumes the DLL is already injected (run
 -- `unity_dump.lua` first, or have DiscreteUI.exe / a deployed proxy
 -- inject it).
 --
@@ -57,7 +56,7 @@
 --   findOverloads(asm, ns, class, method, sigMatch?) -> { matches[], count }
 --       wraps findMethodInstances; useful to prep a signatureMatch.
 --
---   -- Phase 21b — Inspector field write-back (primitives + raw address).
+--   -- Inspector field write-back (primitives + raw address).
 --   setField(fieldAddr, wireType, value)                     -> result
 --   setInstanceField(instanceAddr, fieldOffset, wireType, value) -> result
 --       result = { ok, address, fieldOffset, fieldAddress, type, written, error, ... }
@@ -102,6 +101,27 @@ local function emit(fmt, ...) print(string.format(TAG .. " " .. fmt, ...)) end
 -- callMethod / findMethodInstances emit: top-level objects with string
 -- keys, primitive / nested object / array values, basic escapes.
 
+-- Numbers are written and read with a dot whatever C numeric locale another
+-- script of this CE session has set: string.format and tonumber both follow it.
+local function localePoint()
+    return string.format("%.1f", 0.5):match("^0(.-)5$") or "."
+end
+local function formatFloat(v)
+    local s, dp = string.format("%.17g", v), localePoint()
+    local i, j = s:find(dp, 1, true)
+    if dp ~= "." and i then s = s:sub(1, i - 1) .. "." .. s:sub(j + 1) end
+    return s
+end
+-- Text that already holds a decimal point other than the dot is no number, so
+-- "1,000" is never 1.
+local function parseNumber(v)
+    if type(v) ~= "string" then return tonumber(v) end
+    local dp = localePoint()
+    if dp == "." then return tonumber(v) end
+    if v:find(dp, 1, true) then return nil end
+    return tonumber(v) or tonumber((v:gsub("%.", function() return dp end)))
+end
+
 local function parseValue(s, i)
     local c = s:sub(i, i)
     if c == '"' then
@@ -117,7 +137,7 @@ local function parseValue(s, i)
                 elseif nx == 'b' then out[#out + 1] = '\b'
                 elseif nx == 'f' then out[#out + 1] = '\f'
                 elseif nx == 'u' then
-                    -- E-L7: Decode \uXXXX (and UTF-16 surrogate pairs \uD800-\uDBFF
+                    -- Decode \uXXXX (and UTF-16 surrogate pairs \uD800-\uDBFF
                     -- + \uDC00-\uDFFF) to valid UTF-8 (never CESU-8).
                     local hex = s:sub(j + 2, j + 5)
                     local cp = tonumber(hex, 16) or 0xFFFD
@@ -190,7 +210,7 @@ local function parseValue(s, i)
     else
         local m = s:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", i)
         if m == nil then error("bad value at " .. i) end
-        return tonumber(m), i + #m
+        return parseNumber(m), i + #m
     end
 end
 
@@ -223,6 +243,28 @@ end
 
 local serialize  -- fwd-decl
 
+-- A table with this metatable is an already-rendered JSON token: serialize()
+-- emits its `token` verbatim. It carries values a Lua number cannot hold, such
+-- as the upper half of the UInt64 range.
+local RAW_JSON = {}
+local function rawJson(token) return setmetatable({ token = token }, RAW_JSON) end
+
+-- Render a Lua number as a JSON number that reads back bit-identical: integers
+-- through %d, floats through %.17g (tostring keeps 14 digits only). NaN and
+-- Infinity have no JSON number form and raise, so a caller never sends a value
+-- the DLL would read as something else.
+local function numberToJson(v)
+    if math.type(v) == "integer" then return string.format("%d", v) end
+    if v ~= v or v == math.huge or v == -math.huge then
+        error(TAG .. " cannot serialize a non-finite number (" .. tostring(v) .. ")")
+    end
+    if v == 0 and 1 / v < 0 then return "-0.0" end
+    if v == math.floor(v) and math.abs(v) < 1e15 then
+        return string.format("%d", v)
+    end
+    return formatFloat(v)
+end
+
 -- Detect "array-shaped" Lua tables: 1..#t with no string keys. Empty
 -- table is treated as object {}; callers needing an empty array build
 -- it explicitly via `{ [0]=true }` workaround — but in practice we never
@@ -240,23 +282,10 @@ serialize = function(v)
     local ty = type(v)
     if v == nil           then return "null" end
     if ty == "boolean"    then return v and "true" or "false" end
-    if ty == "number"     then
-        -- E-L7: JSON RFC 8259 forbids NaN / Infinity (Lua tostring emits "inf"
-        -- / "-nan", which breaks downstream JSON parsers). Encode as null.
-        if v ~= v or v == math.huge or v == -math.huge then
-            return "null"
-        end
-        -- Avoid scientific notation for integer-valued numbers — keeps the
-        -- wire output readable when the user inspects the request line in
-        -- a log file. Lua's default tostring(1e6) → "1000000" but tostring
-        -- of large ints can lose precision; %d for integers, %g for floats.
-        if v == math.floor(v) and math.abs(v) < 1e15 then
-            return string.format("%d", v)
-        end
-        return tostring(v)
-    end
+    if ty == "number"     then return numberToJson(v) end
     if ty == "string"     then return escapeStr(v) end
     if ty == "table" then
+        if getmetatable(v) == RAW_JSON then return v.token end
         if next(v) == nil then return "{}" end
         if isArray(v) then
             local parts = {}
@@ -272,22 +301,40 @@ serialize = function(v)
     error(TAG .. " cannot serialize " .. ty)
 end
 
--- ---------- Pipe RPC ----------------------------------------------------
--- Same retry scaffolding + main-thread yield as the sibling scripts.
+-- ---------- Pipe transport: BEGIN --------------------------------------
+--
+-- The same text in every bridge file that talks to the pipe, so that each stays a
+-- drop-in file of its own (tools/verify/test_lua_bridge_scripts.py compares them).
+--
+-- Each game serves a pipe named after its process id. An older DLL serves only the
+-- legacy name, which one game at a time can own, so there a request goes out only
+-- after a handshake ON THE SAME CONNECTION has shown that it leads to the process
+-- opened in CE. A connection never changes the process it leads to.
 
-local PIPE      = [[\\.\pipe\DiscreteBfx]]
-local PIPE_NAME = "DiscreteBfx"
+local kPipeRoot             = [[\\.\pipe\]]
+local kOwnPipePrefix        = "DiscreteBfx_"
+local kLegacyPipe           = "DiscreteBfx"
+local kHandshakeRequest     = '{"id":0,"cmd":"handshake","args":{}}\n'
+
+-- AA {$lua} blocks run on CE's GUI thread, so pipe I/O must never block for good
+-- when the DLL's handler stalls.
 local kDefaultRpcTimeoutMs  = 10000
 local kConnectRetryBudgetMs = 3000
--- Keep CE's window alive while we block. CE's Lua `sleep` is a bare Win32
--- Sleep and pumps NOTHING, so every sleep in a retry loop must be paired with
--- this or Cheat Engine freezes for the loop's whole duration.
+-- For a handshake: the DLL's first one detects the runtime and may take seconds.
+local kHandshakeTimeoutMs   = 5000
+local kProofAttempts        = 2
+
+-- Keep CE's window responsive while we block.
+--
+-- CE's Lua `sleep` is a bare Win32 Sleep and pumps NOTHING, so every sleep in a
+-- retry loop must be paired with this or Cheat Engine freezes for the loop's whole
+-- duration.
 --
 -- Prefers processMessagesPaintOnly: celua.txt labels plain processMessages
--- "Warning, not recommended" (other Lua scripts and timers run during it and
--- can modify locals underneath us), and paint-only ignores mouse/keyboard so
--- it cannot re-enter our own handlers. Feature-tested, not version-gated -- an
--- undefined global is nil in Lua, not an error.
+-- "Warning, not recommended" (other Lua scripts and timers run during it and can
+-- modify locals underneath us), and paint-only ignores mouse/keyboard so it cannot
+-- re-enter our own handlers. Feature-tested, not version-gated: an undefined global
+-- is nil in Lua, not an error.
 local function pump()
     local f = rawget(_G, "processMessagesPaintOnly") or rawget(_G, "processMessages")
     if type(f) == "function" then pcall(f) end
@@ -308,130 +355,231 @@ local function _elapsedMs(startMs, fallbackMs)
     return fallbackMs
 end
 
-local function _closePipeOnce(state)
-    local p = state.pipe
-    state.pipe = nil
-    if p ~= nil then pcall(function() p.destroy() end) end
+-- Poll interval while a worker owns the pipe. Most RPCs answer within a few
+-- milliseconds, so the first 50 ms poll at 1 ms and a batch of hundreds of RPCs
+-- is not paced by a fixed interval; a handler that takes longer is polled at
+-- 20 ms so a long wait does not spin CE's GUI thread.
+local kPollFastWindowMs = 50
+local kPollFastMs       = 1
+local kPollSlowMs       = 20
+local function _pollIntervalMs(elapsedMs)
+    if elapsedMs < kPollFastWindowMs then return kPollFastMs end
+    return kPollSlowMs
 end
 
--- E-M4: Bounded-timeout pipe transaction. Uses CE's connectToPipe (native
--- overlapped timeout + CancelIo) inside createThread + GUI pump polling so
--- callMethod (especially main_thread=true on a paused/minimized game) never
--- freezes Cheat Engine indefinitely.
-local function pipeTransact(line, timeoutMs)
-    local budget = tonumber(timeoutMs) or kDefaultRpcTimeoutMs
-    if budget < 500 then budget = 500 elseif budget > 120000 then budget = 120000 end
-    local payload = line .. "\n"
+local function _openedPid()
+    local f = rawget(_G, "getOpenedProcessID")
+    local pid = type(f) == "function" and f() or 0
+    return math.tointeger(pid) or 0
+end
 
-    local ceConnect = rawget(_G, "connectToPipe")
-    local ceThread  = rawget(_G, "createThread")
-    local ceSleep   = rawget(_G, "sleep")
+-- Is an executable of this name loaded in the opened process? nil = unknown.
+local function _hasModule(exe)
+    if enumModules == nil then return nil end
+    local ok, mods = pcall(enumModules)
+    if not ok or type(mods) ~= "table" or #mods == 0 then return nil end
+    for _, m in ipairs(mods) do
+        local raw = m.Name or m.name or ""
+        if (raw:match("([^\\/]+)$") or raw):lower() == exe:lower() then return true end
+    end
+    return false
+end
 
-    local function transactCePipe(state)
-        local pipe = nil
-        local cStart, cElapsed = _nowMs(), 0
-        while not state.aborted do
-            local okC, p = pcall(ceConnect, PIPE_NAME, budget)
-            if okC and p ~= nil then pipe = p; break end
-            if _elapsedMs(cStart, cElapsed) >= kConnectRetryBudgetMs then break end
-            if type(ceSleep) == "function" then ceSleep(200) end
-            cElapsed = cElapsed + 200
-            if not state.inWorker then pump() end
-        end
-        if pipe == nil then
-            return nil, "cannot open pipe " .. PIPE ..
-                        " — run unity_dump.lua first to inject the DLL."
-        end
-        state.pipe = pipe
-        if state.aborted then
-            _closePipeOnce(state)
-            return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
-        end
-        local timedOut = false
-        pcall(function() pipe.OnTimeout = function() timedOut = true end end)
-        local okW, written = pcall(function() return pipe.writeString(payload, false) end)
-        if not okW or written == nil then
-            _closePipeOnce(state)
+-- Does this handshake answer come from the opened process? `true`, or `false, why`.
+-- A process id settles it. A DLL too old to send one is believed unless something
+-- it does send belongs to another process.
+local function _answersFor(resp, pid)
+    local function int(key)
+        return math.tointeger(tonumber(resp:match('"' .. key .. '"%s*:%s*(%d+)')))
+    end
+    if int("build") == nil or resp:match('"backend"%s*:%s*"([^"]+)"') == nil then
+        return false, "unexpected handshake answer: " .. resp:sub(1, 200)
+    end
+    local function other(what, got, want)
+        return false, string.format("the pipe answers for another process (%s is %s there, %s here)",
+                                    what, tostring(got), tostring(want))
+    end
+    local itsPid = int("pid")
+    if itsPid ~= nil then
+        if itsPid ~= pid then return other("the process id", itsPid, pid) end
+        return true
+    end
+    local ptr = int("game_pointer_size")
+    if ptr ~= nil and targetIs64Bit then
+        local want = targetIs64Bit() and 8 or 4
+        if ptr ~= want then return other("the pointer size", ptr, want) end
+    end
+    -- A JSON escape or a non-ASCII name is spelled differently by the two sides.
+    local exe = resp:match('"game_module"%s*:%s*"([^"]+)"')
+    if exe ~= nil and not exe:find("[\\\128-\255]") and _hasModule(exe) == false then
+        return false, "the pipe answers for another process (" .. exe .. ")"
+    end
+    return true
+end
+
+-- One connection: request(payload, timeoutMs, state) -> line | nil, why, and close().
+-- CE's connectToPipe does overlapped I/O with a timeout of its own.
+local function _connectCe(name, timeoutMs)
+    local ok, pipe = pcall(rawget(_G, "connectToPipe"), name, timeoutMs)
+    if not ok or pipe == nil then return nil end
+    local conn, timedOut = {}, false
+    pcall(function() pipe.OnTimeout = function() timedOut = true end end)
+    function conn.close()
+        local p = pipe
+        pipe = nil
+        if p ~= nil then pcall(function() p.destroy() end) end
+    end
+    function conn.request(payload, ms, state)
+        local function failed(why)
             if timedOut or state.aborted then
-                return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
+                return nil, "pipe RPC timed out after " .. tostring(ms) .. " ms"
             end
-            return nil, "pipe write failed"
+            return nil, why
         end
+        pcall(function() pipe.Timeout = ms end)
+        local okW, written = pcall(function() return pipe.writeString(payload, false) end)
+        if not okW or written == nil then return failed("pipe write failed") end
         local bytes, n, gotNewline = {}, 0, false
         while not state.aborted do
             local okR, b = pcall(function() return pipe.readByte() end)
             if not okR or b == nil then break end
             if b == 10 then gotNewline = true; break end
-            if b ~= 13 then n = n + 1; bytes[n] = string.char(b) end
+            if b ~= 13 then
+                n = n + 1
+                bytes[n] = string.char(b)
+            end
         end
-        _closePipeOnce(state)
-        if timedOut or state.aborted then
-            return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
+        if timedOut or state.aborted or not gotNewline or n == 0 then
+            return failed("empty or truncated pipe response")
         end
-        if not gotNewline or n == 0 then
-            return nil, "empty or truncated response"
-        end
-        return table.concat(bytes), nil
+        return table.concat(bytes)
     end
+    return conn
+end
 
-    local function transactStdIo(state)
-        local f, fe
-        local cStart, cElapsed = _nowMs(), 0
-        while not state.aborted do
-            f, fe = io.open(PIPE, "r+b")
-            if f ~= nil then break end
-            if _elapsedMs(cStart, cElapsed) >= kConnectRetryBudgetMs then break end
-            if type(ceSleep) == "function" then ceSleep(200) end
-            cElapsed = cElapsed + 200
-            if not state.inWorker then pump() end
-        end
-        if f == nil then
-            return nil, "cannot open pipe " .. PIPE .. ": " .. tostring(fe) ..
-                        " — run unity_dump.lua first to inject the DLL."
-        end
-        local okW, wErr = f:write(payload)
-        if not okW then
-            pcall(function() f:close() end)
-            return nil, "pipe write failed: " .. tostring(wErr)
-        end
+-- Without connectToPipe (a very old CE). No timeout there.
+local function _connectStdIo(name)
+    local f = io.open(kPipeRoot .. name, "r+b")
+    if f == nil then return nil end
+    local conn = {}
+    function conn.close() pcall(function() f:close() end) end
+    function conn.request(payload)
+        local okW, why = f:write(payload)
+        if not okW then return nil, "pipe write failed: " .. tostring(why) end
         f:flush()
         local resp = f:read("*l")
-        pcall(function() f:close() end)
-        if resp == nil then return nil, "empty response" end
-        return resp, nil
+        if resp == nil then return nil, "empty pipe response" end
+        return resp
     end
+    return conn
+end
 
-    local runner = (type(ceConnect) == "function") and transactCePipe or transactStdIo
+-- A connection that leads to process `pid`, its pipe name and, for a legacy one, the
+-- handshake answer that proved it; else `nil, why`. Called in a loop: a legacy pipe that
+-- belongs to another process is asked once (`state.legacyRefused`), one that does not
+-- answer is asked kProofAttempts times. `state.proofMs` adds up the time that may take.
+local function _connectTo(pid, timeoutMs, state)
+    local connect = type(rawget(_G, "connectToPipe")) == "function" and _connectCe or _connectStdIo
+    local own = kOwnPipePrefix .. tostring(pid)
+    local conn = connect(own, timeoutMs)
+    if conn ~= nil then
+        state.conn = conn
+        return conn, own
+    end
+    local why = "cannot open pipe " .. kPipeRoot .. own
+    if state.legacyRefused then return nil, why .. "; " .. state.legacyRefused end
+    conn = connect(kLegacyPipe, timeoutMs)
+    if conn == nil then return nil, why end
+    state.conn = conn
+    state.proofMs = (state.proofMs or 0) + kHandshakeTimeoutMs
+    local resp, problem = conn.request(kHandshakeRequest, kHandshakeTimeoutMs, state)
+    local proven = false
+    if resp ~= nil then proven, problem = _answersFor(resp, pid) end
+    if proven then return conn, kLegacyPipe, resp end
+    conn.close()
+    problem = kPipeRoot .. kLegacyPipe .. ": " .. tostring(problem)
+    state.unanswered = (state.unanswered or 0) + (resp == nil and 1 or 0)
+    if resp ~= nil or state.unanswered >= kProofAttempts then state.legacyRefused = problem end
+    return nil, why .. "; " .. problem
+end
 
-    if type(ceThread) == "function" and type(ceSleep) == "function" then
-        local state = { done = false, aborted = false, inWorker = true,
-                        resp = nil, err = nil, pipe = nil }
-        local okT, th = pcall(ceThread, function()
-            local okCall, r, e = pcall(runner, state)
-            if okCall then state.resp, state.err = r, e
-            else           state.err = tostring(r) end
+local function _transact(payload, pid, timeoutMs, state)
+    local start, slept = _nowMs(), 0
+    local conn, name, proof
+    while not state.aborted do
+        conn, name, proof = _connectTo(pid, timeoutMs, state)
+        local budget = kConnectRetryBudgetMs + (state.proofMs or 0)
+        if conn ~= nil or _elapsedMs(start, slept) >= budget then break end
+        if type(sleep) == "function" then sleep(200) end
+        slept = slept + 200
+        if not state.inWorker then pump() end
+    end
+    if state.aborted or conn == nil then
+        if conn ~= nil then conn.close() end
+        return nil, name or "pipe RPC aborted"
+    end
+    if proof ~= nil and payload == kHandshakeRequest then
+        conn.close()
+        return proof, nil, name
+    end
+    local resp, why = conn.request(payload, timeoutMs, state)
+    conn.close()
+    return resp, why, name
+end
+
+-- Send one NDJSON request line to the opened process's pipe. Returns the answer's
+-- line, nil and the name of the pipe that gave it; or `nil, why`. The wait is bounded
+-- (default 10000 ms, clamped to [500, 120000]).
+--
+-- Over the legacy name every request costs a handshake first. The proof is not kept for
+-- the next request: that is another connection, and by then the name may lead to another
+-- game; a pid proven once says nothing about who answers now.
+--
+-- The exchange runs in a worker thread while the calling GUI thread polls with
+-- `sleep` + pump(), so CE never freezes on a stalled DLL handler.
+local function pipeTransact(line, timeoutMs)
+    local budget = tonumber(timeoutMs) or kDefaultRpcTimeoutMs
+    if budget < 500 then budget = 500 elseif budget > 120000 then budget = 120000 end
+    local payload = tostring(line) .. "\n"
+    local pid = _openedPid()
+    if pid == 0 then return nil, "no process is opened in Cheat Engine" end
+
+    if type(createThread) == "function" and type(sleep) == "function" then
+        local state = { done = false, aborted = false, inWorker = true }
+        local okT, th = pcall(createThread, function()
+            local okCall, r, e, n = pcall(_transact, payload, pid, budget, state)
+            if okCall then
+                state.resp, state.err, state.name = r, e, n
+            else
+                state.err = tostring(r)
+            end
             state.done = true
         end)
         if okT and th ~= nil then
-            local totalDeadline = budget + kConnectRetryBudgetMs
             local tStart, tElapsed = _nowMs(), 0
             while not state.done do
-                if _elapsedMs(tStart, tElapsed) >= totalDeadline then
+                local waited = _elapsedMs(tStart, tElapsed)
+                if waited >= budget + kConnectRetryBudgetMs + (state.proofMs or 0) then
                     state.aborted = true
-                    _closePipeOnce(state)
+                    if state.conn ~= nil then state.conn.close() end
                     pcall(function() th.terminate() end)
                     return nil, "pipe RPC timed out after " .. tostring(budget) .. " ms"
                 end
-                ceSleep(20)
-                tElapsed = tElapsed + 20
+                local step = _pollIntervalMs(waited)
+                sleep(step)
+                tElapsed = tElapsed + step
                 pump()
             end
-            return state.resp, state.err
+            return state.resp, state.err, state.name
         end
     end
 
-    return runner({ done = false, aborted = false, inWorker = false, pipe = nil })
+    -- No worker thread: the transaction blocks this thread, so give CE's message
+    -- queue a timeslice to refill first.
+    if type(sleep) == "function" then sleep(1) end
+    return _transact(payload, pid, budget, { done = false, aborted = false, inWorker = false })
 end
+-- ---------- Pipe transport: END ----------------------------------------
 
 local nextId = 0
 
@@ -456,6 +604,98 @@ end
 -- hand-typing `{type="int32", value=...}` for every arg — both clearer at
 -- the call site and harder to typo.
 
+-- 64-bit integers must reach the wire exactly. A Lua 5.3 integer is signed 64
+-- bit, and a decimal literal or tonumber() beyond its range does not keep its
+-- value (it wraps or becomes a float, depending on the 5.3 release), so these
+-- range-check decimal strings as text. They accept an integer (for uint64 a negative one is the two's-complement bit
+-- pattern of a hex literal such as 0xFFFFFFFFFFFFFFFF), a decimal or 0x string,
+-- or a float that holds an exact integer, and raise on anything else.
+local kU64MaxText    = "18446744073709551615"
+local kI64MaxText    = "9223372036854775807"
+local kI64MinAbsText = "9223372036854775808"
+
+-- True when the digit string is <= the limit, both without leading zeros.
+local function digitsWithin(s, limit)
+    return #s < #limit or (#s == #limit and s <= limit)
+end
+
+-- Decimal text of an integer's bit pattern read as unsigned.
+local function uint64Text(n)
+    if n >= 0 then return string.format("%d", n) end
+    local tens = (n >> 1) // 5      -- unsigned n // 10
+    return string.format("%d%d", tens, n - tens * 10)
+end
+
+local function hexStringToInt(s)
+    local hex = s:match("^0[xX](%x+)$")
+    if hex == nil then return nil end
+    hex = hex:gsub("^0+", "")
+    if #hex > 16 then return nil end
+    return tonumber("0x" .. (hex == "" and "0" or hex))
+end
+
+local function int64Value(v, label)
+    local n = v
+    if type(v) == "string" then
+        local s = v:match("^%s*(.-)%s*$")
+        local sign, digits = s:match("^([+-]?)(%d+)$")
+        if digits ~= nil then
+            digits = digits:gsub("^0+(%d)", "%1")
+            if not digitsWithin(digits, sign == "-" and kI64MinAbsText or kI64MaxText) then
+                n = nil
+            elseif digits == kI64MinAbsText then
+                n = math.mininteger
+            else
+                n = tonumber(digits)
+                if sign == "-" then n = -n end
+            end
+        else
+            n = hexStringToInt(s)
+        end
+    end
+    if math.type(n) == "float" and n >= -2^63 and n < 2^63 then n = math.tointeger(n) end
+    if math.type(n) ~= "integer" then
+        error(TAG .. " " .. label .. ": not an exact 64-bit integer: " .. tostring(v))
+    end
+    return n
+end
+
+local function uint64Value(v, label)
+    local n = v
+    if type(v) == "string" then
+        local s = v:match("^%s*(.-)%s*$")
+        if s:match("^%d+$") then
+            s = s:gsub("^0+(%d)", "%1")
+            if digitsWithin(s, kU64MaxText) then return rawJson(s) end
+            n = nil
+        else
+            n = hexStringToInt(s)
+        end
+    end
+    if math.type(n) == "float" then
+        if n >= 0 and n < 2^63 then         n = math.tointeger(n)
+        elseif n >= 2^63 and n < 2^64 then  n = math.tointeger(n - 2^64)
+        end
+    end
+    if math.type(n) ~= "integer" then
+        error(TAG .. " " .. label .. ": not an exact unsigned 64-bit integer: " .. tostring(v))
+    end
+    if n >= 0 then return n end
+    return rawJson(uint64Text(n))
+end
+
+-- JSON has no NaN / Infinity; the DLL reads these tags for float / double args.
+local function floatValue(v, label)
+    local n = parseNumber(v)
+    if n == nil then
+        error(TAG .. " " .. label .. ": expected a number, got " .. tostring(v))
+    end
+    if n ~= n then return "NaN" end
+    if n == math.huge then return "Infinity" end
+    if n == -math.huge then return "-Infinity" end
+    return n
+end
+
 function argNull()                  return { type = "null"   } end
 function argBool(v)                 return { type = "bool",   value = v and true or false } end
 function argByte(v)                 return { type = "byte",   value = v } end
@@ -465,10 +705,10 @@ function argInt16(v)                return { type = "int16",  value = v } end
 function argUInt16(v)               return { type = "uint16", value = v } end
 function argInt32(v)                return { type = "int32",  value = v } end
 function argUInt32(v)               return { type = "uint32", value = v } end
-function argInt64(v)                return { type = "int64",  value = v } end
-function argUInt64(v)               return { type = "uint64", value = v } end
-function argFloat(v)                return { type = "float",  value = v } end
-function argDouble(v)               return { type = "double", value = v } end
+function argInt64(v)                return { type = "int64",  value = int64Value(v, "argInt64") } end
+function argUInt64(v)               return { type = "uint64", value = uint64Value(v, "argUInt64") } end
+function argFloat(v)                return { type = "float",  value = floatValue(v, "argFloat") } end
+function argDouble(v)               return { type = "double", value = floatValue(v, "argDouble") } end
 function argChar(v)
     -- Accept either a 1-char string or a numeric code-unit. The DLL handler
     -- accepts both forms, but normalising on the Lua side keeps the JSON
@@ -561,7 +801,7 @@ function callUnityMethod(assembly, namespace, class, method, args, opts)
             body.instance = tostring(opts.instance)
         end
     end
-    -- Phase 20-MT: run on the Unity main thread (required for engine methods
+    -- Run on the Unity main thread (required for engine methods
     -- that touch the scene graph, e.g. Transform.set_position).
     local rpcTimeoutMs = tonumber(opts.rpcTimeoutMs)
     if opts.mainThread then
@@ -735,7 +975,9 @@ function prettyPrint(r)
     if rv == nil then
         rendered = "(null)"
     elseif type(rv) == "number" then
-        if rv == math.floor(rv) and math.abs(rv) < 1e15 then
+        if rt == "System.UInt64" and math.type(rv) == "integer" then
+            rendered = uint64Text(rv)
+        elseif rv == math.floor(rv) and math.abs(rv) < 1e15 then
             rendered = string.format("%d", rv)
         else
             rendered = tostring(rv)
@@ -756,18 +998,18 @@ function prettyPrint(r)
     return r
 end
 
--- ---------- Phase 21b — Inspector field write-back ---------------------
+-- ---------- Inspector field write-back ---------------------
 --
--- setField / setInstanceField wrap the new setInstanceField pipe RPC
+-- setField / setInstanceField wrap the setInstanceField pipe RPC
 -- (spec: docs/pipe-protocol.md §"setInstanceField"). Inverse of the
 -- per-field read in walkInstance — given a field's storage address +
 -- wire type + a typed value, writes sizeof(type) bytes through the DLL's
 -- SEH-protected SafeWriteBytes.
 --
--- v1 scope: primitives (bool / int8..int64 / uint8..uint64 / float /
--- double / char) plus raw address. Reference-type writes
--- (System.String, object pointer) are deferred to v2 — they need
--- mono_string_new / il2cpp_string_new plus proper GC-root marshaling.
+-- Writable types: primitives (bool / int8..int64 / uint8..uint64 / float /
+-- double / char) plus raw address. Reference types (System.String, object
+-- pointer) are not: they need mono_string_new / il2cpp_string_new plus
+-- proper GC-root marshaling.
 --
 -- The DLL accepts both shortform wire tags ("int32") and CLR-style names
 -- ("System.Int32") — pass whatever the walkInstance row gave you.
@@ -833,6 +1075,12 @@ local function _wireValueFor(wireType, v)
         end
         error(TAG .. " setField: bad bool value: " .. tostring(v))
     end
+    if t == "int64"  or t == "long"   or t == "system.int64"  then
+        return int64Value(v, "setField")
+    end
+    if t == "uint64" or t == "ulong"  or t == "system.uint64" then
+        return uint64Value(v, "setField")
+    end
     -- Numeric primitives — pass the Lua number through; the DLL clamps
     -- to the type's range and returns a soft error if out-of-range.
     if t == "byte"   or t == "uint8"  or t == "system.byte"
@@ -841,13 +1089,11 @@ local function _wireValueFor(wireType, v)
     or t == "uint16" or t == "ushort" or t == "system.uint16"
     or t == "int32"  or t == "int"    or t == "system.int32"
     or t == "uint32" or t == "uint"   or t == "system.uint32"
-    or t == "int64"  or t == "long"   or t == "system.int64"
-    or t == "uint64" or t == "ulong"  or t == "system.uint64"
     or t == "float"  or t == "single" or t == "system.single"
     or t == "double" or t == "system.double" then
         if type(v) ~= "number" then
             -- Tolerate a numeric string ("999"). Reject anything else.
-            local n = tonumber(v)
+            local n = parseNumber(v)
             if n == nil then
                 error(TAG .. " setField: value for " .. wireType .. " must be a number, got " .. type(v))
             end

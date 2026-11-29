@@ -460,3 +460,6 @@ tools/diag/*.json
 
 # Local fixture list for tools/verify (machine-specific game paths)
 tools/verify/fixtures.local.txt
+
+# Python environment created by uv from uv.lock
+/.venv/

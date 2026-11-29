@@ -2,7 +2,8 @@
 # One global-metadata.dat path per line; '#' starts a comment. Used by
 # tools/verify/metadata_golden.py, r2_golden.py and
 # `build.cmd test` (the Rust parser's real-file test) whenever the
-# DISCRETE_METADATA_FIXTURES environment variable is not set.
+# DISCRETE_METADATA_FIXTURES environment variable is not set. The golden samples
+# of the private repository (golden_samples.py) are used besides this list.
 # GameAssembly.dll is taken from <game root>/GameAssembly.dll, i.e. the path
 # must look like <root>/<Name>_Data/il2cpp_data/Metadata/global-metadata.dat.
 #

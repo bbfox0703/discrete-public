@@ -1,4 +1,4 @@
-// PivotEngine — Phase 29e-1.
+// PivotEngine — class pivot engine.
 //
 // Class-centric Key/Value pivot. The complement to SpcQueryEngine:
 //
@@ -72,7 +72,7 @@ public sealed class PivotQuery
 
     /// <summary>Fully-qualified class name (e.g. <c>"Mortal.Core.GameStat"</c>).
     /// Ordinal match. Caller is responsible for picking the FQN — the
-    /// Stage 0 class-shortlist UI (29e-3) will surface candidates.</summary>
+    /// Stage 0 class shortlist surfaces candidates.</summary>
     public required string ClassFqn { get; init; }
 
     /// <summary>Names of the field(s) whose values jointly identify a
@@ -121,7 +121,7 @@ public sealed class PivotRow
 
 public static class PivotEngine
 {
-    // Unit Separator — invisible delimiter used to join key parts into
+    // Unit Separator — invisible delimiter that joins key parts into
     // a single hashable dictionary key. Real field values cannot
     // contain this byte (FormatFieldValue produces printable text only),
     // so it's a safe separator.
@@ -279,7 +279,7 @@ public static class PivotEngine
         return results;
     }
 
-    /// <summary>Phase 31 — render a key/value field name, supporting dotted
+    /// <summary>Render a key/value field name, supporting dotted
     /// struct-component paths (<c>_position.x</c>). Plain names use the fast
     /// per-instance top-level map; dotted names descend into struct members.
     /// Returns null when the field / member is absent.</summary>

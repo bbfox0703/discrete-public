@@ -3,7 +3,7 @@
     Probe Il2CppMetadataRegistration discovery in isolation.
 
 .DESCRIPTION
-    Exercises the structural-shape AOB scan (Phase 5 segment 2d follow-up)
+    Exercises the structural-shape AOB scan
     independently of MetadataParser. Useful when:
 
     * metadata.dat parsing is rejected (e.g. v32+ targets where MetadataParser

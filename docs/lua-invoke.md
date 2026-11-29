@@ -113,13 +113,21 @@ that exactly one overload matches; otherwise the response is
 | `uint32`  | `uint`    | JSON uint                    | 4 bytes |
 | `int64`   | `long`    | JSON int                     | 8 bytes |
 | `uint64`  | `ulong`   | JSON uint                    | 8 bytes |
-| `float`   | `single`  | JSON number                  | 4 bytes |
-| `double`  |           | JSON number                  | 8 bytes |
-| `char`    |           | JSON uint or 1-char string   | 2 bytes (UTF-16 code unit) |
+| `float`   | `single`  | JSON number, or `"NaN"` / `"Infinity"` / `"-Infinity"` | 4 bytes. A missing or other value is an error, never 0.0 |
+| `double`  |           | same as `float`              | 8 bytes |
+| `char`    |           | JSON uint 0-65535 or 1-char string | 2 bytes (UTF-16 code unit); a number outside the range is an error |
 | `string`  |           | JSON string (UTF-8)          | **19c only**; rejected before 19c |
 | `address` | `intptr`, `uintptr`, `ptr` | JSON hex string `"0x..."` or uint | Pass a pre-resolved managed pointer |
 | `null`    |           | (value ignored)              | Reference null. Slot holds NULL ptr. |
 | `value-struct` | `valuestruct`, `struct` | `bytes` (NOT `value`): hex string or JSON byte array | **Teleport wave 1.** Value type by value (Vector3/Quaternion/user struct). `bytes` = the struct's raw little-endian memory image; the DLL points `params[i]` at a padded backing buffer (128 B cap). Lua builders: `argVector3` / `argQuaternion` / `argValueStruct`. |
+
+The Lua builders keep 64-bit and floating-point values exact. `argInt64` /
+`argUInt64` (and `setField` with those types) take an integer, a decimal or
+`0x` string, or a float holding an exact integer, and raise on anything else;
+write values outside Lua's signed 64-bit range as a hex literal or a string
+(`argUInt64(0xFFFFFFFFFFFFFFFF)`), because a decimal literal does not keep its
+value there. `argFloat` / `argDouble` send NaN and the infinities as the tags
+above; a non-finite number anywhere else in a request raises.
 
 The wire `type` tag binds JSON encoding only; the marshaler then casts to
 the formal parameter's CLR type. Out-of-range values are truncated to the
@@ -384,7 +392,7 @@ These would slot in without breaking the v1 shape:
 
 Companion to `callUnityMethod`. Where Phase 19 lets you call a managed
 method, Phase 21b lets you write a primitive instance field's bytes
-through the same `\\.\pipe\DiscreteBfx` channel — no method invocation
+through the same pipe — no method invocation
 required, no managed code runs.
 
 Wire spec lives in [pipe-protocol.md §"setInstanceField"](pipe-protocol.md);

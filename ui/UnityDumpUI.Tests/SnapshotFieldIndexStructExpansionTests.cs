@@ -1,4 +1,4 @@
-// SnapshotFieldIndexStructExpansionTests — Phase 31 (31-1 / 31-3).
+// SnapshotFieldIndexStructExpansionTests — struct members in the index.
 //
 // Verifies that BuildFieldIndex fans out captured inline value-type struct
 // members (Vector3 x/y/z, Color32 r/g/b/a, custom / nested structs) as
@@ -53,14 +53,14 @@ public class SnapshotFieldIndexStructExpansionTests
     private static SnapshotInstanceEntry MakeInstance(string address, params SnapshotFieldEntry[] fields)
         => new() { Address = address, Fields = fields.ToList() };
 
-    private static SnapshotFieldEntry Member(string name, string type, ulong offset, double v)
+    private static SnapshotFieldEntry Member(string name, string type, int offset, double v)
         => new()
         {
             Name = name, Type = type, Offset = offset,
             Value = JsonDocument.Parse(v.ToString(CultureInfo.InvariantCulture)).RootElement.Clone(),
         };
 
-    private static SnapshotFieldEntry Vec3(string name, ulong offset, float x, float y, float z)
+    private static SnapshotFieldEntry Vec3(string name, int offset, float x, float y, float z)
         => new()
         {
             Name = name, Type = "UnityEngine.Vector3", Offset = offset, IsValueType = true,
@@ -92,7 +92,7 @@ public class SnapshotFieldIndexStructExpansionTests
         Assert.Equal("System.Single", x.FieldType);
         Assert.Equal("0x1", x.InstanceAddress);
         Assert.False(x.IsStatic);
-        Assert.Equal(16ul, x.FieldOffset);
+        Assert.Equal(16L, x.FieldOffset);
     }
 
     [Fact]

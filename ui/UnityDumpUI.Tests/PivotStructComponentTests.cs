@@ -1,4 +1,4 @@
-// PivotStructComponentTests — Phase 31 (31-4).
+// PivotStructComponentTests — struct components in the pivot.
 //
 // Verifies that the pivot + key-discovery engines treat inline value-type
 // struct components (e.g. _position.x) as first-class fields:
@@ -52,7 +52,7 @@ public class PivotStructComponentTests
             Value = JsonDocument.Parse(v.ToString(CultureInfo.InvariantCulture)).RootElement.Clone(),
         };
 
-    private static SnapshotFieldEntry FloatM(string name, ulong offset, float v)
+    private static SnapshotFieldEntry FloatM(string name, int offset, float v)
         => new()
         {
             Name = name, Type = "System.Single", Offset = offset,

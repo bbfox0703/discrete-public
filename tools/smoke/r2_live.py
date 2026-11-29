@@ -11,8 +11,8 @@ must match exactly. The "live" section holds per-run PASS/FAIL checks of the
 value-scan refine comparator and the group-scan matcher, which work on heap
 addresses that change between runs.
 
-    python -u r2_live.py run <exe-substring> <out.json> [assembly] [--ab-only]
-    python -u r2_live.py compare <a.json> <b.json>
+    uv run python -u r2_live.py run <exe-substring> <out.json> [assembly] [--ab-only]
+    uv run python -u r2_live.py compare <a.json> <b.json>
 
 --ab-only records the restart-stable "ab" sections and skips the value/group
 part (no writes). Its target search runs a whole-heap scanFieldValue per

@@ -1,8 +1,8 @@
 // Chain-detector oracle (Zydis side).
 //
 // * oracle_detect: the legacy Zydis-based DetectFieldAccessChains, transcribed
-//   from dll/src/il2cpp/IL2CPPChainDetector.cpp (deleted after the R2 port;
-//   last present in commit aae48d3) with only the host-memory and module
+//   from IL2CPPChainDetector.cpp (git history, last in aae48d3)
+//   with only the host-memory and module
 //   lookups swapped for a read callback. Reference for the end-to-end test.
 // * oracle_project: per-instruction "behavioural projection" - exactly the
 //   Zydis facts the legacy trace consulted, formatted like

@@ -22,7 +22,7 @@ namespace Discrete::IL2CPP {
 
 namespace {
 
-// B-L1: Publish-once on successful scan; immutable empty fallback with 1s
+// Publish-once on successful scan; immutable empty fallback with 1s
 // throttled retry if GameAssembly.dll / sections were not ready on first call.
 std::atomic<const std::vector<LazyInitSlot>*> g_slotsPtr{nullptr};
 const std::vector<LazyInitSlot>               g_emptySlots{};
@@ -139,7 +139,7 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
     }
 
     // ---- Source sections: ONLY the `il2cpp` section ----
-    // Phase 28b-v3.1 finding: scanning all exec sections including `.text`
+    // Scanning all exec sections including `.text`
     // produces ~45K false-positive matches (vendored CRT code, Fiber-Local-
     // Storage shims, Windows API name lookup tables — every `lea reg,
     // [string]; call helper` qualifies). The post-call IL2CPP class-init
@@ -193,7 +193,7 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
     // plenty of margin.
     constexpr std::size_t kChunkSize    = 1024u * 1024u;
     constexpr std::size_t kTailOverlap  = 32u;
-    std::vector<std::uint8_t> buf;
+    OwnMemory::Vector<std::uint8_t> buf;
     buf.reserve(kChunkSize);
 
     // Post-call IL2CPP class-init signature bytes (15 bytes total, including
@@ -210,7 +210,7 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
     //
     // A small (0-3) gap is allowed between the call and the signature to
     // tolerate compiler scheduling (e.g. unrelated `xor eax, eax` between
-    // call and fence — observed once on AAA targets).
+    // call and fence).
     constexpr std::uint8_t kLockOrPattern[5] = { 0xF0, 0x83, 0x0C, 0x24, 0x00 };
     // mov byte [rip+disp32], 1 = C6 05 XX XX XX XX 01 (length 7)
 
@@ -222,9 +222,9 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
 
     for (const auto& sec : scanSections) {
         const std::size_t size = sec.hi - sec.lo;
-        // B-L5: Use SafePeScan::ScanReadableSpans so an AC-stripped page inside
-        // a 1 MiB chunk falls back to 4 KiB page-by-page reads instead of
-        // dropping readable code before the bad page.
+        // SafePeScan::ScanReadableSpans: an AC-stripped page inside a 1 MiB chunk
+        // falls back to 4 KiB page-by-page reads instead of dropping the readable
+        // code before the bad page.
         SafePeScan::ScanReadableSpans(
             reinterpret_cast<const std::uint8_t*>(sec.lo),
             size,
@@ -302,10 +302,8 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
                     s.callIP      = callIP;
                     s.callTarget  = callTarget;
 
-                    // Phase 28b-v3.1 — read slot value at scan time. If high
-                    // 32 bits are zero AND low 32 bits decode to a valid
-                    // metadata-usage token (kind in 1..6), capture the
-                    // token + decoded kind/index for later static mapping.
+                    // Diagnostic: capture the slot's value when it is still a
+                    // metadata-usage token (high 32 bits zero, kind in 1..6).
                     std::uint64_t slotVal = 0;
                     if (Memory::SafeReadBytes(
                             reinterpret_cast<const void*>(leaTarget),
@@ -336,10 +334,9 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
             &failedReads);
     }
 
-    // Dedup by slotAddress — many methods reference the same slot, but
-    // for v3's purposes we only need one entry per slot (the lookup is
-    // "does the slot's current value match the target class ptr"
-    // regardless of which method's init-call wrote it).
+    // Dedup by slotAddress — many methods reference the same slot, and one entry
+    // per slot is enough: the lookup is "does the slot's current value match the
+    // target class ptr", whichever method's init-call wrote it.
     std::sort(outSlots.begin(), outSlots.end(),
         [](const LazyInitSlot& a, const LazyInitSlot& b) {
             return a.slotAddress < b.slotAddress;

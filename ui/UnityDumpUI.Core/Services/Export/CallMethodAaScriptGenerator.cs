@@ -1,20 +1,17 @@
-// CallMethodAaScriptGenerator.cs — Phase 22e.
+// CallMethodAaScriptGenerator.cs — method call → repeatable AA script.
 //
 // Wraps the user's filled-in MethodCallWindow inputs into an AA script
 // whose [ENABLE] block fires the corresponding callUnityMethod() through
 // scripts/unity_invoke.lua. Pushed into CE's address list via
-// IAobMakerBridge.CreateAAScriptAsync (Phase 22a). End-user just toggles
-// the entry's checkbox to repeat the call.
+// IAobMakerBridge.CreateAAScriptAsync. End-user just ticks the entry to make
+// the call; it unticks itself, ready for the next one.
 //
 // Output shape:
 //
 //   [ENABLE]
 //   {$lua}
 //   if syntaxcheck then return end
-//   if not _G.discrete_bridgeLoaded then
-//     print('[Discrete] Enable "Load Discrete Bridge" first')
-//     return
-//   end
+//   <bridge guard: the bridge is up for the opened process>
 //   local args = {
 //     argInt32(7),
 //     argString('hello'),
@@ -24,17 +21,14 @@
 //     args,
 //     { signatureMatch = '(System.Int32)' })
 //   prettyPrint(r)
+//   <deferred untick>
 //
 //   [DISABLE]
 //   {$lua}
-//   -- callMethod has no teardown — re-disable the entry to clear it from
-//   -- CE's "active scripts" view.
+//   -- callMethod has no teardown
 //
-// Bridge-loaded guard: every generated [ENABLE] short-circuits if
-// _G.discrete_bridgeLoaded is false. Flag is set by the Phase 22c
-// bootstrap script. Scripts emitted here are useless without the bridge
-// (callUnityMethod / argInt32 / etc. live inside unity_invoke.lua), so
-// the early return + diagnostic print is the right failure mode.
+// The bridge guard (AaLuaLoader.AppendBridgeGuard) raises an error rather than
+// print + return, because CE ticks an entry whose script returns.
 
 using System;
 using System.Collections.Generic;
@@ -83,7 +77,7 @@ public static class CallMethodAaScriptGenerator
         sb.AppendLine("{$lua}");
         sb.AppendLine("if syntaxcheck then return end");
         // DLL / pipe must be up (Load Discrete Bridge enabled)…
-        AppendBridgeGuard(sb);
+        AaLuaLoader.AppendBridgeGuard(sb);
         // …then self-load our lua dependency from the CT (the Send-to-CE-Table
         // action embedded unity_invoke.lua alongside this entry).
         AaLuaLoader.AppendSelfLoad(sb, "unity_invoke.lua", "callUnityMethod");
@@ -104,10 +98,10 @@ public static class CallMethodAaScriptGenerator
         bool hasOpts           = hasSignatureMatch || hasInstance;
 
         sb.AppendLine("local r = callUnityMethod(");
-        sb.Append("  '").Append(EscapeSq(assembly)).Append("', '")
-                       .Append(EscapeSq(@namespace ?? string.Empty)).Append("', '")
-                       .Append(EscapeSq(className)).Append("', '")
-                       .Append(EscapeSq(methodName)).AppendLine("',");
+        sb.Append("  '").Append(LuaText.Quoted(assembly)).Append("', '")
+                       .Append(LuaText.Quoted(@namespace ?? string.Empty)).Append("', '")
+                       .Append(LuaText.Quoted(className)).Append("', '")
+                       .Append(LuaText.Quoted(methodName)).AppendLine("',");
         if (hasOpts)
         {
             sb.AppendLine("  args,");
@@ -115,13 +109,13 @@ public static class CallMethodAaScriptGenerator
             bool first = true;
             if (hasSignatureMatch)
             {
-                sb.Append("signatureMatch = '").Append(EscapeSq(signatureMatch!)).Append('\'');
+                sb.Append("signatureMatch = '").Append(LuaText.Quoted(signatureMatch!)).Append('\'');
                 first = false;
             }
             if (hasInstance)
             {
                 if (!first) sb.Append(", ");
-                sb.Append("instance = '").Append(EscapeSq(instanceAddress!)).Append('\'');
+                sb.Append("instance = '").Append(LuaText.Quoted(instanceAddress!)).Append('\'');
             }
             sb.AppendLine(" })");
         }
@@ -134,15 +128,17 @@ public static class CallMethodAaScriptGenerator
         // the result — prettyPrint always prints (see unity_invoke.lua) — so we
         // leave CE's Lua Engine open on this action rather than closing it like
         // the quiet register / address-lookup generators. (docs/lua-logging.md)
+        // A call that the game refused has printed why by now and unticks too; one that
+        // raised never ticked the entry.
+        AaLuaLoader.AppendDeferredUntick(sb);
         sb.AppendLine();
 
-        // [DISABLE]: nothing to tear down. CE re-fires [ENABLE] on every
-        // toggle, which is exactly the "repeat the call" behaviour the
-        // user wants. Empty {$lua} block keeps the entry visually
-        // symmetric (every AA we generate has both blocks).
+        // [DISABLE]: nothing to tear down, and nothing that would print or close the
+        // Lua Engine over the result. The {$lua} block keeps the entry symmetric with
+        // every other AA we generate.
         sb.AppendLine("[DISABLE]");
         sb.AppendLine("{$lua}");
-        sb.AppendLine("-- callMethod has no teardown — re-toggle to repeat the call");
+        sb.AppendLine("-- callMethod has no teardown — tick the entry again to repeat the call");
 
         return sb.ToString();
     }
@@ -155,23 +151,13 @@ public static class CallMethodAaScriptGenerator
     public static string SuggestDescription(string className, string methodName,
                                             string? signatureMatch)
     {
-        // "ClassName.Method (System.Int32)" — matches the shape Phase 18c
-        // uses for AOB AA descriptions, just with the call-method tag.
+        // "ClassName.Method (System.Int32)" — matches the shape
+        // AobAaScriptGenerator uses, just with the call-method tag.
         string sig = string.IsNullOrEmpty(signatureMatch) ? "()" : signatureMatch!;
         return $"call: {className}.{methodName}{sig}";
     }
 
     // ---------- Internals ----------------------------------------------
-
-    private static void AppendBridgeGuard(StringBuilder sb)
-    {
-        // E-L2: error() makes CE reject enabling the entry when the bridge is
-        // not loaded (print + return would tick the checkbox as enabled).
-        sb.AppendLine("if not _G.discrete_bridgeLoaded then");
-        sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
-        sb.AppendLine("  error('[Discrete] Enable \"Load Discrete Bridge\" first')");
-        sb.AppendLine("end");
-    }
 
     /// <summary>
     /// Map one arg row to its <c>argTYPE(v)</c> Lua call. The arg
@@ -198,16 +184,23 @@ public static class CallMethodAaScriptGenerator
         case "System.UInt16": return $"argUInt16({UInt(raw, ushort.MaxValue, a.TypeName)})";
         case "System.Int32":  return $"argInt32({Int(raw,  int.MinValue,    int.MaxValue,   a.TypeName)})";
         case "System.UInt32": return $"argUInt32({UInt(raw, uint.MaxValue,   a.TypeName)})";
+        // A decimal literal beyond Lua's signed 64-bit range does not keep its value
+        // (and -9223372036854775808 is one: Lua negates the positive literal), so
+        // those go as hex literals, which keep their bit pattern.
         case "System.Int64":
             if (!long.TryParse(raw, NumberStyles.Integer, inv, out long lv))
                 throw new ArgumentException(
                     $"Invalid System.Int64 argument value: '{raw}'", nameof(a));
-            return $"argInt64({lv.ToString(inv)})";
+            return lv == long.MinValue
+                ? $"argInt64(0x{lv.ToString("X", inv)})"
+                : $"argInt64({lv.ToString(inv)})";
         case "System.UInt64":
             if (!ulong.TryParse(raw, NumberStyles.Integer, inv, out ulong uv))
                 throw new ArgumentException(
                     $"Invalid System.UInt64 argument value: '{raw}'", nameof(a));
-            return $"argUInt64({uv.ToString(inv)})";
+            return uv > long.MaxValue
+                ? $"argUInt64(0x{uv.ToString("X", inv)})"
+                : $"argUInt64({uv.ToString(inv)})";
 
         case "System.Single":
             if (!double.TryParse(raw, NumberStyles.Float, inv, out double f))
@@ -232,11 +225,11 @@ public static class CallMethodAaScriptGenerator
         case "System.String":
             // Empty input becomes "" — distinguish from null (which only
             // fires when IsNull is checked).
-            return $"argString('{EscapeSq(raw)}')";
+            return $"argString('{LuaText.Quoted(raw)}')";
 
         case "System.IntPtr":
         case "System.UIntPtr":
-            return $"argAddress('{EscapeSq(raw)}')";
+            return $"argAddress('{LuaText.Quoted(raw)}')";
         }
 
         // Unknown / non-primitive formal type. Same fallback as
@@ -244,11 +237,11 @@ public static class CallMethodAaScriptGenerator
         // otherwise treat as an address literal (typical for reference-type
         // params where the user pastes a findInstances address).
         if (string.IsNullOrWhiteSpace(raw)) return "argNull()";
-        return $"argAddress('{EscapeSq(raw)}')";
+        return $"argAddress('{LuaText.Quoted(raw)}')";
     }
 
     /// <summary>
-    /// E-L3: Emit valid Lua numeric literals for non-finite IEEE-754 values
+    /// Emit valid Lua numeric literals for non-finite IEEE-754 values
     /// (<c>0/0</c>, <c>1/0</c>, <c>-1/0</c>) instead of bare <c>NaN</c> /
     /// <c>Infinity</c> identifiers (which evaluate to <c>nil</c> in Lua).
     /// </summary>
@@ -277,30 +270,5 @@ public static class CallMethodAaScriptGenerator
             throw new ArgumentException($"Invalid {typeName} argument value: '{raw}'", nameof(raw));
         if (v > max) v = max;
         return v.ToString(inv);
-    }
-
-    /// <summary>
-    /// Escape a string for embedding inside a Lua single-quoted literal
-    /// (<c>'...'</c>). Conservative — backslash, single quote, CR, LF,
-    /// NUL (3-digit <c>\000</c> per E-L3 so adjacent digits don't merge into
-    /// <c>\012</c> etc.). Other bytes pass through.
-    /// </summary>
-    internal static string EscapeSq(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return string.Empty;
-        var sb = new StringBuilder(s.Length + 8);
-        foreach (char c in s)
-        {
-            switch (c)
-            {
-            case '\\': sb.Append("\\\\");  break;
-            case '\'': sb.Append("\\'");   break;
-            case '\n': sb.Append("\\n");   break;
-            case '\r': sb.Append("\\r");   break;
-            case '\0': sb.Append("\\000"); break;
-            default:   sb.Append(c);       break;
-            }
-        }
-        return sb.ToString();
     }
 }

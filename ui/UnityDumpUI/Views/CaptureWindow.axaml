@@ -8,7 +8,7 @@
         ShowInTaskbar="False"
         Icon="avares://DiscreteUI/Assets/MainIcon.ico"
         Title="{StaticResource Capture.Title}">
-  <!-- Capture configuration moved off the cramped Snapshot tab (2026-06-05).
+  <!-- Capture configuration, apart from the cramped Snapshot tab.
        DataContext is the SHARED SnapshotViewModel (MainWindowViewModel.Snapshot),
        so bindings drop the "Snapshot." prefix and captured snapshots flow into
        the tab's A/B dropdowns. Modeless — closable mid-capture; the capture

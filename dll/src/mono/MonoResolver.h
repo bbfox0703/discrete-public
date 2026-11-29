@@ -24,7 +24,7 @@ using fn_assembly_name_get_name = const char*    (*)(MonoAssemblyName*);
 using fn_image_get_name         = const char*    (*)(MonoImage*);
 using fn_image_get_filename     = const char*    (*)(MonoImage*);
 
-// --- class / field / method walking (Phase 3 segment 2) ---------------------
+// --- class / field / method walking -----------------------------------------
 struct MonoTableInfo;
 using fn_image_get_table_info   = const MonoTableInfo* (*)(MonoImage*, int);
 using fn_table_info_get_rows    = int            (*)(const MonoTableInfo*);
@@ -45,11 +45,11 @@ using fn_field_get_flags        = std::uint32_t  (*)(MonoClassField*);
 using fn_method_get_name        = const char*    (*)(MonoMethod*);
 using fn_method_get_token       = std::uint32_t  (*)(MonoMethod*);
 using fn_method_get_flags       = std::uint32_t  (*)(MonoMethod*, std::uint32_t* /*iflags*/);
-// Phase 18 — method signature decoding. mono_method_signature returns the
-// per-method signature handle; the *_signature_get_* family iterates params
-// and returns the return type. mono_method_get_param_names is optional and
-// fills a caller-supplied array of `const char*` (one slot per declared
-// parameter) — older Mono builds may not export it.
+// Method signature decoding. mono_method_signature returns the per-method
+// signature handle; the *_signature_get_* family iterates params and returns the
+// return type. mono_method_get_param_names is optional and fills a
+// caller-supplied array of `const char*` (one slot per declared parameter) —
+// older Mono builds may not export it.
 using fn_method_signature       = MonoMethodSignature* (*)(MonoMethod*);
 using fn_signature_get_param_count = std::uint32_t (*)(MonoMethodSignature*);
 using fn_signature_get_params   = MonoType*      (*)(MonoMethodSignature*, void** /*iter*/);
@@ -58,16 +58,20 @@ using fn_method_get_param_names = void           (*)(MonoMethod*, const char** /
 using fn_type_get_name          = char*          (*)(MonoType*);
 using fn_free                   = void           (*)(void*);
 
-// --- runtime ops (Phase 3 segment 3) ---------------------------------------
+// --- runtime ops ------------------------------------------------------------
 using fn_class_vtable           = MonoVTable*    (*)(MonoDomain*, MonoClass*);
 using fn_vtable_get_static_data = void*          (*)(MonoVTable*);
 using fn_compile_method         = void*          (*)(MonoMethod*);
-// B-L9: Open-generic guards before calling mono_compile_method. Optional:
-// older builds that lack either export fall back to name-based arity check.
+// Open-generic guards, see MonoGenericGuard.h. `class_is_inflated` and
+// `class_get_type` / `type_get_type` only serve the fallbacks for runtimes that
+// lack the direct export.
 using fn_class_is_generic       = int            (*)(MonoClass*);
+using fn_class_is_inflated      = int            (*)(MonoClass*);
 using fn_method_is_generic      = int            (*)(MonoMethod*);
+using fn_class_get_type         = MonoType*      (*)(MonoClass*);
+using fn_type_get_type          = int            (*)(MonoType*);
 
-// --- Mono enum decode (Phase 5 follow-up) -----------------------------------
+// --- Mono enum decode -------------------------------------------------------
 using fn_field_get_data         = const char*    (*)(MonoClassField*);
 using fn_class_is_enum          = int            (*)(MonoClass*);
 using fn_class_enum_basetype    = MonoType*      (*)(MonoClass*);
@@ -76,74 +80,65 @@ using fn_class_enum_basetype    = MonoType*      (*)(MonoClass*);
 // unbound, walkInstance falls back to its existing catch-all decode.
 using fn_class_from_mono_type   = MonoClass*     (*)(MonoType*);
 
-// --- Mono array element metadata (Phase 10 follow-up) ----------------------
+// --- Mono array element metadata --------------------------------------------
 using fn_class_get_element_class = MonoClass*    (*)(MonoClass*);
 using fn_class_get_rank         = int            (*)(MonoClass*);
 using fn_class_value_size       = int            (*)(MonoClass*, std::uint32_t* /*align*/);
 using fn_class_instance_size    = std::int32_t   (*)(MonoClass*);
 using fn_class_is_valuetype     = int            (*)(MonoClass*);
 
-// --- Phase 19 managed-method invocation -------------------------------------
+// --- managed-method invocation ----------------------------------------------
 // `mono_runtime_invoke` boxes the return value (or returns NULL for void) and
 // captures any managed exception in `*exc`. `mono_object_unbox` returns a
 // pointer to the unboxed bytes for value-type returns. `mono_object_get_class`
-// is the bridge from a boxed object to its class — used to resolve the
-// exception's type name. String-related entries are bound now even though
-// 19b doesn't use them (19c needs them for string args / string return
-// UTF-16 → UTF-8 decode).
+// bridges a boxed object to its class, which names the exception's type.
 using fn_runtime_invoke         = MonoObject*    (*)(MonoMethod*, void* /*obj*/, void** /*params*/, MonoObject** /*exc*/);
 using fn_object_unbox           = void*          (*)(MonoObject*);
 using fn_object_get_class       = MonoClass*     (*)(MonoObject*);
 using fn_string_new             = MonoString*    (*)(MonoDomain*, const char* /*utf8*/);
-using fn_string_chars           = std::uint16_t* (*)(MonoString*);
-using fn_string_length          = std::int32_t   (*)(MonoString*);
-// B-M2 — GC handle pinning for managed objects allocated during callMethod
-// argument marshaling (e.g. mono_string_new). Optional: falls back to stack
-// rooting when unbound.
+// GC handle pinning for managed objects allocated during callMethod argument
+// marshaling (e.g. mono_string_new). Optional: falls back to stack rooting when
+// unbound.
 using fn_gchandle_new           = std::uint32_t  (*)(MonoObject*, int /*pinned*/);
 using fn_gchandle_free          = void           (*)(std::uint32_t /*gchandle*/);
 
-// --- Phase 28 — IL body access for findFieldReferences --------------------
+// --- IL body access for findFieldReferences ----------------------------------
 // `mono_method_get_header` returns the per-method IL header (callable on
 // methods with a managed body — abstract / pinvoke / icall methods return
 // null). `mono_method_header_get_code` extracts the IL byte pointer plus
 // the bytecode length via the out-param. `mono_metadata_free_mh` releases
 // headers created from inflated/instantiated methods — optional, the
 // per-method leak is small. `mono_class_get_field_token` returns the
-// metadata token (0x04xxxxxx) of a MonoClassField — used to identify the
-// target field when scanning IL operand immediates.
+// metadata token (0x04xxxxxx) of a MonoClassField, which is what IL operand
+// immediates name.
 using fn_method_get_header      = MonoMethodHeader* (*)(MonoMethod*);
 using fn_method_header_get_code = const unsigned char* (*)(MonoMethodHeader*, std::uint32_t* /*code_size*/, std::uint32_t* /*max_stack*/);
 using fn_metadata_free_mh       = void           (*)(MonoMethodHeader*);
 using fn_class_get_field_token  = std::uint32_t  (*)(MonoClassField*);
-// B-M8 — MemberRef (0x0Axxxxxx) resolution for generic / cross-assembly field
-// references in Mono IL bodies. Optional: missing on minimal builds just falls
-// back to FieldDef-only matching with an advisory note on generic classes.
-using fn_field_from_token       = MonoClassField* (*)(MonoImage*, std::uint32_t /*token*/, MonoClass** /*retklass*/, void* /*generic_context*/);
-using fn_field_get_parent       = MonoClass*     (*)(MonoClassField*);
+// Raw metadata rows: they decide MemberRef (0x0Axxxxxx) operands without
+// loading the referenced type. `row` is 0-based. `metadata_heap` is the shape of
+// both the string-heap and the blob-heap accessor.
+using fn_metadata_decode_row_col = std::uint32_t (*)(const MonoTableInfo*, int /*row*/, std::uint32_t /*col*/);
+using fn_metadata_heap          = const char*    (*)(MonoImage*, std::uint32_t /*index*/);
+using fn_class_get_type_token   = std::uint32_t  (*)(MonoClass*);
 
-// --- Disconnect-time GC drain (build #547 follow-up) ----------------------
+// --- Disconnect-time GC drain -------------------------------------------------
 // `mono_gc_collect(int generation)` triggers a Mono / BDWGC collection
-// cycle. Generation -1 means "full collection (max generation)". We call
-// this from the PipeServer disconnect hook so finalizers queued during a
-// long-running batch RPC (Phase 28 IL walker over 2000+ methods is the
-// canonical trigger) drain incrementally while DiscreteUI / the bridge is
-// still attached, instead of all-at-once at game shutdown (observed
-// symptom: BongoCat shutdown 10-30s post-findFieldReferences).
-// Optional binding — older Mono builds may not export it; the disconnect
-// hook silently no-ops when unbound.
+// cycle. Generation -1 means "full collection (max generation)". Collecting
+// after a heavy batch RPC runs the finalizers it queued early, instead of
+// all-at-once at game shutdown. Optional binding — older Mono builds may not
+// export it; the disconnect hook is then a no-op.
 using fn_gc_collect             = void           (*)(int /*generation, -1 = full*/);
 
-// --- Phase 32 — live-object enumeration (Unity Mono / bdwgc) ----------------
+// --- Live-object enumeration (Unity Mono / bdwgc) -----------------------------
 // `mono_gc_walk_heap(flags, callback, data)` is a public MONO_API profiler
 // entry: it stops the world, walks every LIVE managed object, and invokes the
-// callback once per object with the object pointer + its MonoClass*. We use it
-// for findInstances' opt-in `liveOnly` mode — it returns ONLY live objects, so
+// callback once per object with the object pointer + its MonoClass*. It backs
+// findInstances' opt-in `liveOnly` mode — it returns ONLY live objects, so
 // it skips the dead/uncollected shells and runtime-bookkeeping false positives
 // that the raw pointer scan picks up. Optional binding: non-Unity / older Mono
 // builds may not export it, in which case liveOnly silently falls back to the
-// raw scan. `mono_object_get_size` returns an object's allocated size (bound
-// for future object-extent validation; not required by liveOnly).
+// raw scan. `mono_object_get_size` returns an object's allocated size.
 using fn_gc_references_cb       = int            (*)(MonoObject* /*obj*/, MonoClass* /*klass*/,
                                                      std::uintptr_t /*size*/, std::uintptr_t /*num*/,
                                                      MonoObject** /*refs*/, std::uintptr_t* /*offsets*/,
@@ -171,7 +166,7 @@ struct Resolver {
     fn_image_get_name         image_get_name         = nullptr;
     fn_image_get_filename     image_get_filename     = nullptr;
 
-    // Class / field / method walking — segment 2.
+    // Class / field / method walking.
     fn_image_get_table_info   image_get_table_info   = nullptr;
     fn_table_info_get_rows    table_info_get_rows    = nullptr;
     fn_class_get              class_get              = nullptr;
@@ -191,7 +186,7 @@ struct Resolver {
     fn_method_get_name        method_get_name        = nullptr;
     fn_method_get_token       method_get_token       = nullptr;
     fn_method_get_flags       method_get_flags       = nullptr;
-    // Phase 18 — method signature decoding (param types + return type).
+    // Method signature decoding (param types + return type).
     fn_method_signature           method_signature           = nullptr;
     fn_signature_get_param_count  signature_get_param_count  = nullptr;
     fn_signature_get_params       signature_get_params       = nullptr;
@@ -200,14 +195,17 @@ struct Resolver {
     fn_type_get_name          type_get_name          = nullptr;
     fn_free                   free                   = nullptr;
 
-    // Runtime ops — segment 3.
+    // Runtime ops.
     fn_class_vtable           class_vtable           = nullptr;
     fn_vtable_get_static_data vtable_get_static_data = nullptr;
     fn_compile_method         compile_method         = nullptr;
     fn_class_is_generic       class_is_generic       = nullptr;
+    fn_class_is_inflated      class_is_inflated      = nullptr;
     fn_method_is_generic      method_is_generic      = nullptr;
+    fn_class_get_type         class_get_type         = nullptr;
+    fn_type_get_type          type_get_type          = nullptr;
 
-    // Enum decode — Phase 5 follow-up.
+    // Enum decode.
     fn_field_get_data         field_get_data         = nullptr;
     fn_class_is_enum          class_is_enum          = nullptr;
     fn_class_enum_basetype    class_enum_basetype    = nullptr;
@@ -218,28 +216,28 @@ struct Resolver {
     fn_class_instance_size    class_instance_size    = nullptr;
     fn_class_is_valuetype     class_is_valuetype     = nullptr;
 
-    // Phase 19 — managed-method invocation.
+    // Managed-method invocation.
     fn_runtime_invoke         runtime_invoke         = nullptr;
     fn_object_unbox           object_unbox           = nullptr;
     fn_object_get_class       object_get_class       = nullptr;
     fn_string_new             string_new             = nullptr;
-    fn_string_chars           string_chars           = nullptr;
-    fn_string_length          string_length          = nullptr;
     fn_gchandle_new           gchandle_new           = nullptr;
     fn_gchandle_free          gchandle_free          = nullptr;
 
-    // Phase 28 — IL body access for findFieldReferences.
+    // IL body access for findFieldReferences.
     fn_method_get_header      method_get_header      = nullptr;
     fn_method_header_get_code method_header_get_code = nullptr;
     fn_metadata_free_mh       metadata_free_mh       = nullptr;
     fn_class_get_field_token  class_get_field_token  = nullptr;
-    fn_field_from_token       field_from_token       = nullptr;
-    fn_field_get_parent       field_get_parent       = nullptr;
+    fn_metadata_decode_row_col metadata_decode_row_col = nullptr;
+    fn_metadata_heap          metadata_string_heap   = nullptr;
+    fn_metadata_heap          metadata_blob_heap     = nullptr;
+    fn_class_get_type_token   class_get_type_token   = nullptr;
 
     // Disconnect-time GC drain — see header comment on fn_gc_collect.
     fn_gc_collect             gc_collect             = nullptr;
 
-    // Phase 32 — live-object enumeration (findInstances liveOnly mode).
+    // Live-object enumeration (findInstances liveOnly mode).
     fn_gc_walk_heap           gc_walk_heap           = nullptr;
     fn_object_get_size        object_get_size        = nullptr;
 };

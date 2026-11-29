@@ -1,9 +1,9 @@
 -- job8 = G2 "有限 timeout(不再凍結 CE)".
 --
 -- The target process is suspended (by the Python side) before this runs, so the
--- remote thread executeCodeEx starts can never finish. Pre-fix the timeout was
--- nil = INFINITE and the wait happens on CE's GUI thread with nothing pumping,
--- so Cheat Engine froze permanently. Post-fix the ceiling is
+-- remote thread executeCodeEx starts can never finish. An unbounded timeout
+-- (nil = INFINITE) waits on CE's GUI thread with nothing pumping, which freezes
+-- Cheat Engine permanently. The ceiling is
 -- kDllCallTimeoutMs = 10000, so CE must come back with an error inside ~10 s.
 --
 -- ce_watchdog.py measures the block from outside: a bounded ~10 s block that

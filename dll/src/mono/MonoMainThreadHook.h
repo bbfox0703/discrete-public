@@ -1,4 +1,4 @@
-// MonoMainThreadHook.h — Phase 20-MT (Mono backend).
+// MonoMainThreadHook.h — main-thread hook, Mono backend.
 //
 // Installs a MinHook detour on `mono_runtime_invoke` that, when called
 // from the Unity main thread, calls `MainThreadDispatcher::NotifyMainThreadTick`

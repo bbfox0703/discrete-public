@@ -1,8 +1,8 @@
-// ClassShortlistEngine — Phase 29e-3 (Stage 0 of the Class Pivot funnel).
+// ClassShortlistEngine — Stage 0 of the Class Pivot funnel.
 //
 // A real Unity game has thousands of classes (活俠傳 Assembly-CSharp =
 // 3,647). Asking the user to know the FQN up front is the weak point of
-// the 29e-2 manual pivot. Stage 0 scores every class on "is this worth
+// a manual pivot. Stage 0 scores every class on "is this worth
 // pivoting?" so the user can shortlist by stability instead of memory.
 //
 // For each class C present across the selected snapshots we compute:
@@ -22,7 +22,7 @@
 //                        fields C has. High primitive ratio = lots of
 //                        numeric fields = good key/value candidates.
 //                        High null ratio = noisy. High array ratio = the
-//                        class would benefit from array expansion (29e-1b)
+//                        class would benefit from array expansion
 //                        / Layer B.
 //   * IsSynthetic      — compiler-generated (`<…>`); hidden by default.
 //
@@ -51,7 +51,7 @@ public sealed class ClassShortlistQuery
 }
 
 /// <summary>One field of a shortlisted class — name + type + kind flags.
-/// Retained by Stage 0 (29i-1) so the class-structure browser can show a
+/// Retained by Stage 0 so the class-structure browser can show a
 /// class's full field shape without a per-class FQN round-trip + hydrate.
 /// First-seen type wins (instances of one class share a layout; chunked
 /// entries just re-confirm it).</summary>
@@ -92,7 +92,21 @@ public sealed class ClassShortlistRow
 
     public required bool IsSynthetic { get; init; }
 
-    /// <summary>Full field shape (first-seen order). Drives the 29i-1
+    /// <summary>Snaps in which the capture budget ran out before this class, so its
+    /// instances were not captured and a count of 0 means "unknown".</summary>
+    public int TruncatedSnaps { get; init; }
+
+    /// <summary>The budgets that cut this class, as the DLL names them.</summary>
+    public IReadOnlyList<string> TruncatedBy { get; init; } = Array.Empty<string>();
+
+    public bool IsTruncated => TruncatedSnaps > 0;
+
+    /// <summary>Tooltip for a cut class; null for a complete one.</summary>
+    public string? TruncatedNote => IsTruncated
+        ? $"Instances not captured in {TruncatedSnaps} of {SnapCount} snapshot(s): {string.Join(", ", TruncatedBy)}."
+        : null;
+
+    /// <summary>Full field shape (first-seen order). Drives the
     /// class-structure browser's preview column + detail panel.</summary>
     public required IReadOnlyList<ClassFieldInfo> Fields { get; init; }
 
@@ -113,7 +127,7 @@ public sealed class ClassShortlistRow
             return s;
         }
     }
-    public string InstancesDisplay => $"{AvgInstances:0} ± {StdDevInstances:0.0}";
+    public string InstancesDisplay => $"{AvgInstances:0} ± {StdDevInstances:0.0}" + (IsTruncated ? " ⚠" : string.Empty);
     public string CvDisplay        => Cv.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture);
     public string PrimitivePctDisplay => Pct(PrimitiveFieldRatio);
     public string StringPctDisplay    => Pct(StringFieldRatio);
@@ -142,8 +156,10 @@ public static class ClassShortlistEngine
         public required string ClassFqn;
         public required bool   IsSynthetic;
         public int[]               PerSnap     = Array.Empty<int>();
-        // First-seen field shape, ordered. Replaces the old name-only
-        // HashSet (29i-1) so the structure browser can render type + kind.
+        public HashSet<int>        TruncatedSnaps = new();
+        public SortedSet<string>   TruncatedBy    = new(StringComparer.Ordinal);
+        // First-seen field shape, ordered, with type + kind for the
+        // structure browser.
         public Dictionary<string, ClassFieldInfo> Fields = new(StringComparer.Ordinal);
         public List<string>        FieldOrder  = new();
         public long TotalFieldObs, NullObs, PrimitiveObs, StringObs, ArrayObs;
@@ -183,6 +199,12 @@ public static class ClassShortlistEngine
                         PerSnap     = new int[snapCount],
                     };
                     byKey[key] = acc;
+                }
+
+                if (!string.IsNullOrEmpty(c.Truncated))
+                {
+                    acc.TruncatedSnaps.Add(s);
+                    acc.TruncatedBy.Add(c.Truncated);
                 }
 
                 if (c.Instances is null) continue;
@@ -244,6 +266,8 @@ public static class ClassShortlistEngine
                 ArrayFieldRatio     = acc.ArrayObs     / total,
                 NullFieldRatio      = acc.NullObs      / total,
                 IsSynthetic         = acc.IsSynthetic,
+                TruncatedSnaps      = acc.TruncatedSnaps.Count,
+                TruncatedBy         = acc.TruncatedBy.ToList(),
             });
         }
 

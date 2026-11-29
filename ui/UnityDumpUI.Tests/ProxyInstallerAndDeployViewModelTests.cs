@@ -1,13 +1,13 @@
-// ProxyInstallerAndDeployViewModelTests.cs — A-M9 + A-M10 regression tests.
+// ProxyInstallerAndDeployViewModelTests.cs — proxy install + bulk deploy.
 //
 // Covers:
-//   * A-M9: WindowsProxyInstaller Detect/Install/Uninstall coexistence with
+//   * WindowsProxyInstaller Detect/Install/Uninstall coexistence with
 //     third-party proxy DLLs (ReShade/ENB/SpecialK version.dll or winmm.dll).
 //     Only Discrete-owned DLLs count toward ProxyInstallStatus.Kind and the
 //     mutex conflict check; foreign DLLs surface via ForeignProxyPresent,
 //     stay untouched on Install/Uninstall, and are never mistaken for an
 //     outdated Discrete install by UpdateAllDeployed.
-//   * A-M10: ProxyDeployViewModel gates Refresh on `!IsScanning && !IsBusy`,
+//   * ProxyDeployViewModel gates Refresh on `!IsScanning && !IsBusy`,
 //     gates bulk operations on `!IsBusy && !IsScanning`, and enumerates a
 //     snapshot (`Games.ToList()`) inside RunBulkAsync so concurrent mutations
 //     never throw InvalidOperationException.
@@ -296,7 +296,7 @@ public class ProxyInstallerAndDeployViewModelTests
         await enteredBulk.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)
             .ConfigureAwait(true);
 
-        // A-M10: Refresh must be disabled while bulk is running.
+        // Refresh must be disabled while bulk is running.
         Assert.True(vm.IsBusy);
         Assert.False(vm.CanRefresh);
         Assert.False(vm.RefreshCommand.CanExecute(null));
@@ -355,7 +355,7 @@ public class ProxyInstallerAndDeployViewModelTests
         Assert.True(vm.CanRunBulk);
     }
 
-    // ---------- A-L17 regression tests -----------------------------------
+    // ---------- Bulk scope and scan lifetime ------------------------------
 
     [Fact]
     public async Task InstallSelected_AndUninstallSelected_OnlyActOnFilteredVisibleRows()
@@ -386,12 +386,12 @@ public class ProxyInstallerAndDeployViewModelTests
         Assert.Single(vm.FilteredGames);
         Assert.Contains("(1 hidden)", vm.SummaryText);
 
-        // A-L17: InstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
+        // InstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
         await vm.InstallSelectedCommand.ExecuteAsync(null).ConfigureAwait(true);
         var inst = Assert.Single(installer.InstallCalls);
         Assert.Equal(@"C:\Games\Alpha\Alpha.exe", inst.Exe);
 
-        // A-L17: UninstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
+        // UninstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
         await vm.UninstallSelectedCommand.ExecuteAsync(null).ConfigureAwait(true);
         var uninst = Assert.Single(uninstalled);
         Assert.Equal(@"C:\Games\Alpha\Alpha.exe", uninst);
@@ -449,6 +449,118 @@ public class ProxyInstallerAndDeployViewModelTests
     }
 
     [Fact]
+    public async Task Install_RollsBackAtomically_WhenTheOtherProxyIsLocked()
+    {
+        using var sb = new TempProxySandbox();
+        var installer = sb.CreateInstaller();
+        string versionPath = Path.Combine(sb.GameDir, "version.dll");
+        string monoPath    = Path.Combine(sb.GameDir, "Discrete-Mono.dll");
+        string il2cppPath  = Path.Combine(sb.GameDir, "Discrete-IL2CPP.dll");
+        foreach (string p in new[] { versionPath, monoPath, il2cppPath })
+            File.WriteAllText(p, "DISCRETE:0.1.0.100");
+
+        // The last step, dropping version.dll, fails after every new file is in place.
+        using (new FileStream(versionPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            ProxyOperationResult res = await installer.InstallAsync(
+                sb.GameExe, ProxyKind.Winmm, TestContext.Current.CancellationToken).ConfigureAwait(true);
+            Assert.False(res.Ok);
+            Assert.Contains("copy failed", res.Message);
+        }
+
+        foreach (string p in new[] { versionPath, monoPath, il2cppPath })
+            Assert.Equal("DISCRETE:0.1.0.100", File.ReadAllText(p));
+        Assert.False(File.Exists(Path.Combine(sb.GameDir, "winmm.dll")));
+        Assert.Empty(Directory.GetFiles(sb.GameDir, "*.discrete.*"));
+    }
+
+    [Fact]
+    public async Task Install_WhileTheGameMapsTheOldDll_SucceedsAndLeavesNothingForGood()
+    {
+        using var sb = new TempProxySandbox();
+        var installer = sb.CreateInstaller();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string monoPath = Path.Combine(sb.GameDir, "Discrete-Mono.dll");
+        File.WriteAllText(monoPath, "DISCRETE:0.1.0.100");
+
+        // Like a DLL the game has mapped, a read-only file can be renamed but not deleted.
+        File.SetAttributes(monoPath, FileAttributes.ReadOnly);
+        for (int round = 0; round < 2; ++round)
+        {
+            ProxyOperationResult res = await installer.InstallAsync(sb.GameExe, ProxyKind.Version, ct).ConfigureAwait(true);
+            Assert.True(res.Ok, res.Message);
+            Assert.Equal("DISCRETE:0.1.0.200", File.ReadAllText(monoPath));
+            File.SetAttributes(monoPath, FileAttributes.ReadOnly);
+        }
+        string[] parked = Directory.GetFiles(sb.GameDir, "*.discrete.*");
+        Assert.Equal(2, parked.Length);
+
+        File.SetAttributes(monoPath, FileAttributes.Normal);
+        ProxyOperationResult un = await installer.UninstallAsync(sb.GameExe, ct).ConfigureAwait(true);
+        Assert.True(un.Ok, un.Message);
+        Assert.Contains("still in use", un.Message);
+
+        // The game is closed: uninstalling again clears the rest.
+        foreach (string p in parked) File.SetAttributes(p, FileAttributes.Normal);
+        un = await installer.UninstallAsync(sb.GameExe, ct).ConfigureAwait(true);
+        Assert.True(un.Ok, un.Message);
+        Assert.Equal(new[] { sb.GameExe }, Directory.GetFiles(sb.GameDir));
+    }
+
+    [Fact]
+    public async Task Install_FailedCopyLeavesNoStagedFile_AndClearsOldLeftovers()
+    {
+        using var sb = new TempProxySandbox();
+        var installer = sb.CreateInstaller();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        File.WriteAllText(Path.Combine(sb.GameDir, "winmm.dll.discrete.tmp"), "half a file");
+        File.WriteAllText(Path.Combine(sb.GameDir, "version.dll.discrete.bak"), "DISCRETE:0.1.0.100");
+        string foreign = Path.Combine(sb.GameDir, "version.dll.discrete.txt");
+        File.WriteAllText(foreign, "not ours");
+
+        // Discrete-IL2CPP.dll is the last file to be staged and cannot be read.
+        using (new FileStream(Path.Combine(sb.SourceDir, "Discrete-IL2CPP.dll"),
+                              FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            ProxyOperationResult res = await installer.InstallAsync(sb.GameExe, ProxyKind.Version, ct).ConfigureAwait(true);
+            Assert.False(res.Ok);
+        }
+        Assert.Equal(new[] { foreign }, Directory.GetFiles(sb.GameDir, "*.discrete.*"));
+        Assert.False(File.Exists(Path.Combine(sb.GameDir, "version.dll")));
+    }
+
+    [Fact]
+    public void Injector_ZeroExitCode_IsExplainedOnlyByTheInjectedFileAtATruncatingHandle()
+    {
+        using var sb = new TempProxySandbox();
+        string ours   = Path.Combine(sb.SourceDir, "Discrete-Mono.dll");
+        string inGame = Path.Combine(sb.GameDir, "Discrete-Mono.dll");
+        File.WriteAllText(inGame, "DISCRETE:0.1.0.100");
+        var truncating = new IntPtr(0x7FF6_0000_0000L);
+        var ordinary   = new IntPtr(0x7FF6_1234_0000L);
+
+        Assert.True(WindowsDllInjector.ExplainsZeroExitCode(truncating, ours, ours));
+        Assert.True(WindowsDllInjector.ExplainsZeroExitCode(truncating, ours.ToUpperInvariant(), ours));
+        Assert.True(WindowsDllInjector.ExplainsZeroExitCode(
+            truncating, Path.Combine(sb.GameDir, "..", "dist", "Discrete-Mono.dll"), ours));
+        Assert.False(WindowsDllInjector.ExplainsZeroExitCode(truncating, inGame, ours));
+        Assert.False(WindowsDllInjector.ExplainsZeroExitCode(ordinary, ours, ours));
+        Assert.False(WindowsDllInjector.ExplainsZeroExitCode(IntPtr.Zero, ours, ours));
+
+        // Reached through a directory link, it is still the same file.
+        string link = Path.Combine(sb.RootDir, "link");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            "cmd.exe", $"/c mklink /J \"{link}\" \"{sb.SourceDir}\"") { CreateNoWindow = true, UseShellExecute = false }))
+        {
+            mklink!.WaitForExit();
+        }
+        Assert.True(Directory.Exists(link));
+        Assert.True(WindowsDllInjector.ExplainsZeroExitCode(
+            truncating, Path.Combine(link, "Discrete-Mono.dll"), ours));
+        Directory.Delete(link);
+    }
+
+    [Fact]
     public async Task ProxyDeployViewModel_Dispose_CancelsInFlightScanCleanly()
     {
         var scanStarted  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -483,7 +595,7 @@ public class ProxyInstallerAndDeployViewModelTests
             .ConfigureAwait(true);
     }
 
-    // ---------- A-L8 regression tests ------------------------------------
+    // ---------- Injector arch / module checks -----------------------------
 
     [Fact]
     public void WindowsDllInjector_TryReadPeMachine_AndValidateDllMachineForTarget()

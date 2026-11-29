@@ -97,7 +97,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "build.ps1" -Mode Publish -C
 * **Unity offsets**: All internal struct offsets (MonoClass, Il2CppClass, etc.) must be dynamically verified via OffsetFinder or API probing, never hardcoded for a single Unity version
 * **AOT compatible**: All C# code must be Native AOT / trimming compatible. No reflection-based APIs — use source generators instead (e.g. `[JsonSerializable]` context for `System.Text.Json`, `[ObservableProperty]` for MVVM). The UI is published as a self-contained trimmed binary
 * **Backend agnostic UI**: The UI must never contain Mono-specific or IL2CPP-specific logic. All engine differences are abstracted behind the pipe protocol. The `engine` field in handshake determines which panels/features are available
-* **SEH-leaf rule (DLL)**: Every `__try { ... } __except (EXCEPTION_EXECUTE_HANDLER)` body must be **leaf-shape** — exactly one expression: a function-pointer call OR a single memory access (`memcpy`, dereference, `*reinterpret_cast<T*>`). No C++ destructors, no virtual dispatch, no `throw`, no nested exception handlers. SEH does not unwind C++ destructors — composing them with RAII corrupts state. Wrap-and-call helpers go in an anonymous namespace named `Seh<Action>` (e.g. `SehClassFromName`); each compilation unit using SEH disables warning C4509 (`#pragma warning(disable: 4509)`). Mono-thread-attach pairs with this rule: see `dll/src/mono/MonoThreadAttach.h` for the policy
+* **SEH-leaf rule (DLL)**: Every `__try { ... } __except (<filter>)` body must be **leaf-shape** — exactly one expression: a function-pointer call OR a single memory access (`memcpy`, dereference, `*reinterpret_cast<T*>`). No C++ destructors, no virtual dispatch, no `throw`, no nested exception handlers. SEH does not unwind C++ destructors — composing them with RAII corrupts state. Wrap-and-call helpers go in an anonymous namespace named `Seh<Action>` (e.g. `SehClassFromName`); each compilation unit using SEH disables warning C4509 (`#pragma warning(disable: 4509)`). The filter is one of `shared/SehFilter.h`'s: `MemoryAccessExceptionFilter` for a raw memory access (a C++ exception must not pass for an unreadable page), `RuntimeCallExceptionFilter` for a call into the runtime or the game (CPU traps and the runtime's own C++ exceptions end the call, not the game). Mono-thread-attach pairs with this rule: see `dll/src/mono/MonoThreadAttach.h` for the policy
 * **Pre-CRT rule (proxy DLLs)**: An export of `version.dll` / `winmm.dll` (and any future `dxgi.dll`) **can be entered before `_DllMainCRTStartup` has run** — Windows' AppCompat shim engine calls into a MAPPED-but-uninitialised module. The shipped proxies are `/MT`, so `__acrt_heap` is still NULL there and the first `malloc` faults. Therefore: (1) `Discrete::Proxy::Proxy_MarkCrtReady()` MUST be the first statement of every proxy's `DLL_PROCESS_ATTACH`; (2) every `PROXY_THUNK` and `Proxy_LoadRealDll` MUST gate on `Proxy_CrtReady()` before allocating or calling `LoadLibraryW`, and answer that export's **documented failure value** — never a blanket `0`, because `MMSYSERR_NOERROR` / `TIMERR_NOERROR` / `JOYERR_NOERROR` are all `0`; (3) the latch variables MUST stay plain `volatile LONG` with constant initialisers (no `std::atomic`, no dynamic initialiser); (4) **never hold a non-recursive lock across `LoadLibraryW` in a proxy** — the load can re-enter our own exports on the same thread. Rationale, evidence, and the checklist to read before adding a `dxgi.dll` flavour: [lessons-learned.md §Proxy DLLs](lessons-learned.md#proxy-dlls--the-loader-can-call-our-exports-before-we-exist). Regression rig: `tools/verify/proxy_precrt_gate.py --all`
 * **Thread-attach rule (Mono DLL)**: Direct calls to Mono runtime exports (`r.class_get_*`, `r.field_*`, …) from the pipe-worker thread must run inside a `Mono::ThreadAttachGuard` scope. Helper functions in `dll/src/mono/` already attach internally — do **not** wrap them in an outer guard (nested attach/detach broke build #54). New code that touches the runtime directly must open its own guard around the batch of bare resolver calls, after `Mono::Find*` / `Enumerate*` returns
 
@@ -134,12 +134,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "build.ps1" -Mode Publish -C
 |      |   +-- IL2CPPTypeParser <- TypeDefinition walk  |
 |      |                                               |
 |      +-- [Shared]                                    |
-|      |   +-- Memory          <- AOBScan + SEH r/w    |
+|      |   +-- Memory          <- scans + SEH r/w      |
 |      |   +-- Logger          <- 5-category per-proc  |
 |      |   +-- FieldExporter   <- CE symbol / XML / CSX|
 |      |                                               |
 +----------------------+-------------------------------+
-                       | Named Pipe: \\.\pipe\DiscreteBfx
+                       | Named Pipe: \\.\pipe\DiscreteBfx_<pid>
                        | JSON over pipe (newline-delimited)
 +----------------------v-------------------------------+
 |  UnityDumpUI (Avalonia + ReactiveUI, standalone exe) |
@@ -325,7 +325,9 @@ The metadata version (24, 27, 29, 31...) determines struct sizes.
 
 ## Pipe Protocol (JSON-RPC)
 
-Pipe name: `\\.\pipe\DiscreteBfx`
+Pipe name: `\\.\pipe\DiscreteBfx_<pid>`, one per game process, plus the legacy
+`\\.\pipe\DiscreteBfx` while the game can own it
+([pipe-protocol.md](pipe-protocol.md#pipe-names))
 
 ### Handshake
 
@@ -365,7 +367,7 @@ Pipe name: `\\.\pipe\DiscreteBfx`
 | `lookupSymbol` / `listSymbols` | Query registered CE symbols |
 | `getEnumValues` | Get enum member names and values |
 | `resolvePointer` | Follow pointer chain, return final address + type info |
-| `walkInstance` / `walkArray` | Read instance fields or array elements with live values (for LiveWalker) |
+| `walkInstance` / `walkInstances` (batch) / `walkArray` | Read instance fields or array elements with live values (for LiveWalker) |
 | `setInstanceField` | Write a primitive or address field on a live instance |
 | `whatIsAt` / `searchSymbols` / `findFieldReferences` | Reverse address lookup, cross-class symbol search, and field-reference analysis |
 | `scanFieldValue` / `beginValueScan` / `beginGroupScan` | Unity-aware value & group scanning (`refine*` / `end*` / `cancelScan`) |
@@ -467,7 +469,7 @@ Generates structure definition importable into CE's Structure Dissect view. Maps
 | System.Int64 | 8 Bytes |
 | System.Single | Float |
 | System.Double | Double |
-| System.String | Pointer (→ Il2CppString / MonoString) |
+| System.String | Pointer (→ length + Unicode String, within the drilldown depth) |
 | UnityEngine.Vector2 | 8 Bytes (2× Float) |
 | UnityEngine.Vector3 | 12 Bytes (3× Float) |
 | UnityEngine.Vector4 | 16 Bytes (4× Float) |
@@ -569,7 +571,7 @@ Discrete/
 │   │   ├── BackendDetector.cpp/.h ← Mono vs IL2CPP detection
 │   │   │
 │   │   ├── shared/              ← Engine-agnostic modules
-│   │   │   ├── Memory.cpp/.h    ← AOBScan, SEH read/write
+│   │   │   ├── Memory.cpp/.h    ← heap scans, SEH read/write
 │   │   │   ├── Logger.cpp/.h    ← 5-category logging
 │   │   │   ├── ModuleHelper.cpp/.h ← GetModuleHandle, export resolver
 │   │   │   └── FieldExporter.cpp/.h ← CE XML / CSX / SDK header gen

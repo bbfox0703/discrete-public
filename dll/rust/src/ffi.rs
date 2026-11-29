@@ -58,7 +58,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// Fixed-capacity stack string buffer for OOM-safe logging on panic paths (D-L3).
+/// Fixed-capacity stack string buffer for OOM-safe logging on panic paths.
 /// Truncates cleanly on UTF-8 character boundaries and never allocates on the heap.
 pub(crate) struct StackBuf<const N: usize> {
     buf: [u8; N],
@@ -92,7 +92,7 @@ impl<const N: usize> std::fmt::Write for StackBuf<N> {
     }
 }
 
-/// Fallible `Vec::push` (D-L3): reserves 1 slot via `try_reserve` before pushing
+/// Fallible `Vec::push`: reserves 1 slot via `try_reserve` before pushing
 /// so OOM truncates gracefully instead of aborting the host game process.
 pub(crate) fn try_push<T>(vec: &mut Vec<T>, item: T) -> bool {
     if vec.len() == vec.capacity() && vec.try_reserve(1).is_err() {
@@ -102,7 +102,7 @@ pub(crate) fn try_push<T>(vec: &mut Vec<T>, item: T) -> bool {
     true
 }
 
-/// Fallible `HashSet::insert` (D-L3): returns `None` on OOM instead of aborting,
+/// Fallible `HashSet::insert`: returns `None` on OOM instead of aborting,
 /// `Some(true)` if newly inserted, `Some(false)` if already present.
 pub(crate) fn try_insert<T: Eq + Hash>(set: &mut HashSet<T>, item: T) -> Option<bool> {
     if set.contains(&item) {
@@ -157,17 +157,17 @@ pub unsafe extern "C" fn dc_core_set_log_sink(sink: Option<LogSinkFn>) {
 }
 
 /// `int32_t (*)(void* ctx, uintptr_t addr, uint8_t* dst, size_t len)` — the
-/// Phase R2 SEH read shim (C++ `Discrete::RustCore::SafeReadShim`). Rust never
+/// SEH read shim (C++ `Discrete::RustCore::SafeReadShim`). Rust never
 /// dereferences foreign memory: an access violation unwinding through Rust
 /// frames is undefined behaviour, so every read of host-process memory goes
 /// through this callback, which copies under SEH and reports failure.
 pub type ReadFn = unsafe extern "C" fn(ctx: *mut c_void, addr: usize, dst: *mut u8, len: usize) -> i32;
 
-/// `int32_t (*)(void* ctx)` — optional cooperative cancellation callback (D-L6).
+/// `int32_t (*)(void* ctx)` — optional cooperative cancellation callback.
 /// Returns non-zero when the enclosing scan should stop early.
 pub type CancelFn = unsafe extern "C" fn(ctx: *mut c_void) -> i32;
 
-/// Safe wrapper around an optional [`CancelFn`] + its context (D-L6).
+/// Safe wrapper around an optional [`CancelFn`] + its context.
 #[derive(Clone, Copy)]
 pub struct CancelCheck {
     cancel: Option<CancelFn>,
@@ -209,7 +209,7 @@ pub struct Reader {
     ctx: *mut c_void,
 }
 
-/// OS page granularity used for D-M1 readable-span fallback when a 1 MiB chunk
+/// OS page granularity used for the readable-span fallback when a 1 MiB chunk
 /// read fails on an anti-cheat stripped (`PAGE_NOACCESS` / `PAGE_GUARD`) page.
 pub(crate) const PAGE_SIZE: usize = 4096;
 
@@ -238,12 +238,12 @@ impl Reader {
     ///
     /// Fast path: reads the full chunk (+ overlap) in one `read()` call — bit-for-bit
     /// identical to the legacy loop on fully-readable sections.
-    /// Fallback (D-M1): when a whole chunk read fails, walks that chunk page-by-page
+    /// Fallback: when a whole chunk read fails, walks that chunk page-by-page
     /// (4 KiB), coalescing consecutive readable pages into contiguous spans (with
     /// overlap tail into the next chunk when readable) so NO readable pages before
     /// or after a `PAGE_NOACCESS` page are lost. Increments `*failed_pages` once per
     /// unreadable page.
-    /// Cancellation (D-L6): polls `cancel` at every chunk start and inside the
+    /// Cancellation: polls `cancel` at every chunk start and inside the
     /// page-by-page fallback loop; sets `*cancelled = true` and stops early.
     ///
     /// `on_span` returns `true` to keep scanning or `false` to stop early.
@@ -282,7 +282,7 @@ impl Reader {
                 continue;
             }
 
-            // Fallback (D-M1): walk [pos, pos + want) page-by-page, coalescing
+            // Fallback: walk [pos, pos + want) page-by-page, coalescing
             // adjacent readable pages so readable code before/after the bad page
             // is never dropped.
             let chunk_end = pos + want;
@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn stack_buf_truncates_on_utf8_boundary_without_alloc() {
-        // D-L3: panic log formatting uses StackBuf and never overflows or splits
+        // Panic log formatting uses StackBuf and never overflows or splits
         // a multi-byte UTF-8 sequence.
         let mut s = StackBuf::<8>::new();
         let _ = write!(s, "abcde😀xyz");

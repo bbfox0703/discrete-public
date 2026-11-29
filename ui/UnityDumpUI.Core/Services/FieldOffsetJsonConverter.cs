@@ -1,5 +1,5 @@
 // FieldOffsetJsonConverter.cs — AOT-safe JSON converters for managed field
-// offsets returned by the DLL (C-H1 defense in depth).
+// offsets returned by the DLL (defense in depth).
 //
 // IL2CPP encodes [ThreadStatic] fields with THREAD_STATIC_FIELD_OFFSET = -1
 // inside an unsigned size_t (18446744073709551615 on x64, 4294967295 on x86).

@@ -1,4 +1,4 @@
-// FieldWriteViewModel.cs — Phase 21b.
+// FieldWriteViewModel.cs — Inspector field write-back.
 //
 // Drives the "Write value…" modal that lets the user edit a primitive
 // Inspector field's storage in the host process. One row per call (single
@@ -78,11 +78,11 @@ public sealed partial class FieldWriteViewModel : ObservableObject
     /// <summary>
     /// AutoCompleteBox needs ItemsSource on Avalonia 12 (the inline
     /// <c>AutoCompleteBox.Items</c> shape doesn't compile under AOT
-    /// XAML). Mirrors Phase 19d-3's MethodCallParamRow.BoolSuggestions.
+    /// XAML). Mirrors MethodCallParamRow.BoolSuggestions.
     /// </summary>
     public string[] BoolSuggestions { get; } = new[] { "true", "false" };
 
-    // NumericUpDown ranges — Mirror Phase 19d-3's MethodCallParamRow.
+    // NumericUpDown ranges — mirror MethodCallParamRow.
     public decimal NumericMin => TypeInfo.MinValue;
     public decimal NumericMax => TypeInfo.MaxValue;
 

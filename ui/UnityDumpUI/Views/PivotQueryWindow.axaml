@@ -6,7 +6,7 @@
         Width="760" Height="280"
         WindowStartupLocation="CenterOwner"
         Title="Pivot query — class · key · value">
-  <!-- Class Pivot UI/UX overhaul Wave B: the core pivot query, extracted
+  <!-- The core pivot query, extracted
        from the Class Pivot tab into a dialog. DataContext = MainWindowViewModel
        (set in code-behind) so the existing {Binding ClassPivot.*} bindings move
        here verbatim; Run/SuggestKeyAndRun populate ClassPivot.Results, which the

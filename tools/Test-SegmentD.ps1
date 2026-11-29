@@ -1,13 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Phase 6 segment D — exercise registerSymbol / lookupSymbol / listSymbols /
+    Exercise registerSymbol / lookupSymbol / listSymbols /
     monoGetVTable / getEnumValues.
 
 .DESCRIPTION
     Three sub-modes via -Mode:
       symbol  : registerSymbol then lookupSymbol then listSymbols round-trip.
       vtable  : monoGetVTable for a class (Mono only).
-      enum    : getEnumValues for a class (IL2CPP best-effort, Mono stub).
+      enum    : getEnumValues for a class (both backends).
 
 .EXAMPLE
     .\tools\Test-SegmentD.ps1 -Mode symbol

@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
-"""Phase R2 regression gate: r2-dump / xref-dump output must match the recorded golden hashes.
+"""Rust kernel regression gate: r2-dump / xref-dump output must match the recorded golden hashes.
 
-Until R2 was closed, tools/verify/r2_rust_diff.py ran every r2-dump subcommand
-through two binaries -- the Rust ports and the legacy C++ (AobPattern.cpp,
-GroupMatch.h, ValueRefine.cpp, IL2CPPChainDetector.cpp + Zydis) -- and
-required byte-identical output (19/19 identical on Release and Debug, then a
-live A/B; docs/rust-core.md "R2 gate"). The legacy sources were then deleted,
-so this script compares the Rust build against SHA-256 hashes of that proven
-output instead, stored in r2_golden.json next to this file. The IL2CPPFieldXref
-scan kernels followed the same path: xref-dump (tools/r2-diff/xref_dump.cpp)
-was proven byte-identical to the legacy Zydis kernels by
-tools/verify/xref_rust_diff.py before those were deleted (both last in 987b20d).
+Every check below runs one of the two drivers (tools/r2-diff) and compares its
+output, as SHA-256, with r2_golden.json next to this file. How the recorded
+output was proven is in docs/rust-core.md ("R2 gate", "Fallback / removal").
 
   * r2-dump aob-synthetic / gm / refine and xref-dump rip-synthetic /
     inst-synthetic use fixed seeds and no input file, so their hashes hold on
@@ -20,21 +13,23 @@ tools/verify/xref_rust_diff.py before those were deleted (both last in 987b20d).
     anywhere; an image without a recorded entry is reported as SKIP (not a
     failure).
 
-    py -I tools/verify/r2_golden.py                    # images from DISCRETE_METADATA_FIXTURES
-    py -I tools/verify/r2_golden.py <GameAssembly.dll> [...]
-    py -I tools/verify/r2_golden.py --no-images        # generated cases only
-    py -I tools/verify/r2_golden.py --cli-dir build/cli-debug/bin -j 7
-    py -I tools/verify/r2_golden.py --record           # rewrite entries (see below)
+    uv run python -I tools/verify/r2_golden.py                    # images from DISCRETE_METADATA_FIXTURES
+    uv run python -I tools/verify/r2_golden.py <GameAssembly.dll> [...]
+    uv run python -I tools/verify/r2_golden.py --no-images        # generated cases only
+    uv run python -I tools/verify/r2_golden.py --cli-dir build/cli-debug/bin -j 7
+    uv run python -I tools/verify/r2_golden.py --record           # add missing entries (see below)
 
---record overwrites the entries for everything it runs. Only record from a
-build whose output you have independently proven correct -- a changed hash
-means the behaviour changed, and recording it silently blesses the change.
+--record adds the entries that have no hash yet and refuses to touch a recorded
+one; --record --rebaseline overwrites those too and prints every change. Only
+record from a build whose output you have independently proven correct -- a
+changed hash means the behaviour changed, and recording it blesses the change.
 The legacy implementations are in git history (R2 modules last present in
 aae48d3; the xref kernels, IL2CPPFieldXrefScan.cpp, in 987b20d)
 if a behaviour change ever needs re-proving against them. Decoder-level
 changes are re-proven against Zydis with tools/zydis-oracle.
 
-Build both tools first with `build.cmd cli` (build/cli-release/bin/). Images
+Build both tools first with `build.cmd cli` (build/cli-release/bin/);
+`build.cmd test` builds them itself. Images
 default to <root>/GameAssembly.dll for every <root>/<X>_Data/il2cpp_data/
 Metadata/global-metadata.dat in DISCRETE_METADATA_FIXTURES (';'-separated) or,
 when that is unset, the git-ignored tools/verify/fixtures.local.txt (one path
@@ -62,6 +57,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))   # `python -I` leaves the script's own folder out
+from golden_samples import load_fixtures  # noqa: E402
+
 REPO = HERE.parents[1]
 GOLDEN = HERE / "r2_golden.json"
 
@@ -170,25 +168,6 @@ def run_task(task: Task, cli_dir: Path, work: Path, golden: dict, record: bool) 
         res.notes.append(f"sha256 {res.digest[:16]}.. != golden {want['sha256'][:16]}.. "
                          f"(size {res.size} vs {want.get('size')}, lines {res.lines} vs {want.get('lines')})")
     return res
-
-
-def load_fixtures() -> list[str]:
-    """$DISCRETE_METADATA_FIXTURES (';'-separated) if set, else the git-ignored
-    tools/verify/fixtures.local.txt (one path per line, '#' comments; template:
-    fixtures.example.txt). Inlined in each harness because `py -I` does not put
-    the script's directory on sys.path."""
-    env = os.environ.get("DISCRETE_METADATA_FIXTURES", "")
-    if env:
-        return [p for p in env.split(";") if p]
-    local = Path(__file__).resolve().parent / "fixtures.local.txt"
-    if not local.is_file():
-        return []
-    out = []
-    for line in local.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            out.append(line)
-    return out
 
 
 def derive_images(fixtures: list[str]) -> tuple[list[Path], list[str]]:

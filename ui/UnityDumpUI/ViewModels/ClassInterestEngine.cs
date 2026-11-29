@@ -1,4 +1,4 @@
-// ClassInterestEngine — Phase 29i-3 (unsupervised "likely game-state" rank).
+// ClassInterestEngine — unsupervised "likely game-state" rank.
 //
 // Stage 0 ranks classes by population STABILITY (instance-count CV). But
 // "stable" != "holds the data I care about": a class that never changes and
@@ -20,8 +20,8 @@
 //         count.
 //   interestingness(C) = bestKeyScore(C) * max_F volatility(F).
 //
-// This is the most HEURISTIC of the 29i waves — "most likely" is inherently
-// fuzzy. When the user has a known value, 29i-4 (Find by value) is the
+// This is the most HEURISTIC ranking — "most likely" is inherently
+// fuzzy. When the user has a known value, Find by value is the
 // precise tool; this is the fallback when they don't.
 //
 // Cost: per candidate, one KeyDiscovery + one volatility pass over the

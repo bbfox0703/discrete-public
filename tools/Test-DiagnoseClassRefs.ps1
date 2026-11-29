@@ -1,24 +1,23 @@
 ﻿<#
 .SYNOPSIS
-    Phase 28b-v3 investigation — dump every storage slot holding a class's
+    Dump every storage slot holding a class's
     Il2CppClass* and static_fields pointer.
 
 .DESCRIPTION
-    Designed to determine empirically how compiler-generated `<>c`
-    lambda-cache classes are referenced from AOT IL2CPP code. The Phase
-    28b-v2 ClassPointerScanner returns 0 module slots for these — the
-    diagnostic shows whether the class pointer lives anywhere readable
+    Shows how compiler-generated `<>c` lambda-cache classes are referenced
+    from AOT IL2CPP code when ClassPointerScanner returns 0 module slots for
+    them: whether the class pointer lives anywhere readable
     (module .data/.bss/.rdata, runtime-heap metadata-usage tables, etc.)
     along with 64 bytes of surrounding context so we can tell what kind
     of table the slot is part of.
 
-    Typical usage: run against a working class first (e.g. SteamManager,
-    which Phase 28b-v2 chain-detected successfully) to see the "expected"
-    layout, then against `<>c` to see what's different.
+    Typical usage: run against a class the chain detector handles first (e.g.
+    SteamManager) to see the "expected" layout, then against `<>c` to see
+    what's different.
 
 .PARAMETER Assembly / Namespace / Class
-    Target class to diagnose. Defaults to the SaGa F2R `<>c` lambda-cache
-    class the Phase 28b-v2 investigation surfaced.
+    Target class to diagnose. Defaults to a SaGa F2R `<>c` lambda-cache
+    class.
 
 .PARAMETER HeapScan
     Toggle the committed-RW heap pass (default $true). False skips heap
@@ -30,10 +29,10 @@
     pointer.
 
 .EXAMPLE
-    # SaGa F2R `<>c` lambda cache (the case Phase 28b-v2 returns 0 for):
+    # SaGa F2R `<>c` lambda cache (ClassPointerScanner returns 0 for it):
     .\tools\Test-DiagnoseClassRefs.ps1 -Class 'MainGame/StrReader2UShortAry/<>c'
 
-    # Comparison baseline — a class Phase 28b-v2 chain-detected fine:
+    # Comparison baseline — a class the chain detector handles:
     .\tools\Test-DiagnoseClassRefs.ps1 -Class 'SteamManager'
 
 .EXAMPLE
@@ -218,16 +217,15 @@ try {
         Write-Host '  (unreadable)' -ForegroundColor DarkGray
     }
 
-    # Phase 28b-v3 — Navigation candidates. These are AOT method
+    # Navigation candidates. These are AOT method
     # pointers extracted from heap class-ptr slots that look like
     # MethodInfo entries. Each is an address inside GameAssembly.dll's
     # executable sections — exactly what we need to disasm to figure
     # out how `<>c`-style classes are referenced at the .text level.
     #
-    # Pulls 64 bytes of raw machine code via the existing Phase 18
-    # `getMethodAobPattern` RPC so you don't have to alt-tab to CE
-    # just to grab the disasm bytes. Paste the hex into any x64
-    # disassembler (or share with me) to identify the access pattern.
+    # Pulls 64 bytes of raw machine code via the `getMethodAobPattern` RPC
+    # so you don't have to alt-tab to CE just to grab the disasm bytes.
+    # Paste the hex into any x64 disassembler to identify the access pattern.
     Write-Host ""
     Write-Host '==[ navigation candidates (AOT methods that reference this class) ]==' -ForegroundColor Green
     if (-not $r.navigationCandidates -or $r.navigationCandidates.Count -eq 0) {

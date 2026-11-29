@@ -1,10 +1,11 @@
 // main.cpp — DllMain entry point.
-// Logs DLL load, lists modules, auto-starts the pipe server (Phase 1).
+// Logs DLL load, lists modules, auto-starts the pipe server.
 
 #include "BuildInfo.h"
 #include "shared/ExportAPI.h"
 #include "shared/Logger.h"
 #include "shared/MagicStrings.h"
+#include "shared/MainThreadDispatcher.h"
 #include "shared/ModuleLifecycle.h"
 #include "shared/PipeServer.h"
 #include "shared/RustCore.h"
@@ -60,7 +61,7 @@ void LogLoadedModules() {
     Discrete::Log::Write(Discrete::MagicStrings::LogCategoryInit, text);
 }
 
-// Phase 12b: per-process named mutex used as a "first injection wins"
+// Per-process named mutex used as a "first injection wins"
 // gate. Both Discrete-Mono.dll and Discrete-IL2CPP.dll run this OnAttach
 // (proxy DLLs have their own DllMain and only load one backend DLL).
 // Without the gate, two concurrently-loaded backend DLLs would each try to
@@ -68,7 +69,7 @@ void LogLoadedModules() {
 // copy of the same DLL (loaded via proxy and also via the UI's Pick & inject)
 // would re-init handler tables or stack MinHook detours. The mutex makes Init
 // exactly-once per host PID regardless of who loaded us, and SetOwnsInit()
-// propagates that ownership to Discrete_Init / Discrete_StartPipe (A-M4).
+// propagates that ownership to Discrete_Init / Discrete_StartPipe.
 HANDLE g_initMutex = nullptr;
 
 bool TryClaimSingleInit() noexcept {
@@ -98,12 +99,12 @@ void OnAttach(HMODULE self) {
     }
     Discrete::ModuleLifecycle::SetOwnsInit(true);
 
-    // A-H1: pin this module for the host process lifetime so external
+    // Pin this module for the host process lifetime so external
     // FreeLibrary() calls (CE "unload module", Process Hacker, third-party
     // injectors) cannot unmap code pages under live pipe workers or MinHook
-    // detours, nor trigger cleanup under the OS loader lock. The sole
-    // supported teardown is the explicit off-DllMain Discrete_Shutdown()
-    // export (used by unity_dump.lua), which leaves the module mapped.
+    // detours, nor trigger cleanup under the OS loader lock. The supported
+    // teardown is the explicit off-DllMain Discrete_Shutdown() export, which
+    // leaves the module mapped.
     if (Discrete::ModuleLifecycle::PinModuleContaining(
             reinterpret_cast<const void*>(&OnAttach))) {
         Discrete::Log::Init("Module pinned (GET_MODULE_HANDLE_EX_FLAG_PIN)");
@@ -122,7 +123,7 @@ void OnAttach(HMODULE self) {
        << " pid=" << ::GetCurrentProcessId();
     Discrete::Log::Init(os.str());
 
-    // Phase R0: route Rust-side log lines into the same per-PID logs and
+    // Route Rust-side log lines into the same per-PID logs and
     // record the Rust core banner (proves the Rust half linked and ran).
     Discrete::RustCore::Init();
 
@@ -131,11 +132,11 @@ void OnAttach(HMODULE self) {
     // Suppress DLL_THREAD_ATTACH/DETACH for performance.
     ::DisableThreadLibraryCalls(self);
 
-    // Auto-bring up the pipe server. Doing real work in DllMain is risky, so
-    // Discrete_StartPipe just spawns a worker thread — the actual pipe
-    // creation happens off DllMain.
-    if (Discrete_Init() == 0 && Discrete_StartPipe() == 0) {
-        Discrete::Log::Init("Pipe server thread started");
+    // Auto-bring up the pipe server. Start() only spawns the acceptor threads; the
+    // pipes are created off DllMain. Discrete_StartPipe is not called here: it waits
+    // for such a thread, which cannot run while we hold the loader lock.
+    if (Discrete_Init() == 0 && Discrete::PipeServer::Start()) {
+        Discrete::Log::Init("Pipe server threads started");
     } else {
         Discrete::Log::Init("Pipe server failed to start");
     }
@@ -185,8 +186,8 @@ void StartRetentionSweep() {
 
 // DllMain — entry point.
 //
-// DLL_PROCESS_DETACH is an intentional no-op on BOTH process termination
-// (lpReserved != nullptr) AND FreeLibrary (lpReserved == nullptr):
+// DLL_PROCESS_DETACH tears nothing down, neither on process termination
+// (lpReserved != nullptr) nor on FreeLibrary (lpReserved == nullptr):
 //   * OnAttach pins the active backend module via GET_MODULE_HANDLE_EX_FLAG_PIN,
 //     so external FreeLibrary calls cannot unload it.
 //   * Even if pinning failed (or on a dormant second copy that lost single-init),
@@ -196,13 +197,20 @@ void StartRetentionSweep() {
 //   * Graceful teardown runs exclusively through the explicit off-DllMain
 //     Discrete_Shutdown() export (scripts/unity_dump.lua), which stops the pipe
 //     server and disables hooks while keeping the module mapped.
+// On process termination it does set two lock-free latches. The module's static
+// destructors run next, and our detours stay armed: without the latches a managed
+// call made by a later DLL's teardown would reach a destroyed queue, or a mutex
+// whose owner thread has already been killed.
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID lpReserved) {
-    (void)lpReserved;
     switch (reason) {
         case DLL_PROCESS_ATTACH:
             OnAttach(hModule);
             break;
         case DLL_PROCESS_DETACH:
+            if (lpReserved != nullptr) {
+                Discrete::MainThreadDispatcher::AbandonForProcessExit();
+                Discrete::Log::AbandonForProcessExit();
+            }
             break;
         default:
             break;

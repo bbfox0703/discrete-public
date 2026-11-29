@@ -29,6 +29,10 @@ namespace Discrete::Log {
 void Init();
 void Shutdown();
 
+// Drop every later call without taking the lock. For DLL_PROCESS_DETACH on
+// process exit, when a killed thread may own the lock for good.
+void AbandonForProcessExit() noexcept;
+
 void Write(std::wstring_view category, std::string_view message);
 
 // Convenience: write to "init" category.

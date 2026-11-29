@@ -2,9 +2,9 @@
 --
 -- CE's mono_enumImages is CALLBACK-ONLY and returns nothing (monoscript.lua):
 --     function mono_enumImages(onImage) ... onImage(image) ... end
--- The old code did `local imgs = mono_enumImages()`, which left onImage nil, so
--- the first image raised "attempt to call a nil value" - i.e. the fallback blew
--- up exactly when it was needed. Core Keeper is modular Unity (CoreModule etc.),
+-- `local imgs = mono_enumImages()` would leave onImage nil and raise "attempt to
+-- call a nil value" on the first image - i.e. the fallback would blow up exactly
+-- when it is needed. Core Keeper is modular Unity (CoreModule etc.),
 -- so this is the right target.
 DISCRETE_DEBUG = 1
 local realprint = print

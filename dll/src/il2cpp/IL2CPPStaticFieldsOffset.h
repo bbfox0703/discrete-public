@@ -1,4 +1,4 @@
-// IL2CPPStaticFieldsOffset.h — Phase 28b-v2 helper.
+// IL2CPPStaticFieldsOffset.h — offsetof(Il2CppClass, static_fields) discovery.
 //
 // Runtime-version-independent discovery of `offsetof(Il2CppClass,
 // static_fields)`. IL2CPP stores per-class static storage as a `void*`
@@ -19,8 +19,8 @@
 //      stored qword
 //   4. The byte offset of the match IS `offsetof(static_fields)`
 //
-// The chain-detection in Phase 28b-v2 needs this offset to recognise
-// the second hop of the IL2CPP static-field access pattern:
+// The chain detector needs this offset to recognise the second hop of the
+// IL2CPP static-field access pattern:
 //
 //     mov rax, [rip + CLASS_PTR_DISP32]            ; hop 1: load Il2CppClass*
 //     mov rax, [rax + STATIC_FIELDS_OFFSET]        ; hop 2: deref to static block
@@ -30,9 +30,8 @@
 // other class-pointer dereference (e.g. parent-class access, vtable
 // indirection, interface dispatch).
 //
-// Cached via `std::call_once` — first caller pays the discovery cost
-// (a few ms on a typical game), every subsequent call is a memory
-// load. Thread-safe.
+// Latched on success: the caller that succeeds pays the discovery cost, every
+// later call is an atomic load. A failure is retried, throttled. Thread-safe.
 #pragma once
 
 #include <cstddef>
@@ -42,9 +41,8 @@ namespace Discrete::IL2CPP {
 /// Returns the byte offset of `static_fields` within `Il2CppClass`.
 /// Returns 0 when discovery fails (resolver unbound, no class with
 /// non-null static storage in the first 1024 probed classes, or
-/// pointer not found in scan window). Caller should treat 0 as
-/// "Phase 28b-v2 chain detection unavailable on this target" and
-/// fall back to the v1 advisory banner.
+/// pointer not found in scan window). Treat 0 as "chain detection
+/// unavailable on this target".
 std::size_t GetStaticFieldsOffsetInClass();
 
 }  // namespace Discrete::IL2CPP

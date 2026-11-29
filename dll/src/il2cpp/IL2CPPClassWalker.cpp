@@ -1,6 +1,7 @@
 // IL2CPPClassWalker.cpp — implementation.
 
 #include "IL2CPPClassWalker.h"
+#include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
 #include "../shared/Logger.h"
@@ -27,28 +28,31 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 
 // Generic SEH guard for a one-arg IL2CPP runtime accessor. The field/method
 // iterators (SehNextField/SehNextMethod) catch AVs while ADVANCING the
-// iterator, but the per-item accessors (field_get_name/offset/flags/type,
-// method_get_name/token, class_get_name/namespace) were called RAW — and on
-// a garbage class pointer (one that fooled ProbeKlassValid) those dereference
-// bad memory and AV, crashing the GAME from our pipe worker thread. Route
-// them through this so a bad read returns a default (nullptr / 0) instead.
+// iterator; the per-item accessors (field_get_name/offset/flags/type,
+// method_get_name/token, class_get_name/namespace) dereference bad memory too on
+// a garbage class pointer (one that fooled ProbeKlassValid) and would crash the
+// GAME from our pipe worker thread. Through this a bad read returns a default
+// (nullptr / 0) instead.
 #pragma warning(push)
 #pragma warning(disable: 4509)  // SEH in a function (no C++ unwinding here)
 template <typename Fn, typename Arg>
 auto SehCall(Fn fn, Arg a) -> decltype(fn(a)) {
     using R = decltype(fn(a));
     __try { return fn(a); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return R{}; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return R{}; }
 }
 #pragma warning(pop)
 
 #pragma warning(push)
 #pragma warning(disable: 4509)
 Il2CppClass* SehDeclaring(fn_class_get_declaring fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 Il2CppClass* SehNextNested(fn_class_get_nested_types fn, Il2CppClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_nested_types", GetExceptionCode());
+        return nullptr;
+    }
 }
 #pragma warning(pop)
 
@@ -100,77 +104,87 @@ Il2CppClass* FindNestedByName(Il2CppClass* outer, const std::string& nestedName)
 #pragma warning(push)
 #pragma warning(disable: 4509)
 std::size_t SehClassCount(fn_image_get_class_count fn, const Il2CppImage* img) {
-    __try { return fn(img); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __try { return fn(img); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 Il2CppClass* SehClassByIdx(fn_image_get_class fn, const Il2CppImage* img, std::size_t i) {
-    __try { return fn(img, i); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, i); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_image_get_class", GetExceptionCode());
+        return nullptr;
+    }
 }
 Il2CppClass* SehClassFromName(fn_class_from_name fn, const Il2CppImage* img,
                               const char* ns, const char* nm) {
-    __try { return fn(img, ns, nm); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, ns, nm); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_from_name", GetExceptionCode());
+        return nullptr;
+    }
 }
 Il2CppClass* SehParent(fn_class_get_parent fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_fields", code);
         return nullptr;
     }
 }
 const MethodInfo* SehNextMethod(fn_class_get_methods fn, Il2CppClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 void* SehStaticData(fn_class_get_static_data fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 void* SehMethodPtr(fn_method_get_pointer fn, const MethodInfo* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // MethodInfo's first qword (`methodPointer` field) is the AOT native entry
-// point. Reading it directly is the only path on Unity 2021.3+ where
-// il2cpp_method_get_pointer is no longer exported.
+// point. Reading it directly is the only path on Unity 2021.3+, whose runtime
+// does not export il2cpp_method_get_pointer.
 void* SehMethodPtrFromStruct(const MethodInfo* m) {
     __try { return *reinterpret_cast<void* const*>(m); }
     __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassName(fn_class_get_name fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 Il2CppClass* SehClassFromIl2CppType(fn_class_from_il2cpp_type fn, const Il2CppType* t) {
-    __try { return fn(t); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(t); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehClassIsValueType(fn_class_is_valuetype fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    // The export returns a C++ bool: only its low byte is defined.
+    __try { return fn(k) & 0xFF; } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 int SehClassValueSize(fn_class_value_size fn, Il2CppClass* k) {
     __try { std::uint32_t align = 0; return fn(k, &align); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 std::uint32_t SehParamCount(fn_method_get_param_count fn, const MethodInfo* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 const Il2CppType* SehParamType(fn_method_get_param fn, const MethodInfo* m, std::uint32_t i) {
-    __try { return fn(m, i); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m, i); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehMethodName(fn_method_get_name fn, const MethodInfo* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehMethodToken(fn_method_get_token fn, const MethodInfo* m) {
-    __try { return fn(m); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 std::uint32_t SehMethodFlags(fn_method_get_flags fn, const MethodInfo* m, std::uint32_t* iflags) {
-    __try { return fn(m, iflags); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __try { return fn(m, iflags); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 Il2CppClass* SehObjectGetClass(fn_object_get_class fn, Il2CppObject* o) {
-    __try { return fn(o); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(o); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // Copy a NUL-terminated runtime name into a bounded local buffer under SEH so
 // garbage pointers never AV off mapped memory, then validate as printable ASCII
-// or strict UTF-8 (B-M5: supports CJK / Unicode obfuscated names while still
+// or strict UTF-8 (supports CJK / Unicode obfuscated names while still
 // rejecting control bytes, invalid UTF-8, empty or unterminated garbage).
 bool SehCopyNameBounded(const char* s, char* out, std::size_t cap) noexcept {
     __try {
@@ -200,9 +214,9 @@ bool SehNameLooksSane(const char* s) {
 // has a sane type name AND belongs to an image whose own name is sane. A
 // managed-heap object misread as a class (e.g. a List<T> object pointer pulled
 // from a field slot during Copy-CE-field) derefs klass->image to garbage, which
-// has no sane image name — so the image round-trip is the discriminator the
-// original name-only check lacked. When the runtime doesn't export the image
-// accessors (older builds) the name-sanity check stands alone.
+// has no sane image name — so the image round-trip is the discriminator a name
+// check alone lacks. When the runtime doesn't export the image accessors (older
+// builds) the name-sanity check stands alone.
 bool KlassLooksValid_Attached(Il2CppClass* klass) {
     const auto& r = GetResolver();
     if (klass == nullptr || r.class_get_name == nullptr) return false;
@@ -213,6 +227,15 @@ bool KlassLooksValid_Attached(Il2CppClass* klass) {
         if (!SehNameLooksSane(SehCall(r.image_get_name, img))) return false;
     }
     return true;
+}
+
+// Assembly of a class, without ".dll". The caller holds a ThreadAttachGuard.
+std::string AssemblyOf_Attached(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_image == nullptr || r.image_get_name == nullptr) return {};
+    const Il2CppImage* img = SehCall(r.class_get_image, klass);
+    const char* name = (img != nullptr) ? SehCall(r.image_get_name, img) : nullptr;
+    return SehNameLooksSane(name) ? Metadata::ImageKey(name) : std::string{};
 }
 
 void* ReadMethodPointer(const MethodInfo* m) {
@@ -230,6 +253,24 @@ void* ReadMethodPointer(const MethodInfo* m) {
 
 }  // namespace
 
+std::string ClassLeafName(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_name == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_name, klass));
+}
+
+std::string ClassNamespace(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_namespace == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_namespace, klass));
+}
+
+bool ClassIsValueType(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    return klass != nullptr && r.class_is_valuetype != nullptr &&
+           SehClassIsValueType(r.class_is_valuetype, klass) != 0;
+}
+
 bool ProbeKlassValid(Il2CppClass* klass) {
     if (klass == nullptr) return false;
     const auto& r = GetResolver();
@@ -241,8 +282,8 @@ bool ProbeKlassValid(Il2CppClass* klass) {
     return KlassLooksValid_Attached(klass);
 }
 
-std::vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
-    std::vector<ClassEntry> out;
+OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
+    OwnMemory::Vector<ClassEntry> out;
     if (image == nullptr) return out;
 
     const auto& r = GetResolver();
@@ -268,7 +309,7 @@ std::vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
         return out;
     }
 
-    // Fallback path — Unity 2018.x IL2CPP runtime didn't export the two
+    // Fallback path — Unity 2018.x IL2CPP runtimes don't export the two
     // image-iter APIs above. Walk the global TypeDefinitions table from
     // global-metadata.dat, attempt il2cpp_class_from_name for each
     // (namespace, name) against the requested image. class_from_name
@@ -329,11 +370,11 @@ Il2CppClass* FindClass(const Il2CppImage* image,
         Il2CppClass* k = SehClassFromName(r.class_from_name, image, ns.c_str(), name.c_str());
         if (k != nullptr) return k;
 
-        // Phase 31-6 (b) — nested-type fallback (see Mono FindClass). A nested
-        // type's FQN arrives with a '.' separator and gets split as
-        // ns="Outer", name="Inner", but "Outer" is the enclosing type, not a
-        // namespace. Retry: last dot-segment of `ns` = outer type, then find
-        // nested `name`. Failure-only; one level deep.
+        // Nested-type fallback (see Mono FindClass). A nested type's FQN arrives
+        // with a '.' separator and gets split as ns="Outer", name="Inner", but
+        // "Outer" is the enclosing type, not a namespace. Retry: last dot-segment
+        // of `ns` = outer type, then find nested `name`. Failure-only; one level
+        // deep.
         if (!ns.empty() && r.class_get_nested_types != nullptr) {
             std::size_t dot = ns.rfind('.');
             std::string nsHead    = (dot == std::string::npos) ? std::string() : ns.substr(0, dot);
@@ -365,6 +406,41 @@ Il2CppClass* FindClass(const Il2CppImage* image,
     return cur;
 }
 
+bool IdentifyClass(Il2CppClass* klass, Metadata::TypeIdentity& out) {
+    out = {};
+    const auto& r = GetResolver();
+    Il2CppDomain* domain = (klass != nullptr && r.resolved) ? GetDomain() : nullptr;
+    if (domain == nullptr) return false;
+    ThreadAttachGuard guard(domain);
+    if (!guard.Attached() || !KlassLooksValid_Attached(klass)) return false;
+
+    out.image = AssemblyOf_Attached(klass);
+    if (r.class_get_type_token != nullptr) out.token = SehCall(r.class_get_type_token, klass);
+    out.chainKnown = r.class_get_declaring != nullptr && r.class_get_namespace != nullptr;
+    Il2CppClass* outer = klass;
+    out.chain.push_back(SafeStr(SehCall(r.class_get_name, klass)));
+    for (int i = 0; out.chainKnown; ++i) {
+        Il2CppClass* d = SehDeclaring(r.class_get_declaring, outer);
+        if (d == nullptr) break;
+        if (i == 16 || !KlassLooksValid_Attached(d)) {
+            out.chainKnown = false;
+            break;
+        }
+        out.chain.insert(out.chain.begin(), SafeStr(SehCall(r.class_get_name, d)));
+        outer = d;
+    }
+    if (out.chainKnown) out.ns = SafeStr(SehCall(r.class_get_namespace, outer));
+    return true;
+}
+
+std::string ClassAssembly(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    Il2CppDomain* domain = (klass != nullptr && r.resolved) ? GetDomain() : nullptr;
+    if (domain == nullptr) return {};
+    ThreadAttachGuard guard(domain);
+    return guard.Attached() ? AssemblyOf_Attached(klass) : std::string{};
+}
+
 ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
     ClassInfoResult result;
     if (klass == nullptr) return result;
@@ -386,6 +462,7 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
     if (!KlassLooksValid_Attached(klass)) return result;
 
     DescribeClass(klass, result.info.self);
+    const bool maybeOpenGeneric = result.info.self.name.find('`') != std::string::npos;
     if (r.class_get_parent != nullptr) {
         if (Il2CppClass* p = SehParent(r.class_get_parent, klass)) {
             DescribeClass(p, result.info.parent);
@@ -420,7 +497,7 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                         const char* pn = SehClassName(r.class_get_name, parent);
                         const char* pns = (r.class_get_namespace != nullptr)
                             ? SehCall(r.class_get_namespace, parent) : nullptr;
-                        // B-L6: require System.Enum (not a user-defined Enum in another namespace).
+                        // Require System.Enum (not a user-defined Enum in another namespace).
                         if (pn == nullptr || std::strcmp(pn, "Enum") != 0) return;
                         if (r.class_get_namespace != nullptr &&
                             (pns == nullptr || std::strcmp(pns, "System") != 0)) return;
@@ -443,16 +520,33 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                             }
                         }
                     };
+                    auto nameEnum = [&fe](Il2CppClass* target) {
+                        ClassEntry e;
+                        if (!KlassLooksValid_Attached(target) || !DescribeClass(target, e)) return;
+                        fe.enumAssembly = AssemblyOf_Attached(target);
+                        fe.enumNs       = std::move(e.ns);
+                        fe.enumName     = std::move(e.name);
+                    };
                     detectEnum(fc, fe.isEnum, fe.underlyingTypeName);
-                    // Phase 31-2 (Phase B) — remember the field's runtime class
-                    // for inline value-type STRUCT fields (not enums) so the
-                    // decode paths recurse into members by exact class pointer.
-                    // Set after enum detection so enums don't keep a class.
+                    // Not a static: each literal of an enum is of that enum itself.
+                    if (fe.isEnum && (fe.flags & 0x10u) == 0) nameEnum(fc);
+                    // Remember the field's runtime class for inline value-type
+                    // STRUCT fields (not enums) so the decode paths recurse into
+                    // members by exact class pointer. Set after enum detection so
+                    // enums don't keep a class.
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
 
-                    // C-M4 — for 1D array fields (`T[]`), resolve element class
-                    // metadata once here so snapshot array walks know the exact
-                    // stride + value-type / enum classification without guessing.
+                    // A generic definition has no layout to ask for, and its name does not
+                    // tell it from an instantiation.
+                    if (fe.isValueType && !maybeOpenGeneric && (fe.flags & 0x10u) == 0
+                        && r.class_value_size != nullptr) {
+                        fe.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+                            SehClassValueSize(r.class_value_size, fc));
+                    }
+
+                    // For 1D array fields (`T[]`), resolve element class metadata
+                    // once here so snapshot array walks know the exact stride +
+                    // value-type / enum classification without guessing.
                     if (fe.typeName.size() >= 2 &&
                         fe.typeName[fe.typeName.size() - 1] == ']' &&
                         fe.typeName[fe.typeName.size() - 2] == '[' &&
@@ -468,6 +562,7 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                                 fe.arrayElemSize = Discrete::ManagedLayout::kPointerSize;
                             } else {
                                 detectEnum(ec, fe.arrayElemIsEnum, fe.arrayElemUnderlyingTypeName);
+                                if (fe.arrayElemIsEnum) nameEnum(ec);
                                 int vs = (r.class_value_size != nullptr)
                                     ? SehClassValueSize(r.class_value_size, ec) : 0;
                                 if (vs > 0 && vs <= 4096) {
@@ -483,6 +578,13 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
             }
             result.info.fields.push_back(std::move(fe));
         }
+    }
+
+    if (!maybeOpenGeneric && !result.info.fields.empty()
+        && r.class_is_valuetype != nullptr && r.class_value_size != nullptr
+        && SehClassIsValueType(r.class_is_valuetype, klass) != 0) {
+        result.info.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+            SehClassValueSize(r.class_value_size, klass));
     }
 
     if (r.class_get_methods != nullptr) {
@@ -548,9 +650,9 @@ StaticFieldAddress ResolveStaticFieldAddress(Il2CppClass* klass, const std::stri
     out.flags    = flags;
     out.typeName = typeName;
 
-    // B-M4: reject non-static, const/literal (0x40), and [ThreadStatic] (-1 /
-    // SIZE_MAX) fields before touching static storage so we never return base-1
-    // or alias offset 0.
+    // Reject non-static, const/literal (0x40), and [ThreadStatic] (-1 / SIZE_MAX)
+    // fields before touching static storage so we never return base-1 or alias
+    // offset 0.
     const auto kind = Discrete::ManagedLayout::ClassifyStaticFieldStorage(flags, offset);
     if (kind != Discrete::ManagedLayout::StaticFieldStorageKind::Regular) {
         out.reason = Discrete::ManagedLayout::StaticFieldStorageReason(kind);
@@ -572,19 +674,16 @@ StaticFieldAddress ResolveStaticFieldAddress(Il2CppClass* klass, const std::stri
     return out;
 }
 
-// Phase 29a-v3 — batch static-base resolver (mirror of Mono's). For
-// IL2CPP this is just one il2cpp_class_get_static_data call per class
-// — no vtable indirection. Returns nullptr when the export isn't
-// bound or the runtime returns null (some classes legitimately have
-// no static storage). Caller computes per-static-field addresses as
-// base + f.offset.
+// A class's static storage base. On IL2CPP this is one
+// il2cpp_class_get_static_data call — no vtable indirection. Returns nullptr when
+// the export isn't bound or the runtime returns null (some classes legitimately
+// have no static storage). Per-static-field addresses are base + f.offset.
 void* ResolveStaticBaseAddress(Il2CppClass* klass) {
     if (klass == nullptr) return nullptr;
     const auto& r = GetResolver();
     if (!r.resolved || r.class_get_static_data == nullptr) return nullptr;
-    // B-L8: Mirror MonoClassWalker::ResolveStaticBaseAddress — acquire a
-    // reentrant ThreadAttachGuard so direct callers outside an outer guard stay
-    // attached to the IL2CPP domain.
+    // Mirror MonoClassWalker::ResolveStaticBaseAddress: the guard is reentrant, so
+    // a caller without an outer guard still runs attached to the IL2CPP domain.
     Il2CppDomain* domain = GetDomain();
     if (domain == nullptr) return nullptr;
     ThreadAttachGuard guard(domain);
@@ -597,8 +696,8 @@ MethodPointer GetMethodPointerByName(Il2CppClass* klass, const std::string& meth
     if (klass == nullptr || methodName.empty()) return out;
 
     const auto& r = GetResolver();
-    // method_get_pointer is no longer required — we fall back to reading
-    // MethodInfo->methodPointer directly (Unity 2021.3+ doesn't export it).
+    // method_get_pointer is optional: Unity 2021.3+ doesn't export it, and
+    // MethodInfo->methodPointer is read directly instead.
     if (!r.resolved || r.class_get_methods == nullptr) {
         return out;
     }
@@ -608,8 +707,8 @@ MethodPointer GetMethodPointerByName(Il2CppClass* klass, const std::string& meth
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) return out;
 
-    // B-L9: scan all matching overloads and surface ambiguity rather than
-    // silently returning the first overload.
+    // Scan all matching overloads and surface ambiguity rather than silently
+    // returning the first overload.
     const MethodInfo* match = nullptr;
     std::size_t matchCount = 0;
     void* iter = nullptr;

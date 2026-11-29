@@ -1,8 +1,8 @@
-// MethodOverloadsWindow.axaml.cs — Phase 18c modal dialog code-behind.
+// MethodOverloadsWindow.axaml.cs — modal dialog code-behind.
 //
 // Wires the VM's clipboard delegate to Avalonia's top-level Clipboard, kicks
-// off the initial findMethodInstances pass when the window opens, and (Phase
-// 19d) opens the MethodCallWindow when the user picks "Call method…" from
+// off the initial findMethodInstances pass when the window opens, and
+// opens the MethodCallWindow when the user picks "Call method…" from
 // the per-row context menu.
 
 using System.Collections;
@@ -38,6 +38,8 @@ public partial class MethodOverloadsWindow : Window
         DataContext = vm;
         vm.CopyToClipboardAsync       = CopyToClipboardAsync;
         vm.OpenCallMethodDialogAsync  = OpenCallMethodDialogAsync;
+        // Nobody is left to read the outcome of a push that is still waiting for CE.
+        Closed += (_, _) => vm.CancelPush();
         // Kick off the search as soon as the window is shown so the grid
         // populates without an extra click. Errors land in vm.ErrorMessage.
         Opened += async (_, _) =>
@@ -63,7 +65,7 @@ public partial class MethodOverloadsWindow : Window
         };
 
     /// <summary>
-    /// Phase 19d — open the MethodCallWindow seeded from the right-clicked
+    /// Open the MethodCallWindow seeded from the right-clicked
     /// row. Constructs a MethodCallViewModel from the row's signature info
     /// (paramTypes / paramNames / returnType / isStatic) and shows it as a
     /// modal owned by this window.
@@ -81,7 +83,7 @@ public partial class MethodOverloadsWindow : Window
         // exists, prompting the user to refine.
         string sigMatch = string.IsNullOrEmpty(row.Signature) ? "()" : row.Signature;
 
-        // Phase 19d-2: pre-fill the Instance address textbox from
+        // Pre-fill the Instance address textbox from
         // DefaultInstanceAddress (typically the Inspector's currently-
         // selected instance, threaded in by MainWindow.axaml.cs when the
         // browser's selected class matches the inspector's target). Static
@@ -102,7 +104,7 @@ public partial class MethodOverloadsWindow : Window
             returnType:       row.ReturnType ?? "System.Void",
             isStatic:         row.IsStatic,
             defaultInstanceAddress: parentVm.DefaultInstanceAddress);
-        // Phase 22e: thread the same AOBMaker bridge through so the
+        // Thread the same AOBMaker bridge through so the
         // MethodCallWindow's "Send to CE Table" button reaches the
         // session-wide instance. Same-pipe-client lifetime as the
         // overloads window's own Create-AA command.
@@ -112,22 +114,8 @@ public partial class MethodOverloadsWindow : Window
         await win.ShowDialog(this);
     }
 
-    private async Task CopyToClipboardAsync(string text)
-    {
-        // Avalonia 12: same clipboard pattern MainWindow uses — see the
-        // detailed comment there. IClipboard.SetDataAsync(IAsyncDataTransfer).
-        var clipboard = Clipboard;
-        if (clipboard is null) return;
-        var item = new DataTransferItem();
-        item.Set(DataFormat.Text, text);
-        var transfer = new DataTransfer();
-        transfer.Add(item);
-        // SetDataAsync can throw when the clipboard is locked by another process
-        // (clipboard managers, RDP). Swallow — a failed copy is non-destructive
-        // and retryable; letting it escape an async void handler crashes the app.
-        try { await clipboard.SetDataAsync(transfer); }
-        catch { /* clipboard busy/locked — ignore */ }
-    }
+    private Task<bool> CopyToClipboardAsync(string text) =>
+        ClipboardWriter.TrySetTextAsync(Clipboard, text);
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e) => Close();
 }

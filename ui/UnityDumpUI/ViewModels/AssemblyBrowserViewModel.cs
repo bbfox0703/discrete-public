@@ -1,4 +1,4 @@
-// AssemblyBrowserViewModel.cs — Phase 8 panels coordinator.
+// AssemblyBrowserViewModel.cs — browser panels coordinator.
 //
 // Owns three lists driven by selection cascading:
 //   1. Assemblies                       (left pane)
@@ -8,8 +8,8 @@
 //
 // Each list has its own substring filter (case-insensitive). The filtered
 // views are independent ObservableCollections recomputed on filter or source
-// changes — Avalonia's ListBox/DataGrid virtualizes them per Phase 8 perf
-// gate ("5000+ classes without UI freeze").
+// changes — Avalonia's ListBox/DataGrid virtualizes them, so 5000+ classes
+// don't freeze the UI.
 //
 // AOT mandate: CommunityToolkit.Mvvm source generators only. No reflection,
 // no LINQ-to-Reflection, no INotifyDataErrorInfo derivatives that would pull
@@ -33,6 +33,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -62,7 +63,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// View-supplied clipboard write. Wired by MainWindow code-behind to
     /// the Avalonia top-level Clipboard so the VM stays UI-agnostic.
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     /// <summary>Live status for the Copy CE XML button — "exporting… N entries"
     /// during a (potentially large/slow) live export, then "copied N lines".
@@ -92,7 +93,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// </summary>
     public Func<IReadOnlyList<FieldRow>>? GetSelectedFieldRows { get; set; }
 
-    // ---------- Export options (Phase 10b) ------------------------------
+    // ---------- Export options ------------------------------
 
     [ObservableProperty] private int  _drilldownDepth       = 1;
     [ObservableProperty] private int  _arrayLimit           = 16;
@@ -135,6 +136,11 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// <summary>Feature 2: fill null pointer slots / empty collections from the
     /// element class's metadata so every array slot carries data. Off by default.</summary>
     [ObservableProperty] private bool _fillEmptyArraySlots;
+    /// <summary>Leave exported CE String records editable. Off by default: CE writes a
+    /// typed string past the game's buffer.</summary>
+    [ObservableProperty] private bool _editableStringRecords;
+    /// <summary>Give exported enum records a drop-down list of the enum's members.</summary>
+    [ObservableProperty] private bool _enumDropDowns = true;
 
     /// <summary>Game-process pointer size (4 = x86/WOW64, 8 = x64, 0 = unknown →
     /// defaults to 8). Set by <see cref="MainWindowViewModel"/> after handshake so
@@ -158,7 +164,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         RecordColorOdd:       string.IsNullOrWhiteSpace(RecordColorOdd)  ? null : RecordColorOdd,
         EnforceMinStringLength: EnforceMinStringLength,
         MinStringLength:        Math.Max(0, MinStringLength),
-        FillEmptyArraySlots:    FillEmptyArraySlots);
+        FillEmptyArraySlots:    FillEmptyArraySlots,
+        EditableStringRecords:  EditableStringRecords,
+        EnumDropDowns:          EnumDropDowns);
 
     /// <summary>Raised when any persisted export knob changes, so the owner can
     /// write the full <see cref="UserSettings"/> back to disk. Distinct from the
@@ -184,6 +192,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     partial void OnEnforceMinStringLengthChanged(bool value) => ExportOptionsChanged?.Invoke();
     partial void OnMinStringLengthChanged(int value)         => ExportOptionsChanged?.Invoke();
     partial void OnFillEmptyArraySlotsChanged(bool value)    => ExportOptionsChanged?.Invoke();
+    partial void OnEditableStringRecordsChanged(bool value)  => ExportOptionsChanged?.Invoke();
+    partial void OnEnumDropDownsChanged(bool value)          => ExportOptionsChanged?.Invoke();
 
     /// <summary>Push persisted export knobs from loaded <see cref="UserSettings"/>
     /// into the bound properties. Numeric / true-default keys are nullable in the
@@ -210,6 +220,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         EnforceMinStringLength  = s.ExportEnforceMinStringLength;
         if (s.ExportMinStringLength is int msl) MinStringLength = msl;
         FillEmptyArraySlots     = s.ExportFillEmptyArraySlots;
+        EditableStringRecords   = s.ExportEditableStringRecords;
+        if (s.ExportEnumDropDowns is bool ed) EnumDropDowns = ed;
     }
 
     /// <summary>Copy current export knobs into <paramref name="s"/> ahead of a
@@ -233,6 +245,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportEnforceMinStringLength = EnforceMinStringLength;
         s.ExportMinStringLength        = MinStringLength;
         s.ExportFillEmptyArraySlots    = FillEmptyArraySlots;
+        s.ExportEditableStringRecords  = EditableStringRecords;
+        s.ExportEnumDropDowns          = EnumDropDowns;
     }
 
     public AssemblyBrowserViewModel(BackendAdapter backend, FileLogger logger)
@@ -290,7 +304,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     partial void OnSelectedClassChanged(ClassItem? value)
     {
-        // E-M6: drop any prior class's chain immediately and cancel in-flight
+        // Drop any prior class's chain immediately and cancel in-flight
         // detail loads so export commands disable until the newly selected
         // class actually finishes loading (never export the previous class).
         try { _detailCts?.Cancel(); } catch (ObjectDisposedException) { }
@@ -312,9 +326,10 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         ExportCeXmlCommand.NotifyCanExecuteChanged();
         CopyCeXmlCommand.NotifyCanExecuteChanged();
         CopyCeFieldCommand.NotifyCanExecuteChanged();
+        SendCeFieldCommand.NotifyCanExecuteChanged();
     }
 
-    // Internal test seam for verifying E-M6 chain/selection synchronization
+    // Internal test seam for verifying chain/selection synchronization
     // without spinning up a live named pipe.
     internal void SetLoadedChainForTest(List<GetClassInfoResult> chain)
     {
@@ -344,6 +359,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// <summary>Currently selected row in the Fields DataGrid — drives "Copy CE field".</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyCeFieldCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SendCeFieldCommand))]
     private FieldRow? _selectedFieldRow;
 
     [ObservableProperty] private string _parentChain = string.Empty;
@@ -551,22 +567,23 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
     }
 
-    // ---------- Export (Phase 10) ----------------------------------------
+    // ---------- Export ----------------------------------------
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private Task ExportSdkHeaderAsync() =>
-        ExportAsync("h", "C/C++ header", (self, ancestors, assembly, options, lookup, ct) =>
-            SdkHeaderExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct));
+        ExportAsync("h", "C/C++ header", (self, ancestors, assembly, options, lookup, ct, report) =>
+            SdkHeaderExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct, report));
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private Task ExportCsxAsync() =>
-        ExportAsync("csx", "CE Structure Dissect", (self, ancestors, assembly, options, lookup, ct) =>
-            CsxExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct));
+        ExportAsync("csx", "CE Structure Dissect", (self, ancestors, assembly, options, lookup, ct, report) =>
+            CsxExporter.RenderAsync(self, ancestors, assembly, options, lookup, ct, report));
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private Task ExportCeXmlAsync() =>
-        ExportAsync("CT", "CE cheat table", (self, ancestors, assembly, options, lookup, ct) =>
-            CeXmlExporter.RenderAsync(CeXmlBaseAddress, self, ancestors, assembly, options, lookup, ct));
+        ExportAsync("CT", "CE cheat table", (self, ancestors, assembly, options, lookup, ct, report) =>
+            CeXmlExporter.RenderAsync(CeXmlBaseAddress, self, ancestors, assembly, options, lookup, ct,
+                                      report: report));
 
     /// <summary>
     /// Copy CE XML for the whole class to the clipboard — paste straight into
@@ -602,17 +619,24 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 if (ReferenceEquals(_exportCts, myCts))
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderAsync(
                 CeXmlBaseAddress, self, ancestors, assembly,
-                CurrentExportOptions, _backend, ct, progress).ConfigureAwait(true);
+                CurrentExportOptions, _backend, ct, progress, report).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
             int lines = CountLines(xml);
-            CopyCeXmlProgress = $"copied {lines:N0} lines";
+            CopyCeXmlProgress = report.Status($"copied {lines:N0} lines");
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
-                $"copy CE XML clipboard ({xml.Length} bytes, {lines} lines, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})");
+                report.Status($"copy CE XML clipboard ({xml.Length} bytes, {lines} lines, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})"));
         }
         catch (OperationCanceledException)
         {
@@ -657,15 +681,22 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// pasting one entry into CE gives the full sub-tree.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanCopyField))]
-    private async Task CopyCeFieldAsync()
+    private Task CopyCeFieldAsync() => ExportCeFieldsAsync(toCe: false);
+
+    /// <summary>The same table, sent into CE instead of copied.</summary>
+    [RelayCommand(CanExecute = nameof(CanCopyField))]
+    private Task SendCeFieldAsync() => ExportCeFieldsAsync(toCe: true);
+
+    /// <summary>"Send to CE" for a CE XML table; null = the command is not there.</summary>
+    public CeXmlSender? CeSender { get; set; }
+
+    private async Task ExportCeFieldsAsync(bool toCe)
     {
-        if (CopyToClipboardAsync is null || _currentChain.Count == 0) return;
+        if ((toCe ? CeSender is null : CopyToClipboardAsync is null) || _currentChain.Count == 0) return;
 
         // Build the working set: prefer the multi-select snapshot from the
         // View when more than one row is highlighted, fall back to the
-        // singular SelectedFieldRow otherwise. Preserves single-select
-        // behaviour byte-for-byte (RenderFieldsAsync with one entry produces
-        // the same output the old RenderFieldAsync did).
+        // singular SelectedFieldRow otherwise.
         IReadOnlyList<FieldRow> rows = GetSelectedFieldRows?.Invoke() ?? Array.Empty<FieldRow>();
         if (rows.Count == 0 && SelectedFieldRow is not null)
             rows = new[] { SelectedFieldRow };
@@ -707,9 +738,21 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
             }
         }
         if (entries.Count == 0) return;
+        var layout = new List<FieldEntry>();
+        foreach (GetClassInfoResult info in _currentChain)
+            if (info.Fields is not null) layout.AddRange(info.Fields);
 
         string assembly = SelectedAssembly?.Name ?? "Assembly";
+        string nameSummary = entries.Count == 1
+            ? entries[0].Name
+            : $"{entries.Count} fields ({entries[0].Name}, …)";
+        await ExportCeFieldsAsync(toCe, CeXmlBaseAddress, entries, declaring, assembly, layout, nameSummary)
+            .ConfigureAwait(true);
+    }
 
+    private async Task ExportCeFieldsAsync(bool toCe, string baseAddress, List<FieldEntry> entries,
+        GetClassInfoResult declaring, string assembly, List<FieldEntry> layout, string nameSummary, bool anyway = false)
+    {
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
         _exportCts = myCts;
@@ -718,18 +761,38 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         IsExporting = true;
         try
         {
+            if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
+                    () => ExportCeFieldsAsync(toCe, baseAddress, entries, declaring, assembly, layout, nameSummary, anyway: true),
+                    () => IsExporting, ct).ConfigureAwait(true))
+            {
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
+                return;
+            }
             CopyCeXmlProgress = "exporting…";
+            var report = new ExportReport();
             string xml = await CeXmlExporter.RenderFieldsAsync(
-                CeXmlBaseAddress, entries, declaring, assembly,
-                CurrentExportOptions, _backend, ct).ConfigureAwait(true);
+                baseAddress, entries, declaring, assembly,
+                CurrentExportOptions, _backend, ct, layout, report).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            if (toCe)
+            {
+                CopyCeXmlProgress = "sending to CE…";
+                string outcome = await CeSender!.SendAsync(xml, nameSummary, CopyToClipboardAsync, ct).ConfigureAwait(true);
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome);
+                _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
+                    $"send CE field {nameSummary} ({xml.Length} bytes): {CeSender.Status}");
+                return;
+            }
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            string nameSummary = entries.Count == 1
-                ? entries[0].Name
-                : $"{entries.Count} fields ({entries[0].Name}, …)";
-            CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"copy CE field {nameSummary} clipboard ({xml.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit})");
         }
@@ -759,7 +822,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
     }
 
-    // E-M6: gate export on BOTH a selected class AND a matching loaded chain.
+    // Gate export on BOTH a selected class AND a matching loaded chain.
     // OnSelectedClassChanged clears _currentChain immediately and pings
     // CanExecuteChanged, so export commands stay disabled while a newly
     // selected class is loading or if its getClassInfo fails.
@@ -777,7 +840,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     private async Task ExportAsync(
         string ext, string description,
         Func<GetClassInfoResult, IReadOnlyList<GetClassInfoResult>?, string,
-             ExportOptions, IClassInfoLookup, CancellationToken,
+             ExportOptions, IClassInfoLookup, CancellationToken, ExportReport,
              Task<string>> renderer)
     {
         if (SaveFileAsync is null) return;
@@ -814,15 +877,16 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         try
         {
             CopyCeXmlProgress = "exporting…";
+            var report = new ExportReport();
             string text = await renderer(self, ancestors, assembly,
-                CurrentExportOptions, _backend, ct).ConfigureAwait(true);
+                CurrentExportOptions, _backend, ct, report).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
             await File.WriteAllTextAsync(path, text, ct).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            CopyCeXmlProgress = $"exported {CountLines(text):N0} lines";
+            CopyCeXmlProgress = report.Status($"exported {CountLines(text):N0} lines");
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
-                $"export {ext} -> {path} ({text.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})");
+                report.Status($"export {ext} -> {path} ({text.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit} collapse={CollapsePointerNodes})"));
         }
         catch (OperationCanceledException)
         {

@@ -1,12 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Phase 20-MT stress smoke — sustained callMethod burst with both
-    main_thread=false (legacy worker-thread path) and main_thread=true
-    (new dispatcher path). Side-by-side latency + game-freeze comparison.
+    Main-thread dispatcher stress smoke — sustained callMethod burst with both
+    main_thread=false (worker-thread path) and main_thread=true
+    (dispatcher path). Side-by-side latency + game-freeze comparison.
 
 .DESCRIPTION
-    Designed to surface the Phase 20a freeze (~2048 sustained Unity icalls
-    locked up SaGa F2R). The user runs this against a live Unity game with
+    Designed to surface the freeze that sustained Unity icalls from a worker
+    thread can cause (~2048 of them lock up SaGa F2R). The user runs this
+    against a live Unity game with
     DiscreteUI / Test-Handshake already injected; the script:
 
       1. Sends `getDispatcherStats` to verify the hook is installed +
@@ -27,8 +28,8 @@
     findInstances.
 
     Wire-shape note: ConvertTo-Json silently unwraps single-element
-    arrays stored as object properties (PowerShell quirk recorded in
-    MEMORY.md). We splice the args JSON in as raw text so the DLL
+    arrays stored as object properties (a PowerShell quirk).
+    We splice the args JSON in as raw text so the DLL
     handler sees the array as an array.
 
 .PARAMETER Iterations
@@ -73,7 +74,7 @@ function Open-Pipe {
 
 # Splices an args-JSON-array tail onto a scalar-only hashtable. ConvertTo-Json
 # unwraps single-element arrays held in object properties (a known PowerShell
-# bug — see MEMORY.md feedback_powershell_json_array). We let JSON encode
+# bug). We let JSON encode
 # everything except the args array, then string-splice the array in.
 function Build-CallMethodReq($scalarFields, $argsArrayJson, $mainThread, $mainThreadTimeoutMs) {
     $body = ($scalarFields | ConvertTo-Json -Compress)
