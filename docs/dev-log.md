@@ -24,6 +24,23 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1590) — Avalonia 12.2.0 and xunit.v3 4.0.3 `[AVALONIA-12.2-2026-11-29]`
+
+- **What changes:** Avalonia 12.1.1 → 12.2.0, the newest stable 12 (Avalonia, Win32, Skia, HarfBuzz, Themes.Fluent,
+  Fonts.Inter). xunit.v3 3.2.2 → 4.0.3, xunit.runner.visualstudio 3.1.5 → 4.0.1, Microsoft.NET.Test.Sdk 18.8.1 → 18.12.0.
+- **Pins, read from the nuspecs:** Avalonia.Skia 12.2.0 is built against SkiaSharp 3.119.4 and Avalonia.HarfBuzz 12.2.0
+  against HarfBuzzSharp 8.3.1.3, as before, so SkiaSharp 4.x and HarfBuzzSharp 15.x are not taken. Avalonia 12.2.0 is
+  built against MicroCom.Runtime 0.11.7 (was 0.11.6); that version is now `$(MicroComVersion)`, and the render-stack guard
+  checks it too. Angle natives are unchanged; DataGrid 12.1.2 is the newest published.
+- **The guard fires:** SkiaSharp 4.150.1, HarfBuzzSharp 14.2.1.1 and MicroCom.Runtime 0.11.6 each fail the build.
+- **xunit.v3 4** drops Microsoft Testing Platform v1, so the graph moves to `mtp-v2` / MTP 2.5.2, still transitive. The
+  forbidden-pin guard stays: an explicit pin overrides the version xunit.v3 was tested with whichever major it is.
+- **Tests:** `build.cmd publish` with `CI=true` (locked restore): C# 1262, Rust 118 / 119, C++ 964 on each architecture; no
+  warnings. The AOT `DiscreteUI.exe` (51.6 MB, was 49.6 MB) opens its main window and exits 0. Rendering was not checked
+  by eye across the panels.
+
+-----
+
 ## 2026-11-29 (build 1589) — The repo's Python runs through uv; comments have rules and gates `[UV-PYTHON-2026-11-29]` `[COMMENT-RULES-2026-11-29]`
 
 - **Why:** the machine has no system Python and no Lua 5.4 any more, so `build.cmd` stopped at the identity guard and the

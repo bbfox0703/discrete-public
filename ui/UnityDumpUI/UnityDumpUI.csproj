@@ -100,18 +100,12 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="$(AvaloniaVersion)" />
     <!-- Avalonia.Controls.DataGrid is NOT part of $(AvaloniaVersion): it ships
          from its own repo (AvaloniaUI/Avalonia.Controls.DataGrid) on its own
-         cadence, so its patch number legitimately runs ahead of Avalonia core
-         (12.1.2 vs core's newest 12.1.1 — core has no 12.1.2). Same carve-out
-         as Avalonia.Angle.Windows.Natives above.
-         Kept at 12.1.2 deliberately: 12.1.0 → 12.1.2 is three commits, two of
-         which are scrolling/layout fixes this app's grids depend on —
-         "vertical scrollbar LargeChange synchronization" and "scroll chaining
-         at layout-rounded boundaries". The 2026-08-18 density pass leans on
-         exactly that behaviour (Auto-width columns overflowing into horizontal
-         scroll, reveal strips re-laying the grid out on toggle).
-         It declares Avalonia >= 12.1.0, i.e. the same open-ended lower bound
-         that hid the SkiaSharp drift — so if core ever moves, re-check this
-         pin by hand; NuGet will not. -->
+         cadence, so its version legitimately differs from core's. Same carve-out
+         as Avalonia.Angle.Windows.Natives above. 12.1.2 is the floor: it has the
+         "vertical scrollbar LargeChange synchronization" and "scroll chaining at
+         layout-rounded boundaries" fixes this app's Auto-width grids depend on.
+         It declares an open-ended Avalonia lower bound, so when core moves,
+         re-check this pin by hand; NuGet will not. -->
     <PackageReference Include="Avalonia.Controls.DataGrid" Version="12.1.2" />
 
     <!-- AOT-friendly MVVM via source generators ([ObservableProperty], [RelayCommand]).
@@ -122,7 +116,7 @@
     <PackageReference Include="HarfBuzzSharp.NativeAssets.macOS" Version="$(HarfBuzzSharpVersion)" />
     <PackageReference Include="HarfBuzzSharp.NativeAssets.WebAssembly" Version="$(HarfBuzzSharpVersion)" />
     <PackageReference Include="HarfBuzzSharp.NativeAssets.Win32" Version="$(HarfBuzzSharpVersion)" />
-    <PackageReference Include="MicroCom.Runtime" Version="0.11.6" />
+    <PackageReference Include="MicroCom.Runtime" Version="$(MicroComVersion)" />
     <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="$(SkiaSharpVersion)" />
     <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="$(SkiaSharpVersion)" />

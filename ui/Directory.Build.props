@@ -17,7 +17,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
 
     <!-- xUnit v3 (exact pin; referenced by UnityDumpUI.Tests.csproj) -->
-    <XunitV3Version>3.2.2</XunitV3Version>
+    <XunitV3Version>4.0.3</XunitV3Version>
 
     <!-- D-M7: Deterministic NuGet restore via committed lock files.
          Native AOT publish (-p:PublishAot=true) adds Microsoft.DotNet.ILCompiler
@@ -64,13 +64,14 @@
        (SkiaSharp 4.150.1, HarfBuzzSharp 14.2.1.1) and was realigned before it
        could produce its own crash. See docs/lessons-learned.md.
        ========================================================================= -->
-  <!-- ⚠ Pin exactly, never a floating range (12.1.*). A range makes the build
+  <!-- ⚠ Pin exactly, never a floating range (12.2.*). A range makes the build
        non-reproducible — restore DATE picks the version — and, worse, a later
-       12.1.x can change which SkiaSharp / HarfBuzzSharp it was built against
+       12.2.x can change which SkiaSharp / HarfBuzzSharp it was built against
        while the two pins below silently stay put. Exact pin + the guard target
        below is the shape that is both reproducible AND self-checking. -->
   <PropertyGroup>
-    <AvaloniaVersion>12.1.1</AvaloniaVersion>
+    <AvaloniaVersion>12.2.0</AvaloniaVersion>
+    <MicroComVersion>0.11.7</MicroComVersion>
     <SkiaSharpVersion>3.119.4</SkiaSharpVersion>
     <HarfBuzzSharpVersion>8.3.1.3</HarfBuzzSharpVersion>
   </PropertyGroup>
@@ -85,12 +86,15 @@
        Avalonia's .nuspec states the exact versions it was built against as bare
        (non-range) dependency versions — that is the authority, and it is on disk
        for every restored build. Read it and fail if our pins have drifted. Three
-       checks, because HarfBuzzSharp is declared by BOTH Avalonia packages and
-       the third catches them disagreeing with each other:
+       SkiaSharp / HarfBuzzSharp checks, because HarfBuzzSharp can be declared
+       by either Avalonia package and the third catches them disagreeing with
+       each other, and one for MicroCom.Runtime, whose generated COM vtables
+       Avalonia.Win32 is compiled against:
 
          1. Avalonia.Skia     -> SkiaSharp      vs $(SkiaSharpVersion)
          2. Avalonia.HarfBuzz -> HarfBuzzSharp  vs $(HarfBuzzSharpVersion)
          3. Avalonia.Skia     -> HarfBuzzSharp  vs $(HarfBuzzSharpVersion)
+         4. Avalonia          -> MicroCom.Runtime vs $(MicroComVersion)
 
        Runs BeforeTargets="Build", which executes even on an up-to-date
        incremental build (only CoreCompile gets skipped), so a hand-edited
@@ -114,17 +118,16 @@
        mismatch fails there — the error names ui/Directory.Build.props regardless
        of which project MSBuild attributes it to.
 
-       Verified to actually fire (a guard that never fires is not a guard):
-       -p:SkiaSharpVersion=4.150.1 and -p:HarfBuzzSharpVersion=14.2.1.1 — the two
-       versions this repo had drifted to — each fail the build with the correct
-       target version named. -p:AvaloniaVersion=12.1.1 still passes, because
-       12.1.1 declares the same native deps: bumping Avalonia is not blocked,
-       only bumping the native libraries away from it.
+       To see it fire: -p:SkiaSharpVersion=4.150.1 and
+       -p:HarfBuzzSharpVersion=14.2.1.1 each fail the build with the correct
+       target version named. Bumping Avalonia is not blocked, only bumping the
+       native libraries away from it.
        ========================================================================= -->
   <Target Name="_VerifyRenderStackMatchesAvalonia" BeforeTargets="Build">
     <PropertyGroup>
       <_NuGetRoot>$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))</_NuGetRoot>
       <_AvaloniaSkiaNuspec>$(_NuGetRoot)avalonia.skia/$(AvaloniaVersion)/avalonia.skia.nuspec</_AvaloniaSkiaNuspec>
+      <_AvaloniaNuspec>$(_NuGetRoot)avalonia/$(AvaloniaVersion)/avalonia.nuspec</_AvaloniaNuspec>
       <_AvaloniaHarfBuzzNuspec>$(_NuGetRoot)avalonia.harfbuzz/$(AvaloniaVersion)/avalonia.harfbuzz.nuspec</_AvaloniaHarfBuzzNuspec>
       <!-- Has Avalonia.Skia been restored AT ALL on this machine, at any
            version? Distinguishes "the pin is wrong" from "this is a Core-only
@@ -170,7 +173,14 @@
       <Output TaskParameter="Result" ItemName="_HarfBuzzDeclaredByHarfBuzz" />
     </XmlPeek>
 
+    <XmlPeek XmlInputPath="$(_AvaloniaNuspec)"
+             Query="//*[local-name()='dependency'][@id='MicroCom.Runtime']/@version"
+             Condition="'$(NuGetPackageRoot)' != '' and Exists('$(_AvaloniaNuspec)')">
+      <Output TaskParameter="Result" ItemName="_MicroComDeclared" />
+    </XmlPeek>
+
     <PropertyGroup>
+      <_MicroComWanted>@(_MicroComDeclared->Distinct())</_MicroComWanted>
       <_SkiaWanted>@(_SkiaDeclaredBySkia->Distinct())</_SkiaWanted>
       <_HarfBuzzWantedBySkia>@(_HarfBuzzDeclaredBySkia->Distinct())</_HarfBuzzWantedBySkia>
       <_HarfBuzzWanted>@(_HarfBuzzDeclaredByHarfBuzz->Distinct())</_HarfBuzzWanted>
@@ -184,5 +194,8 @@
 
     <Error Condition="'$(_HarfBuzzWantedBySkia)' != '' and '$(_HarfBuzzWantedBySkia)' != '$(HarfBuzzSharpVersion)'"
            Text="HarfBuzzSharp version mismatch (via Avalonia.Skia): Avalonia.Skia $(AvaloniaVersion) was built against HarfBuzzSharp $(_HarfBuzzWantedBySkia), but ui/Directory.Build.props pins $(HarfBuzzSharpVersion).%0AIf the Avalonia.HarfBuzz check above passed while this one failed, the two Avalonia packages disagree with each other — resolve that upstream before picking a pin.%0ASee docs/lessons-learned.md -> 'SkiaSharp / HarfBuzzSharp must match what Avalonia was built against'." />
+
+    <Error Condition="'$(_MicroComWanted)' != '' and '$(_MicroComWanted)' != '$(MicroComVersion)'"
+           Text="MicroCom.Runtime version mismatch: Avalonia $(AvaloniaVersion) was built against MicroCom.Runtime $(_MicroComWanted), but ui/Directory.Build.props pins $(MicroComVersion). Set &lt;MicroComVersion&gt; to $(_MicroComWanted)." />
   </Target>
 </Project>
