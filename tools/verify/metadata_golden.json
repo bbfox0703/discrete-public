@@ -225,12 +225,14 @@
     "method[056]": "5e4259375290c34b6ddae1656dacb91912a8c5afd105369dd70c902cf4174876",
     "method[057]": "b15fae8107abf4e3afa94aa6567895568600e15c1991d6795c6fb68516cc6f33",
     "method[058]": "fa9c57ae88b59988fb024bbb8273c9e7cd48f583a8bec027d2a124aaf8f4dfd2",
-    "method[059]": "96ec2f23fb591e8b98a33cf4fd14c34434c46929872750efce965ef135bfd31c",
-    "symbols-console": "4369ce4655ce997cd9f90e58a6923b20f2c1c83cba319bd81467f108e8ca7b35",
-    "symbols.dd64": "fd85245320f9add12a8d42343a80a58133bebe25ba73c8a51812a801da1b567a",
-    "symbols.ghidra.txt": "a2ce9e9d094bdd96826a6c8ebe177beb22b695d17bd6a7ad20308b628a449ea4",
-    "symbols.idc": "1e59ce489a790637183b054f68fc3bc35c95c64b25e317035625999a71e78952"
-   }
+    "method[059]": "96ec2f23fb591e8b98a33cf4fd14c34434c46929872750efce965ef135bfd31c"
+   },
+   "not_recorded": [
+    "symbols-console",
+    "symbols.dd64",
+    "symbols.ghidra.txt",
+    "symbols.idc"
+   ]
   },
   "5f7bf8b11b69e4185b3ff392b67aa5ef7a781d2189b164463d50c7c4b2635f81+caadfd5a5b07afdde2c60b17082cbb3d29a11d84a2137932043335807c733ab6": {
    "fixture": "Heroes of Might and Magic Olden Era",
@@ -457,12 +459,14 @@
     "method[056]": "eaa252d50ac3e9719c32872b32b7df0f5b8f49f26bb6a4915ad48bf7386f79a6",
     "method[057]": "c9051084af2d34508aba9698732308db572d9ba8c7090eb61c18eddc57a0601d",
     "method[058]": "9e9b45ef938a516b8b7a6f86ebc3dbdc57b7d309ec631ad9805141b59277420b",
-    "method[059]": "fa5d53756d29ae13ff4e8a5c96dc5bd3f0fc11ee1e23b974824483d1d2bc5172",
-    "symbols-console": "11b41aab7311feae933ef5171de92e9b4212ccd46e655324dd4d2bacd60f101e",
-    "symbols.dd64": "1369898b03ce93a4ca50ae067b57460900d8926110fa8a1a802b89d0ee6b5cea",
-    "symbols.ghidra.txt": "8d05ffda335a8c8883c0a5372b32bfdcd82d294e2fcc38a78d8728bc6d86b2c7",
-    "symbols.idc": "fd17de8cf37c452c401b2ab7160616f61940c635840ec590d90fa22b504e5e5e"
-   }
+    "method[059]": "fa5d53756d29ae13ff4e8a5c96dc5bd3f0fc11ee1e23b974824483d1d2bc5172"
+   },
+   "not_recorded": [
+    "symbols-console",
+    "symbols.dd64",
+    "symbols.ghidra.txt",
+    "symbols.idc"
+   ]
   },
   "7ae16143fafffc9303e764bb824aa229c888fc774c144cc0a761bdc7d65878ce+a9423e94385f57270d5ec0c49d6eac64a852de6d10b2a00be1352188d3cee665": {
    "fixture": "Songs Of Silence",
@@ -1154,10 +1158,10 @@
     "method[057]": "59b6df541967c633bc8f2821077ca176da7ae7971fee117fac026defed3259c6",
     "method[058]": "865de879d4c11a306e6adbb3af0b9b3692bc7e6ea9dede88c7aba96f297c86a7",
     "method[059]": "d2bd500525026c4b4813a8a49dd01cbe9bf8857ca8eaa79a2609b69a817ccdb2",
-    "symbols-console": "d04761bdf307b4c213bb322d28ed8d03bdceae236ca2232f9764292ae63e39fa",
-    "symbols.dd64": "f63bb55c79020d889b6ddd9eaa6dbfba3c59deaa229289b3b9ad62497955f1de",
-    "symbols.ghidra.txt": "55290f48d4f4d755291b4895532fc7ad3bce6666a0c67164072847458b1ac5f1",
-    "symbols.idc": "fb6cd66b7c2e106718a29d77cc331c91dc1a4134087c81292b5bd4e0ef90fe24"
+    "symbols-console": "e6748a4f66fa7a3b8f1d29a8383a35b5910fd597181811a5c2df8cb639f8bf83",
+    "symbols.dd64": "a59e216ba86b40f749f40ab480c52fae210aea7fb0b3fa89eacc47de5948045c",
+    "symbols.ghidra.txt": "6b4cdef91f8ed685ea6c65bc75c38c12ba118067c856da59ebbf64845d01833f",
+    "symbols.idc": "0805c6b905d328a9efd073da970fec1288c074879bad3016b600b277b5a58282"
    }
   },
   "e6d56d08a7b0c6538bf32737affa26b172e6db9e1a244aa52b034c8a74759241+f503342f43731b232a9eba53f272ff7a87f96f63ca1ccd0390ddaa966b0e7448": {
@@ -1618,12 +1622,12 @@
     "method[057]": "dab0d8071bfa1f060cea7f2e15b472877e9754d1f8edb2e65752bde1dc43c2e1",
     "method[058]": "7ce06f9b1fc63337040e70c393d955f742c7910caab7caae80239eb662233c89",
     "method[059]": "aad4ecda436151eee509f9ac90a332b386f26594977a45caadabcbc7657a7625",
-    "symbols-console": "6fa7c4d364fefdc97207626d168b9c7aea83513d364717974a3e856514feca45",
-    "symbols.dd64": "333f0a64fd7689b31647057b4ddfb11a52799508dbb8b65aed447e6ccc689abd",
-    "symbols.ghidra.txt": "4d274664fac6028cb7fb4d19cd4b31005f8128b833e4371d5be0c136d51a3cfc",
-    "symbols.idc": "b14475c9e124e2ee3a938a02db48596fc55241d1316d412075d68e1f11299bd1"
+    "symbols-console": "2a3dc43f8511bb979ed06356da26c30c440036da67458cde8ab53bd7ae95d86c",
+    "symbols.dd64": "7d857ac134722f29a25932899ab953c17a16dc288a758731d2040f568bbad8b5",
+    "symbols.ghidra.txt": "5e1a75fc23b397d90e1eb145e65c91867f88a70dab3af26f8fcef85dcad61f72",
+    "symbols.idc": "faa4f24b692ae2a532afa591a038790e810a96b4603cdf988119682ad53782e2"
    }
   }
  },
- "about": "SHA-256 per metadata-cli check, recorded from the Rust parser after metadata_rust_diff.py proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299). Entries are keyed by sha256(global-metadata.dat)+sha256(GameAssembly.dll); checks by position, never by game names. Maintained by tools/verify/metadata_golden.py --record."
+ "about": "SHA-256 per metadata-cli check, recorded from the Rust parser after metadata_rust_diff.py proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299); the symbols* checks were recorded again after method pointers were looked up by token RID. Entries are keyed by sha256(global-metadata.dat)+sha256(GameAssembly.dll); checks by position, never by game names. Maintained by tools/verify/metadata_golden.py --record."
 }

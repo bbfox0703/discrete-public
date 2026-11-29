@@ -105,6 +105,11 @@ onto cargo so the two halves can never disagree:
   from the git-ignored `tools/verify/fixtures.local.txt` (one path per line;
   template `fixtures.example.txt`). Game files are never copied into the
   repo — they stay in the game's install folder.
+- `build.cmd test` builds the golden harness (`metadata-cli`, `r2-dump`,
+  `xref-dump`) from the current sources before it runs `metadata_golden.py` and
+  `r2_golden.py`, so neither can pass or fail on an older binary. The harness
+  build stays in `build/cli-<config>/`; only `build.cmd cli` / `all` ship
+  `metadata-cli.exe` to `dist\`.
 - `build.ps1` requires rustup, runs `rustup toolchain install` (installs the
   pinned toolchain on a fresh clone / after a bump, tolerating rustup's stderr
   progress under Windows PowerShell 5.1), then checks both targets and prints
@@ -128,7 +133,7 @@ harness and `r2_golden.py`.
 5. Handles are `Send + Sync` (checked at compile time) so the pipe's worker
    threads can share them. Interior mutability is limited to synchronised,
    append-only caches whose entries are never freed before the handle: the
-   metadata parser's nested-type map (`OnceLock`) and its decoded-string
+   metadata parser's lookup indices (`OnceLock`) and its decoded-string
    cache (`Mutex<HashMap<i32, Box<[u8]>>>` — boxed, so returned pointers stay
    valid as the map grows).
 6. Rust logs through `ffi::log(LogCategory::X, ..)`; the C++ sink maps the
@@ -213,7 +218,9 @@ EX), v27 (Townscaper / Tianding), v35–v37. To add one of those games now
 that the legacy parser is gone: `metadata_golden.py --record` it from the
 Rust build, then run `build.cmd cli` in a checkout of `5748299` (the last
 commit with the legacy parser) and pass its `metadata-cli-legacy.exe` to
-`metadata_golden.py --exe <path> <fixture>` — it must match every hash.
+`metadata_golden.py --exe <path> <fixture>` — it must match every hash
+except the four `symbols*` ones, which that build computes from the wrong
+method-pointer index (see [Fallback / removal](#fallback--removal)).
 
 How the port was checked before the harness ran: one writer, then five
 area reviewers (header, type definitions, fields/strings, methods/images,
@@ -228,8 +235,10 @@ harness):
 - **UB hardening.** Where C++ `int32` arithmetic could overflow, Rust uses
   wrapping/checked arithmetic that gives the same result for every
   non-overflowing input.
-- **Thread-safe lazy map.** The nested-type map is a `OnceLock`; the C++
-  `mutable` cache was an unsynchronised write from `const` methods.
+- **Thread-safe lazy indices.** They sit behind a `OnceLock`; the C++
+  `mutable` cache was an unsynchronised write from `const` methods. An index
+  that cannot be allocated is not remembered as empty: that call scans
+  linearly, the next one tries to build it again.
 - **Allocation failure.** A failed allocation logs the read-failure line and
   reports "not loaded"; C++ threw `bad_alloc` (caught by the pipe handler).
 - **Log lines with non-UTF-8 bytes** (only the `ValidateTypeTable FAILED`
@@ -257,7 +266,7 @@ Verified 2026-11-14 (build #1456–1468). Four modules moved; the C++ APIs
 
 | Module | Rust | Notes |
 |---|---|---|
-| AOB pattern builder | `aob.rs` | Pure; input is a buffer C++ already read with `SafeReadBytes`. Legacy quirks kept on purpose (≤5 legacy prefixes, one REX, `A0..A3` always moffs64, disp8 never wildcarded) |
+| AOB pattern builder | `aob.rs` | Pure; input is a buffer C++ already read with `SafeReadBytes`. Legacy quirks kept on purpose in 64-bit mode (≤5 legacy prefixes, one REX, `A0..A3` always moffs64, disp8 never wildcarded). The 32-bit mode has no legacy counterpart: see [AOB in 32-bit mode](#aob-in-32-bit-mode) |
 | Group-scan SDR matcher | `group_match.rs` | Same Kuhn search order; the recursion is now an explicit stack (legacy could overflow the stack on a very deep augmenting path) |
 | Refine comparator | `value.rs` | Only the per-candidate comparator. The value-scan hot loop (`Memory.cpp` `ScanChunk`) stays C++: it touches game memory under SEH on every byte |
 | IL2CPP chain detector | `chain/` | Zydis → `iced-x86` through `decode.rs`, which reduces each instruction to exactly the facts the legacy code read from Zydis. Every read of `GameAssembly.dll` goes through `SafeReadShim` (FFI rule 8). `msvc_sort.rs` transcribes MSVC `std::sort` because legacy dedup after an unstable sort depends on its exact element moves |
@@ -307,6 +316,19 @@ Intentional differences (none observable in the harness):
   few candidates and faster with many; seconds either way.
 
 Live-DLL check: ✅ passed 2026-11-14 — see [Live A/B](#live-ab-r1--r2).
+
+### AOB in 32-bit mode
+
+`dc_aob_build_pattern_mode(…, bitness = 32, …)` decodes x86 protected mode.
+Operands that can only be absolute addresses (`mod=00 rm=101`, SIB base=101,
+moffs32) are wildcarded in Rust. An imm32, or the disp32 of `[reg + disp32]`,
+may be an address or a constant, and the bytes do not say which: Rust leaves it
+literal and reports its offset, and C++ (`Aob::WildcardAddressOperands`)
+wildcards it when the caller's predicate accepts the value. `getMethodAobPattern`
+passes `Memory::IsReadable`. Only opcodes that load, store, push, compare, add or
+subtract are reported; masks and factors (AND / OR / XOR / TEST / IMUL …) never
+are. Unit-tested on both triples (`aob.rs`, `dll_core_test.cpp`); no 32-bit game
+has confirmed it live.
 
 ## Live A/B (R1 + R2)
 
@@ -373,7 +395,7 @@ loops moved behind `IL2CPPFieldXrefScan.h` and then to `xref/`:
 
 | Kernel | Rust | Notes |
 |---|---|---|
-| v1 static RIP scan (`ScanRipRelative`) | `xref::scan_rip` | Byte-pattern scan for `REX? {8B,8D,89} ModRM(00,101) disp32`; no decoder. Legacy quirks kept: 1 MiB chunks + 16-byte overlap, `+4096` on an unreadable chunk, no REX look-back at a chunk start (so a REX byte on a chunk's last byte can report one instruction twice — real, seen in Songs Of Silence), wrapping arithmetic |
+| v1 static RIP scan (`ScanRipRelative`) | `xref::scan_rip` | Byte-pattern scan for `REX? {8B,8D,89} ModRM(00,101) disp32`; no decoder. Legacy quirks kept: 1 MiB chunks + 16-byte overlap, `+4096` on an unreadable chunk, wrapping arithmetic. Two departures: the last byte of the previous chunk is remembered, so a REX byte there no longer reports one instruction twice; and `rip_hit_start`, called per reported hit, decodes linearly from the function start to tell a REX prefix from the last byte of the previous instruction (the scan itself cannot) |
 | Instance `[gpr + offset]` scan (`ScanInstanceAccesses`) | `xref::scan_inst` | Linear decode per method range, stop at `0xCC` or a decode failure. Memory-operand facts (`InsnDecoder::decode_mem`, additive to `decode.rs`) reproduce the visible operands Zydis reported: displacement present, index, displacement value, canonical base, read / write action. `apx_mem.rs` (generated) covers the APX memory forms iced cannot decode |
 
 The kernels return every candidate in scan order; the caller applies the
@@ -461,7 +483,19 @@ Worth a look if a live instance xref on a big game is slow.
   same game build checks from any install location — verified through a
   junction. A tampered hash reports FAIL with the local label; other game
   builds report SKIP. The legacy binary rebuilt from `5748299` (the
-  procedure in "R1 gate") also matches the recorded hashes, 1589/1589.
+  procedure in "R1 gate") matches the recorded hashes except the `symbols*`
+  checks below.
+  - **`symbols*` recorded again** (2026-11-29): the symbol pipeline now indexes
+    `methodPointers[]` by token RID instead of by position in the image. Proof,
+    independent of the pipeline: an abstract method has no native code, so its
+    pointer must be null. By RID that holds for every method except COM import
+    stubs; by position 1583 abstract methods of one v24 fixture and 111 of
+    another point at some other method's code. RID and position differ on v24
+    and on one of four v31 games tried, and agree on the v29 / v39 fixtures,
+    whose hashes are unchanged. Two v31 entries have no installed copy, so their
+    `symbols*` hashes are gone rather than trusted: `not_recorded` lists them,
+    the gate reports them as not compared, and `--record` fills them in from a
+    build whose output has been proven.
 - **R2 legacy removed (2026-11-14, after the live A/B).** `AobPattern.cpp`,
   `ValueRefine.cpp`, the inline half of `GroupMatch.h`,
   `IL2CPPChainDetector.cpp`, the `DISCRETE_RUST_R2` option, `r2-dump-legacy`
@@ -474,8 +508,9 @@ Worth a look if a live instance xref on a big game is slow.
   re-proven byte-identical to legacy (19/19). The synthetic checks hold on
   any machine; image checks are keyed by the SHA-256 of the
   `GameAssembly.dll` file, so the same game build checks anywhere and other
-  builds report SKIP. `--record` rewrites entries — only after proving a
-  behaviour change correct. Checked 17/17 on Release and Debug, and a
+  builds report SKIP. `--record` adds missing entries and refuses to touch a
+  recorded one without `--rebaseline` — only after proving a behaviour change
+  correct. Checked 17/17 on Release and Debug, and a
   tampered hash reports FAIL.
 - **FieldXref legacy removed (2026-11-14, after its live A/B).** The legacy
   Zydis kernels, `xref-dump-legacy`, `xref_rust_diff.py` and the vendored
@@ -483,4 +518,6 @@ Worth a look if a live instance xref on a big game is slow.
   git history (`IL2CPPFieldXrefScan.cpp`, `xref-dump-legacy` and
   `xref_rust_diff.py`, last in `987b20d`).
   `xref-dump`'s outputs joined `r2_golden.json` (recorded from the proven
-  build and cross-checked against the legacy binary's own hashes).
+  build and cross-checked against the legacy binary's own hashes). One `rip`
+  entry was recorded again (2026-11-29) for the chunk-boundary duplicate above:
+  putting that one hit back into the new output reproduces the old hash exactly.
