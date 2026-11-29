@@ -143,8 +143,9 @@ lua its own entries actually use:
 session, longer than any table, so a helper whose functions are already defined
 may be the copy of an older table or an older DiscreteUI. A row therefore
 compares the *text* of the table's file with the text that ran last
-(`_G.discrete_loadedFiles[<file>]`) and runs the file again when they differ;
-an unchanged file is not run twice. The core needs no such record: every tick
+(`_G.discrete_loadedFiles[<file>]`) and runs the file again when they differ, or
+when the function the file defines is no longer the one that run defined
+(another script ran its own copy); an unchanged file is not run twice. The core needs no such record: every tick
 of *Load Discrete Bridge* runs `unity_dump.lua`, which loads
 `discrete_utils.lua` from beside itself (never through `require`, whose cache
 would return an older copy) and publishes it as
@@ -192,11 +193,11 @@ not searched, why:
 | # | Place | Condition |
 |---|---|---|
 | 0 | the global `DISCRETE_DLL_PATH` | a UTF-8 file path set by a script (Mode B does) |
-| 1 | the trainer's folder | CE was started by a trainer |
-| 2 | the folder of `unity_dump.lua` | it was run from a file outside CE's folder |
-| 3 | the open table's folder | CE's *Open* dialog (else *Save*) names a `.CT` that carries the bridge on disk. The dialogs keep the last table of the session, so a table without the bridge, or a last-saved one that is not the open one, is not used |
-| 4 | DiscreteUI's own folder | `%LOCALAPPDATA%\discrete\dll-dir.txt`, which DiscreteUI writes at startup when backend DLLs are beside it: UTF-8, no BOM, one absolute folder path, replaced atomically |
-| 5 | the open table's folder, unchecked | a `.CETRAINER`, or a table file Lua cannot read |
+| 1 | the folder of `unity_dump.lua` | it was run from a file outside CE's folder |
+| 2 | the open table's folder | CE's *Open* dialog (else *Save*) names a `.CT` that carries the bridge on disk. The dialogs keep the last table of the session, so a table without the bridge, or a last-saved one that is not the open one, is not used |
+| 3 | DiscreteUI's own folder | `%LOCALAPPDATA%\discrete\dll-dir.txt`, which DiscreteUI writes at startup when backend DLLs are beside it: UTF-8, no BOM, one absolute folder path, replaced atomically |
+| 4 | the open table's folder, unchecked | a `.CETRAINER`, or a table file that cannot be read |
+| 5 | the folder CE was started with (`TrainerOrigin`) | CE sets it for any table or trainer on its command line, so for a double-clicked `.CT` too, and keeps it when another table is opened. Used when the open table is a trainer, or when the dialogs name no table (an attach overwrites them) and a `.CT` there carries the bridge, or there is no `.CT` at all |
 | 6 | `<CE>\discrete\`, then `<CE>\` | |
 | 7 | `%LOCALAPPDATA%\discrete\`, then the legacy `Discrete_Dumper\` | |
 
@@ -205,6 +206,10 @@ needs the ANSI code-page form of a path that CE's dialogs and the breadcrumb
 give as UTF-8 (`M.pathForms`, checked by converting back). A path without an
 exact ANSI form is refused before injecting; move the DLL to a plain path, or
 inject with DiscreteUI's *Pick & inject*, which does not go through CE.
+`%LOCALAPPDATA%` itself reaches Lua in the ANSI code page. When a profile name
+does not fit, the real folder is looked up through CE's UTF-8 folder list and
+the breadcrumb is read through CE's streams; when that is not unique or not
+possible, the report says the path cannot be represented.
 
 **What `injectDLL` returned is not believed on its own.** Afterwards the target's
 module list is asked, for a bounded time: a DLL that shows up is loaded even
@@ -245,9 +250,11 @@ unless *Load Discrete Bridge* was verified **for the process CE has open now**.
 `started`) and the entry raises an error, so CE does not tick it, when there is
 no process, no Unity backend, no DLL, a failed injection, a pipe server that did
 not start, a pipe name another process holds, or a handshake that does not come
-from this process. The last one matters because the pipe name is global: the
-answer's backend, DLL build, pointer size, executable name (and process id, when
-a DLL sends one) are compared with the opened process.
+from this process. The last one matters because the pipe name is global. The
+handshake's `pid` settles whose answer it is; another backend or build is then
+only mentioned in a debug run. A DLL that sends no `pid` is compared by backend,
+build, pointer size and executable name. When both runtimes are loaded (a mod
+loader may host Mono inside an IL2CPP game), IL2CPP is the backend, as in the DLL.
 
 `_G.discrete_bridgeLoaded` then holds that **process id**. CE unticks every entry
 *without running `[DISABLE]`* when it opens another process, so the flag of a
@@ -257,12 +264,17 @@ still accepted by the rows.
 
 ### Teardown lifecycle (dormant only — no FreeLibrary)
 
-**Disable `Load Discrete Bridge` → undoes what it started.** The entry owns the
-pipe of a process in which it injected the DLL or revived a dormant one
-(`_G.discrete_bridgeOwner` holds that process id). Only then does `[DISABLE]`
-call `discreteShutdown()`. A DLL that DiscreteUI or a proxy brought along keeps
-serving: unticking the entry leaves that pipe alone. To stop it anyway, run
-`discreteShutdown()` in CE's Lua Engine: it stops the pipe whoever started it.
+**Disable `Load Discrete Bridge` → undoes what *this entry* started.** An entry
+owns the pipe of a process in which it injected the DLL, or revived one that
+`discreteShutdown()` had parked in this CE session. Ownership is kept per process
+and per memory record (`_G.discrete_bridgeOwners[pid]`), so a second bridge entry,
+an entry of another table, and a switch to another game and back change nothing
+about it. Only the owner's `[DISABLE]`, with that process open, calls
+`discreteShutdown()`. Everything else is left alone: a DLL that DiscreteUI or a
+proxy brought along, also while it is still starting or waiting for the pipe name,
+one parked in an earlier CE session, and the pipe of another entry (whose rows
+also stay usable). To stop any of them, run `discreteShutdown()` in CE's Lua
+Engine: it stops the pipe whoever started it.
 
 `discreteShutdown()` invokes the DLL's `Discrete_Shutdown` export:
 the pipe server thread is stopped + joined and the `runtime_invoke` MinHook

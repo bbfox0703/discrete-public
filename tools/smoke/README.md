@@ -56,6 +56,12 @@ working tree, and a stale DLL silently tests old code.
 
 ## CE-side items (G2 / G5 / G3-P3)
 
+> `ce/job*.lua` and `ce/ce_table_bootstrap_test.lua` are the record of the
+> 2026-08-13 session and are kept as they ran. They need the scripts of commit
+> `82ec400` (a `scripts/utils.lua` that `require("utils")` finds, with
+> `U.dllPath`) and that session's paths; check that commit out to repeat them.
+> `dispatcher.lua` depends on neither.
+
 These need one manual step, because CE only auto-runs Lua from its own install
 directory and a `.CT`'s table script prompts on load. In Cheat Engine open
 **Table → Show Cheat Table Lua Script** (Ctrl+Alt+L), paste this one line and
