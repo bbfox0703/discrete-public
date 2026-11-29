@@ -312,6 +312,8 @@ public class CeLuaVmTests
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
+        // A profile that does not exist: this machine's dll-dir.txt would answer the lookups.
+        psi.Environment["LOCALAPPDATA"] = Path.Combine(Path.GetTempPath(), "discrete-no-profile");
         foreach (string a in args) psi.ArgumentList.Add(a);
         using Process p = Process.Start(psi)!;
         Task<string> err = p.StandardError.ReadToEndAsync();

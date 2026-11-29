@@ -24,6 +24,21 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — AOBMaker: "unique" is checked, the attached game is checked, CE XML can be sent `[SIBLING-IMPROVE-2026-11-29]`
+
+- **SYNC-32** "Verified unique" needs one match in the method's own module; anything else is named. An old AOBMaker is recognised
+  from its replies and a one-time strip names the minimum version (plugin and app v20260930).
+- **SYNC-33** A push asks CE which process it has open and warns, without blocking, when it is none or another game; "Push
+  anyway" sends what was held.
+- **SYNC-36** "Send to CE" for CE XML in the Browser and the Inspector, with what the import dropped; the clipboard is used only
+  when CE certainly got nothing. An import loses the read-only drop-down of string records, and the status says so.
+- **SYNC-37** Pushed scripts go into the CE folder "Discrete (pushed)" (renamed or turned off from the gear). Record trees and CE
+  XML stay at the root: the protocol would add a new folder of that name on every push. The bridge entry stays at the root.
+- **Test fix:** the Lua tests read this machine's `dll-dir.txt`; they run with a profile of their own.
+- **Tests:** `build.cmd test`: C# 1568, C++ 1951 / 1952, Lua 78 + 277, golden 1589 + 33. Not verified: CE, AOBMaker, the running UI.
+
+-----
+
 ## 2026-11-29 (build 1596) — The sibling-sync fixes reviewed by readers who did not write them `[SIBLING-SYNC-REVIEW-2026-11-29]`
 
 - **Found and fixed, exporters and AOBMaker client (7):** the address-lookup push ignores the field's size no longer; a guessed

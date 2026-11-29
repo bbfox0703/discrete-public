@@ -33,6 +33,7 @@ Exit code: 0 passed, 2 no Cheat Engine install (skipped), anything else failed.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -756,10 +757,13 @@ def main() -> int:
         harness_path = Path(tf.name)
 
     try:
-        proc = subprocess.run(
-            [str(lua_bin), str(harness_path), (REPO_ROOT / "scripts").as_posix()],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-        )
+        # A profile of its own: this machine's dll-dir.txt would answer the lookups.
+        with tempfile.TemporaryDirectory() as profile:
+            proc = subprocess.run(
+                [str(lua_bin), str(harness_path), (REPO_ROOT / "scripts").as_posix()],
+                env={**os.environ, "LOCALAPPDATA": profile},
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
         if proc.stdout:
             print(proc.stdout.strip())
         if proc.stderr:

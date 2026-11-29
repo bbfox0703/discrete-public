@@ -59,12 +59,12 @@
 |---|---|---|---|---|
 | SYNC-30 | CE XML 的 enum 下拉選單（`getEnumValues` 已經有） | 高 | M | OPEN |
 | SYNC-31 | 產生的 Lua 在測試裡用 CE 自己的 VM 編譯執行 | 高（防回歸） | S–M | FIXED |
-| SYNC-32 | AOBMaker 最低版本提示；「verified unique」要同時檢查 `MatchCount == 1` 與模組 | 中 | S | OPEN |
-| SYNC-33 | 推送前確認 CE 附加的行程就是目前遊戲（`GetAttachedProcess`） | 中 | S | OPEN |
+| SYNC-32 | AOBMaker 最低版本提示；「verified unique」要同時檢查 `MatchCount == 1` 與模組 | 中 | S | FIXED |
+| SYNC-33 | 推送前確認 CE 附加的行程就是目前遊戲（`GetAttachedProcess`） | 中 | S | FIXED |
 | SYNC-34 | CSX 的字串展開成可讀的 Unicode String | 中 | S–M | OPEN |
 | SYNC-35 | 匯出說明截掉了什麼；大小上限防 OOM | 中 | S | OPEN |
-| SYNC-36 | 直接把 CE XML 送進 CE（`ImportCheatTableXml`） | 中 | M | OPEN |
-| SYNC-37 | 推送的項目收進同一個 CE 資料夾（`group`） | 低 | S | OPEN |
+| SYNC-36 | 直接把 CE XML 送進 CE（`ImportCheatTableXml`） | 中 | M | FIXED |
+| SYNC-37 | 推送的項目收進同一個 CE 資料夾（`group`） | 低 | S | FIXED：腳本類進資料夾；record tree 與 CE XML 受協定限制留在根層 |
 | SYNC-38 | 同一方法的兩列共用 symbol 時的引用計數 | 低 | S | OPEN |
 | SYNC-39 | CallMethod 這類一次性的列自動取消勾選（必須延後執行） | 低 | S | OPEN |
 | SYNC-40 | 匯出改用批次 walk | 速度 | M | OPEN |
