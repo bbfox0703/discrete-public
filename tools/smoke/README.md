@@ -19,7 +19,7 @@ auto-runs `Discrete_Init` + `Discrete_StartPipe`
 ```bash
 cp dist/version.dll dist/Discrete-Mono.dll dist/Discrete-IL2CPP.dll "<game folder>/"
 "C:/Program Files (x86)/Steam/steam.exe" -applaunch <appid>
-python tools/smoke/probe.py <exe-name-substring>
+uv run python tools/smoke/probe.py <exe-name-substring>
 ```
 
 `dh.inject(pid, dll)` is there for targets without a proxy (x64 LoadLibraryW

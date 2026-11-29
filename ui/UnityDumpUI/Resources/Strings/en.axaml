@@ -3,7 +3,7 @@
                     xmlns:sys="clr-namespace:System;assembly=System.Runtime">
   <!--
     All UI strings live here. Reference via {StaticResource Key} in XAML.
-    English only per Architecture.md Rule "UI Strings".
+    English only per Archiutecture.md Rule "UI Strings".
   -->
   <sys:String x:Key="App.Title">Discrete</sys:String>
   <sys:String x:Key="App.BootstrapBanner">Phase 0 — Bootstrap. Ready.</sys:String>

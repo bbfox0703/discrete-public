@@ -20,11 +20,11 @@ tools/verify/xref_rust_diff.py before those were deleted (both last in 987b20d).
     anywhere; an image without a recorded entry is reported as SKIP (not a
     failure).
 
-    py -I tools/verify/r2_golden.py                    # images from DISCRETE_METADATA_FIXTURES
-    py -I tools/verify/r2_golden.py <GameAssembly.dll> [...]
-    py -I tools/verify/r2_golden.py --no-images        # generated cases only
-    py -I tools/verify/r2_golden.py --cli-dir build/cli-debug/bin -j 7
-    py -I tools/verify/r2_golden.py --record           # rewrite entries (see below)
+    uv run python -I tools/verify/r2_golden.py                    # images from DISCRETE_METADATA_FIXTURES
+    uv run python -I tools/verify/r2_golden.py <GameAssembly.dll> [...]
+    uv run python -I tools/verify/r2_golden.py --no-images        # generated cases only
+    uv run python -I tools/verify/r2_golden.py --cli-dir build/cli-debug/bin -j 7
+    uv run python -I tools/verify/r2_golden.py --record           # rewrite entries (see below)
 
 --record overwrites the entries for everything it runs. Only record from a
 build whose output you have independently proven correct -- a changed hash

@@ -1,0 +1,12 @@
+# The Python environment of the repo's tools, managed by uv: `uv run python tools/<script>.py` creates .venv from
+# uv.lock on first use. Nothing here is a package, and nothing here ships.
+# Every tracked script imports the standard library only. A script that needs a package adds it with `uv add <pkg>`.
+[project]
+name = "discrete-tools"
+version = "0"
+description = "Python environment for the Discrete repository's tools"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false

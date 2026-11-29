@@ -984,8 +984,6 @@ public sealed class SnapshotStreamBeginRequest
 /// in the snapshot tab status line so the user sees the prune fire.</summary>
 public readonly record struct PruneResult(int Removed, long FreedBytes);
 
-/// <summary>One row of the <c>snapshots</c> table — every column except
-/// the per-class blobs. Drives the Snapshot tab's lazy metadata list.</summary>
 /// <summary>A class identity (assembly + FQN) read straight from the
 /// <c>snapshot_classes</c> metadata columns — no gzipped blob load.
 /// Powers the Class Pivot tab's class / assembly autocomplete before
@@ -996,6 +994,8 @@ public sealed class PersistedClassRef
     public required string ClassFqn { get; init; }
 }
 
+/// <summary>One row of the <c>snapshots</c> table — every column except
+/// the per-class blobs. Drives the Snapshot tab's lazy metadata list.</summary>
 public sealed class PersistedSnapshotMeta
 {
     public required long    Id               { get; init; }

@@ -395,14 +395,14 @@ public sealed partial class SnapshotViewModel : ObservableObject
         };
     }
 
-    /// <summary>Hydrate an envelope's <see cref="SnapshotEnvelope.Classes"/>
-    /// + <see cref="SnapshotEnvelope.FieldIndex"/> from disk on demand.
-    /// No-op if already loaded or if this envelope isn't persisted.</summary>
     /// <summary>In-flight hydrations, keyed by persisted snapshot id. Concurrent
     /// callers for the SAME envelope await the same Task instead of each running
     /// their own load — see <see cref="EnsureLoadedAsync"/>.</summary>
     private readonly Dictionary<long, Task> _loadsInFlight = new();
 
+    /// <summary>Hydrate an envelope's <see cref="SnapshotEnvelope.Classes"/>
+    /// + <see cref="SnapshotEnvelope.FieldIndex"/> from disk on demand.
+    /// No-op if already loaded or if this envelope isn't persisted.</summary>
     public Task EnsureLoadedAsync(SnapshotEnvelope env, CancellationToken ct = default)
     {
         if (env.ClassesLoaded) return Task.CompletedTask;
@@ -3094,14 +3094,6 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         return "(no value)";
     }
 
-    /// <summary>Detection rule for compiler-generated / synthetic types
-    /// per Strategy C. Conservative match — only names starting with
-    /// '&lt;' are flagged. Includes <c>&lt;Module&gt;</c>,
-    /// <c>&lt;&gt;f__AnonymousType*</c>, <c>&lt;&gt;c</c>,
-    /// <c>&lt;Start&gt;d__N</c>, and the various async/iterator state
-    /// machines the C# compiler emits. Avoids flagging legitimate
-    /// generic types like <c>Dictionary`2</c> (those have backticks
-    /// but no leading '&lt;').</summary>
     /// <summary>Normalize a class FQN's nested-type separator so the two
     /// conventions compare equal: this tool surfaces nested types as
     /// <c>Outer/Inner</c> (slash, for unambiguous runtime round-trip via
@@ -3116,6 +3108,14 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     internal static bool ClassFqnEquals(string a, string b)
         => string.Equals(NormalizeClassSeparators(a), NormalizeClassSeparators(b), StringComparison.Ordinal);
 
+    /// <summary>Detection rule for compiler-generated / synthetic types
+    /// per Strategy C. Conservative match — only names starting with
+    /// '&lt;' are flagged. Includes <c>&lt;Module&gt;</c>,
+    /// <c>&lt;&gt;f__AnonymousType*</c>, <c>&lt;&gt;c</c>,
+    /// <c>&lt;Start&gt;d__N</c>, and the various async/iterator state
+    /// machines the C# compiler emits. Avoids flagging legitimate
+    /// generic types like <c>Dictionary`2</c> (those have backticks
+    /// but no leading '&lt;').</summary>
     internal static bool IsSyntheticClassName(string name)
     {
         if (string.IsNullOrEmpty(name)) return false;

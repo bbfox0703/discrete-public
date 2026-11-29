@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 > For detailed specs, implementation history, and debugging notes, see the **[docs/](docs/)** directory.
 >
+> **What shipped, when and why**: [docs/dev-log.md](docs/dev-log.md) — append-only, newest first; every batch adds an entry in the format its header gives. Audit status: [docs/audit-2026-11-23-control.md](docs/audit-2026-11-23-control.md).
+>
 > **進度與待辦 (start here)**: [docs/plan.md](docs/plan.md) — 單一窗口:current state / open backlog / phase ledger / recent batches。完成 phase 的長篇寫作在 [docs/archive/](docs/archive/);舊批次摘要在 [docs/archive/status-history.md](docs/archive/status-history.md)。
 
 ## Code Changes
@@ -31,6 +33,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **Keep this file small & clean**: lessons learnt, notes, and other long-form material must live in separate files under `docs/`. Keep this file to key information only.
 - **Language**: Code comments and UI strings in English
+- **Code comments** ([docs/comment-rules.md](docs/comment-rules.md)): say WHY, never restate the code; never enumerate callers / fields / keys, claim "only" / "both" without an assert, keep plan-phase wording, or cite an in-repo line number. **No history** — no fix narrative, audit id, measurement or bug cause; at most a `[TAG]` and its date, and the dev-log holds the rest. Gates: `check_comment_refs`, `check_comment_history` (a ratchet). Before committing a change that adds or removes a caller, field, wire key or enum value, run `uv run python tools/verify/comment_impact.py --staged` and fix the starred comments it lists.
+- **Python runs through uv**: `uv run python <script>`, never `py` / `python` / `python3` / `pip` (there is no system Python). A one-off package is `uv run --with <pkg> python <script>`; one a tracked script imports is `uv add <pkg>`. Lua tests run on Cheat Engine's own 5.3 VM (`tools/verify/ce_lua53_host.py`), never a system Lua.
+- **Gates**: `uv run python tools/check_all.py` (every build runs it).
 - **Releases stay drafts with rewritten notes**: a `v<build>` tag makes `release.yml` build a DRAFT whose body is a raw commit list; replace it with user-readable notes and leave publishing to the maintainer. Procedure and note rules: [CONTRIBUTING.md → Releases](CONTRIBUTING.md#releases). Pipeline test runs are exempt.
 - **Build / test only via `.\build.cmd`** (targets `dll` / `mono` / `il2cpp` / `ui` / `proxy` / `cli` / `test` / `deploy` / `deploy-scripts`; modes `debug` / `release` / `publish`; `clean` to wipe first; `.\build.cmd /?` is the authoritative list) — bare `cmake` / `dotnet` calls fail without the VS Developer Shell. Output lands in `dist\` (x86 in `dist\x86\`).
 - **Rust core (`dll/rust`)**: every `extern "C"` body runs inside `ffi::guard` (panics never unwind into C++), returned pointers borrow handle-owned memory, bytes cross as `(ptr,len)` without UTF-8 validation, game memory is read only through the `dc_read_fn` SEH shim (never dereferenced in Rust), zero crate deps unless recorded, never linked into the proxy DLLs. Keep `include/discrete_core.h` in sync by hand. Full rules + phase gates: [docs/rust-core.md](docs/rust-core.md).

@@ -4,7 +4,7 @@
 -- ============================================================
 --
 -- Phase 11. Run AFTER unity_dump.lua has injected the DLL. Adds CE
--- symbols using the Architecture.md naming convention so cheat tables
+-- symbols using the Archiutecture.md naming convention so cheat tables
 -- can reference fields by readable name (e.g. via
 -- `[Unity:Assembly-CSharp:MainGame.PLY_WORK.HP] = 999`).
 --
@@ -21,7 +21,7 @@
 --   -- Optional sigFilter narrows on the rendered signature substring:
 --   registerMethodOverloads("Assembly-CSharp", "", "Foo", "Bar", {sigFilter="Vector3"})
 --
--- Naming convention (Architecture.md §"Symbol Registration Pattern"):
+-- Naming convention (Archiutecture.md §"Symbol Registration Pattern"):
 --   Unity:{Asm}:{Ns}.{Cls}.s_{Field}    -> static field absolute address
 --   Unity:{Asm}:{Ns}.{Cls}.m_{Method}   -> method native address (when known)
 --

@@ -9,7 +9,7 @@ namespace UnityDumpUI;
 
 internal static class Program
 {
-    // Single-instance guard per Rule "Single Instance" in Architecture.md.
+    // Single-instance guard per Rule "Single Instance" in Archiutecture.md.
     // Held for the lifetime of the process; released by GC + Mutex finalizer on exit.
     private static Mutex? _singleInstanceMutex;
 

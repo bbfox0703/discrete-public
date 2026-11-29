@@ -1,6 +1,6 @@
 // WindowsProcessEnumerator.cs — concrete IProcessEnumerator for Windows.
 //
-// Per Architecture.md "Platform Abstraction": Core declares the interface,
+// Per Archiutecture.md "Platform Abstraction": Core declares the interface,
 // platform-specific impls live in UnityDumpUI. AOT-safe — System.Diagnostics
 // only, plus tiny P/Invokes for IsWow64Process.
 //

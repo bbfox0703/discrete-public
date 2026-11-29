@@ -314,16 +314,6 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     /// <summary>
-    /// Phase 17c — cross-tab handoff entry point. Pushes
-    /// <paramref name="address"/> into the Instances list (head) and
-    /// selects it so the existing <see cref="OnSelectedInstanceChanged"/>
-    /// cascade fires <c>walkInstance</c>. Caller must <see cref="SetTarget"/>
-    /// first so the walk has a class spec; otherwise this is a no-op.
-    /// Returns immediately — the walk runs in the background per the
-    /// existing convention (auto-refresh and FindInstances both behave the
-    /// same way).
-    /// </summary>
-    /// <summary>
     /// Absolute address of a field to auto-focus once the walk that the
     /// <see cref="SelectedInstance"/> change kicks off finishes. Set by
     /// <see cref="FocusOnInstance(string,string?)"/> for the Value-Search →
@@ -333,6 +323,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// </summary>
     private string? _pendingFocusFieldAddr;
 
+    /// <summary>
+    /// Cross-tab handoff entry point. Pushes
+    /// <paramref name="address"/> into the Instances list (head) and
+    /// selects it so the existing <see cref="OnSelectedInstanceChanged"/>
+    /// cascade fires <c>walkInstance</c>. Caller must <see cref="SetTarget"/>
+    /// first so the walk has a class spec; otherwise this is a no-op.
+    /// Returns immediately — the walk runs in the background.
+    /// </summary>
     public void FocusOnInstance(string address) => FocusOnInstance(address, null);
 
     /// <summary>
@@ -953,14 +951,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     /// <summary>
-    /// Root walk for a fresh selected instance. Replaces the entire
-    /// <see cref="Fields"/> list with top-level rows. When a previous walk
-    /// had subtrees expanded, the same expansion *paths* (by field name)
-    /// are re-walked transparently so auto-refresh doesn't collapse the
-    /// user's drilldown view on every tick.
-    /// </summary>
-    /// <summary>
-    /// Walk the instance and repopulate the field grid. Returns false only on a
+    /// Walk the instance and replace the entire <see cref="Fields"/> list with
+    /// top-level rows. Subtrees that were expanded before are re-walked by field
+    /// path, so auto-refresh does not collapse the drilldown on every tick. Returns false only on a
     /// genuine walk failure (DLL error or thrown exception) — the auto-refresh
     /// loop uses this to stop itself instead of re-hitting the same error every
     /// tick. Cancellation / no-target return true (not an error).

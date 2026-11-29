@@ -27,8 +27,8 @@
     findInstances.
 
     Wire-shape note: ConvertTo-Json silently unwraps single-element
-    arrays stored as object properties (PowerShell quirk recorded in
-    MEMORY.md). We splice the args JSON in as raw text so the DLL
+    arrays stored as object properties (a PowerShell quirk).
+    We splice the args JSON in as raw text so the DLL
     handler sees the array as an array.
 
 .PARAMETER Iterations
@@ -73,7 +73,7 @@ function Open-Pipe {
 
 # Splices an args-JSON-array tail onto a scalar-only hashtable. ConvertTo-Json
 # unwraps single-element arrays held in object properties (a known PowerShell
-# bug — see MEMORY.md feedback_powershell_json_array). We let JSON encode
+# bug). We let JSON encode
 # everything except the args array, then string-splice the array in.
 function Build-CallMethodReq($scalarFields, $argsArrayJson, $mainThread, $mainThreadTimeoutMs) {
     $body = ($scalarFields | ConvertTo-Json -Compress)

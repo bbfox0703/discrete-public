@@ -10,7 +10,7 @@
 
 Prerequisites: Visual Studio (C++ workload), .NET SDK 10, Rust via
 [rustup](https://rustup.rs) (`rust-toolchain.toml` pins the toolchain and
-both targets) and Python 3 — see [README.md §Building from source](README.md#building-from-source).
+both targets) and [uv](https://docs.astral.sh/uv/), which brings its own Python 3.12 — see [README.md §Building from source](README.md#building-from-source).
 
 ```powershell
 # Clone + sync vendor (pinned nlohmann/json + MinHook; reference clones)
@@ -31,8 +31,8 @@ toolchain is set up correctly.
 
 ### Git hooks
 
-The repo ships one pre-commit hook at [`.githooks/pre-commit`](.githooks/pre-commit)
-that rejects any staged `*.lua` whose working-tree state contains
+The repo ships one pre-commit hook at [`.githooks/pre-commit`](.githooks/pre-commit).
+It runs the identity guard over the staged content and rejects any staged `*.lua` whose working-tree state contains
 CRLF. The check exists because the UnityDumpUI.Core build embeds the
 working-tree lua bytes as `<EmbeddedResource>`s, and the Phase 22a
 AOBMaker CE-side `InjectTableFile` verification trips on CRLF (one
@@ -95,10 +95,9 @@ short version:
   doesn't need surrounding cleanup; a one-shot doesn't need a helper
   abstraction. Three similar lines is better than a premature
   abstraction.
-- **Comments explain WHY, not WHAT**. Default to no comments — the
-  identifiers should carry the WHAT. Reserve comments for non-obvious
-  invariants, hidden constraints, workarounds for specific bugs, or
-  surprising behaviour.
+- **Comments explain WHY, not WHAT**, and carry no history, no caller
+  lists, no phase numbers and no line numbers. The rules and the gates
+  that check them: [docs/comment-rules.md](docs/comment-rules.md).
 
 ### C# / UI
 

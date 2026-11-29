@@ -27,7 +27,7 @@ public static class Constants
     // writes to `<root>\ui\<category>\`.
     public const string LogRootSubpath = AppDataFolderName + @"\Logs";
 
-    // UI log categories (3 per Architecture.md Rule "Log output").
+    // UI log categories (3 per Archiutecture.md Rule "Log output").
     public const string LogCategoryInit = "init";
     public const string LogCategoryPipe = "pipe";
     public const string LogCategoryView = "view";

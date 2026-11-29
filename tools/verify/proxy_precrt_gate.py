@@ -14,11 +14,11 @@ game, without a compat layer and without the shim engine: the image is mapped,
 its exports are callable, and DllMain is NOT called.  Calling a forwarding thunk
 in that state is exactly the window the pre-CRT gate closes.
 
-    py tools/verify/proxy_precrt_gate.py --all
-    py tools/verify/proxy_precrt_gate.py --all --baseline out/proxy-baseline
-    py tools/verify/proxy_precrt_gate.py dist/winmm.dll timeBeginPeriod
-    py tools/verify/proxy_precrt_gate.py --compare OLD.dll NEW.dll timeBeginPeriod
-    py tools/verify/proxy_precrt_gate.py --forward dist/winmm.dll timeGetTime
+    uv run python tools/verify/proxy_precrt_gate.py --all
+    uv run python tools/verify/proxy_precrt_gate.py --all --baseline out/proxy-baseline
+    uv run python tools/verify/proxy_precrt_gate.py dist/winmm.dll timeBeginPeriod
+    uv run python tools/verify/proxy_precrt_gate.py --compare OLD.dll NEW.dll timeBeginPeriod
+    uv run python tools/verify/proxy_precrt_gate.py --forward dist/winmm.dll timeGetTime
 
 WHAT THIS PROVES AND WHAT IT DOES NOT.
 

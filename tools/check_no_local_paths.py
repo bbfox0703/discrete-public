@@ -4,10 +4,10 @@ Ported from the sibling project UE5CEDumper (tools/check_no_local_paths.py);
 the dated incidents quoted below happened there, and are kept because they
 explain why each rule exists.
 
-    py tools/check_no_local_paths.py
-    py tools/check_no_local_paths.py --staged    # scan staged index blobs only (for pre-commit hook)
-    py tools/check_no_local_paths.py --list      # show every hit, do not exit 1
-    py tools/check_no_local_paths.py --selftest  # the cannot-run controls only (every run does them first)
+    uv run python tools/check_no_local_paths.py
+    uv run python tools/check_no_local_paths.py --staged    # scan staged index blobs only (for pre-commit hook)
+    uv run python tools/check_no_local_paths.py --list      # show every hit, do not exit 1
+    uv run python tools/check_no_local_paths.py --selftest  # the cannot-run controls only (every run does them first)
 
 Exit codes: 0 nothing found; 1 (EXIT_FINDING) a tracked/staged file or an unpushed commit
 message/diff carries a path or an identifier; 2 (EXIT_CANNOT_RUN) the tree was never
@@ -69,10 +69,8 @@ ALLOWED = {"public", "default", "all", "username", "user", "you", "youruser",
 
 # A second, NARROWER pattern that ALLOWED does not get to excuse.
 #
-# ⚠ Found 2026-09-06 in docs/archive/todo-completed-build-937.md, which had carried
-# `…/C:/Users/user/.claude/projects/<project>/memory/<file>.md` since it was archived. PATTERN
-# matched it and then waved it through, because `user` is a legitimate generic stand-in and the
-# path genuinely reads like one.
+# PATTERN waves `…/C:/Users/user/.claude/projects/<project>/memory/<file>.md` through, because `user`
+# is a legitimate generic stand-in and the path genuinely reads like one.
 #
 # The account name is the wrong thing to key on. What makes that path certainly-real and certainly
 # wrong is where it CONTINUES: `.claude/projects/` is a per-session Claude Code directory, and a
@@ -82,9 +80,8 @@ ALLOWED = {"public", "default", "all", "username", "user", "you", "youruser",
 # ⚠ It must NOT fire on the correct form: `%USERPROFILE%\.claude\projects\…` has no drive
 # letter, so this pattern does not match, which is exactly the distinction being drawn.
 # Exclude path separators from each intermediate segment so the regex has a
-# unique decomposition per path and runs in linear time (A-M12: without
-# excluding `/` and `\`, non-matching long paths like `"C:/" + "a/"*25 + "x"`
-# trigger exponential backtracking).
+# unique decomposition per path and runs in linear time: with them
+# allowed, a long non-matching path like `"C:/" + "a/"*25 + "x"` backtracks exponentially.
 _NO_SEP = r'[^\s:*?"<>|' + chr(92) + chr(92) + r'/]'
 SESSION_DIR_PATTERN = re.compile(
     r"[A-Za-z]:" + _SEP + r"(?:" + _NO_SEP + r"{0,120}" + _SEP +

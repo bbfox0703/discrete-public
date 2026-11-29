@@ -67,7 +67,7 @@ See [USAGE.md](USAGE.md) for the CT-maker workflow and
 
 Requirements: Windows 10/11 x64, Visual Studio (C++ workload; CMake and Ninja
 come with it), .NET SDK 10, Rust via [rustup](https://rustup.rs) (the pinned
-toolchain and both targets install from `rust-toolchain.toml`), Python 3
+toolchain and both targets install from `rust-toolchain.toml`), [uv](https://docs.astral.sh/uv/) with Python 3.12
 (build-time checks), and Cheat Engine 7.5+ for the Lua bridge.
 
 ```powershell

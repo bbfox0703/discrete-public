@@ -2,7 +2,7 @@
 """Live Lua harness test for scripts/mono_registersymbol_helpers.lua (E-M5).
 
 Executes the actual Lua script under a mocked Cheat Engine `mono_*` environment
-via `lua` (or `luac` syntax check) to verify:
+on Cheat Engine's own Lua 5.3 VM (ce_lua53_host.py) to verify:
   1. Mono shorthand primitive aliases (`int`, `single`, `string`, `bool`, ...)
      match CLR `System.*` names in both `mono_method_get_parameters` and
      `mono_method_getSignature` fallback paths.
@@ -24,13 +24,15 @@ via `lua` (or `luac` syntax check) to verify:
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ce_lua53_host  # noqa: E402
+
 HELPER_LUA = REPO_ROOT / "scripts" / "mono_registersymbol_helpers.lua"
 
 LUA_HARNESS = r'''
@@ -203,16 +205,10 @@ _origPrint(string.format("OK: %d Lua checks passed", passed))
 
 
 def main() -> int:
-    lua_bin = shutil.which("lua")
-    if not lua_bin:
-        print("SKIP: lua interpreter not found on PATH", file=sys.stderr)
-        return 1
-
-    luac_bin = shutil.which("luac")
-    if luac_bin:
-        rc = subprocess.run([luac_bin, "-p", str(HELPER_LUA)], check=False)
-        if rc.returncode != 0:
-            return rc.returncode
+    lua_bin = ce_lua53_host.ready_host()
+    if lua_bin is None:
+        print("SKIP: no Cheat Engine install found, so there is no Lua 5.3 VM to run on", file=sys.stderr)
+        return 2
 
     with tempfile.NamedTemporaryFile(
         mode="w", suffix=".lua", encoding="utf-8", delete=False
@@ -222,7 +218,7 @@ def main() -> int:
 
     try:
         proc = subprocess.run(
-            [lua_bin, str(harness_path), str(HELPER_LUA)],
+            [str(lua_bin), str(harness_path), str(HELPER_LUA)],
             capture_output=True,
             text=True,
             encoding="utf-8",

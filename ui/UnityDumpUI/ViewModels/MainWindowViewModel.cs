@@ -1039,8 +1039,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     ///     opens it, then the first IO fails with "Pipe is broken.";
     ///   - the proxy DLL's <c>BackendLoaderThread</c> polls for the engine
     ///     DLL for up to ~5 seconds before <c>LoadLibraryW</c>'ing the
-    ///     backend, which is the only thing that starts the pipe server
-    ///     (see dll/src/proxy/loader.cpp:65).
+    ///     backend, which then starts the pipe server.
     /// Total realistic window: ~5–7 seconds. Budget the retry loop a bit
     /// past that. Bail fast on cancellation or genuine timeouts (no server
     /// reachable at all).
@@ -1876,14 +1875,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>
-    /// Phase 29b — Snapshot diff row → Inspector handoff. Pulls the
-    /// (assembly, ns, class, instance address) tuple off the diff row,
-    /// drops the Inspector on that instance, switches tab. Diff rows
-    /// where the change is at "static" scope have an empty
-    /// InstanceAddress; we still switch the inspector's class context
-    /// so the user can browse statics from there.
-    /// </summary>
     /// <summary>Phase 29d-2 — SPC result row → Inspector handoff. SPC
     /// only carries the instance address (not the surrounding diff-row
     /// context) so the wire is just a string. Inspector lazy-resolves
@@ -1902,6 +1893,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// Snapshot diff row → Inspector handoff. Pulls the
+    /// (assembly, ns, class, instance address) tuple off the diff row,
+    /// drops the Inspector on that instance, switches tab. Diff rows
+    /// where the change is at "static" scope have an empty
+    /// InstanceAddress; we still switch the inspector's class context
+    /// so the user can browse statics from there.
+    /// </summary>
     private void OnSnapshotNavigateToInspector(SnapshotDiffRow row)
     {
         try

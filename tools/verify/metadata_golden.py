@@ -10,10 +10,10 @@ differences; docs/rust-core.md "R1 gate"). The legacy parser was then deleted
 compares the Rust build against SHA-256 hashes of that proven output instead,
 stored in metadata_golden.json next to this file.
 
-    py -I tools/verify/metadata_golden.py                    # fixtures from the list below
-    py -I tools/verify/metadata_golden.py <global-metadata.dat> [...]
-    py -I tools/verify/metadata_golden.py --cli-dir build/cli-debug/bin -j 7
-    py -I tools/verify/metadata_golden.py --record           # rewrite entries (see below)
+    uv run python -I tools/verify/metadata_golden.py                    # fixtures from the list below
+    uv run python -I tools/verify/metadata_golden.py <global-metadata.dat> [...]
+    uv run python -I tools/verify/metadata_golden.py --cli-dir build/cli-debug/bin -j 7
+    uv run python -I tools/verify/metadata_golden.py --record           # rewrite entries (see below)
 
 Fixtures: DISCRETE_METADATA_FIXTURES (';'-separated global-metadata.dat paths)
 or, when that is unset, the git-ignored tools/verify/fixtures.local.txt (one

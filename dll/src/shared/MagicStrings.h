@@ -18,7 +18,7 @@ inline constexpr const wchar_t* LogRootEnvVar = L"LOCALAPPDATA";
 // const in `ui/UnityDumpUI.Core/Constants.cs`.
 inline constexpr const wchar_t* LogRootSubpath = L"discrete\\Logs";
 
-// DLL log categories (one subfolder each, per Architecture.md)
+// DLL log categories (one subfolder each, per Archiutecture.md)
 inline constexpr const wchar_t* LogCategoryInit     = L"init";
 inline constexpr const wchar_t* LogCategoryScan     = L"scan";
 inline constexpr const wchar_t* LogCategoryMetadata = L"metadata";

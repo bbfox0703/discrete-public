@@ -45,7 +45,7 @@
          Read the required versions out of the resolved graph after any Avalonia
          change, and move these to match:
 
-           python -c "import json;d=json.load(open('UnityDumpUI/obj/project.assets.json'));
+           uv run python -c "import json;d=json.load(open('UnityDumpUI/obj/project.assets.json'));
                       t=list(d['targets'].values())[0];
                       print(t['Avalonia.Skia/$(AvaloniaVersion)']['dependencies'])"
 

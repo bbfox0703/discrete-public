@@ -1,7 +1,7 @@
 // BackendAdapter.cs — typed façade over PipeClient.
 //
 // One method per pipe command. ViewModels go through this layer so they
-// never touch raw JSON or pipe semantics. Per Architecture.md "Platform
+// never touch raw JSON or pipe semantics. Per Archiutecture.md "Platform
 // Abstraction" rule.
 
 using System.Collections.Generic;

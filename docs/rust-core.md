@@ -446,7 +446,7 @@ Worth a look if a live instance xref on a big game is slow.
   `DISCRETE_RUST_METADATA` option (and the `DISCRETE_METADATA_RUST` define),
   `metadata-cli-legacy` and `metadata_rust_diff.py` are gone; all of it is in
   git history (last in `5748299`). There is no parser fallback switch any
-  more. The regression gate is now `py -I tools/verify/metadata_golden.py`
+  more. The regression gate is now `uv run python -I tools/verify/metadata_golden.py`
   (`build.cmd cli` first): the same 227 checks per fixture as the
   differential, each one's exit code + stdout + stderr (or output file)
   hashed and compared with `tools/verify/metadata_golden.json`. That file
@@ -468,7 +468,7 @@ Worth a look if a live instance xref on a big game is slow.
   and `r2_rust_diff.py` are gone; all of it is in git history (last in
   `aae48d3` — check that commit out to rebuild the legacy flavour). There
   is no R2 fallback switch any more.
-  The regression gate is now `py -I tools/verify/r2_golden.py` (`build.cmd
+  The regression gate is now `uv run python -I tools/verify/r2_golden.py` (`build.cmd
   cli` first): it runs `r2-dump` and compares each output's SHA-256 with
   `tools/verify/r2_golden.json`, recorded right after the Rust build was
   re-proven byte-identical to legacy (19/19). The synthetic checks hold on

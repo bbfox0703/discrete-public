@@ -377,8 +377,16 @@ Write-Info "Clean:  $Clean"
 # %USERNAME% / %COMPUTERNAME% at run time, stores nothing, and redacts them in
 # its own output. Ported from UE5CEDumper's build.ps1.
 # ---------------------------------------------------------------------------
-function Resolve-PythonExe {
-    return (@('py','python','python3') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1)
+# The command that runs one of the repo's Python tools, as an array: the executable, then its leading arguments.
+# uv first: the project's Python is uv's, and a machine can hold no other. --project pins this repository's
+# .python-version and .venv whatever folder the build starts from; --no-sync because the tools import the standard
+# library only, so a build never waits for a package sync. A CI runner without uv has an interpreter on PATH instead.
+# Empty = neither.
+function Get-RepoPython {
+    if (Get-Command uv -ErrorAction SilentlyContinue) { return ,@('uv', 'run', '--project', $RepoRoot, '--no-sync', 'python') }
+    $exe = @('py','python','python3') | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+    if ($exe) { return ,@($exe) }
+    return ,@()
 }
 
 function Resolve-MetadataFixtures {
@@ -398,16 +406,17 @@ $script:GoldenSummary   = $null
 
 if (-not $NoIdentityCheck) {
     Write-Step 'Identity guard (account / machine name in tracked files)'
-    $py = Resolve-PythonExe
-    if (-not $py) {
-        Write-Fail 'no Python interpreter on PATH -- cannot run the identity guard (re-run with -NoIdentityCheck to skip deliberately)'
+    $py = Get-RepoPython
+    if ($py.Count -eq 0) {
+        Write-Fail 'neither uv nor a Python interpreter is on PATH -- cannot run the identity guard (re-run with -NoIdentityCheck to skip deliberately)'
         exit 1
     }
     Push-Location $RepoRoot
-    try     { & $py -I (Join-Path $RepoRoot 'tools\check_no_local_paths.py'); $identityExit = $LASTEXITCODE }
+    $pyArgs = @($py | Select-Object -Skip 1) + @('-I', (Join-Path $RepoRoot 'tools\check_no_local_paths.py'))
+    try     { & $py[0] @pyArgs; $identityExit = $LASTEXITCODE }
     finally { Pop-Location }
     # 1 is the checker's only "a name leaked" code. Anything else non-zero
-    # (its CANNOT RUN code 2, or a py launcher with no interpreter) means the
+    # (its CANNOT RUN code 2, or a launcher that never started it) means the
     # tree was never checked, which is not a leak and not a pass.
     if ($identityExit -eq 1) {
         Write-Fail 'a tracked file or unpushed commit message carries a machine-local path or this machine''s account/computer name (redacted above). Fix it, or pass -NoIdentityCheck for a deliberate placeholder.'
@@ -419,6 +428,21 @@ if (-not $NoIdentityCheck) {
     }
     Write-Ok 'no machine-local paths or identifiers in tracked files'
 }
+
+Write-Step 'Source gates (tools\check_all.py)'
+$py = Get-RepoPython
+if ($py.Count -eq 0) {
+    Write-Fail 'neither uv nor a Python interpreter is on PATH -- cannot run the source gates'
+    exit 1
+}
+# --no-identity: the guard above ran already, or was skipped deliberately.
+$pyArgs = @($py | Select-Object -Skip 1) + @('-I', (Join-Path $RepoRoot 'tools\check_all.py'), '--no-identity')
+& $py[0] @pyArgs
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail 'a source gate failed (listed above); run `uv run python tools/check_all.py` to repeat it'
+    exit 1
+}
+Write-Ok 'source gates passed'
 
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     Write-Fail 'dotnet SDK not found in PATH'
@@ -834,10 +858,10 @@ function Run-RustTests {
 # warning and r2_golden still runs its deterministic --no-images synthetic suite.
 function Run-GoldenTests {
     Write-Banner 'Golden-hash regression gate  |  metadata_golden + r2_golden'
-    $py = Resolve-PythonExe
-    if (-not $py) {
-        Write-Warning 'Golden scripts skipped: no Python interpreter on PATH'
-        $script:GoldenSummary = 'WARN (no Python on PATH)'
+    $py = Get-RepoPython
+    if ($py.Count -eq 0) {
+        Write-Warning 'Golden scripts skipped: neither uv nor a Python interpreter is on PATH'
+        $script:GoldenSummary = 'WARN (no uv or Python on PATH)'
         return $true
     }
 
@@ -862,7 +886,8 @@ function Run-GoldenTests {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            & $py -I $scriptPath @ExtraArgs | Out-Host
+            $pyArgs = @($py | Select-Object -Skip 1) + @('-I', $scriptPath) + @($ExtraArgs)
+            & $py[0] @pyArgs | Out-Host
             $code = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap

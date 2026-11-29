@@ -221,7 +221,7 @@ general one: *never hold a non-recursive lock across `LoadLibraryW` in a proxy.*
 ### Regression rig
 
 ```bash
-py tools/verify/proxy_precrt_gate.py --all
+uv run python tools/verify/proxy_precrt_gate.py --all
 ```
 
 Maps each proxy with `LoadLibraryExW(..., DONT_RESOLVE_DLL_REFERENCES)` — image

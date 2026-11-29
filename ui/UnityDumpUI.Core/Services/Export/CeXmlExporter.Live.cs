@@ -765,14 +765,6 @@ public static partial class CeXmlExporter
     }
 
     /// <summary>
-    /// Emit a Collection field as a relative-addressed CE group. The field
-    /// pointer is dereferenced (Offsets=[0]); for List&lt;T&gt; an inner
-    /// <c>_items</c> group dereferences the backing array; per-slot children
-    /// offset from the array data start. Pointer slots drill into the element
-    /// object via its header; string slots become String deref groups; value
-    /// slots become typed leaves.
-    /// </summary>
-    /// <summary>
     /// Emit a <c>Dictionary&lt;K,V&gt;</c> as a relative deref chain. The DLL
     /// already decoded the live key→value pairs into <see cref="WalkedField.Fields"/>
     /// and supplied the chain offsets (entries-field offset, SZARRAY data start,
@@ -843,6 +835,14 @@ public static partial class CeXmlExporter
         CloseGroup(sb, indent);
     }
 
+    /// <summary>
+    /// Emit a Collection field as a relative-addressed CE group. The field
+    /// pointer is dereferenced (Offsets=[0]); for List&lt;T&gt; an inner
+    /// <c>_items</c> group dereferences the backing array; per-slot children
+    /// offset from the array data start. Pointer slots drill into the element
+    /// object via its header; string slots become String deref groups; value
+    /// slots become typed leaves.
+    /// </summary>
     private static async Task EmitCollectionLiveAsync(
         StringBuilder sb, string indent, IdGen ids, WalkedField f, string desc,
         string rel, string? assemblyName, ExportOptions options, ILiveExportSource live,
