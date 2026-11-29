@@ -38,6 +38,8 @@ polling); a plugin that is busy with another client counts as connected.
 ### What each AOBMaker version gives
 
 The CE plugin DLL and the standalone app are separate files; update both.
+**Recommended: v20260930 or later for both** (v20261125 for the app, so that an
+import says what it leaves out).
 
 | Needs | Minimum | With an older one |
 |---|---|---|
@@ -47,9 +49,61 @@ The CE plugin DLL and the standalone app are separate files; update both.
 | A value struct with no scalar width (3, 5, 12 … bytes) as an Array of byte | CE plugin **v20260930** (`bulk.byteLength`) | The record is the widest scalar inside the value, never wider than it |
 | Knowing whether CE enabled a pushed script, and why not (`activated` + reason) | CE plugin **v20260930** | the status says the plugin does not report it; check the tick in CE |
 | `GenerateAob` refusing a data address (`Not code:`) | app **v20260930** | a data address can return an AOB of other code |
+| Pushed scripts in one folder | CE plugin **v20260813** | The scripts land at the root |
+| The folder looked for at the root only | CE plugin **v20260930** | The first record of that name that is not a script, at any depth, becomes the parent; a failed push can leave an empty folder |
+| **Send to CE** for CE XML | app **v20260930** and a CE plugin of the same build | An older app is not asked (it drops bits, options and symbolic offsets without a word): the table goes to the clipboard. An older plugin makes the app refuse the table, and it goes to the clipboard too |
+| The list of what an import left out (`dropped`) | app **v20261125** | DiscreteUI lists what it knows is not carried, and says that the app did not |
 
 From **v20260910** the app answers `GenerateAob` only for a caller at its own
-integrity level or higher, under the same Windows user.
+integrity level or higher, under the same Windows user. The same check applies
+to `ImportCheatTableXml`.
+
+**How DiscreteUI tells the age.** Neither side has a version command. It goes by
+what replies carry:
+
+| Seen | Means |
+|---|---|
+| `GetRecordValues` with a space before its `[` (asked once when the plugin appears, and on ↻; it changes nothing): `statuses` has an entry / is empty / `Unknown type` | CE plugin v20260930 or later / older / older than v20260813 |
+| An Auto-activate reply without `activated`; a `CreateRecordTreeBegin` reply without `bulk.scriptVerbatim` | CE plugin older than v20260930 |
+| A failed `GenerateAob` reply without `success`; silence on an unknown command (asked before an import) | app older than v20260930 |
+
+An old part gives one line under the connection bar, once (`settings.json`
+`aobmaker_hints_shown`), which never blocks anything.
+
+### Is CE on this game?
+
+Before a push that acts on the game (scripts, Address Lookup and Method Call
+entries, CE XML) DiscreteUI asks the plugin which process CE has open
+(`GetAttachedProcess`, one exchange, 1.5 s at most, through the same gate as the
+push). The process id is compared with the connected game's, as its pipe and
+its handshake give it.
+
+- The same process, no game connected, or no answer (no plugin, busy, a plugin
+  that does not know the command): the push goes ahead.
+- No process open, or another one: nothing is sent, and a strip names both
+  processes and offers **Push anyway** and **Don't push**. *Push anyway* sends
+  what was held, whatever is selected by then.
+
+**Inject Discrete Bridge** is not checked: its entry does nothing until it is
+ticked, and it then works on what CE has open at that moment. Neither is HEX /
+disassembler navigation.
+
+### Where pushed entries land
+
+Scripts (Method Overloads, Method Call, Address Lookup with its child records)
+go into one CE folder, **Discrete (pushed)**. The ⚙ next to the plugin chip
+renames it or turns it off (`push_folder`, `push_folder_off`). The plugin reuses
+a group header of that name at the root of the address list, or makes one; the
+default name is an unlikely one because of the older plugins' search (above).
+
+At the root, always:
+
+- **Load Discrete Bridge**: the entries that use the bridge need it ticked
+  first, and deleting the folder must not take the loader with it.
+- What AOBMaker builds as a record tree: an Address Lookup with a string or a
+  struct as bytes, and CE XML. The protocol has no folder for a tree (its records
+  can only be parents of each other), so a folder node would make a second folder
+  of the same name with every push. The status line says where it is.
 
 ### What a push reports
 
@@ -467,7 +521,9 @@ probed once at startup; click ↻ after starting `AOBMaker.exe` to re-check.
   CE` call `GenerateAob` per selected overload (IL2CPP / module-backed only).
   Expect a **few seconds** per overload (Mode D scans the whole module). On
   success the AA carries the unique AOB and the front banner becomes the
-  *"verified unique via AOBMaker app"* note.
+  *"verified unique via AOBMaker app"* note. Success means that the reply itself
+  says `matchCount` 1 in the method's own module; a reply that names another
+  module, another count, or neither counts as a failure and says which.
 - When **disconnected**, it uses the DLL prologue pattern + the loud "NOT unique
   — verify/adjust" warning. Mono-JIT overloads always keep the bridge-resolve
   path (no module to AOB-scan).
@@ -486,7 +542,36 @@ probed once at startup; click ↻ after starting `AOBMaker.exe` to re-check.
 Overloads window is now hidden unless **experimental features** are enabled
 (footer checkbox). Its `Push register to CE ★` sibling is unaffected.
 
-Client: [`AobMakerAppClient.cs`](../ui/UnityDumpUI.Core/Services/AobMakerAppClient.cs)
+### Send to CE (CE XML)
+
+*Inspector → ⋯ Send → Send CE XML to CE*, and *Send CE field to CE* in the
+Inspector and Browser field menus, hand the table that the matching *Copy*
+command would copy to the app (`ImportCheatTableXml`), which builds it in CE
+through its plugin. The copy commands stay.
+
+- **Limits.** 10 MiB per request; the app's caller check; one table at a time;
+  the root of the address list, unticked. While an import runs (up to minutes),
+  DiscreteUI's own requests to the plugin wait, because the plugin serves one
+  client at a time.
+- **What is not carried**: drop-down lists (the lock of a string record among
+  them), colors, hotkeys and code pages. The status line names each with its
+  record count. A string record that loses its lock gets *view only* in its
+  description: a longer text typed in CE overwrites what follows the string.
+- **Nothing is rolled back.** A status that counts records already in CE, or says
+  that some may be, has to be cleaned up in CE before another try.
+- **Clipboard.** Only when CE certainly got nothing (app not running, busy,
+  refused, too old, too large, refused table, plugin not reachable) does the
+  table go to the clipboard, with its locks, and the status says so. Never both.
+
+An Address Lookup that an old plugin cannot build still falls back to the
+clipboard: an import would end in the very command that plugin lacks.
+
+Clients: [`CeXmlSender.cs`](../ui/UnityDumpUI/ViewModels/CeXmlSender.cs),
+[`CeTableImport.cs`](../ui/UnityDumpUI.Core/Services/CeTableImport.cs).
+
+### Client
+
+[`AobMakerAppClient.cs`](../ui/UnityDumpUI.Core/Services/AobMakerAppClient.cs)
 (same transport as the CE-plugin bridge, [`AobMakerPipe.cs`](../ui/UnityDumpUI.Core/Services/AobMakerPipe.cs);
 30 s response timeout for the Mode-D scan). The chip says the app is running,
 not that it will serve a request: the pipe is open to every user, and the
@@ -553,6 +638,20 @@ caller check comes later.
 
 - The record is in CE, unticked, and the text after the colon is CE's own
   reason. Fix the cause and tick the record; pushing again adds a second one.
+
+### "Cheat Engine has … open, not …"
+
+- CE is attached to another process, or to one that has ended (a restarted game
+  has a new process id). Open the game in CE, then push again; or **Push anyway**.
+
+### "Nothing was sent to CE … The table is on the clipboard instead"
+
+- The sentence in the middle is the reason. Paste into CE's address list.
+
+### "… record(s) are in CE already, and AOBMaker does not take them back"
+
+- An import stopped part-way. Delete what it left before sending or pasting the
+  table again, or CE has it twice.
 
 ### "Copy failed: the clipboard still holds the previous content"
 

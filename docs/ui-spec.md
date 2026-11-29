@@ -44,7 +44,8 @@ ui/
 │   │   ├── AobMakerPipe.cs        Transport for both AOBMaker pipes (one gate per pipe)
 │   │   ├── AobMakerBridge.cs      \\.\pipe\AOBMakerCEBridge client (CE plugin)
 │   │   ├── AobMakerResult.cs      Its outcomes + the sentence shown for each
-│   │   ├── AobMakerAppClient.cs   \\.\pipe\AOBMaker client (GenerateAob)
+│   │   ├── AobMakerAppClient.cs   \\.\pipe\AOBMaker client (GenerateAob, CE XML import)
+│   │   ├── CeTableImport.cs       What an import sends, loses and reports
 │   │   ├── FileLogger.cs          UI logs + log-root retention sweep
 │   │   ├── VersionInfo.cs         Build number / git hash from assembly attrs
 │   │   └── Export/                CE XML / CSX / SDK header / AOB AA-script
@@ -384,7 +385,7 @@ It went from **seven** docked rows (~300 px) to **two** (~62 px):
 | 3-line target / class-ptr / walk-summary stack | one wrapping status line |
 | bookmarks row | behind the `★ Bookmarks` toggle |
 | related-objects `Expander` (Dock=Top) | behind the `🔗 Related` toggle, Dock=**Bottom** |
-| `→ Browser` / `→ Pivot` / `Copy CE XML` buttons | `⋯ Send` `MenuFlyout` |
+| `→ Browser` / `→ Pivot` / `Copy CE XML` / `Send CE XML to CE` buttons | `⋯ Send` `MenuFlyout` |
 
 The reveal toggles are `ShowFilterPanel` / `ShowBookmarkPanel` /
 `ShowRelatedPanel` on `LiveInspectionViewModel`.
@@ -592,7 +593,21 @@ plugin versions:
 UI creates one instance at startup and shares it across all VMs.
 
 Pushed scripts are **unticked** by default; the *Auto-activate* checkbox of the
-Method Overloads window changes that and is remembered.
+Method Overloads window changes that and is remembered. They go into one CE
+folder (`IAobMakerBridge.PushFolder`; ⚙ beside the plugin chip).
+
+Around a push:
+
+- `CePushGuard` asks which process CE has open and holds the push on a mismatch;
+  `CePushWarningBar` shows the warning with *Push anyway* / *Don't push*. The main
+  window shares one guard; the Method Overloads and Method Call windows have
+  their own. A check that cannot tell is silent. Never modal.
+- `CeXmlSender` sends a CE XML table through the app and owns the status strip;
+  it copies only what CE certainly did not get.
+- `AobMakerUpdateHint` shows one line, once, for an AOBMaker that is too old.
+
+Rules, limits and versions:
+[ce-bridge-integration.md](ce-bridge-integration.md#is-ce-on-this-game).
 
 ### Clipboard
 
