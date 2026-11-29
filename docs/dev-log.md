@@ -24,6 +24,26 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1596) — The sibling-sync fixes reviewed by readers who did not write them `[SIBLING-SYNC-REVIEW-2026-11-29]`
+
+- **Found and fixed, exporters and AOBMaker client (7):** the address-lookup push ignores the field's size no longer; a guessed
+  struct size never includes trailing padding and stops at the next field, live export included; `il2cpp.h` no longer
+  inflates a struct that ends in an engine enum and drops its holders' members; a record tree the plugin did not build is not
+  reported as created (End's count wins); an enum of unknown width is not 4 bytes; the room to the next field spans the
+  inheritance chain; the CE XML fallback is well-formed.
+- **The runtime's own answer.** `getClassInfo`, `dumpClassInfo`, `walkInstance` and dictionary pairs send `is_enum`,
+  `is_value_type`, `underlying_type` and `value_size` where the type name does not say it. An older DLL still works.
+- **Found and fixed, Lua and bridge (7):** `TrainerOrigin` is below the open table, because CE sets it for any table on the
+  command line; an equal `pid` settles the handshake; ownership is per row and process, and a proxy's server that is still
+  starting is never claimed; a later `dofile` of an older helper is noticed; a breadcrumb behind a profile name the code page
+  cannot hold is found or named; the smoke jobs say which commit they need; the docs match.
+- **Tests:** `CI=true build.cmd publish`: C# 1510, Rust 121 / 122, C++ 1951 / 1952, Lua 78 + 277, golden 1589 + 33, no warnings;
+  `proxy_precrt_gate --all`; the AOT UI opens and exits 0. 21 of 22 and 15 of 17 mutations were caught first time; the rest led
+  to a test or the removal of a redundant branch.
+- **Not verified:** anything in CE or a game, among it the cost of the new size calls on `dumpClassInfo`.
+
+-----
+
 ## 2026-11-29 (build 1595) — CE records that cannot write past their field; a bridge tick that means something `[SIBLING-SYNC-2026-11-29]`
 
 - **CE XML.** **SYNC-09** String records are read-only (an "editable string records" option restores the old form): CE writes a

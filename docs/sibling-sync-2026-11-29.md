@@ -40,6 +40,12 @@
 | SYNC-22 | UE `98ba9459`、`002891e7` | `MonoRegisterSymbolAaScriptGenerator`、`AobAaScriptGenerator` 的註解 | 混淆名稱含換行時腳本壞掉 | S | r | FIXED |
 | SYNC-23 | 查證時發現 | `mono_registersymbol_helpers.lua` `_discrete_ensure_attached` | `monopipe` 為 nil 時沒有訊息就回 false | S | r | FIXED |
 
+## 修正後的獨立複檢
+
+2026-11-29 由兩個沒參與修正的 reader 複檢：匯出器與 AOBMaker 端 7 筆、Lua 與 bridge 7 筆，全部 `FIXED`（dev-log
+`SIBLING-SYNC-REVIEW-2026-11-29`）。仍存在的已知限制：沒有解析出型別的陣列元素與物件末端的 reference-like 欄位維持 pointer 寬度；pid
+被系統重用時，舊的擁有紀錄可能殘留。
+
 ## 需要維護者決定
 
 | ID | 項目 | 兩種做法 | Status |
