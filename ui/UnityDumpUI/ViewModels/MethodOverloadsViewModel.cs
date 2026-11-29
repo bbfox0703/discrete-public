@@ -67,6 +67,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
             ? $"{className}.{methodName}"
             : $"{@namespace}.{className}.{methodName}";
 
+        PushGuard = new CePushGuard(() => aobMaker, () => backend.ConnectedGamePid);
+
         // Surface "Push aobscan to CE" only when the AOBMaker bridge is
         // wired. When AOBMaker / CE aren't running the call is fail-soft,
         // but the button stays hidden so the user isn't tempted to click
@@ -80,6 +82,9 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
     public string MethodName { get; }
     public string TitleLabel { get; }
     public bool   HasAobMakerBridge { get; }
+
+    /// <summary>Holds a push while CE is not on the connected game.</summary>
+    public CePushGuard PushGuard { get; }
 
     /// <summary>
     /// True for any connected Unity target (Mono OR IL2CPP). Gates the
@@ -380,7 +385,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
                         .GenerateAobAsync(moduleName, patt.Address ?? row.Address!, gamePid, ct: ct)
                         .ConfigureAwait(true);
                     ct.ThrowIfCancellationRequested();
-                    if (gen.Success && !string.IsNullOrEmpty(gen.Aob))
+                    if (gen.IsUniqueIn(moduleName))
                     {
                         pattern   = gen.Aob!;
                         aobUnique = true;
@@ -388,7 +393,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
                     }
                     else
                     {
-                        reason = gen.DescribeFailure();
+                        reason = gen.Success ? gen.DescribeNotUnique(moduleName) : gen.DescribeFailure();
                         if (gen.FailureIsAboutTheApp) appDown = reason;
                     }
                 }
@@ -515,7 +520,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
 
     /// <summary>Run one push: busy state, cancellation, and the failures that are not
     /// an <see cref="AobMakerResult"/>.</summary>
-    private async Task PushToCeAsync(string startStatus, Func<CancellationToken, Task> push)
+    private async Task PushToCeAsync(string startStatus, Func<CancellationToken, Task> push, bool anyway = false)
     {
         using var cts = new CancellationTokenSource();
         _pushCts      = cts;
@@ -525,6 +530,12 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         StatusMessage = startStatus;
         try
         {
+            if (!anyway && !await PushGuard.AllowsAsync(() => PushToCeAsync(startStatus, push, anyway: true),
+                                                        () => IsBusy, cts.Token).ConfigureAwait(true))
+            {
+                StatusMessage = CePushGuard.HeldText;
+                return;
+            }
             await push(cts.Token).ConfigureAwait(true);
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
@@ -550,7 +561,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         // The checkbox can change while CE runs the script.
         bool activate = AutoActivateInCe;
         if (activate) StatusMessage = $"Waiting for CE to create and run '{description}'…";
-        AobMakerResult sent = await _aobMaker!.CreateAAScriptAsync(description, script, activate, ct)
+        AobMakerResult sent = await _aobMaker!.CreateAAScriptAsync(description, script, activate, ct: ct)
                                               .ConfigureAwait(true);
         StatusMessage = (sent.Ok ? sent.DescribeCreated(description, activate) : sent.DescribeFailure()) + statusTail;
     }

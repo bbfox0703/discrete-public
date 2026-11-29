@@ -140,6 +140,10 @@ public static class BridgeInjector
         progress?.Report(new BridgeInjectProgress(finalDesc, totalSteps, totalSteps));
         ct.ThrowIfCancellationRequested();
 
+        //
+        // At the root, outside the pushed-entries folder: every other bridge
+        // entry needs this one ticked first, and clearing out that folder must
+        // not take the table's loader with it.
         AobMakerResult aa = await bridge.CreateAAScriptAsync(
             description: BootstrapAaScriptGenerator.EntryDescription,
             // Build the bootstrap over the SAME subset we just injected, so
@@ -147,7 +151,8 @@ public static class BridgeInjector
             // doesn't carry.
             script:      BootstrapAaScriptGenerator.Build(selected),
             autoActivate: false,
-            ct:          ct).ConfigureAwait(false);
+            atRoot:       true,
+            ct:           ct).ConfigureAwait(false);
         if (!aa.Ok)
         {
             return new BridgeInjectResult(

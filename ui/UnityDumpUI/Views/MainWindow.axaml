@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UnityDumpUI.ViewModels"
+        xmlns:views="using:UnityDumpUI.Views"
         xmlns:services="using:UnityDumpUI.Core.Services"
         xmlns:controls="using:UnityDumpUI.Controls"
         xmlns:converters="using:UnityDumpUI.Views.Converters"
@@ -230,6 +231,23 @@
           <Button Content="↻" FontSize="11" Padding="5,0" MinHeight="18"
                   Command="{Binding RefreshAobMakerCommand}"
                   ToolTip.Tip="{StaticResource Tools.AobMakerRefreshTooltip}" />
+          <!-- Where pushed scripts land in CE's address list. -->
+          <Button Content="⚙" FontSize="11" Padding="5,0" MinHeight="18"
+                  ToolTip.Tip="{StaticResource Tools.PushFolderButtonTooltip}">
+            <Button.Flyout>
+              <Flyout Placement="Bottom">
+                <StackPanel Margin="6" Spacing="6" Width="340">
+                  <CheckBox Content="{StaticResource Tools.PushFolderEnabled}"
+                            IsChecked="{Binding PushFolderEnabled, Mode=TwoWay}" />
+                  <TextBox Text="{Binding PushFolderName, Mode=TwoWay}"
+                           PlaceholderText="{StaticResource Tools.PushFolderDefault}"
+                           IsEnabled="{Binding PushFolderEnabled}" />
+                  <TextBlock Text="{StaticResource Tools.PushFolderNote}"
+                             TextWrapping="Wrap" Opacity="0.75" FontSize="11" />
+                </StackPanel>
+              </Flyout>
+            </Button.Flyout>
+          </Button>
         </StackPanel>
 
         <!-- AOBMaker standalone-app pipe availability (\\.\pipe\AOBMaker →
@@ -268,6 +286,35 @@
             BorderThickness="0,0,0,1" Padding="12,4">
       <TextBlock Text="{Binding BridgeInjectStatus}"
                  Foreground="#FF35A744" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" />
+    </Border>
+
+    <!-- A push held because CE is not on the connected game. -->
+    <views:CePushWarningBar DockPanel.Dock="Top" DataContext="{Binding PushGuard}" />
+
+    <!-- What became of the last table sent to CE. -->
+    <Border DockPanel.Dock="Top"
+            IsVisible="{Binding CeSender.Status, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+            Background="#113A7BD5" BorderBrush="#553A7BD5"
+            BorderThickness="0,0,0,1" Padding="12,4">
+      <Grid ColumnDefinitions="*,Auto">
+        <SelectableTextBlock Text="{Binding CeSender.Status}" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="✕" FontSize="11" Padding="5,0" Margin="8,0,0,0"
+                Command="{Binding CeSender.DismissStatusCommand}"
+                ToolTip.Tip="{StaticResource Push.HideTooltip}" />
+      </Grid>
+    </Border>
+
+    <!-- One-time hint that AOBMaker is too old. -->
+    <Border DockPanel.Dock="Top"
+            IsVisible="{Binding AobMakerHint.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+            Background="#113A7BD5" BorderBrush="#553A7BD5"
+            BorderThickness="0,0,0,1" Padding="12,4">
+      <Grid ColumnDefinitions="*,Auto">
+        <TextBlock Text="{Binding AobMakerHint.Text}" TextWrapping="Wrap" VerticalAlignment="Center" />
+        <Button Grid.Column="1" Content="✕" FontSize="11" Padding="5,0" Margin="8,0,0,0"
+                Command="{Binding AobMakerHint.DismissCommand}"
+                ToolTip.Tip="{StaticResource Push.HideTooltip}" />
+      </Grid>
     </Border>
 
     <!-- Bulk-lane busy hint. Shown while a long bulk op (snapshot /
@@ -760,6 +807,9 @@
                   <ContextMenu>
                     <MenuItem Header="{StaticResource Browser.CopyCeField}"
                               Command="{Binding Browser.CopyCeFieldCommand}" />
+                    <MenuItem Header="{StaticResource Browser.SendCeField}"
+                              ToolTip.Tip="{StaticResource Push.SendCeXmlTooltip}"
+                              Command="{Binding Browser.SendCeFieldCommand}" />
                     <Separator />
                     <!-- Per-cell clipboard helpers. Single-select only;
                          multi-select copy is a follow-up (would need to
@@ -922,6 +972,9 @@
                       <MenuItem Header="{StaticResource Inspector.CopyCeXmlInstance}"
                                 ToolTip.Tip="{StaticResource Inspector.CopyCeXmlInstanceTooltip}"
                                 Command="{Binding Inspector.CopyCeXmlInstanceCommand}" />
+                      <MenuItem Header="{StaticResource Inspector.SendCeXmlInstance}"
+                                ToolTip.Tip="{StaticResource Push.SendCeXmlTooltip}"
+                                Command="{Binding Inspector.SendCeXmlInstanceCommand}" />
                     </MenuFlyout>
                   </Button.Flyout>
                 </Button>
@@ -1244,6 +1297,9 @@
                         <MenuItem Header="{StaticResource Inspector.CopyCeFieldNodeRelative}"
                                   ToolTip.Tip="Root entry uses +offset (the field's offset within its parent) instead of an absolute address, so you can paste it directly under the parent struct in CE."
                                   Command="{Binding Inspector.CopyCeFieldNodeRelativeCommand}" />
+                        <MenuItem Header="{StaticResource Inspector.SendCeFieldNode}"
+                                  ToolTip.Tip="{StaticResource Push.SendCeXmlTooltip}"
+                                  Command="{Binding Inspector.SendCeFieldNodeCommand}" />
                         <Separator />
                         <!-- Inspector right-click reverse address
                              lookup. Pre-fills the Address Lookup tab's input

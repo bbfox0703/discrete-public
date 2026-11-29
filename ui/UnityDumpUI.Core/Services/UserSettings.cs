@@ -78,6 +78,26 @@ public sealed class UserSettings
     /// ticked script before it answers, and an unticked one is the user's to start.</summary>
     [JsonPropertyName("push_auto_activate")] public bool PushAutoActivate { get; set; }
 
+    /// <summary>The CE folder pushed scripts go into; null or blank =
+    /// <see cref="DefaultPushFolder"/>.</summary>
+    [JsonPropertyName("push_folder")] public string? PushFolder { get; set; }
+
+    /// <summary>Pushed scripts go to the root of CE's address list instead.</summary>
+    [JsonPropertyName("push_folder_off")] public bool PushFolderOff { get; set; }
+
+    /// <summary>The folder in force; null = none.</summary>
+    [JsonIgnore]
+    public string? EffectivePushFolder =>
+        PushFolderOff ? null : string.IsNullOrWhiteSpace(PushFolder) ? DefaultPushFolder : PushFolder.Trim();
+
+    /// <summary>A name no table is likely to use for anything else: AOBMaker plugins
+    /// before v20260930 take the first record of that name anywhere in the table.</summary>
+    public const string DefaultPushFolder = "Discrete (pushed)";
+
+    /// <summary>The "update AOBMaker" hints that were shown, space-separated, so each
+    /// is shown once.</summary>
+    [JsonPropertyName("aobmaker_hints_shown")] public string? AobMakerHintsShown { get; set; }
+
     /// <summary>Deep clone for safe mutation in the Settings dialog
     /// without affecting the active in-memory copy until the user hits
     /// Apply / OK.</summary>
@@ -104,6 +124,9 @@ public sealed class UserSettings
         ExportMinStringLength        = ExportMinStringLength,
         ExportFillEmptyArraySlots    = ExportFillEmptyArraySlots,
         PushAutoActivate             = PushAutoActivate,
+        PushFolder                   = PushFolder,
+        PushFolderOff                = PushFolderOff,
+        AobMakerHintsShown           = AobMakerHintsShown,
         ExportEditableStringRecords  = ExportEditableStringRecords,
     };
 }

@@ -113,7 +113,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SettingsStore   = new UserSettingsStore(logger: _logger);
         _settings       = new UserSettings();
         Snapshot        = new SnapshotViewModel(_backend, _logger, SettingsStore, _settings, BulkGate);
-        _ = LoadUserSettingsAsync();
         Snapshot.NavigateToInspectorRequested     += OnSnapshotNavigateToInspector;
         Snapshot.NavigateToAddressLookupRequested += OnSnapshotNavigateToAddressLookup;
 
@@ -153,20 +152,34 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Browser.ExportOptionsChanged += OnBrowserExportOptionsChanged;
         AddressLookup.AobMaker = _aobMaker;  // Send-to-CE button
         _aobMaker.AvailabilityChanged += OnAobMakerAvailabilityChanged;
-        // Opportunistic startup probe so the connection-bar status text
-        // can show "AOBMaker plugin: connected" without waiting for the
-        // user to click anything. Fire-and-forget; failure is silent
-        // (IsAobMakerAvailable stays false, which is the correct initial
-        // state).
-        _ = _aobMaker.CheckAvailabilityAsync();
 
         // AOBMaker standalone-app pipe (\\.\pipe\AOBMaker → GenerateAob). Same
         // shape as the CE-plugin bridge above but a separate process / pipe:
         // when it's up, "Copy: aobscan" / "Push aobscan to CE" ask it for a
-        // UNIQUE AOB instead of the DLL method-prologue pattern. Opportunistic
-        // startup probe so the indicator reflects reality without a click.
+        // UNIQUE AOB instead of the DLL method-prologue pattern.
         _aobMakerApp = new AobMakerAppClient(_logger);
         _aobMakerApp.AvailabilityChanged += OnAobMakerAppAvailabilityChanged;
+
+        _aobMaker.PushFolder = _settings.EffectivePushFolder;
+        PushGuard = new CePushGuard(() => _aobMaker, () => _backend.ConnectedGamePid);
+        CeSender  = new CeXmlSender(_aobMakerApp, _aobMaker, PushGuard);
+        AddressLookup.PushGuard = PushGuard;
+        Browser.CeSender        = CeSender;
+        Inspector.CeSender      = CeSender;
+        AobMakerHint = new AobMakerUpdateHint(
+            () => Snapshot.Settings.AobMakerHintsShown,
+            keys => { Snapshot.Settings.AobMakerHintsShown = keys; ScheduleSettingsSave(); });
+        _aobMaker.PluginBuildChanged += OnAobMakerPluginBuildChanged;
+        _aobMakerApp.BuildChanged    += OnAobMakerAppBuildChanged;
+
+        // The load can finish before it returns, and it hands settings to
+        // everything built so far.
+        _ = LoadUserSettingsAsync();
+
+        // Opportunistic startup probes so the connection-bar indicators reflect
+        // reality without a click. Fire-and-forget; a failure leaves them at
+        // "not connected". They raise the events subscribed to above.
+        _ = _aobMaker.CheckAvailabilityAsync();
         _ = _aobMakerApp.CheckAvailabilityAsync();
 
         // Handoff from the Address Lookup tab back to the
@@ -419,6 +432,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryInit,
                 $"UserSettings load failed: {ex.Message}");
         }
+        ApplyPushFolder();
+        AobMakerHint.Start();
     }
 
     /// <summary>An Export-options knob changed — debounce-persist the full
@@ -439,6 +454,50 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             ScheduleSettingsSave();
         }
     }
+
+    /// <summary>Whether pushed scripts go into one CE folder.</summary>
+    public bool PushFolderEnabled
+    {
+        get => !Snapshot.Settings.PushFolderOff;
+        set
+        {
+            if (PushFolderEnabled == value) return;
+            Snapshot.Settings.PushFolderOff = !value;
+            ApplyPushFolder();
+            ScheduleSettingsSave();
+        }
+    }
+
+    /// <summary>The folder's name; blank = <see cref="UserSettings.DefaultPushFolder"/>.</summary>
+    public string PushFolderName
+    {
+        get => Snapshot.Settings.PushFolder ?? string.Empty;
+        set
+        {
+            string? name = string.IsNullOrWhiteSpace(value) ? null : value;
+            if (Snapshot.Settings.PushFolder == name) return;
+            Snapshot.Settings.PushFolder = name;
+            ApplyPushFolder();
+            ScheduleSettingsSave();
+        }
+    }
+
+    private void ApplyPushFolder()
+    {
+        _aobMaker.PushFolder = Snapshot.Settings.EffectivePushFolder;
+        OnPropertyChanged(nameof(PushFolderEnabled));
+        OnPropertyChanged(nameof(PushFolderName));
+    }
+
+    /// <summary>Holds a push while CE is not on the connected game. The dialogs have
+    /// their own.</summary>
+    public CePushGuard PushGuard { get; }
+
+    /// <summary>"Send to CE" for a CE XML table.</summary>
+    public CeXmlSender CeSender { get; }
+
+    /// <summary>The one-time "update AOBMaker" hint.</summary>
+    public AobMakerUpdateHint AobMakerHint { get; }
 
     private void ScheduleSettingsSave()
     {
@@ -1335,7 +1394,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"AOBMaker plugin: {(isAvailable ? "available" : "unavailable")}");
         });
+        // Waits for the request that raised this event to leave the pipe.
+        if (isAvailable) _ = _aobMaker.DetectBuildAsync();
     }
+
+    private void OnAobMakerPluginBuildChanged(object? sender, AobMakerPluginBuild build) =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => AobMakerHint.OnPluginBuild(build));
+
+    private void OnAobMakerAppBuildChanged(object? sender, AobMakerAppBuild build) =>
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => AobMakerHint.OnAppBuild(build));
 
     /// <summary>Re-probe the AOBMaker pipe on demand (titlebar ↻ button) so the
     /// status updates immediately after the user loads the plugin in CE,
@@ -1347,6 +1414,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         bool ok = await _aobMaker.CheckAvailabilityAsync().ConfigureAwait(true);
         IsAobMakerAvailable = ok;
+        if (ok) await _aobMaker.DetectBuildAsync().ConfigureAwait(true);
     }
 
     /// <summary>Reacts to AOBMaker standalone-app pipe availability transitions.
@@ -2039,8 +2107,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _ = _pipe.DisposeAsync();
         _ = _bulkPipe.DisposeAsync();
         _aobMaker.AvailabilityChanged -= OnAobMakerAvailabilityChanged;
+        _aobMaker.PluginBuildChanged  -= OnAobMakerPluginBuildChanged;
         _aobMaker.Dispose();
         _aobMakerApp.AvailabilityChanged -= OnAobMakerAppAvailabilityChanged;
+        _aobMakerApp.BuildChanged        -= OnAobMakerAppBuildChanged;
         _aobMakerApp.Dispose();
         _logger.Dispose();
     }

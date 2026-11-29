@@ -1,22 +1,29 @@
 // AobMakerAppClient.cs — client for the AOBMaker *standalone app*.
 //
 // Distinct from AobMakerBridge (the AOBMaker *CE plugin* on
-// \\.\pipe\AOBMakerCEBridge). The standalone app listens on \\.\pipe\AOBMaker;
-// this client uses one command of it:
+// \\.\pipe\AOBMakerCEBridge). The standalone app listens on \\.\pipe\AOBMaker.
+// The commands this client uses:
 //
 //   GenerateAob — module + address → a UNIQUE AOB (Mode D). The app attaches
 //                 to the target game (usermode ReadProcessMemory), seeds Iced
 //                 on the requested instruction, and expands the pattern until
 //                 it matches exactly once in the module. Takes a few seconds.
 //
-// The app answers GenerateAob only for the same Windows user at the same or a
-// higher integrity level than its own; otherwise the reply's message starts with
+//   ImportCheatTableXml — a CE <CheatTable> → records in CE, which the app builds
+//                 through its CE plugin. CeTableImport.cs has the outcomes.
+//
+// The app answers both only for the same Windows user at the same or a higher
+// integrity level than its own; otherwise the reply's message starts with
 // "Rejected:". The pipe itself is open to everyone, so a successful probe does
 // not mean a request will be served.
 //
 // Transport and overlap rules: AobMakerPipe.cs.
 
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -63,10 +70,11 @@ public sealed class GenerateAobResult
     /// </summary>
     public int     InjectionOffset { get; init; }
 
-    /// <summary>Number of module hits for the pattern (<c>1</c> = unique).</summary>
+    /// <summary>Number of module hits for the pattern (<c>1</c> = unique); 0 when the
+    /// reply does not say.</summary>
     public int     MatchCount { get; init; }
 
-    /// <summary>Resolved module name (e.g. <c>GameAssembly.dll</c>).</summary>
+    /// <summary>The module the app scanned, as its reply names it; null when it does not.</summary>
     public string? Module { get; init; }
 
     /// <summary>Human-readable message / error reason.</summary>
@@ -79,6 +87,22 @@ public sealed class GenerateAobResult
     /// for it only costs time.</summary>
     public bool FailureIsAboutTheApp =>
         Failure is not (GenerateAobFailure.None or GenerateAobFailure.NotCode or GenerateAobFailure.Failed);
+
+    /// <summary>True when the reply itself says the pattern occurs once, in
+    /// <paramref name="methodModule"/>.</summary>
+    public bool IsUniqueIn(string methodModule) =>
+        Success && !string.IsNullOrEmpty(Aob) && MatchCount == 1 && SameModule(Module, methodModule);
+
+    /// <summary>What a successful reply lacks for <see cref="IsUniqueIn"/>.</summary>
+    public string DescribeNotUnique(string methodModule) =>
+        string.IsNullOrEmpty(Module) ? "the AOBMaker app's reply does not name the module it scanned."
+        : !SameModule(Module, methodModule) ? $"the AOBMaker app's pattern is for {Module}, and the method is in {methodModule}."
+        : MatchCount == 0 ? $"the AOBMaker app's reply does not say how often its pattern occurs in {Module}."
+        : $"the AOBMaker app's pattern occurs {MatchCount} times in {Module}.";
+
+    private static bool SameModule(string? a, string b) =>
+        !string.IsNullOrWhiteSpace(a)
+        && string.Equals(Path.GetFileName(a.Trim()), Path.GetFileName(b.Trim()), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Why there is no unique AOB, and what to do about it. One sentence or
     /// two, without line breaks of its own.</summary>
@@ -124,6 +148,23 @@ public interface IAobMakerAppClient
                                              uint? processId = null,
                                              string? processName = null,
                                              CancellationToken ct = default);
+
+    /// <summary>
+    /// Have the app build a <c>&lt;CheatTable&gt;</c> in CE, at the root of the address
+    /// list, unticked. Takes up to minutes; a cancelled or timed-out import may go on
+    /// in the app, and nothing is rolled back.
+    /// </summary>
+    Task<CeTableImportResult> ImportCheatTableXmlAsync(string xml, string description,
+                                                       CancellationToken ct = default);
+}
+
+/// <summary>What the app's replies say about its age. There is no version to read.</summary>
+public enum AobMakerAppBuild
+{
+    Unknown,
+    /// <summary>Drops parts of an import without a word, and answers no unknown command.</summary>
+    BeforeV20260930,
+    V20260930OrLater,
 }
 
 public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
@@ -134,13 +175,31 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
     /// seconds on a large GameAssembly.dll.</summary>
     private const int GenerateTimeoutMs = 30_000;
 
+    /// <summary>The app sends the table on in parts and gives CE a minute for each.</summary>
+    private const int ImportTimeoutMs = 600_000;
+    private const int ProbeTimeoutMs  = 2_000;
+
     private const string TypeGenerateAob = "GenerateAob";
-    private const string RejectedPrefix  = "Rejected:";
+    private const string TypeImport      = "ImportCheatTableXml";
+    /// <summary>Not a command. The app answers it with an error from v20260930 on, and
+    /// not at all before.</summary>
+    private const string TypeAgeProbe    = "DiscreteBuildProbe";
+    private const string TypeError       = "Error";
+    internal const string RejectedPrefix = "Rejected:";
     private const string NotCodePrefix   = "Not code:";
 
     private readonly FileLogger?  _logger;
     private readonly AobMakerPipe _pipe;
     private readonly int          _generateTimeoutMs;
+    private readonly int          _importTimeoutMs;
+    private readonly int          _probeTimeoutMs;
+    private int                   _build;
+
+    /// <summary>What the replies said so far; forgotten when the pipe goes away.</summary>
+    public AobMakerAppBuild Build => (AobMakerAppBuild)Volatile.Read(ref _build);
+
+    /// <summary>Fires when <see cref="Build"/> changes; the argument is the new value.</summary>
+    public event EventHandler<AobMakerAppBuild>? BuildChanged;
 
     public bool IsAvailable => _pipe.IsAvailable;
     public event EventHandler<bool>? AvailabilityChanged;
@@ -151,12 +210,20 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
     internal AobMakerAppClient(FileLogger? logger, string pipeNameOverride,
                                int generateTimeoutMs = GenerateTimeoutMs,
                                int connectTimeoutMs = AobMakerPipe.DefaultConnectTimeoutMs,
-                               Func<string, bool>? pipeExists = null)
+                               Func<string, bool>? pipeExists = null,
+                               int importTimeoutMs = ImportTimeoutMs,
+                               int probeTimeoutMs = ProbeTimeoutMs)
     {
         _logger            = logger;
         _generateTimeoutMs = generateTimeoutMs;
+        _importTimeoutMs   = importTimeoutMs;
+        _probeTimeoutMs    = probeTimeoutMs;
         _pipe              = new AobMakerPipe(pipeNameOverride, connectTimeoutMs, pipeExists);
-        _pipe.AvailabilityChanged += v => AvailabilityChanged?.Invoke(this, v);
+        _pipe.AvailabilityChanged += v =>
+        {
+            if (!v) NoteBuild(AobMakerAppBuild.Unknown);
+            AvailabilityChanged?.Invoke(this, v);
+        };
     }
 
     // ---------- Public API ----------------------------------------------
@@ -176,14 +243,14 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
         if (string.IsNullOrEmpty(address))
             return GenerateAobResult.Fail(GenerateAobFailure.Failed, "address must not be empty");
 
-        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new AobMakerAppMessage
+        byte[] request = Encode(new AobMakerAppMessage
         {
             Type        = TypeGenerateAob,
             Module      = string.IsNullOrEmpty(module) ? null : module,
             Address     = address,
             ProcessId   = processId,
             ProcessName = string.IsNullOrEmpty(processName) ? null : processName,
-        }, AobMakerAppJsonContext.Default.AobMakerAppMessage);
+        });
 
         AobMakerPipeReply raw = await _pipe.ExchangeAsync(request, _generateTimeoutMs, ct).ConfigureAwait(false);
         GenerateAobResult result = raw.Payload is null
@@ -196,7 +263,7 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
                 AobMakerPipeFailure.Cancelled    => GenerateAobFailure.Cancelled,
                 _                                => GenerateAobFailure.NoReply,
             }, raw.Detail)
-            : Interpret(raw.Payload, module);
+            : Interpret(raw.Payload);
 
         Log($"AobMakerApp {TypeGenerateAob} → {module}!{address} pid={processId?.ToString() ?? "-"}: "
             + (result.Success
@@ -205,17 +272,121 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
         return result;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>An app before v20260930 would import the table without parts of it and
+    /// say nothing, so its age is asked first, until it is known to be new enough.</remarks>
+    public async Task<CeTableImportResult> ImportCheatTableXmlAsync(string xml, string description,
+                                                                    CancellationToken ct = default)
+    {
+        byte[] request = await Task.Run(() => Encode(new AobMakerAppMessage
+        {
+            Type        = TypeImport,
+            Description = description,
+            Xml         = xml,
+        }), CancellationToken.None).ConfigureAwait(false);
+
+        CeTableImportResult result = await SendImportAsync(request, ct).ConfigureAwait(false);
+        Log($"AobMakerApp {TypeImport} → '{description}' ({xml.Length:N0} chars): {result.Failure}"
+            + $" created={result.Created?.ToString() ?? "-"} nothingCreated={result.NothingCreated}"
+            + (string.IsNullOrEmpty(result.Message) ? string.Empty : $" ({result.Message})"));
+        return result;
+    }
+
+    private async Task<CeTableImportResult> SendImportAsync(byte[] request, CancellationToken ct)
+    {
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        if (lease is null) return CeTableImportResult.Nothing(CeTableImportFailure.Cancelled);
+        if (request.Length > AobMakerPipe.MaxMessageSize)
+            return CeTableImportResult.Nothing(CeTableImportFailure.TooLarge,
+                $"{request.Length:N0} bytes, and AOBMaker takes at most {AobMakerPipe.MaxMessageSize:N0}");
+
+        if (Build != AobMakerAppBuild.V20260930OrLater)
+        {
+            AobMakerPipeReply probe = await lease.ExchangeAsync(
+                Encode(new AobMakerAppMessage { Type = TypeAgeProbe }), _probeTimeoutMs, ct).ConfigureAwait(false);
+            switch (probe.Failure)
+            {
+                case AobMakerPipeFailure.None:
+                    NoteBuild(AobMakerAppBuild.V20260930OrLater);
+                    break;
+                case AobMakerPipeFailure.NoReply or AobMakerPipeFailure.TimedOut when probe.Delivered:
+                    NoteBuild(AobMakerAppBuild.BeforeV20260930);
+                    break;
+                default:
+                    return CeTableImportResult.Nothing(Map(probe.Failure), probe.Detail);
+            }
+        }
+        if (Build == AobMakerAppBuild.BeforeV20260930)
+            return CeTableImportResult.Nothing(CeTableImportFailure.TooOld);
+
+        AobMakerPipeReply raw = await lease.ExchangeAsync(request, _importTimeoutMs, ct).ConfigureAwait(false);
+        if (raw.Payload is null)
+            return new CeTableImportResult { Failure = Map(raw.Failure), Message = raw.Detail, NothingCreated = !raw.Delivered };
+
+        AobMakerAppMessage? reply = Parse(raw.Payload);
+        if (reply is null) return new CeTableImportResult { Failure = CeTableImportFailure.NoReply };
+        if (reply.Success == true)
+        {
+            return new CeTableImportResult
+            {
+                Created = reply.TotalCreated,
+                Message = reply.Message,
+                Dropped = reply.Dropped?.Select(d => new CeTableDropped(d.Element, d.RecordCount, d.FirstDescription)).ToList(),
+            };
+        }
+        string message = reply.Message ?? "it gave no reason";
+        return new CeTableImportResult
+        {
+            Failure = message.StartsWith(RejectedPrefix, StringComparison.Ordinal)
+                ? CeTableImportFailure.Rejected : CeTableImportFailure.Failed,
+            Message        = message,
+            Created        = reply.TotalCreated,
+            NothingCreated = reply.Type == TypeError || CeTableImportResult.SaysNothingCreated(reply.TotalCreated, message),
+        };
+    }
+
     // ---------- Internals -----------------------------------------------
 
-    /// <summary>Builds before v20260930 leave <c>success</c> out when it is false.</summary>
-    private static GenerateAobResult Interpret(byte[] payload, string module)
+    private static CeTableImportFailure Map(AobMakerPipeFailure failure) => failure switch
     {
-        AobMakerAppMessage? reply = null;
-        try { reply = JsonSerializer.Deserialize(payload, AobMakerAppJsonContext.Default.AobMakerAppMessage); }
-        catch (JsonException) { /* reported as no reply */ }
-        if (reply is null) return GenerateAobResult.Fail(GenerateAobFailure.NoReply);
+        AobMakerPipeFailure.Absent       => CeTableImportFailure.NotRunning,
+        AobMakerPipeFailure.Busy         => CeTableImportFailure.Busy,
+        AobMakerPipeFailure.AccessDenied => CeTableImportFailure.Rejected,
+        AobMakerPipeFailure.TooLarge     => CeTableImportFailure.TooLarge,
+        AobMakerPipeFailure.TimedOut     => CeTableImportFailure.TimedOut,
+        AobMakerPipeFailure.Cancelled    => CeTableImportFailure.Cancelled,
+        _                                => CeTableImportFailure.NoReply,
+    };
 
-        if (!reply.Success || string.IsNullOrEmpty(reply.Aob))
+    private void NoteBuild(AobMakerAppBuild build)
+    {
+        if (Interlocked.Exchange(ref _build, (int)build) == (int)build) return;
+        Log($"AobMakerApp build: {build}");
+        BuildChanged?.Invoke(this, build);
+    }
+
+    /// <summary>Relaxed escaping: the default one writes each angle bracket of a table
+    /// as six bytes, and the request has a size limit.</summary>
+    internal static byte[] Encode(AobMakerAppMessage message) =>
+        JsonSerializer.SerializeToUtf8Bytes(message, AobMakerAppJsonContext.Relaxed.AobMakerAppMessage);
+
+    private static AobMakerAppMessage? Parse(byte[] payload)
+    {
+        try { return JsonSerializer.Deserialize(payload, AobMakerAppJsonContext.Default.AobMakerAppMessage); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>Builds before v20260930 leave <c>success</c> out when it is false.</summary>
+    private GenerateAobResult Interpret(byte[] payload)
+    {
+        AobMakerAppMessage? reply = Parse(payload);
+        if (reply is null) return GenerateAobResult.Fail(GenerateAobFailure.NoReply);
+        if (reply.Success is null)
+            NoteBuild(AobMakerAppBuild.BeforeV20260930);
+        else if (reply.Success == false)
+            NoteBuild(AobMakerAppBuild.V20260930OrLater);
+
+        if (reply.Success != true || string.IsNullOrEmpty(reply.Aob))
         {
             string message = reply.Message ?? "it could not generate a unique AOB";
             return GenerateAobResult.Fail(
@@ -229,7 +400,7 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
             Aob             = reply.Aob,
             InjectionOffset = reply.InjectionOffset,
             MatchCount      = reply.MatchCount,
-            Module          = reply.Module ?? module,
+            Module          = reply.Module,
             Message         = reply.Message,
         };
     }
@@ -240,8 +411,8 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
 }
 
 /// <summary>
-/// Wire model for the GenerateAob request/response — every field optional
-/// except <c>type</c>. The app ignores unknown extras, so one class serves
+/// Wire model for the app's requests and replies — every field optional
+/// except <c>type</c>. Both sides ignore unknown extras, so one class serves
 /// both directions.
 /// </summary>
 internal sealed class AobMakerAppMessage
@@ -265,10 +436,18 @@ internal sealed class AobMakerAppMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProcessName { get; set; }
 
+    [JsonPropertyName("description")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; set; }
+
+    [JsonPropertyName("xml")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Xml { get; set; }
+
     // ----- response -----
     [JsonPropertyName("success")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool Success { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Success { get; set; }
 
     [JsonPropertyName("aob")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -295,6 +474,22 @@ internal sealed class AobMakerAppMessage
     [JsonPropertyName("aoblen")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? AobLen { get; set; }
+
+    [JsonPropertyName("totalCreated")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TotalCreated { get; set; }
+
+    [JsonPropertyName("dropped")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<AobMakerDroppedWire>? Dropped { get; set; }
+}
+
+/// <summary>One element of an import reply's <c>dropped[]</c>.</summary>
+internal sealed class AobMakerDroppedWire
+{
+    [JsonPropertyName("element")]          public string  Element          { get; set; } = string.Empty;
+    [JsonPropertyName("recordCount")]      public int     RecordCount      { get; set; }
+    [JsonPropertyName("firstDescription")] public string? FirstDescription { get; set; }
 }
 
 [JsonSerializable(typeof(AobMakerAppMessage))]
@@ -303,4 +498,11 @@ internal sealed class AobMakerAppMessage
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 internal sealed partial class AobMakerAppJsonContext : JsonSerializerContext
 {
+    private static AobMakerAppJsonContext? _relaxed;
+    public static AobMakerAppJsonContext Relaxed => _relaxed ??= new(new JsonSerializerOptions
+    {
+        Encoder                = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        PropertyNamingPolicy   = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    });
 }

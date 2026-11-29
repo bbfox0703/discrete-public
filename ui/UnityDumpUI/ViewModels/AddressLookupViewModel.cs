@@ -279,6 +279,9 @@ public sealed partial class AddressLookupViewModel : ObservableObject
 
     public bool HasAobMaker => _aobMaker is not null;
 
+    /// <summary>Holds a push while CE is not on the connected game; null = no check.</summary>
+    public CePushGuard? PushGuard { get; set; }
+
     /// <summary>
     /// Target game pointer width in bytes (8 for x64, 4 for x86; 0 when unknown,
     /// which defaults to 8). Set by <c>MainWindowViewModel</c> from handshake so
@@ -303,12 +306,24 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             ErrorMessage = "Send to CE: lookup result has no instance/class to register.";
             return;
         }
+        await PushToCeAsync(r).ConfigureAwait(true);
+    }
 
+    private async Task PushToCeAsync(WhatIsAtResult r, bool anyway = false)
+    {
+        if (_aobMaker is null) return;
         IsBusy = true;
         ErrorMessage = null;
         SendStatus = null;
         try
         {
+            if (!anyway && PushGuard is { } guard
+                && !await guard.AllowsAsync(() => PushToCeAsync(r, anyway: true), () => IsBusy).ConfigureAwait(true))
+            {
+                SendStatus = CePushGuard.HeldText;
+                return;
+            }
+
             var req = new AddressLookupRequest
             {
                 Instance     = r.Instance!,
@@ -346,6 +361,9 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             else
             {
                 SendStatus = sent.DescribeCreated(payload.ParentDescription, autoActivate: false);
+                if (ReferenceEquals(sent, tree) && !string.IsNullOrWhiteSpace(_aobMaker.PushFolder))
+                    SendStatus += $" It is at the root of CE's address list, not in '{_aobMaker.PushFolder}': "
+                                + "AOBMaker cannot put a record tree into a folder.";
                 _logger.Write(Constants.LogCategoryView,
                     $"AddressLookupViewModel: sent '{payload.ParentDescription}' to CE ({payload.ChildRecords.Count} child record(s))");
             }
@@ -363,7 +381,8 @@ public sealed partial class AddressLookupViewModel : ObservableObject
     }
 
     /// <summary>The plugin cannot build a string record: hand the same table over as
-    /// CE XML, and say that nothing is in CE yet.</summary>
+    /// CE XML, and say that nothing is in CE yet. The AOBMaker app imports CE XML
+    /// through the very command this plugin lacks, so it cannot help here.</summary>
     private async Task CopyStringRecordXmlAsync(AddressLookupAaPayload payload)
     {
         const string why = "Send to CE: nothing was created — this AOBMaker CE plugin cannot build a string record "

@@ -115,6 +115,23 @@ public sealed class BackendAdapter : ILiveExportSource
     public bool TryGetConnectedGamePid(out uint pid)
         => _pipe.TryGetServerProcessId(out pid);
 
+    private uint _handshakePid;
+
+    /// <summary>
+    /// The connected game's process id, as the pipe and its handshake give it. Null
+    /// when disconnected, when neither says, or when they disagree.
+    /// </summary>
+    public uint? ConnectedGamePid
+    {
+        get
+        {
+            if (!IsConnected) return null;
+            uint told = _handshakePid;
+            if (!TryGetConnectedGamePid(out uint pid)) return told != 0 ? told : null;
+            return told == 0 || told == pid ? pid : null;
+        }
+    }
+
     public async Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
     {
         await _pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
@@ -133,6 +150,7 @@ public sealed class BackendAdapter : ILiveExportSource
     /// </summary>
     public void ReplacePipe(PipeClient newPipe, PipeClient? bulkPipe = null)
     {
+        _handshakePid = 0;
         _pipe = newPipe;
         _bulk = bulkPipe ?? newPipe;
     }
@@ -199,7 +217,9 @@ public sealed class BackendAdapter : ILiveExportSource
             PipeCommands.Handshake, args: null,
             ProtocolJsonContext.Default.RpcEnvelopeHandshakeResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
-        return env.Result ?? throw new PipeProtocolException("handshake returned no result");
+        HandshakeResult result = env.Result ?? throw new PipeProtocolException("handshake returned no result");
+        _handshakePid = result.Pid ?? 0;
+        return result;
     }
 
     /// <summary>

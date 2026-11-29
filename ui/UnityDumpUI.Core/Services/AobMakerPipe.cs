@@ -65,6 +65,10 @@ internal sealed class AobMakerPipe : IDisposable
 
     internal bool IsAvailable => _isAvailable;
 
+    /// <summary>Whether a server of this name is running, busy or not. Lists pipe
+    /// names; never connects.</summary>
+    internal bool Exists => _pipeExists(_pipeName);
+
     /// <summary>Fires once per <see cref="IsAvailable"/> transition; the argument is the new value.</summary>
     internal event Action<bool>? AvailabilityChanged;
 

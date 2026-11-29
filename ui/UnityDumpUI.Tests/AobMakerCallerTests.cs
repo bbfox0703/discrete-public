@@ -89,7 +89,7 @@ public class AobMakerCallerTests : IDisposable
         {
             Answer = _ => n++ == 0
                 ? GenerateAobResult.Fail(GenerateAobFailure.NotCode, "Not code: address 0x1")
-                : new GenerateAobResult { Success = true, Aob = "AA BB", MatchCount = 1 },
+                : new GenerateAobResult { Success = true, Aob = "AA BB", MatchCount = 1, Module = "GameAssembly.dll" },
         };
         MethodOverloadsViewModel vm = Overloads(pipe.Adapter, new FakeAobMakerBridge(), app, rows: 2);
         string? copied = null;
@@ -108,7 +108,7 @@ public class AobMakerCallerTests : IDisposable
     public async Task Sync01_AUniqueAob_LeavesTheScriptAndStatusAlone()
     {
         await using var pipe = await TeleportFakePipe.StartAsync(new[] { Il2cppPattern }, Ct);
-        var app = new FakeAobMakerApp { Answer = _ => new GenerateAobResult { Success = true, Aob = "AA BB", MatchCount = 1 } };
+        var app = new FakeAobMakerApp { Answer = _ => new GenerateAobResult { Success = true, Aob = "AA BB", MatchCount = 1, Module = "GameAssembly.dll" } };
         var bridge = new FakeAobMakerBridge();
         MethodOverloadsViewModel vm = Overloads(pipe.Adapter, bridge, app);
 

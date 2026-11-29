@@ -175,6 +175,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// </summary>
     public IAobMakerBridge? AobMaker { get; set; }
 
+    /// <summary>"Send to CE" for a CE XML table; null = the commands are not there.</summary>
+    public CeXmlSender? CeSender { get; set; }
+
     /// <summary>
     /// Game-process pointer size (4 on x86 / WOW64, 8 on x64), from the
     /// handshake. Drives the managed-String header offsets in the
@@ -697,6 +700,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasSelectedInstance))]
     [NotifyCanExecuteChangedFor(nameof(CopyCeXmlInstanceCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SendCeXmlInstanceCommand))]
     private InstanceItem? _selectedInstance;
 
     public bool HasSelectedInstance => SelectedInstance is not null;
@@ -750,6 +754,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyCeFieldNodeCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SendCeFieldNodeCommand))]
     private WalkedFieldNode? _selectedNode;
 
     // ---------- Auto refresh ---------------------------------------------
@@ -1759,12 +1764,21 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// rooted here" context-menu item.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanCopyInstance))]
-    private async Task CopyCeXmlInstanceAsync()
-    {
-        if (CopyToClipboardAsync is null || SelectedInstance is null || !HasTarget) return;
+    private Task CopyCeXmlInstanceAsync() => ExportCeXmlInstanceAsync(toCe: false);
 
-        string ns   = TargetNamespace ?? string.Empty;
-        string name = TargetName!;
+    /// <summary>The same table, sent into CE instead of copied.</summary>
+    [RelayCommand(CanExecute = nameof(CanCopyInstance))]
+    private Task SendCeXmlInstanceAsync() => ExportCeXmlInstanceAsync(toCe: true);
+
+    private Task ExportCeXmlInstanceAsync(bool toCe) =>
+        SelectedInstance is { } row && HasTarget
+            ? ExportCeXmlInstanceAsync(toCe, row.Address, TargetAssembly, TargetNamespace ?? string.Empty, TargetName!, TargetLabel)
+            : Task.CompletedTask;
+
+    private async Task ExportCeXmlInstanceAsync(bool toCe, string address, string? targetAssembly, string ns, string name,
+                                                string label, bool anyway = false)
+    {
+        if (toCe ? CeSender is null : CopyToClipboardAsync is null) return;
 
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
@@ -1774,12 +1788,19 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         IsExporting = true;
         try
         {
+            if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
+                    () => ExportCeXmlInstanceAsync(toCe, address, targetAssembly, ns, name, label, anyway: true),
+                    () => IsExporting, ct).ConfigureAwait(true))
+            {
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
+                return;
+            }
             // Same assembly-resolution fallback as the expansion / node-copy
             // paths — the class may live in a different image than the
             // target assembly name suggests (Unity primitives, etc.).
-            string[] candidates = BuildAssemblyCandidates(TargetAssembly, ns);
+            string[] candidates = BuildAssemblyCandidates(targetAssembly, ns);
             GetClassInfoResult? info = null;
-            string usedAssembly = TargetAssembly ?? "Assembly";
+            string usedAssembly = targetAssembly ?? "Assembly";
             foreach (string asm in candidates)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1801,11 +1822,16 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
             string xml = await CeXmlExporter.RenderAsync(
-                SelectedInstance.Address, info, ancestors: null,
+                address, info, ancestors: null,
                 usedAssembly, options, _backend, ct, progress)
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (toCe)
+            {
+                await SendToCeAsync(xml, $"{label} @ {address}", myCts).ConfigureAwait(true);
+                return;
+            }
             bool copied = await ClipboardCopy.ReportAsync(
                 CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
@@ -1816,7 +1842,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             }
             CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
             _logger.Write(Constants.LogCategoryView,
-                $"copy CE XML instance {TargetLabel} @ {SelectedInstance.Address} ({xml.Length} bytes)");
+                $"copy CE XML instance {label} @ {address} ({xml.Length} bytes)");
         }
         catch (OperationCanceledException)
         {
@@ -1846,10 +1872,23 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     private bool CanCopyInstance() => SelectedInstance is not null && HasTarget;
 
+    private async Task SendToCeAsync(string xml, string what, CancellationTokenSource myCts)
+    {
+        CopyCeXmlProgress = "sending to CE…";
+        string outcome = await CeSender!.SendAsync(xml, what, CopyToClipboardAsync, myCts.Token).ConfigureAwait(true);
+        if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = outcome;
+        _logger.Write(Constants.LogCategoryView, $"send CE XML {what} ({xml.Length} bytes): {CeSender.Status}");
+    }
+
     /// <summary>"Copy CE field" — each selected node becomes a STANDALONE subtree
     /// rooted at its own ABSOLUTE storage address (paste anywhere in CE).</summary>
     [RelayCommand(CanExecute = nameof(CanCopyNode))]
-    private Task CopyCeFieldNodeAsync() => CopyCeFieldNodeCoreAsync(rootAsOffset: false);
+    private Task CopyCeFieldNodeAsync() => ExportCeFieldNodesAsync(toCe: false, rootAsOffset: false);
+
+    /// <summary>The same subtrees, sent into CE instead of copied. There is no
+    /// relative-root form: an import always builds at the root of the address list.</summary>
+    [RelayCommand(CanExecute = nameof(CanCopyNode))]
+    private Task SendCeFieldNodeAsync() => ExportCeFieldNodesAsync(toCe: true, rootAsOffset: false);
 
     /// <summary>"Copy CE field (relative root)" — same subtree, but the TOP entry
     /// is addressed as <c>+{offset}</c> (the field's offset within its parent)
@@ -1857,11 +1896,11 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// parent struct in CE and resolve there (e.g. a <c>member</c> field at +28
     /// pasted under its <c>team</c> parent). Children stay relative beneath it.</summary>
     [RelayCommand(CanExecute = nameof(CanCopyNode))]
-    private Task CopyCeFieldNodeRelativeAsync() => CopyCeFieldNodeCoreAsync(rootAsOffset: true);
+    private Task CopyCeFieldNodeRelativeAsync() => ExportCeFieldNodesAsync(toCe: false, rootAsOffset: true);
 
-    private async Task CopyCeFieldNodeCoreAsync(bool rootAsOffset)
+    private Task ExportCeFieldNodesAsync(bool toCe, bool rootAsOffset)
     {
-        if (CopyToClipboardAsync is null) return;
+        if (toCe ? CeSender is null : CopyToClipboardAsync is null) return Task.CompletedTask;
 
         // Multi-select preferred — falls back to the singular SelectedNode
         // when the View hasn't wired the accessor (tests) or only one row
@@ -1870,8 +1909,24 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         IReadOnlyList<WalkedFieldNode> nodes = GetSelectedNodes?.Invoke() ?? Array.Empty<WalkedFieldNode>();
         if (nodes.Count == 0 && SelectedNode is not null)
             nodes = new[] { SelectedNode };
-        if (nodes.Count == 0) return;
 
+        var built = new List<(WalkedField field, string absoluteAddress)>(nodes.Count);
+        foreach (WalkedFieldNode n in nodes)
+        {
+            string? rootAddr = NodeRootAddress(n);
+            if (string.IsNullOrEmpty(rootAddr)) continue;
+            built.Add((n.ToWalkedField(), rootAddr!));
+        }
+        if (built.Count == 0) return Task.CompletedTask;
+        string summary = built.Count == 1
+            ? $"{nodes[0].Name} @ {(rootAsOffset ? "+" + nodes[0].Offset.ToString("X") : built[0].absoluteAddress)}"
+            : $"{built.Count} nodes";
+        return ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, TargetAssembly);
+    }
+
+    private async Task ExportCeFieldNodesAsync(bool toCe, bool rootAsOffset,
+        List<(WalkedField field, string absoluteAddress)> built, string summary, string? targetAssembly, bool anyway = false)
+    {
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
         _exportCts = myCts;
@@ -1880,16 +1935,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         IsExporting = true;
         try
         {
-            ExportOptions options = ResolveExportOptions();
-
-            var built = new List<(WalkedField field, string absoluteAddress)>(nodes.Count);
-            foreach (WalkedFieldNode n in nodes)
+            if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
+                    () => ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, targetAssembly, anyway: true),
+                    () => IsExporting, ct).ConfigureAwait(true))
             {
-                string? rootAddr = NodeRootAddress(n);
-                if (string.IsNullOrEmpty(rootAddr)) continue;
-                built.Add((n.ToWalkedField(), rootAddr!));
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
+                return;
             }
-            if (built.Count == 0) return;
+            ExportOptions options = ResolveExportOptions();
 
             CopyCeXmlProgress = "exporting…";
             var progress = new Progress<int>(n =>
@@ -1898,10 +1951,15 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                     CopyCeXmlProgress = $"exporting… {n:N0} entries";
             });
             string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
-                built, TargetAssembly, options, _backend, ct, progress, rootAsOffset)
+                built, targetAssembly, options, _backend, ct, progress, rootAsOffset)
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (toCe)
+            {
+                await SendToCeAsync(xml, summary, myCts).ConfigureAwait(true);
+                return;
+            }
             bool copied = await ClipboardCopy.ReportAsync(
                 CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
@@ -1911,9 +1969,6 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 return;
             }
             CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
-            string summary = built.Count == 1
-                ? $"{nodes[0].Name} @ {(rootAsOffset ? "+" + nodes[0].Offset.ToString("X") : built[0].absoluteAddress)}"
-                : $"{built.Count} nodes";
             _logger.Write(Constants.LogCategoryView,
                 $"copy CE field node {summary} ({xml.Length} bytes, depth={options.DrilldownDepth}, relRoot={rootAsOffset})");
         }

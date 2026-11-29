@@ -28,6 +28,13 @@ internal sealed class FakeAobMakerBridge : IAobMakerBridge
     public int CheckAvailabilityCount { get; private set; }
     public List<(string FileName, string Content)> Files { get; } = new();
     public List<(string Description, string Script, bool AutoActivate)> Scripts { get; } = new();
+    /// <summary>The folder each script create went into; null = the root.</summary>
+    public List<string?> Folders { get; } = new();
+    public string? PushFolder { get; set; }
+    /// <summary>What CE has open; null = the plugin cannot say.</summary>
+    public CeAttachedProcess? Attached { get; set; }
+    public int AttachQuestions { get; private set; }
+    public int Exclusive { get; private set; }
     public List<(string Description, IReadOnlyList<AaScriptChildRecord> Records)> ScriptsWithRecords { get; } = new();
     public List<(string Description, IReadOnlyList<CeRecordNode> Nodes)> Trees { get; } = new();
     public List<string> Navigations { get; } = new();
@@ -47,9 +54,22 @@ internal sealed class FakeAobMakerBridge : IAobMakerBridge
             ? r : new AobMakerResult(AobMakerOutcome.Ok));
     }
 
-    public Task<AobMakerResult> CreateAAScriptAsync(string description, string script, bool autoActivate = false,
-                                                    CancellationToken ct = default)
+    public Task<CeAttachedProcess?> GetAttachedProcessAsync(CancellationToken ct = default)
     {
+        ++AttachQuestions;
+        return Task.FromResult(Attached);
+    }
+
+    public Task<T> RunExclusiveAsync<T>(Func<Task<T>> work, CancellationToken ct = default)
+    {
+        ++Exclusive;
+        return work();
+    }
+
+    public Task<AobMakerResult> CreateAAScriptAsync(string description, string script, bool autoActivate = false,
+                                                    bool atRoot = false, CancellationToken ct = default)
+    {
+        Folders.Add(atRoot ? null : PushFolder);
         Scripts.Add((description, script, autoActivate));
         return OnCreateScript is { } f ? f(ct) : Task.FromResult(CreateResult);
     }
@@ -58,6 +78,7 @@ internal sealed class FakeAobMakerBridge : IAobMakerBridge
         IReadOnlyList<AaScriptChildRecord> records, bool autoActivate = false, bool hideChildren = true,
         CancellationToken ct = default)
     {
+        Folders.Add(PushFolder);
         ScriptsWithRecords.Add((description, records));
         return Task.FromResult(CreateResult);
     }
@@ -99,6 +120,15 @@ internal sealed class FakeAobMakerApp : IAobMakerAppClient
     {
         Requests.Add(address);
         return Task.FromResult(Answer(address));
+    }
+
+    public CeTableImportResult ImportResult { get; set; } = new() { Created = 1 };
+    public List<string> Imports { get; } = new();
+
+    public Task<CeTableImportResult> ImportCheatTableXmlAsync(string xml, string description, CancellationToken ct = default)
+    {
+        Imports.Add(xml);
+        return Task.FromResult(ImportResult);
     }
 }
 

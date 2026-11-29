@@ -13,6 +13,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -135,6 +136,22 @@ public sealed class CeRecordNode
     public bool Collapsed { get; init; }
 }
 
+/// <summary>The process Cheat Engine has open; <see cref="ProcessId"/> 0 = none.</summary>
+/// <param name="ProcessName">For display only: the plugin reads it through the ANSI
+/// API, so a name outside the code page arrives garbled.</param>
+public readonly record struct CeAttachedProcess(uint ProcessId, string ProcessName);
+
+/// <summary>What the plugin's replies say about its age. There is no version command.</summary>
+public enum AobMakerPluginBuild
+{
+    Unknown,
+    /// <summary>No record tree and no folder placement.</summary>
+    BeforeV20260813,
+    /// <summary>No activation result, and a folder name matches at any depth.</summary>
+    BeforeV20260930,
+    V20260930OrLater,
+}
+
 /// <summary>
 /// Bridge to AOBMaker's CE plugin. No method throws on a connect / IO / timeout
 /// failure: the outcome says what happened, so the rest of the UI keeps working
@@ -162,6 +179,28 @@ public interface IAobMakerBridge
     Task<bool> CheckAvailabilityAsync(CancellationToken ct = default);
 
     /// <summary>
+    /// The CE folder new scripts go into, with their child records; null or empty =
+    /// the root of the address list. The plugin reuses a group header of that name at
+    /// the root, or makes one; a plugin before
+    /// <see cref="AobMakerResult.GroupAtRootVersion"/> takes the first such record at
+    /// any depth, so the name has to be one nobody else uses. A record tree has no
+    /// folder: the plugin parents its records only to each other.
+    /// </summary>
+    string? PushFolder { get; set; }
+
+    /// <summary>Which process CE has open. Null when the plugin cannot say: not
+    /// there, busy, too slow, or it does not know the command.</summary>
+    Task<CeAttachedProcess?> GetAttachedProcessAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// Run <paramref name="work"/> while no request of this bridge uses the plugin's
+    /// pipe. The plugin serves one client at a time, so a program that drives it on
+    /// our behalf needs it to itself. <paramref name="work"/> must not call the bridge.
+    /// </summary>
+    /// <exception cref="OperationCanceledException">Cancelled before the pipe was free.</exception>
+    Task<T> RunExclusiveAsync<T>(Func<Task<T>> work, CancellationToken ct = default);
+
+    /// <summary>
     /// Open / move CE's Memory View hex pane to <paramref name="hexAddress"/>.
     /// Pass the address as bare hex (no <c>0x</c> prefix); the bridge
     /// trims a leading <c>0x</c> defensively.
@@ -179,8 +218,10 @@ public interface IAobMakerBridge
     /// <param name="script">Full AA script text — both <c>[ENABLE]</c> and <c>[DISABLE]</c> blocks.</param>
     /// <param name="autoActivate">When true, CE runs the script before it replies; the
     /// result's <see cref="AobMakerResult.Activated"/> says whether it worked.</param>
+    /// <param name="atRoot">When true, <see cref="PushFolder"/> does not apply.</param>
     Task<AobMakerResult> CreateAAScriptAsync(string description, string script,
                                              bool autoActivate = false,
+                                             bool atRoot = false,
                                              CancellationToken ct = default);
 
     /// <summary>
@@ -247,8 +288,14 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
     private const string TypeCreateRecordTreeChunk     = "CreateRecordTreeChunk";
     private const string TypeCreateRecordTreeEnd       = "CreateRecordTreeEnd";
     private const string TypeInjectTableFile           = "InjectTableFile";
+    private const string TypeGetAttachedProcess        = "GetAttachedProcess";
     private const string TypeError                     = "Error";
     private const string UnknownTypeMessage            = "Unknown type";
+
+    /// <summary>AOBMaker's own way to tell its plugin builds apart: the space before
+    /// the bracket is the point. A record of this id is read if there is one, and
+    /// nothing is changed.</summary>
+    private const string BuildProbe = "{\"type\":\"GetRecordValues\",\"ids\": [2147483000]}";
 
     /// <summary>Reply deadlines in milliseconds. Every request runs on CE's main thread.</summary>
     internal sealed record Timeouts
@@ -260,14 +307,26 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         /// <summary>A create that enables the script: CE runs the whole script (an AOB
         /// scan, a Mono attach) before it replies.</summary>
         public int Activate { get; init; } = 60_000;
+        /// <summary>A question asked before every push; the plugin answers it without
+        /// CE's main thread.</summary>
+        public int Attach   { get; init; } = 1_500;
     }
 
     private readonly FileLogger?  _logger;
     private readonly AobMakerPipe _pipe;
     private readonly Timeouts     _timeouts;
+    private int                   _build;
 
     public bool IsAvailable => _pipe.IsAvailable;
     public event EventHandler<bool>? AvailabilityChanged;
+    public string? PushFolder { get; set; }
+
+    /// <summary>What the replies said so far. Forgotten when the pipe goes away: the
+    /// next CE may have another plugin.</summary>
+    public AobMakerPluginBuild PluginBuild => (AobMakerPluginBuild)Volatile.Read(ref _build);
+
+    /// <summary>Fires when <see cref="PluginBuild"/> changes; the argument is the new value.</summary>
+    public event EventHandler<AobMakerPluginBuild>? PluginBuildChanged;
 
     public AobMakerBridge(FileLogger? logger = null) : this(logger, PipeName) { }
 
@@ -281,7 +340,11 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         _logger   = logger;
         _timeouts = timeouts ?? new Timeouts();
         _pipe     = new AobMakerPipe(pipeNameOverride, connectTimeoutMs, pipeExists);
-        _pipe.AvailabilityChanged += v => AvailabilityChanged?.Invoke(this, v);
+        _pipe.AvailabilityChanged += v =>
+        {
+            if (!v) NoteBuild(AobMakerPluginBuild.Unknown);
+            AvailabilityChanged?.Invoke(this, v);
+        };
     }
 
     // ---------- Public API ----------------------------------------------
@@ -299,8 +362,43 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
     public Task<AobMakerResult> NavigateDisassemblerAsync(string hexAddress, CancellationToken ct = default)
         => NavigateAsync(TypeNavigateDisassembler, StripHexPrefix(hexAddress), ct);
 
+    /// <summary>Ask what <see cref="PluginBuild"/> is, unless it is known to be new enough.</summary>
+    public async Task<AobMakerPluginBuild> DetectBuildAsync(CancellationToken ct = default)
+    {
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        if (lease is null || PluginBuild == AobMakerPluginBuild.V20260930OrLater) return PluginBuild;
+        var (reply, result) = await RoundTripAsync(lease, Encoding.UTF8.GetBytes(BuildProbe),
+            _timeouts.Short, changesTable: false, "build probe", ct).ConfigureAwait(false);
+        if (result.Outcome == AobMakerOutcome.NotSupported)
+            NoteBuild(AobMakerPluginBuild.BeforeV20260813);
+        else if (result.Ok && reply!.Statuses is { } statuses)
+            NoteBuild(statuses.Count > 0 ? AobMakerPluginBuild.V20260930OrLater : AobMakerPluginBuild.BeforeV20260930);
+        return PluginBuild;
+    }
+
+    public async Task<CeAttachedProcess?> GetAttachedProcessAsync(CancellationToken ct = default)
+    {
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        if (lease is null) return null;
+        // The connect alone waits its whole deadline for a pipe that is not there.
+        if (!_pipe.IsAvailable && !await Task.Run(() => _pipe.Exists, CancellationToken.None).ConfigureAwait(false))
+            return null;
+        var (reply, result) = await RoundTripAsync(lease, new AobMakerMessage { Type = TypeGetAttachedProcess },
+            _timeouts.Attach, changesTable: false, TypeGetAttachedProcess, ct).ConfigureAwait(false);
+        return result.Ok && reply!.ProcessId is { } pid
+            ? new CeAttachedProcess(unchecked((uint)pid), reply.ProcessName ?? string.Empty)
+            : null;
+    }
+
+    public async Task<T> RunExclusiveAsync<T>(Func<Task<T>> work, CancellationToken ct = default)
+    {
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        return lease is null ? throw new OperationCanceledException(ct) : await work().ConfigureAwait(false);
+    }
+
     public Task<AobMakerResult> CreateAAScriptAsync(string description, string script,
                                                     bool autoActivate = false,
+                                                    bool atRoot = false,
                                                     CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(script)) return NotSent(TypeCreateAAScript, "the script is empty");
@@ -308,6 +406,7 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         {
             Type         = TypeCreateAAScript,
             Description  = description,
+            Group        = atRoot ? null : FolderOrNull(),
             Script       = script,
             AutoActivate = autoActivate,
         }, autoActivate ? _timeouts.Activate : _timeouts.Create, changesTable: true,
@@ -341,6 +440,7 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         {
             Type         = TypeCreateAAScriptWithRecords,
             Description  = description,
+            Group        = FolderOrNull(),
             Script       = script,
             AutoActivate = autoActivate,
             HideChildren = hideChildren,
@@ -385,11 +485,13 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
             TotalNodes  = nodes.Count,
             Schema      = 1,
         }, _timeouts.Short, changesTable: false, tag + " begin", ct).ConfigureAwait(false);
+        if (beginResult.Outcome == AobMakerOutcome.NotSupported) NoteBuild(AobMakerPluginBuild.BeforeV20260813);
         if (!beginResult.Ok) return beginResult;
         if (string.IsNullOrEmpty(begin!.BatchId))
             return new AobMakerResult(AobMakerOutcome.Refused, "the plugin gave no batch id");
 
         bool verbatim    = begin.Features?.Contains(FeatureScriptVerbatim) == true;
+        NoteBuild(verbatim ? AobMakerPluginBuild.V20260930OrLater : AobMakerPluginBuild.BeforeV20260930);
         bool byteLengths = begin.Features?.Contains(FeatureByteLength) == true;
         var (chunk, chunkResult) = await RoundTripAsync(lease, new AobMakerMessage
         {
@@ -457,16 +559,27 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
             return new AobMakerResult(AobMakerOutcome.Cancelled);
         }
         var (_, result) = await RoundTripAsync(lease, request, timeoutMs, changesTable, logTag, ct).ConfigureAwait(false);
-        return result;
+        if (!result.Ok) return result;
+        if (request.AutoActivate)
+            NoteBuild(result.Activated is null ? AobMakerPluginBuild.BeforeV20260930 : AobMakerPluginBuild.V20260930OrLater);
+        // A plugin that does not know the folder member ignores it, and its reply is the same.
+        return request.Group is { } folder && PluginBuild >= AobMakerPluginBuild.BeforeV20260930
+            ? result with { Folder = folder }
+            : result;
     }
+
+    private Task<(AobMakerMessage? Reply, AobMakerResult Result)> RoundTripAsync(
+        AobMakerPipe.Lease lease, AobMakerMessage request, int timeoutMs, bool changesTable,
+        string logTag, CancellationToken ct) =>
+        RoundTripAsync(lease, Encode(request), timeoutMs, changesTable, logTag, ct);
 
     /// <param name="changesTable">The request changes the user's table, so one that was
     /// delivered and not answered may still have taken effect.</param>
     private async Task<(AobMakerMessage? Reply, AobMakerResult Result)> RoundTripAsync(
-        AobMakerPipe.Lease lease, AobMakerMessage request, int timeoutMs, bool changesTable,
+        AobMakerPipe.Lease lease, byte[] request, int timeoutMs, bool changesTable,
         string logTag, CancellationToken ct)
     {
-        AobMakerPipeReply raw = await lease.ExchangeAsync(Encode(request), timeoutMs, ct).ConfigureAwait(false);
+        AobMakerPipeReply raw = await lease.ExchangeAsync(request, timeoutMs, ct).ConfigureAwait(false);
 
         AobMakerMessage? reply = null;
         AobMakerResult result;
@@ -485,12 +598,7 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         }
         else
         {
-            try
-            {
-                reply = JsonSerializer.Deserialize(raw.Payload, AobMakerJsonContext.Default.AobMakerMessage);
-            }
-            catch (JsonException) { /* reported as no reply */ }
-
+            reply = Parse(raw.Payload);
             result = reply switch
             {
                 null => new AobMakerResult(AobMakerOutcome.NoReply, MayHaveTakenEffect: changesTable),
@@ -506,6 +614,25 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
             + (string.IsNullOrEmpty(result.Message) ? string.Empty : $" ({result.Message})")
             + (result.MayHaveTakenEffect ? " — may have taken effect" : string.Empty));
         return (reply, result);
+    }
+
+    /// <summary>Null when the payload is not a reply. A process name is the plugin's
+    /// ANSI bytes, which need not be UTF-8, so the text is decoded leniently then.</summary>
+    private static AobMakerMessage? Parse(byte[] payload)
+    {
+        try { return JsonSerializer.Deserialize(payload, AobMakerJsonContext.Default.AobMakerMessage); }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { /* try the lenient way */ }
+        try { return JsonSerializer.Deserialize(Encoding.UTF8.GetString(payload), AobMakerJsonContext.Default.AobMakerMessage); }
+        catch (JsonException) { return null; }
+    }
+
+    private string? FolderOrNull() => string.IsNullOrWhiteSpace(PushFolder) ? null : PushFolder.Trim();
+
+    private void NoteBuild(AobMakerPluginBuild build)
+    {
+        if (Interlocked.Exchange(ref _build, (int)build) == (int)build) return;
+        Log($"AobMaker plugin build: {build}");
+        PluginBuildChanged?.Invoke(this, build);
     }
 
     /// <summary>Relaxed escaping keeps quotes, angle brackets and non-ASCII as UTF-8,
@@ -608,6 +735,10 @@ internal sealed class AobMakerMessage
     [JsonPropertyName("description")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Description { get; set; }
+    /// <summary>The folder of a script create.</summary>
+    [JsonPropertyName("group")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Group { get; set; }
     [JsonPropertyName("script")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Script { get; set; }
@@ -630,6 +761,19 @@ internal sealed class AobMakerMessage
     [JsonPropertyName("activated")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool?   Activated { get; set; }
+
+    // GetAttachedProcess reply
+    [JsonPropertyName("processId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    ProcessId { get; set; }
+    [JsonPropertyName("processName")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProcessName { get; set; }
+
+    // GetRecordValues reply
+    [JsonPropertyName("statuses")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Statuses { get; set; }
 
     // CreateRecordTree* scalars
     [JsonPropertyName("totalNodes")]

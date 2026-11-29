@@ -37,7 +37,7 @@ public class AobMakerOutcomeTests
         await using var server = RawPipeServer.Replying(reply);
         using AobMakerBridge bridge = Bridge(server);
 
-        AobMakerResult r = await bridge.CreateAAScriptAsync("d", Script, autoActivate: true, Ct);
+        AobMakerResult r = await bridge.CreateAAScriptAsync("d", Script, autoActivate: true, ct: Ct);
 
         Assert.True(r.Ok);
         Assert.Equal(expected, r.Activated);
@@ -85,7 +85,7 @@ public class AobMakerOutcomeTests
         await using var server = new RawPipeServer(async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); return null; });
         using AobMakerBridge bridge = Bridge(server, Fast);
 
-        AobMakerResult r = await bridge.CreateAAScriptAsync("d", Script, autoActivate: true, Ct);
+        AobMakerResult r = await bridge.CreateAAScriptAsync("d", Script, autoActivate: true, ct: Ct);
 
         Assert.Equal(AobMakerOutcome.TimedOut, r.Outcome);
         Assert.True(r.MayHaveTakenEffect);
@@ -118,8 +118,8 @@ public class AobMakerOutcomeTests
         });
         using AobMakerBridge bridge = Bridge(server, new AobMakerBridge.Timeouts { Short = 100, Create = 100, Activate = 20_000 });
 
-        Assert.True((await bridge.CreateAAScriptAsync("d", Script, autoActivate: true, Ct)).Activated);
-        Assert.Equal(AobMakerOutcome.TimedOut, (await bridge.CreateAAScriptAsync("d", Script, autoActivate: false, Ct)).Outcome);
+        Assert.True((await bridge.CreateAAScriptAsync("d", Script, autoActivate: true, ct: Ct)).Activated);
+        Assert.Equal(AobMakerOutcome.TimedOut, (await bridge.CreateAAScriptAsync("d", Script, autoActivate: false, ct: Ct)).Outcome);
     }
 
     [Theory]
@@ -239,7 +239,7 @@ public class AobMakerOutcomeTests
         using var first = new CancellationTokenSource();
         using var second = new CancellationTokenSource();
 
-        Task<AobMakerResult> running = bridge.CreateAAScriptAsync("a", Script, autoActivate: true, first.Token);
+        Task<AobMakerResult> running = bridge.CreateAAScriptAsync("a", Script, autoActivate: true, ct: first.Token);
         await reached.Task.WaitAsync(Ct);
         Task<AobMakerResult> waiting = bridge.InjectTableFileAsync("b.lua", "-- x", second.Token);
         second.Cancel();

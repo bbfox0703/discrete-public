@@ -47,6 +47,7 @@
   <sys:String x:Key="Browser.ExportCeXml">Export .CT…</sys:String>
   <sys:String x:Key="Browser.CopyCeXml">Copy CE XML</sys:String>
   <sys:String x:Key="Browser.CopyCeField">Copy CE field</sys:String>
+  <sys:String x:Key="Browser.SendCeField">Send CE field to CE</sys:String>
   <sys:String x:Key="Browser.CopyFieldNameMenu">Copy field name</sys:String>
   <sys:String x:Key="Browser.CopyFieldTypeMenu">Copy type</sys:String>
   <sys:String x:Key="Browser.CopyFieldDeclaredInMenu">Copy "Declared in"</sys:String>
@@ -84,6 +85,7 @@
   <sys:String x:Key="Inspector.SendToBrowserTooltip">Fill the left-pane Assemblies + Classes filters with this class (assembly + class name) and switch to the Fields tab</sys:String>
   <sys:String x:Key="Inspector.CopyCeXmlInstance">Copy CE XML</sys:String>
   <sys:String x:Key="Inspector.CopyCeXmlInstanceTooltip">Copy a CE cheat-table for the whole selected instance (rooted at its address) to the clipboard — paste into CE's address list</sys:String>
+  <sys:String x:Key="Inspector.SendCeXmlInstance">Send CE XML to CE</sys:String>
   <sys:String x:Key="Inspector.LimitLabel">Limit</sys:String>
   <sys:String x:Key="Inspector.AutoRefreshLabel">Auto refresh</sys:String>
   <sys:String x:Key="Inspector.AutoRefreshOff">Off</sys:String>
@@ -100,6 +102,7 @@
   <sys:String x:Key="Inspector.NoTarget">No target — pick a class and press "Inspect selected class".</sys:String>
   <sys:String x:Key="Inspector.CopyCeFieldNode">Copy CE field</sys:String>
   <sys:String x:Key="Inspector.CopyCeFieldNodeRelative">Copy CE field (relative root)</sys:String>
+  <sys:String x:Key="Inspector.SendCeFieldNode">Send CE field to CE</sys:String>
   <sys:String x:Key="Inspector.ColActions">Actions</sys:String>
   <sys:String x:Key="Inspector.CopyAddrTooltip">Copy field address (e.g. 0x000001E5...)</sys:String>
   <sys:String x:Key="Inspector.CopyPtrTooltip">Copy pointer value (only meaningful for pointer-typed rows)</sys:String>
@@ -264,6 +267,17 @@
   <sys:String x:Key="Tools.AobMakerConnected">connected</sys:String>
   <sys:String x:Key="Tools.AobMakerNotConnected">not connected</sys:String>
   <sys:String x:Key="Tools.AobMakerRefreshTooltip">Re-check the AOBMaker CE-plugin pipe now (after loading the plugin in CE)</sys:String>
+  <!-- Where pushed scripts land. -->
+  <sys:String x:Key="Tools.PushFolderButtonTooltip">Where pushed entries land in CE's address list</sys:String>
+  <sys:String x:Key="Tools.PushFolderEnabled">Put pushed scripts into one CE folder</sys:String>
+  <sys:String x:Key="Tools.PushFolderDefault">Discrete (pushed)</sys:String>
+  <sys:String x:Key="Tools.PushFolderNote">The folder is a group header at the root of the address list; it is made when it is not there. Give it a name nothing else in the table has: an AOBMaker plugin older than v20260930 takes the first entry of that name anywhere. "Load Discrete Bridge", "Send to CE" tables and Address Lookup records with a string or a struct stay at the root.</sys:String>
+  <!-- A push held because CE is on another process, and what a push left to read. -->
+  <sys:String x:Key="Push.Anyway">Push anyway</sys:String>
+  <sys:String x:Key="Push.AnywayTooltip">Send it as it is. CE keeps the entry, but it acts on the process CE has open.</sys:String>
+  <sys:String x:Key="Push.Drop">Don't push</sys:String>
+  <sys:String x:Key="Push.HideTooltip">Hide this line</sys:String>
+  <sys:String x:Key="Push.SendCeXmlTooltip">Build the table straight in Cheat Engine, through the AOBMaker app (v20260930 or later, at least as elevated as it is, 10 MiB at most). It lands at the root of the address list, unticked. Drop-down lists and colors are not carried, and the status line lists them. When nothing can be sent, the table goes to the clipboard instead and the status line says so.</sys:String>
   <!-- AOBMaker standalone-app pipe (\\.\pipe\AOBMaker → GenerateAob): the
        app turns module+address into a UNIQUE AOB (Mode D). Distinct from the
        CE-plugin DLL above; either, both, or neither may be running. -->

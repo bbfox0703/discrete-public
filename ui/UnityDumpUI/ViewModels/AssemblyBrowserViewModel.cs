@@ -320,6 +320,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         ExportCeXmlCommand.NotifyCanExecuteChanged();
         CopyCeXmlCommand.NotifyCanExecuteChanged();
         CopyCeFieldCommand.NotifyCanExecuteChanged();
+        SendCeFieldCommand.NotifyCanExecuteChanged();
     }
 
     // Internal test seam for verifying chain/selection synchronization
@@ -352,6 +353,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// <summary>Currently selected row in the Fields DataGrid — drives "Copy CE field".</summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyCeFieldCommand))]
+    [NotifyCanExecuteChangedFor(nameof(SendCeFieldCommand))]
     private FieldRow? _selectedFieldRow;
 
     [ObservableProperty] private string _parentChain = string.Empty;
@@ -671,9 +673,18 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// pasting one entry into CE gives the full sub-tree.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanCopyField))]
-    private async Task CopyCeFieldAsync()
+    private Task CopyCeFieldAsync() => ExportCeFieldsAsync(toCe: false);
+
+    /// <summary>The same table, sent into CE instead of copied.</summary>
+    [RelayCommand(CanExecute = nameof(CanCopyField))]
+    private Task SendCeFieldAsync() => ExportCeFieldsAsync(toCe: true);
+
+    /// <summary>"Send to CE" for a CE XML table; null = the command is not there.</summary>
+    public CeXmlSender? CeSender { get; set; }
+
+    private async Task ExportCeFieldsAsync(bool toCe)
     {
-        if (CopyToClipboardAsync is null || _currentChain.Count == 0) return;
+        if ((toCe ? CeSender is null : CopyToClipboardAsync is null) || _currentChain.Count == 0) return;
 
         // Build the working set: prefer the multi-select snapshot from the
         // View when more than one row is highlighted, fall back to the
@@ -724,7 +735,16 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
             if (info.Fields is not null) layout.AddRange(info.Fields);
 
         string assembly = SelectedAssembly?.Name ?? "Assembly";
+        string nameSummary = entries.Count == 1
+            ? entries[0].Name
+            : $"{entries.Count} fields ({entries[0].Name}, …)";
+        await ExportCeFieldsAsync(toCe, CeXmlBaseAddress, entries, declaring, assembly, layout, nameSummary)
+            .ConfigureAwait(true);
+    }
 
+    private async Task ExportCeFieldsAsync(bool toCe, string baseAddress, List<FieldEntry> entries,
+        GetClassInfoResult declaring, string assembly, List<FieldEntry> layout, string nameSummary, bool anyway = false)
+    {
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
         _exportCts = myCts;
@@ -733,12 +753,28 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         IsExporting = true;
         try
         {
+            if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
+                    () => ExportCeFieldsAsync(toCe, baseAddress, entries, declaring, assembly, layout, nameSummary, anyway: true),
+                    () => IsExporting, ct).ConfigureAwait(true))
+            {
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
+                return;
+            }
             CopyCeXmlProgress = "exporting…";
             string xml = await CeXmlExporter.RenderFieldsAsync(
-                CeXmlBaseAddress, entries, declaring, assembly,
+                baseAddress, entries, declaring, assembly,
                 CurrentExportOptions, _backend, ct, layout).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (toCe)
+            {
+                CopyCeXmlProgress = "sending to CE…";
+                string outcome = await CeSender!.SendAsync(xml, nameSummary, CopyToClipboardAsync, ct).ConfigureAwait(true);
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = outcome;
+                _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
+                    $"send CE field {nameSummary} ({xml.Length} bytes): {CeSender.Status}");
+                return;
+            }
             bool copied = await ClipboardCopy.ReportAsync(
                 CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
@@ -747,9 +783,6 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 CopyCeXmlProgress = "copy failed";
                 return;
             }
-            string nameSummary = entries.Count == 1
-                ? entries[0].Name
-                : $"{entries.Count} fields ({entries[0].Name}, …)";
             CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"copy CE field {nameSummary} clipboard ({xml.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit})");

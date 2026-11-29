@@ -32,11 +32,13 @@ public enum AobMakerOutcome
 /// never read it as true.</param>
 /// <param name="MayHaveTakenEffect">No answer arrived, but the request did: CE may
 /// have created the record, or still be about to.</param>
+/// <param name="Folder">The CE folder the record went into, where that is certain.</param>
 public sealed record AobMakerResult(
     AobMakerOutcome Outcome,
     string?         Message            = null,
     bool?           Activated          = null,
-    bool            MayHaveTakenEffect = false)
+    bool            MayHaveTakenEffect = false,
+    string?         Folder             = null)
 {
     public bool Ok => Outcome == AobMakerOutcome.Ok;
 
@@ -48,6 +50,15 @@ public sealed record AobMakerResult(
 
     /// <summary>The oldest one that reports why a record tree failed.</summary>
     public const string RecordTreeReasonVersion = "v20260910";
+
+    /// <summary>The oldest one that looks for the folder at the root only.</summary>
+    public const string GroupAtRootVersion = "v20260930";
+
+    /// <summary>The oldest AOBMaker release, plugin and app, with everything DiscreteUI relies on.</summary>
+    public const string MinimumVersion = "v20260930";
+
+    /// <summary>The oldest AOBMaker app that says what a CE XML import left out.</summary>
+    public const string ImportDroppedVersion = "v20261125";
 
     private const string ActivationReasonPrefix = "CE did not activate the script:";
 
@@ -87,12 +98,13 @@ public sealed record AobMakerResult(
     /// <param name="autoActivate">Whether the request asked CE to enable it.</param>
     public string DescribeCreated(string what, bool autoActivate)
     {
-        if (!autoActivate) return $"Created '{what}' in CE, not enabled — tick it in CE to run it.";
+        string where = Folder is null ? " in CE" : $" in CE (folder '{Folder}')";
+        if (!autoActivate) return $"Created '{what}'{where}, not enabled — tick it in CE to run it.";
         return Activated switch
         {
-            true  => $"Created '{what}' in CE, and CE enabled it.",
-            false => $"Created '{what}', but CE did not enable it: {ActivationReason()}",
-            null  => $"Created '{what}' in CE. This AOBMaker plugin does not report whether CE enabled it "
+            true  => $"Created '{what}'{where}, and CE enabled it.",
+            false => $"Created '{what}'{(Folder is null ? string.Empty : where)}, but CE did not enable it: {ActivationReason()}",
+            null  => $"Created '{what}'{where}. This AOBMaker plugin does not report whether CE enabled it "
                    + $"({ActivationMinimumVersion} or later does) — check the tick in CE.",
         };
     }

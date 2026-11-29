@@ -82,6 +82,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     {
         _backend         = backend;
         _logger          = logger;
+        PushGuard        = new CePushGuard(() => _aobMaker, () => backend.ConnectedGamePid);
         Assembly         = assembly;
         Namespace        = @namespace;
         ClassName        = className;
@@ -138,6 +139,9 @@ public sealed partial class MethodCallViewModel : ObservableObject
         }
     }
     private IAobMakerBridge? _aobMaker;
+
+    /// <summary>Holds a push while CE is not on the connected game.</summary>
+    public CePushGuard PushGuard { get; }
 
     /// <summary>
     /// True once <see cref="AobMaker"/> has been wired. The Send-to-CE
@@ -440,17 +444,29 @@ public sealed partial class MethodCallViewModel : ObservableObject
             : InstanceAddress.Trim();
         string? sigMatch = string.IsNullOrEmpty(SignatureMatch) ? null : SignatureMatch;
 
+        await PushToCeAsync(
+            () => (CallMethodAaScriptGenerator.SuggestDescription(ClassName, MethodName, sigMatch),
+                   CallMethodAaScriptGenerator.Build(
+                       Assembly, Namespace, ClassName, MethodName,
+                       signatureMatch:  sigMatch,
+                       instanceAddress: instance,
+                       args:            args))).ConfigureAwait(true);
+    }
+
+    private async Task PushToCeAsync(Func<(string Description, string Script)> build, bool anyway = false)
+    {
+        if (_aobMaker is null) return;
         IsBusy = true;
         StatusMessage = "Sending to CE…";
         try
         {
-            string script = CallMethodAaScriptGenerator.Build(
-                Assembly, Namespace, ClassName, MethodName,
-                signatureMatch:  sigMatch,
-                instanceAddress: instance,
-                args:            args);
-            string desc = CallMethodAaScriptGenerator.SuggestDescription(
-                ClassName, MethodName, sigMatch);
+            (string desc, string script) = build();
+            if (!anyway && !await PushGuard.AllowsAsync(() => PushToCeAsync(build, anyway: true), () => IsBusy)
+                                           .ConfigureAwait(true))
+            {
+                StatusMessage = CePushGuard.HeldText;
+                return;
+            }
 
             // Embed the lua the generated AA self-loads, so the CT carries
             // its own dependency (action-driven — no global bridge inject of
@@ -468,7 +484,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
             AobMakerResult sent = await _aobMaker.CreateAAScriptAsync(desc, script, autoActivate: false)
                                                  .ConfigureAwait(true);
             StatusMessage = sent.Ok
-                ? $"Created '{desc}' in CE — toggle the entry to repeat the call."
+                ? $"Created '{desc}' in CE{(sent.Folder is null ? string.Empty : $" (folder '{sent.Folder}')")} — toggle the entry to repeat the call."
                 : $"Send to CE: {sent.DescribeFailure()}";
         }
         catch (Exception ex)
