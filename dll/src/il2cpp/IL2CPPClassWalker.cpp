@@ -27,11 +27,11 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 
 // Generic SEH guard for a one-arg IL2CPP runtime accessor. The field/method
 // iterators (SehNextField/SehNextMethod) catch AVs while ADVANCING the
-// iterator, but the per-item accessors (field_get_name/offset/flags/type,
-// method_get_name/token, class_get_name/namespace) were called RAW — and on
-// a garbage class pointer (one that fooled ProbeKlassValid) those dereference
-// bad memory and AV, crashing the GAME from our pipe worker thread. Route
-// them through this so a bad read returns a default (nullptr / 0) instead.
+// iterator; the per-item accessors (field_get_name/offset/flags/type,
+// method_get_name/token, class_get_name/namespace) dereference bad memory too on
+// a garbage class pointer (one that fooled ProbeKlassValid) and would crash the
+// GAME from our pipe worker thread. Through this a bad read returns a default
+// (nullptr / 0) instead.
 #pragma warning(push)
 #pragma warning(disable: 4509)  // SEH in a function (no C++ unwinding here)
 template <typename Fn, typename Arg>
@@ -143,8 +143,8 @@ void* SehMethodPtr(fn_method_get_pointer fn, const MethodInfo* m) {
     __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // MethodInfo's first qword (`methodPointer` field) is the AOT native entry
-// point. Reading it directly is the only path on Unity 2021.3+ where
-// il2cpp_method_get_pointer is no longer exported.
+// point. Reading it directly is the only path on Unity 2021.3+, whose runtime
+// does not export il2cpp_method_get_pointer.
 void* SehMethodPtrFromStruct(const MethodInfo* m) {
     __try { return *reinterpret_cast<void* const*>(m); }
     __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -212,9 +212,9 @@ bool SehNameLooksSane(const char* s) {
 // has a sane type name AND belongs to an image whose own name is sane. A
 // managed-heap object misread as a class (e.g. a List<T> object pointer pulled
 // from a field slot during Copy-CE-field) derefs klass->image to garbage, which
-// has no sane image name — so the image round-trip is the discriminator the
-// original name-only check lacked. When the runtime doesn't export the image
-// accessors (older builds) the name-sanity check stands alone.
+// has no sane image name — so the image round-trip is the discriminator a name
+// check alone lacks. When the runtime doesn't export the image accessors (older
+// builds) the name-sanity check stands alone.
 bool KlassLooksValid_Attached(Il2CppClass* klass) {
     const auto& r = GetResolver();
     if (klass == nullptr || r.class_get_name == nullptr) return false;
@@ -299,7 +299,7 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
         return out;
     }
 
-    // Fallback path — Unity 2018.x IL2CPP runtime didn't export the two
+    // Fallback path — Unity 2018.x IL2CPP runtimes don't export the two
     // image-iter APIs above. Walk the global TypeDefinitions table from
     // global-metadata.dat, attempt il2cpp_class_from_name for each
     // (namespace, name) against the requested image. class_from_name
@@ -360,11 +360,11 @@ Il2CppClass* FindClass(const Il2CppImage* image,
         Il2CppClass* k = SehClassFromName(r.class_from_name, image, ns.c_str(), name.c_str());
         if (k != nullptr) return k;
 
-        // Nested-type fallback (see Mono FindClass). A nested
-        // type's FQN arrives with a '.' separator and gets split as
-        // ns="Outer", name="Inner", but "Outer" is the enclosing type, not a
-        // namespace. Retry: last dot-segment of `ns` = outer type, then find
-        // nested `name`. Failure-only; one level deep.
+        // Nested-type fallback (see Mono FindClass). A nested type's FQN arrives
+        // with a '.' separator and gets split as ns="Outer", name="Inner", but
+        // "Outer" is the enclosing type, not a namespace. Retry: last dot-segment
+        // of `ns` = outer type, then find nested `name`. Failure-only; one level
+        // deep.
         if (!ns.empty() && r.class_get_nested_types != nullptr) {
             std::size_t dot = ns.rfind('.');
             std::string nsHead    = (dot == std::string::npos) ? std::string() : ns.substr(0, dot);
@@ -475,15 +475,15 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                         }
                     };
                     detectEnum(fc, fe.isEnum, fe.underlyingTypeName);
-                    // Remember the field's runtime class
-                    // for inline value-type STRUCT fields (not enums) so the
-                    // decode paths recurse into members by exact class pointer.
-                    // Set after enum detection so enums don't keep a class.
+                    // Remember the field's runtime class for inline value-type
+                    // STRUCT fields (not enums) so the decode paths recurse into
+                    // members by exact class pointer. Set after enum detection so
+                    // enums don't keep a class.
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
 
-                    // For 1D array fields (`T[]`), resolve element class
-                    // metadata once here so snapshot array walks know the exact
-                    // stride + value-type / enum classification without guessing.
+                    // For 1D array fields (`T[]`), resolve element class metadata
+                    // once here so snapshot array walks know the exact stride +
+                    // value-type / enum classification without guessing.
                     if (fe.typeName.size() >= 2 &&
                         fe.typeName[fe.typeName.size() - 1] == ']' &&
                         fe.typeName[fe.typeName.size() - 2] == '[' &&
@@ -579,9 +579,9 @@ StaticFieldAddress ResolveStaticFieldAddress(Il2CppClass* klass, const std::stri
     out.flags    = flags;
     out.typeName = typeName;
 
-    // Reject non-static, const/literal (0x40), and [ThreadStatic] (-1 /
-    // SIZE_MAX) fields before touching static storage so we never return base-1
-    // or alias offset 0.
+    // Reject non-static, const/literal (0x40), and [ThreadStatic] (-1 / SIZE_MAX)
+    // fields before touching static storage so we never return base-1 or alias
+    // offset 0.
     const auto kind = Discrete::ManagedLayout::ClassifyStaticFieldStorage(flags, offset);
     if (kind != Discrete::ManagedLayout::StaticFieldStorageKind::Regular) {
         out.reason = Discrete::ManagedLayout::StaticFieldStorageReason(kind);
@@ -603,19 +603,16 @@ StaticFieldAddress ResolveStaticFieldAddress(Il2CppClass* klass, const std::stri
     return out;
 }
 
-// Phase 29a-v3 — batch static-base resolver (mirror of Mono's). For
-// IL2CPP this is just one il2cpp_class_get_static_data call per class
-// — no vtable indirection. Returns nullptr when the export isn't
-// bound or the runtime returns null (some classes legitimately have
-// no static storage). Caller computes per-static-field addresses as
-// base + f.offset.
+// A class's static storage base. On IL2CPP this is one
+// il2cpp_class_get_static_data call — no vtable indirection. Returns nullptr when
+// the export isn't bound or the runtime returns null (some classes legitimately
+// have no static storage). Per-static-field addresses are base + f.offset.
 void* ResolveStaticBaseAddress(Il2CppClass* klass) {
     if (klass == nullptr) return nullptr;
     const auto& r = GetResolver();
     if (!r.resolved || r.class_get_static_data == nullptr) return nullptr;
-    // Mirror MonoClassWalker::ResolveStaticBaseAddress — acquire a
-    // reentrant ThreadAttachGuard so direct callers outside an outer guard stay
-    // attached to the IL2CPP domain.
+    // Mirror MonoClassWalker::ResolveStaticBaseAddress: the guard is reentrant, so
+    // a caller without an outer guard still runs attached to the IL2CPP domain.
     Il2CppDomain* domain = GetDomain();
     if (domain == nullptr) return nullptr;
     ThreadAttachGuard guard(domain);
@@ -628,8 +625,8 @@ MethodPointer GetMethodPointerByName(Il2CppClass* klass, const std::string& meth
     if (klass == nullptr || methodName.empty()) return out;
 
     const auto& r = GetResolver();
-    // method_get_pointer is no longer required — we fall back to reading
-    // MethodInfo->methodPointer directly (Unity 2021.3+ doesn't export it).
+    // method_get_pointer is optional: Unity 2021.3+ doesn't export it, and
+    // MethodInfo->methodPointer is read directly instead.
     if (!r.resolved || r.class_get_methods == nullptr) {
         return out;
     }
@@ -639,8 +636,8 @@ MethodPointer GetMethodPointerByName(Il2CppClass* klass, const std::string& meth
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) return out;
 
-    // Scan all matching overloads and surface ambiguity rather than
-    // silently returning the first overload.
+    // Scan all matching overloads and surface ambiguity rather than silently
+    // returning the first overload.
     const MethodInfo* match = nullptr;
     std::size_t matchCount = 0;
     void* iter = nullptr;

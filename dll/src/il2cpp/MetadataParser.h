@@ -54,7 +54,7 @@ public:
     // type / field / method names). Empty string on failure.
     std::string GetHeapString(std::int32_t nameIndex) const;
 
-    // --- segment 2: TypeDefinitions / Fields / FieldDefaults ---------------
+    // --- TypeDefinitions / Fields / FieldDefaults --------------------------
 
     struct TypeDefView {
         std::int32_t  index;        // global TypeDefinition index
@@ -92,7 +92,7 @@ public:
         std::int32_t  index;             // global Method index
         std::string   name;
         std::int32_t  declaringTypeIndex = 0;  // TypeDefinition index (use GetTypeDefinition to resolve)
-        std::int32_t  returnTypeIndex    = 0;  // Il2CppType index — opaque without binary parse (Phase D)
+        std::int32_t  returnTypeIndex    = 0;  // Il2CppType index — opaque without the runtime binary
         std::int32_t  parameterStart     = 0;
         std::uint16_t parameterCount     = 0;
         std::uint32_t flags              = 0;
@@ -106,9 +106,9 @@ public:
         std::uint32_t token              = 0;
     };
 
-    // Phase D-5.1 — Image (assembly DLL) descriptor. Used offline to map
-    // a global method index to its owning image so the symbol resolver
-    // can look up codeGenModules[image_name].methodPointers[localIdx].
+    // Image (assembly DLL) descriptor: maps a global method index offline to its
+    // owning image so the symbol resolver can look up
+    // codeGenModules[image_name].methodPointers[localIdx].
     struct ImageDefView {
         std::int32_t  index;             // image index in metadata Images table
         std::string   name;              // assembly name (without ".dll" suffix)
@@ -132,12 +132,10 @@ public:
     std::uint32_t TypeDefinitionCount() const noexcept;
     std::optional<TypeDefView> GetTypeDefinition(std::int32_t idx) const;
 
-    // Phase B (Il2CppDumper feature parity): Method + Parameter enumeration.
-    // Same version dispatch as TypeDefinition — v24.0 / v24.1 / v24.2-v24.5
-    // / v29-v34 / v35-v37 share fixed strides; v38+ hand-walks based on
-    // IndexSizes. Parameter type resolution stays opaque (the Il2CppType
-    // table lives in the runtime binary, not metadata.dat — Phase D will
-    // cross-link).
+    // Method + Parameter enumeration. Same version dispatch as TypeDefinition:
+    // v24.0 / v24.1 / v24.2-v24.5 / v29-v34 / v35-v37 have fixed strides; v38+ is
+    // hand-walked based on IndexSizes. Parameter type resolution stays opaque: the
+    // Il2CppType table lives in the runtime binary, not in metadata.dat.
     std::uint32_t MethodDefinitionCount() const noexcept;
     std::optional<MethodDefView> GetMethodDefinition(std::int32_t idx) const;
     std::vector<MethodDefView>   EnumerateTypeMethods(const TypeDefView& type) const;
@@ -146,11 +144,10 @@ public:
     std::optional<ParameterDefView> GetParameter(std::int32_t idx) const;
     std::vector<ParameterDefView>   EnumerateMethodParameters(const MethodDefView& method) const;
 
-    // Phase D-5.1: Image table enumeration. Populated for v24.2+ (the
-    // versions where the codeGenModules cross-link is viable); v24.0 /
-    // v24.1 read at a wrong offset because rgctxEntriesOffset/Count
-    // sits between typeDefinitions and images in those older headers
-    // — those builds return ImageCount() == 0 by default (deferred).
+    // Image table enumeration. Populated for v24.2+ (the versions where the
+    // codeGenModules cross-link is viable). v24.0 / v24.1 have
+    // rgctxEntriesOffset/Count between typeDefinitions and images, so the table
+    // is not read there and ImageCount() == 0.
     std::uint32_t ImageCount() const noexcept;
     std::optional<ImageDefView> GetImage(std::int32_t idx) const;
     std::vector<ImageDefView>   EnumerateImages() const;
@@ -162,17 +159,13 @@ public:
     // table not loaded).
     std::optional<ImageDefView> FindImageContainingMethod(std::int32_t globalMethodIdx) const;
 
-    // Phase D v0.2.2 — child→parent TypeDefinition map for nested types.
-    // The on-disk `declaringTypeIndex` field is actually a TypeIndex
-    // (points into the runtime types[] table which lives in the binary,
-    // not metadata.dat), so we can't follow it offline directly. Instead
-    // we walk metadata's `nestedTypeIndices[]` table — the parent→child
-    // direction is fully expressible in metadata. Build that map once
-    // and look up the parent of a given child cheaply.
+    // Child→parent TypeDefinition map for nested types. The on-disk
+    // `declaringTypeIndex` field is actually a TypeIndex (points into the runtime
+    // types[] table which lives in the binary, not metadata.dat), so it can't be
+    // followed offline. The map is built once from metadata's
+    // `nestedTypeIndices[]` table, which expresses the parent→child direction.
     //
-    // Returns -1 when the type is top-level OR when the nestedTypes
-    // table hasn't been populated (only available for v24.2+ via the
-    // same gating as the Image table).
+    // Returns -1 when the type is top-level or the nestedTypes table is empty.
     std::int32_t GetDeclaringTypeIndex(std::int32_t typeDefIdx) const;
 
     // Linear search by namespace + name. Returns the first match or nullopt.
@@ -189,8 +182,7 @@ public:
     // length-prefixed UTF-8 string. Returns std::nullopt when the
     // bytes don't look string-shaped (length out of range, content not mostly
     // printable). Call sites should treat success as "almost certainly a string
-    // const"; numeric / enum const decoding requires the runtime types[] table
-    // (segment 2d).
+    // const"; numeric / enum const decoding requires the runtime types[] table.
     std::optional<std::string> TryDecodeStringDefault(std::int32_t dataIndex) const;
 
     // Internal — invoked once by Get(). Public so the singleton helper in the
@@ -200,9 +192,9 @@ public:
     /// <summary>
     /// In-process ctor: resolves the current process's
     /// <c>&lt;gameDir&gt;/il2cpp_data/Metadata/global-metadata.dat</c> via
-    /// <see cref="BackendDetector"/> and loads it. Used by the DLL build.
-    /// CLI builds skip this and call <see cref="LoadFromPath"/>
-    /// directly so they don't pull <c>BackendDetector</c> into the link.
+    /// <see cref="BackendDetector"/> and loads it. An out-of-process tool uses
+    /// <see cref="LoadFromPath"/> instead, which does not pull
+    /// <c>BackendDetector</c> into the link.
     /// </summary>
     void Load();
 
@@ -213,10 +205,9 @@ public:
     /// </summary>
     bool LoadFromPath(const std::wstring& path);
 
-    // The implementation lives in the Rust core (dll/rust,
-    // dll/src/il2cpp/MetadataParserRs.cpp is the wrapper). The object owns a
-    // Rust handle, so it is move-only; Get()'s singleton lambda returns by
-    // move.
+    // The implementation lives in the Rust core (dll/rust; MetadataParserRs.cpp is
+    // the wrapper). The object owns a Rust handle, so it is move-only; Get()'s
+    // singleton lambda returns by move.
     ~Parser();
     Parser(Parser&& other) noexcept;
     Parser& operator=(Parser&& other) noexcept;

@@ -1,4 +1,4 @@
-// MonoMethodFinder.cpp — Phase 18 findMethodInstances (Mono).
+// MonoMethodFinder.cpp — findMethodInstances (Mono).
 
 #include "MonoMethodFinder.h"
 

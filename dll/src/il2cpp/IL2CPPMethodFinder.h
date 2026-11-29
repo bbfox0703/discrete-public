@@ -1,4 +1,4 @@
-// IL2CPPMethodFinder.h — Phase 18 findMethodInstances backend (IL2CPP).
+// IL2CPPMethodFinder.h — findMethodInstances backend (IL2CPP).
 // Mirror of mono/MonoMethodFinder.h, but the underlying calls hit
 // GameAssembly.dll directly. AOT means there's no JIT step — the native
 // address comes from MethodInfo->methodPointer (or il2cpp_method_get_pointer

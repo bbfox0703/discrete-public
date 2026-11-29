@@ -1,4 +1,4 @@
-// MethodSignatureFormat.h — Phase 18 shared helpers for findMethodInstances.
+// MethodSignatureFormat.h — signature formatting for findMethodInstances.
 // Header-only so both backend MethodFinder implementations link against the
 // same logic; keeps the wire response (humanSuffix / signatureString) byte-
 // identical across Mono and IL2CPP.
@@ -98,8 +98,8 @@ inline std::string ShortenManagedTypeNameImpl(const std::string& raw, int depth)
     std::string base = TrimAsciiSpaces(raw);
 
     // 1. Peel trailing array specifiers (`[]`, `[,]`, jagged `[][]`) BEFORE
-    //    checking the primitive table so `System.Int32[]` becomes `intArr`
-    //    instead of `Int32Arr`.
+    //    checking the primitive table so `System.Int32[]` becomes `intArr`,
+    //    not `Int32Arr`.
     std::size_t arrayDims = 0;
     while (!base.empty() && base.back() == ']') {
         const std::size_t open = FindMatchingOpen(base, '[', ']');

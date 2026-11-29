@@ -106,9 +106,8 @@ FARPROC Proxy_GetRealExport(HMODULE realDll, const char* exportName) noexcept;
 /// <summary>
 /// Kick off the backend-DLL load on a worker thread. Safe to call from
 /// DllMain — does not touch the loader lock from this thread.
-/// <paramref name="proxySelf"/> is the proxy's own HMODULE, used to resolve
-/// the proxy's on-disk directory (so we know where to find the sibling
-/// <c>Discrete-{Backend}.dll</c>).
+/// <paramref name="proxySelf"/> is the proxy's own HMODULE: the sibling
+/// <c>Discrete-{Backend}.dll</c> is looked up in its on-disk directory.
 /// </summary>
 void Proxy_StartBackendLoader(HMODULE proxySelf) noexcept;
 

@@ -21,27 +21,26 @@ struct FieldEntry {
     std::string   typeName;
     std::int32_t  offset = 0;          // normalized offset (-1 sentinel for thread-static/invalid)
     std::uint32_t flags  = 0;          // FieldAttributes (Static = 0x10, Literal = 0x40, etc.)
-    // Phase 11.5 follow-up: enum / value-type detection so the inspector can
-    // classify a field as Leaf (enum/primitive) vs ValueStruct (Vector3 etc.)
-    // vs PointerToClass without re-parsing the runtime metadata. Both default
-    // to false; populated when the resolver has the right exports bound.
+    // Enum / value-type detection, so the inspector can classify a field as Leaf
+    // (enum/primitive) vs ValueStruct (Vector3 etc.) vs PointerToClass without
+    // re-parsing the runtime metadata. Both default to false; populated when the
+    // resolver has the right exports bound.
     bool          isEnum             = false;
     bool          isValueType        = false;
     // For enum fields: the underlying integer type name (e.g.
     // "System.Int32"). Empty when isEnum=false or detection failed.
     std::string   underlyingTypeName;
-    // For an inline value-type STRUCT field (isValueType
-    // && !isEnum, not a primitive), the field's runtime class, captured here
-    // during ReadClassInfo so the snapshot / walkInstance decode can recurse
-    // into its members WITHOUT re-resolving the type by name (which is
-    // ambiguous for nested types). nullptr otherwise. Raw pointer to an
-    // incomplete type — never owned, valid for the session.
+    // For an inline value-type STRUCT field (isValueType && !isEnum, not a
+    // primitive), the field's runtime class, captured during ReadClassInfo so the
+    // snapshot / walkInstance decode can recurse into its members WITHOUT
+    // re-resolving the type by name (which is ambiguous for nested types). nullptr
+    // otherwise. Raw pointer to an incomplete type — never owned, valid for the
+    // session.
     MonoClass*    valueTypeClass     = nullptr;
     // For 1D array fields (`T[]`), element layout resolved once via
     // mono_class_get_element_class + mono_class_is_valuetype +
-    // mono_class_value_size (+ enum basetype) during ReadClassInfo. Prevents
-    // snapshot walkArrayElementsInline from guessing pointer stride on
-    // struct/enum arrays.
+    // mono_class_value_size (+ enum basetype) during ReadClassInfo, so the snapshot
+    // array walk never guesses pointer stride on struct/enum arrays.
     bool          arrayElemLayoutKnown = false;
     bool          arrayElemIsValueType = false;
     bool          arrayElemIsEnum      = false;
@@ -82,28 +81,23 @@ struct ClassInfoResult {
 // fields. REQUIRED for the Inspector single-class drilldown.
 //
 // FREEZE WARNING: mono_class_vtable() from the pipe worker thread races the
-// main-thread BDWGC GC and deadlocks the game. One call (single-class
+// main-thread BDWGC GC and can deadlock the game. One call (single-class
 // drilldown) is safe; calling it across thousands of never-set-up classes is
-// NOT. BULK metadata scanners (searchSymbols / dumpClassInfo over every class
-// in an assembly) MUST pass forceSetup=false — they accept that the rare
-// not-set-up class shows no fields, in exchange for never touching the vtable.
-// (Core Keeper Mono x64 froze on "Search all user assemblies" until this gate
-// was added, 2026-06-06.)
+// NOT. BULK metadata scanners MUST pass forceSetup=false: the rare not-set-up
+// class shows no fields, and the vtable is never touched.
 ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup = true);
 
-// SEH-guarded mono_object_get_class on a raw managed
-// object pointer. Returns nullptr if the resolver lacks the export, the
-// pointer is null, or the call faults (a false-positive / garbage array
-// slot). The snapshot reference-array inner-field capture uses this to
-// resolve each element object's runtime class before walking its fields.
+// SEH-guarded mono_object_get_class on a raw managed object pointer. Returns
+// nullptr if the resolver lacks the export, the pointer is null, or the call
+// faults (a false-positive / garbage array slot).
 MonoClass* ClassOfObject(std::uintptr_t objPtr);
 
-// SEH-guarded sanity probe for a MonoClass* that came
-// from an unverified source (e.g. object_get_class on a false-positive array
-// slot). Returns true only when mono_class_get_name yields a non-empty name
-// without faulting. Mirrors IL2CPP::ProbeKlassValid; callers gate the
-// element-field walk on this so a garbage class can't reach the (unguarded)
-// class_get_parent / field-walk path and crash the game.
+// SEH-guarded sanity probe for a MonoClass* that came from an unverified source
+// (e.g. object_get_class on a false-positive array slot). Returns true only when
+// mono_class_get_name yields a non-empty name without faulting. Mirrors
+// IL2CPP::ProbeKlassValid; callers gate the element-field walk on this so a
+// garbage class can't reach the (unguarded) class_get_parent / field-walk path
+// and crash the game.
 bool ProbeKlassValid(MonoClass* klass);
 
 // Guarded accessors for a class of any origin. The caller holds a
@@ -116,7 +110,7 @@ bool        ClassIsValueType(MonoClass* klass);
 // ReadClassInfo). A fault latches RuntimeHealth.
 MonoVTable* ClassVTable(MonoClass* klass);
 
-// --- runtime ops (Phase 3 segment 3) ---------------------------------------
+// --- runtime ops -----------------------------------------------------------
 
 struct StaticFieldAddress {
     bool          ok      = false;
@@ -131,16 +125,13 @@ struct StaticFieldAddress {
 // field is not declared on `klass` or it is not actually static.
 StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string& fieldName);
 
-// Phase 29a-v3 — batch helper for snapshot decode. Calls
-// `mono_class_vtable(domain, klass)` + `mono_vtable_get_static_data(vt)`
-// exactly ONCE per class and returns the static-fields base pointer. The
-// caller then computes per-static-field addresses as `base + f.offset`
-// using offsets already in hand from `ReadClassInfo`. Replaces the
-// `ResolveStaticFieldAddress(k, name)` call-per-static-field pattern
-// that was triggering tens of thousands of mono_class_vtable calls on
-// large Mono targets (15K-class 活俠傳 snapshot → ~50K vtable calls →
-// BDWGC pressure → game freeze). Returns nullptr when the class has no
-// static storage or vtable resolution fails.
+// A class's static storage base: `mono_class_vtable(domain, klass)` +
+// `mono_vtable_get_static_data(vt)` exactly ONCE per class. Per-static-field
+// addresses are `base + f.offset`, using offsets already in hand from
+// `ReadClassInfo`. A snapshot over every class must not go through
+// `ResolveStaticFieldAddress(k, name)` instead: that is one mono_class_vtable
+// call per static field, and the BDWGC pressure can freeze the game. Returns
+// nullptr when the class has no static storage or vtable resolution fails.
 void* ResolveStaticBaseAddress(MonoClass* klass);
 
 struct CompiledMethodAddress {
@@ -157,7 +148,7 @@ struct CompiledMethodAddress {
 // mono_compile_method. Wrapped in SEH; failure logs and returns ok=false.
 CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& methodName);
 
-// --- Phase 5 follow-up: enum decode -----------------------------------------
+// --- enum decode ------------------------------------------------------------
 
 struct LiteralFieldEntry {
     std::string name;

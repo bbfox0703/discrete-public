@@ -7,7 +7,7 @@
 // each class a method needs; those stay NULL until the method first runs and
 // `il2cpp_codegen_initialize_method` fills them.
 //
-// Live-decoded codegen pattern (SaGa F2R `<>c.<>9__0_X` accessor):
+// Codegen pattern (a `<>c.<>9__0_X` accessor):
 //
 //     lea  rcx, [rip + SLOT_ADDR]               ; pass &SLOT to init
 //     call il2cpp_codegen_initialize_method     ; fills SLOT with class ptr

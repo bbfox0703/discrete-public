@@ -22,12 +22,9 @@
 //     +header + 2*ptr  _data        (IDictionary*)
 //     +header + 3*ptr  _innerException
 //
-// These offsets were hard-coded as x64 constants (0x10 / 0x14 / 0x18 / 0x20)
-// across ExportAPI.cpp + MonoMethodInvoker.cpp before Phase 12d. Switching
-// to constexpr expressions in sizeof(void*) lets the same source compile
-// correctly for both the x64 and x86 Mono backends — no per-arch macros.
-// IL2CPP is x64-only (no shipping 32-bit targets), but the IL2CPP code
-// paths that share these offsets pick up the right values automatically.
+// The offsets are constexpr expressions in sizeof(void*) so the same source
+// compiles correctly for the x64 and the x86 Mono backend — no per-arch macros.
+// IL2CPP is x64-only (no shipping 32-bit targets) and shares them.
 #pragma once
 
 #include <cstddef>
@@ -51,7 +48,7 @@ inline constexpr std::size_t kArrayMaxLengthOffset = kObjectHeader + kPointerSiz
 inline constexpr std::size_t kArrayDataOffset      = kObjectHeader + 2 * kPointerSize;
 
 // System.Exception._message (the field we decode for managed-exception
-// reporting in Phase 19c's invoker). Skips _className.
+// reporting). Skips _className.
 inline constexpr std::size_t kExceptionMessageOffset = kObjectHeader + kPointerSize;
 
 // ECMA-335 FieldAttributes flags used across both Mono and IL2CPP walkers.

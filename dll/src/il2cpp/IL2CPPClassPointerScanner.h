@@ -1,17 +1,16 @@
-// IL2CPPClassPointerScanner.h — Phase 28b-v2 helper.
+// IL2CPPClassPointerScanner.h — inverse class-pointer scan.
 //
-// Inverse pointer scan: given an `Il2CppClass*` target, walk every data
-// section of `GameAssembly.dll` looking for 8-byte slots whose stored
-// value equals that pointer. Each hit is a "class pointer slot" — a
-// `.data` / `.rdata` location holding a cached reference to the class.
+// Given an `Il2CppClass*` target, walk every data section of
+// `GameAssembly.dll` looking for 8-byte slots whose stored value equals that
+// pointer. Each hit is a "class pointer slot" — a `.data` / `.rdata` location
+// holding a cached reference to the class.
 //
 // Why this exists
 // ---------------
-// Phase 28b v1's RIP scanner couldn't find IL2CPP static-field references
-// because static_fields is heap-allocated by the runtime, outside the
-// `GameAssembly.dll` module image — no machine instruction can RIP-
-// relative-address a runtime address. v2 fixes this by chasing the
-// 2-hop indirection IL2CPP actually emits:
+// static_fields is heap-allocated by the runtime, outside the
+// `GameAssembly.dll` module image, and no machine instruction can
+// RIP-relative-address a runtime address. What AOT code emits is a 2-hop
+// indirection through the class pointer:
 //
 //     mov rax, [rip + CLASS_PTR_DISP32]      ; hop 1: load Il2CppClass* (from .data)
 //     mov rax, [rax + STATIC_FIELDS_OFFSET]  ; hop 2: deref to static_fields
@@ -19,16 +18,10 @@
 //
 // The `Il2CppClass*` IS RIP-addressable because it lives in `.data` /
 // `.rdata`. This scanner finds every `.data` slot holding the target
-// pointer; the next phase (the chain detector's forward-trace) scans `.text` for
+// pointer; the chain detector's forward trace then scans `.text` for
 // RIP-relative loads of those slots and verifies the trailing
-// dereference chain.
-//
-// Pattern reference
-// -----------------
-// Modelled on AOBMaker's `Il2CppPeReader.FindPointerReferences`
-// (D:\Github\AOBMaker\src\AOBMaker.Core\Services\Il2CppPeReader.cs:328-341).
-// Their version operates offline on PE-on-disk; ours runs against the
-// live mapped module so we pick up runtime-patched cells too.
+// dereference chain. It reads the live mapped module rather than the PE on
+// disk, so runtime-patched cells are seen too.
 //
 // A class pointer can sit in MULTIPLE `.data` slots — IL2CPP emits a
 // per-translation-unit class cache, so a class touched from N

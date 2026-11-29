@@ -1,7 +1,7 @@
-// MethodTokenIndex.h — shared pure helper for IL2CPP CodeGenModule methodPointers[]
-// indexing. Kept header-only in dll/src/shared/ so both tools/metadata-cli
-// (SymbolPipeline) and dll/tests/dll_core_test can test the exact same implementation
-// on both x64 and x86 without pulling metadata-cli headers into the DLL test harness.
+// MethodTokenIndex.h — pure helper for IL2CPP CodeGenModule methodPointers[]
+// indexing. Header-only so tools/metadata-cli (SymbolPipeline) and
+// dll/tests/dll_core_test share one implementation on x64 and x86 without pulling
+// metadata-cli headers into the DLL test harness.
 
 #pragma once
 

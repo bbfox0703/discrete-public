@@ -1,10 +1,7 @@
-// ValueRefine.h — Phase 27b session-level refine comparator (value scan
-// "Next Scan": exact / range / newValue / changed / unchanged / increased /
-// decreased), shared by both backends' scanFieldValue + group-scan handlers.
+// ValueRefine.h — session-level refine comparator (value scan "Next Scan": exact /
+// range / newValue / changed / unchanged / increased / decreased).
 //
-// Extracted from ExportAPI.cpp and implemented in Rust
-// (dll/rust/src/value.rs) behind ValueRefineRs.cpp. The legacy C++ body
-// (ValueRefine.cpp) was removed when R2 closed; it is in git history (last in aae48d3).
+// Implemented in Rust (dll/rust/src/value.rs) behind ValueRefineRs.cpp.
 #pragma once
 
 #include "Memory.h"

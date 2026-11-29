@@ -210,7 +210,7 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
     //
     // A small (0-3) gap is allowed between the call and the signature to
     // tolerate compiler scheduling (e.g. unrelated `xor eax, eax` between
-    // call and fence — observed once on AAA targets).
+    // call and fence).
     constexpr std::uint8_t kLockOrPattern[5] = { 0xF0, 0x83, 0x0C, 0x24, 0x00 };
     // mov byte [rip+disp32], 1 = C6 05 XX XX XX XX 01 (length 7)
 
@@ -222,9 +222,9 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
 
     for (const auto& sec : scanSections) {
         const std::size_t size = sec.hi - sec.lo;
-        // Use SafePeScan::ScanReadableSpans so an AC-stripped page inside
-        // a 1 MiB chunk falls back to 4 KiB page-by-page reads instead of
-        // dropping readable code before the bad page.
+        // SafePeScan::ScanReadableSpans: an AC-stripped page inside a 1 MiB chunk
+        // falls back to 4 KiB page-by-page reads instead of dropping the readable
+        // code before the bad page.
         SafePeScan::ScanReadableSpans(
             reinterpret_cast<const std::uint8_t*>(sec.lo),
             size,
@@ -334,10 +334,9 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
             &failedReads);
     }
 
-    // Dedup by slotAddress — many methods reference the same slot, but
-    // for v3's purposes we only need one entry per slot (the lookup is
-    // "does the slot's current value match the target class ptr"
-    // regardless of which method's init-call wrote it).
+    // Dedup by slotAddress — many methods reference the same slot, and one entry
+    // per slot is enough: the lookup is "does the slot's current value match the
+    // target class ptr", whichever method's init-call wrote it.
     std::sort(outSlots.begin(), outSlots.end(),
         [](const LazyInitSlot& a, const LazyInitSlot& b) {
             return a.slotAddress < b.slotAddress;

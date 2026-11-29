@@ -20,10 +20,8 @@
 
 namespace Discrete::IL2CPP {
 
-// Field-offset resolution result. One declared field that the
-// queried address falls inside (or the closest one below it for the
-// "no-exact-match" case). Populated by ResolveFieldAt(klass, fieldOffset);
-// surfaced through the AddressLookup result below.
+// Field-offset resolution result: the declared field the queried address falls
+// inside, or the closest one below it when there is no exact match.
 struct FieldHit {
     bool          present = false;
     std::string   name;
@@ -55,10 +53,10 @@ struct AddressLookup {
     std::string  ns;                      // namespace; "" for global
     std::string  className;               // e.g. "PLY_WORK"
     std::ptrdiff_t fieldOffset = 0;      // bytes from instance base to queried address
-    // Field resolution. `field` carries the matching declared
-    // field when the queried offset falls inside one; otherwise `field.present`
-    // is false and `nearestField` carries the closest field below the offset
-    // (with `nearestFieldDelta` measuring the gap).
+    // Field resolution. `field` carries the matching declared field when the
+    // queried offset falls inside one; otherwise `field.present` is false and
+    // `nearestField` carries the closest field below the offset (with
+    // `nearestFieldDelta` measuring the gap).
     FieldHit       field;
     FieldHit       nearestField;
     std::ptrdiff_t nearestFieldDelta = 0;
@@ -176,10 +174,10 @@ public:
     //
     // reuseWindowMs > 0 opts into a process-wide cache of the sorted base list:
     // if a previous Build() ran within the window, its bases are copied instead
-    // of re-walking the heap. Used by the aggregate "any numeric width" value
-    // scan, which fans out N back-to-back scans whose instance-base lists are
-    // identical. 0 (default) = always a fresh walk (single / refine scans must
-    // stay fresh — a GC cycle between calls would invalidate stale bases).
+    // of re-walking the heap. For a fan-out of back-to-back scans whose
+    // instance-base lists are identical. 0 (default) = always a fresh walk
+    // (single / refine scans must stay fresh — a GC cycle between calls would
+    // invalidate stale bases).
     bool Build(std::uint32_t reuseWindowMs = 0);
 
     // Resolve `addr` to its managed instance + field under WhatIsAt's contract.

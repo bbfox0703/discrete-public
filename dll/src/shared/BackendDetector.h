@@ -1,6 +1,6 @@
 // BackendDetector.h — sniff Unity backend (Mono / IL2CPP) and extract engine
 // metadata (Unity version, IL2CPP global-metadata.dat version) from the host
-// process. Used to populate the `handshake` pipe response.
+// process, as the `handshake` pipe response reports it.
 #pragma once
 
 #include <cstdint>

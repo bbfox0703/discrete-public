@@ -102,9 +102,9 @@ void OnAttach(HMODULE self) {
     // Pin this module for the host process lifetime so external
     // FreeLibrary() calls (CE "unload module", Process Hacker, third-party
     // injectors) cannot unmap code pages under live pipe workers or MinHook
-    // detours, nor trigger cleanup under the OS loader lock. The sole
-    // supported teardown is the explicit off-DllMain Discrete_Shutdown()
-    // export (used by unity_dump.lua), which leaves the module mapped.
+    // detours, nor trigger cleanup under the OS loader lock. The supported
+    // teardown is the explicit off-DllMain Discrete_Shutdown() export, which
+    // leaves the module mapped.
     if (Discrete::ModuleLifecycle::PinModuleContaining(
             reinterpret_cast<const void*>(&OnAttach))) {
         Discrete::Log::Init("Module pinned (GET_MODULE_HANDLE_EX_FLAG_PIN)");

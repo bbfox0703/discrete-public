@@ -150,13 +150,11 @@ void ScanRangeForPointer(std::uintptr_t base, std::size_t size,
     constexpr std::size_t kChunkSize = 1024u * 1024u;
     // Thread-local and reused across calls. This function runs once per
     // (target pointer x committed region), and EnumerateCommittedRegions
-    // returns thousands of regions in a Unity process — so a fresh
-    // `std::vector<std::uint8_t> buf(kChunkSize)` here meant a 1 MB allocation
-    // AND a 1 MB memset per call (vector's sized ctor value-initialises), i.e.
-    // gigabytes of pointless zeroing before a single byte was scanned. The
-    // buffer is fully overwritten by SafeReadBytes before it is read, so its
-    // prior contents never matter. thread_local keeps the parallel scan paths
-    // independent without a lock.
+    // returns thousands of regions in a Unity process, so a fresh vector per
+    // call would allocate and zero 1 MB each time. The buffer is fully
+    // overwritten by SafeReadBytes before it is read, so its prior contents
+    // never matter. thread_local keeps the parallel scan paths independent
+    // without a lock.
     thread_local OwnMemory::Vector<std::uint8_t> buf;
     if (buf.size() < kChunkSize) buf.resize(kChunkSize);
 
@@ -380,9 +378,8 @@ DiagnosticResult DiagnoseClassReferences(Il2CppClass*       klass,
     // on `klass`, the methodPointer sits nearby in the same context
     // window).
     //
-    // Dedup + cap so the user sees a manageable list. These are the
-    // addresses to navigate to in CE Memory View to capture the AOT
-    // disasm that v3 needs to design around.
+    // Dedup + cap so the user sees a manageable list. These are the addresses to
+    // navigate to in CE Memory View to see the AOT code that references the class.
     // ------------------------------------------------------------------
     {
         const std::uintptr_t gaLo = out.moduleBase;

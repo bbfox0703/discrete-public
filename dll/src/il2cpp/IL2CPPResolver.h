@@ -48,9 +48,9 @@ using fn_method_get_name        = const char*     (*)(const MethodInfo*);
 using fn_method_get_token       = std::uint32_t   (*)(const MethodInfo*);
 using fn_method_get_flags       = std::uint32_t   (*)(const MethodInfo*, std::uint32_t* /*iflags*/);
 using fn_method_get_pointer     = void*           (*)(const MethodInfo*);
-// Method signature decoding for findMethodInstances. All four
-// are optional: missing on a given runtime just means the response carries
-// no signature breakdown, the address still ships.
+// Method signature decoding for findMethodInstances. All four are optional:
+// missing on a given runtime just means the response carries no signature
+// breakdown, the address still ships.
 using fn_method_get_param_count = std::uint32_t   (*)(const MethodInfo*);
 using fn_method_get_param       = const Il2CppType* (*)(const MethodInfo*, std::uint32_t /*idx*/);
 using fn_method_get_param_name  = const char*     (*)(const MethodInfo*, std::uint32_t /*idx*/);
@@ -65,25 +65,23 @@ using fn_class_from_il2cpp_type = Il2CppClass*    (*)(const Il2CppType*);
 // Managed-method invocation. `il2cpp_runtime_invoke` boxes the
 // return value (or returns NULL for void), captures any managed exception
 // in `*exc`. `il2cpp_object_unbox` returns a pointer to the unboxed bytes
-// for value-type returns. `il2cpp_object_get_class` is the bridge from a
-// boxed object to its class — used to resolve the exception's type name.
+// for value-type returns. `il2cpp_object_get_class` bridges a boxed object to
+// its class, which names the exception's type.
 using fn_runtime_invoke         = Il2CppObject*  (*)(const MethodInfo*, void* /*obj*/, void** /*params*/, Il2CppException** /*exc*/);
 using fn_object_unbox           = void*          (*)(Il2CppObject*);
 using fn_object_get_class       = Il2CppClass*   (*)(Il2CppObject*);
 using fn_string_new             = Il2CppString*  (*)(const char* /*utf8*/);
-// GC handle pinning for managed objects allocated during callMethod
-// argument marshaling (e.g. il2cpp_string_new). Using std::uintptr_t is ABI-
-// compatible with both legacy uint32_t handles (zero-extended in RAX / low 32
-// bits in ECX) and Unity 2023+/6.0 pointer-sized Il2CppGCHandle (void*).
+// GC handle pinning for managed objects allocated during callMethod argument
+// marshaling (e.g. il2cpp_string_new). std::uintptr_t is ABI-compatible with both
+// legacy uint32_t handles (zero-extended in RAX / low 32 bits in ECX) and Unity
+// 2023+/6.0 pointer-sized Il2CppGCHandle (void*).
 using fn_gchandle_new           = std::uintptr_t (*)(Il2CppObject*, bool /*pinned*/);
 using fn_gchandle_free          = void           (*)(std::uintptr_t /*gchandle*/);
 
-// Disconnect-time GC drain (build #547 follow-up). `il2cpp_gc_collect`
-// takes a generation arg; passing 0 means "any generation". Used by the
-// PipeServer disconnect hook so finalizers queued during a long RPC drain
-// while DiscreteUI is still attached, instead of all-at-once at game
-// shutdown. Mirror of `mono_gc_collect`. Optional — older Unity IL2CPP
-// builds may not export it; hook silently no-ops when unbound.
+// GC drain. `il2cpp_gc_collect` takes a generation arg. Collecting after a heavy
+// RPC runs the finalizers it queued instead of leaving them all to game shutdown.
+// Mirror of `mono_gc_collect`. Optional — a no-op when the runtime does not
+// export it.
 using fn_gc_collect             = void           (*)(int /*generation*/);
 
 struct Resolver {

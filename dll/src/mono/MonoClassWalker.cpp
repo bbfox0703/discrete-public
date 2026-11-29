@@ -211,9 +211,8 @@ bool SehNameLooksSane(const char* s) {
 // holds a ThreadAttachGuard) so it never nests attach/detach. A genuine
 // MonoClass has a sane type name AND belongs to an image whose own name is sane.
 // A managed-heap object misread as a class derefs klass->image to garbage, which
-// has no sane image name — the image round-trip is the discriminator the
-// original name-only check lacked. Image accessors absent (older runtime) →
-// name-sanity stands alone.
+// has no sane image name — the image round-trip is the discriminator a name check
+// alone lacks. Image accessors absent (older runtime) → name-sanity stands alone.
 bool KlassLooksValid_Attached(MonoClass* klass) {
     const auto& r = GetResolver();
     if (klass == nullptr || r.class_get_name == nullptr) return false;
@@ -283,15 +282,14 @@ MonoClass* FindClass(MonoImage* image, const std::string& ns, const std::string&
         MonoClass* k = SehClassFromName(r.class_from_name, image, ns.c_str(), name.c_str());
         if (k != nullptr) return k;
 
-        // Nested-type fallback. A nested type's FQN comes
-        // across with a '.' separator (e.g. "CharacterData.NonSerialized"),
-        // which callers split as ns="CharacterData", name="NonSerialized".
-        // But "CharacterData" is the ENCLOSING TYPE, not a namespace, so the
-        // direct lookup fails. Retry: treat the last dot-segment of `ns` as
-        // the outer type (its own namespace = the remaining head), resolve it,
-        // then find the nested `name` via mono_class_get_nested_types. Handles
-        // one level of nesting — the common case (CE expands these; we should
-        // too). Failure-only, so top-level lookups are unaffected.
+        // Nested-type fallback. A nested type's FQN comes across with a '.'
+        // separator (e.g. "CharacterData.NonSerialized"), which callers split as
+        // ns="CharacterData", name="NonSerialized". But "CharacterData" is the
+        // ENCLOSING TYPE, not a namespace, so the direct lookup fails. Retry: treat
+        // the last dot-segment of `ns` as the outer type (its own namespace = the
+        // remaining head), resolve it, then find the nested `name` via
+        // mono_class_get_nested_types. One level of nesting; failure-only, so
+        // top-level lookups are unaffected.
         if (!ns.empty() && r.class_get_nested_types != nullptr) {
             std::size_t dot = ns.rfind('.');
             std::string nsHead   = (dot == std::string::npos) ? std::string() : ns.substr(0, dot);
@@ -355,11 +353,9 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     // second time after a forced class setup (below). `mono_class_get_fields`
     // returns NOTHING for a class whose metadata hasn't been set up yet — a
     // class only ever reached via a field-type reference / Inspector drilldown
-    // (never JIT-touched). The find-instances path implicitly sets up its
-    // target through `mono_class_vtable`, which is why a top-level inspected
-    // class shows every field but a nested element class (e.g. 活俠傳
-    // Mortal.Core.StatConvertData reached through StatConvertCollectionData.
-    // _list) came back with only the inherited m_CachedPtr.
+    // (never JIT-touched, e.g. the element class of a list field), which would
+    // then show its inherited fields only. The find-instances path sets up its
+    // target implicitly through `mono_class_vtable`.
     auto collectFields = [&]() {
         if (r.class_get_fields == nullptr) return;
         void* iter = nullptr;
@@ -391,17 +387,17 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                         MonoType* base = SehEnumBasetype(r.class_enum_basetype, fc);
                         if (base != nullptr) fe.underlyingTypeName = TypeName(base);
                     }
-                    // Remember the field's runtime class
-                    // for inline value-type STRUCT fields (not enums) so the
-                    // decode paths can recurse into the struct's members by
-                    // class pointer (exact, nested-type-safe). Primitives also
-                    // match isValueType but the decode-site gate excludes them
-                    // (they decode to a scalar value, never a bare pointer).
+                    // Remember the field's runtime class for inline value-type
+                    // STRUCT fields (not enums) so the decode paths can recurse
+                    // into the struct's members by class pointer (exact,
+                    // nested-type-safe). Primitives also match isValueType but the
+                    // decode-site gate excludes them (they decode to a scalar
+                    // value, never a bare pointer).
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
 
-                    // For 1D array fields (`T[]`), resolve element class
-                    // metadata once here so snapshot array walks know the exact
-                    // stride + value-type / enum classification without guessing.
+                    // For 1D array fields (`T[]`), resolve element class metadata
+                    // once here so snapshot array walks know the exact stride +
+                    // value-type / enum classification without guessing.
                     if (fe.typeName.size() >= 2 &&
                         fe.typeName[fe.typeName.size() - 1] == ']' &&
                         fe.typeName[fe.typeName.size() - 2] == '[' &&
@@ -442,17 +438,14 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     collectFields();
 
     // One-shot force-setup: if the class reported NO own fields, resolve it via
-    // a SINGLE mono_class_vtable(rootDomain, klass) — the same safe per-class
-    // call find-instances already makes (ExportAPI CmdFindInstances), NOT the
-    // batched 17K-call form that wedged BDWGC on the reverse-lookup path. This
-    // sets up the field table so the retry sees the real fields. Only fires on
-    // the rare empty-field case, so already-set-up classes pay nothing.
+    // a SINGLE mono_class_vtable(rootDomain, klass). This sets up the field table
+    // so the retry sees the real fields. Only fires on the rare empty-field case,
+    // so already-set-up classes pay nothing.
     //
-    // GATED on forceSetup: bulk metadata scanners (searchSymbols / dumpClassInfo)
-    // pass false because mono_class_vtable from the worker thread deadlocks the
-    // BDWGC GC, and a bulk scan hits thousands of never-set-up classes — each
-    // one a freeze roll. One call from a single-class drilldown is safe; a
-    // thousand from a bulk scan is not. (Core Keeper freeze, 2026-06-06.)
+    // GATED on forceSetup: mono_class_vtable from the worker thread can deadlock
+    // the BDWGC GC. One call for a single-class drilldown is safe; a bulk metadata
+    // scan hits thousands of never-set-up classes, each one a roll of the dice, so
+    // bulk scanners pass false.
     if (forceSetup && result.info.fields.empty() && r.class_vtable != nullptr) {
         if (SehVTable(r.class_vtable, domain, klass) != nullptr) {
             collectFields();
@@ -594,8 +587,8 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
     return out;
 }
 
-// Phase 29a-v3 — batch static-base resolver. Calls vtable + static_data
-// once per class; caller computes per-field addresses locally.
+// A class's static storage base: vtable + static_data once per class. Per-field
+// addresses are base + f.offset.
 void* ResolveStaticBaseAddress(MonoClass* klass) {
     if (klass == nullptr) return nullptr;
     const auto& r = GetResolver();

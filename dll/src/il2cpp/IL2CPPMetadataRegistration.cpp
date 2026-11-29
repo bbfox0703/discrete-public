@@ -27,10 +27,10 @@
 //   offset  0x70  size_t metadataUsagesCount     (8 bytes — no padding)
 //   offset  0x78  ptr    metadataUsages
 //
-// Every module read (PE headers, section scan chunks, types[] entries)
-// goes through Memory::SafeRead / SafeReadBytes (1 MiB chunks with 128 B
-// overlap and 4 KiB page-by-page fallback on AC-stripped pages) so PAGE_NOACCESS
-// or PAGE_GUARD pages inside GameAssembly.dll never AV the game process.
+// Every module read (PE headers, section scan chunks, types[] entries) goes
+// through Memory::SafeRead / SafeReadBytes (1 MiB chunks with 128 B overlap and
+// 4 KiB page-by-page fallback on AC-stripped pages) so PAGE_NOACCESS or
+// PAGE_GUARD pages inside GameAssembly.dll never AV the game process.
 
 #include "IL2CPPMetadataRegistration.h"
 
@@ -69,10 +69,8 @@ constexpr std::uint32_t kMaxCount32    = 1u << 27;        // 134M, generous
 constexpr std::uint64_t kMaxCount64    = 1ull << 32;
 constexpr std::size_t   kRegBytes      = 0x80;
 constexpr std::size_t   kScanChunkBytes = 1024u * 1024u;  // 1 MiB
-// Real Unity games always have a substantial type system. SaGa F2R's
-// metadata references type#15031+, so 100 is a comfortable lower bound that
-// still kills the structural false positives observed in build #48
-// (typesCount=1).
+// A real Unity game has thousands of types, so 100 is a comfortable lower bound
+// that still kills structural false positives (typesCount=1).
 constexpr std::uint32_t kMinTypesCount = 100;
 
 // Validate one types[] entry. Returns:

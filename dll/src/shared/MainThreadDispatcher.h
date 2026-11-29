@@ -1,11 +1,9 @@
-// MainThreadDispatcher.h — Phase 20-MT.
+// MainThreadDispatcher.h — main-thread marshaling for Unity-engine icalls.
 //
-// Out-of-process main-thread marshaling for Unity-engine icalls. The pipe
-// server accepts `callMethod` requests on worker threads, but most Unity
+// The pipe server accepts `callMethod` requests on worker threads, but most Unity
 // engine APIs (Transform.parent, GameObject.name, scene-graph walks, etc.)
 // require execution on the Unity main thread or the runtime deadlocks /
-// corrupts state. Phase 20a discovered this the hard way on SaGa F2R —
-// ~2048 sustained icalls froze the game.
+// corrupts state.
 //
 // Mechanism: each backend (Mono / IL2CPP) installs a MinHook detour on
 // `*_runtime_invoke`. That function is called every frame from the main
@@ -155,10 +153,10 @@ DispatchResult SubmitAndWait(WorkFn work, std::int32_t timeout_ms);
 bool IsHealthy();
 
 /// True when the current thread is INSIDE the dispatcher's main-thread
-/// Drain pass. Used by backend ThreadAttachGuard implementations to
-/// skip mono_thread_attach / mono_thread_detach — the Unity main thread
-/// is already attached to the runtime, and re-attaching + then detaching
-/// tears down Unity's own thread handle (BongoCat build #54 reproduction).
+/// Drain pass. Backend ThreadAttachGuards then skip mono_thread_attach /
+/// mono_thread_detach — the Unity main thread is already attached to the
+/// runtime, and re-attaching + then detaching tears down Unity's own thread
+/// handle.
 ///
 /// Implementation note: this is a thread_local flag the dispatcher sets
 /// just before invoking each work item's closure. Cheap (no atomics);

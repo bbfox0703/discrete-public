@@ -23,12 +23,11 @@ bool SafeWriteBytes(void* addr, const void* src, std::size_t size) noexcept;
 // Like SafeReadBytes, but for HOT bursts of small reads from the SAME committed
 // region (snapshot decode reads thousands of fields per GC-heap region). It
 // consults a THREAD-LOCAL one-region readability cache so all-but-the-first read
-// in a region skip the VirtualQuery syscall — which the snapshot decode-split
-// telemetry showed was the dominant capture cost (~84%, ~tens of µs per call on a
-// large/fragmented process). The SEH guard remains the real safety net: a stale
-// cache only ever lets a bad read fall through to SEH (returns false), never an
-// access beyond what SafeReadBytes already permits. Thread-local, so it composes
-// with parallel scans. Use ONLY for read-heavy sequential-region decode paths.
+// in a region skip the VirtualQuery syscall, which otherwise dominates the capture
+// cost. The SEH guard remains the real safety net: a stale cache only ever lets a
+// bad read fall through to SEH (returns false), never an access beyond what
+// SafeReadBytes already permits. Thread-local, so it composes with parallel scans.
+// Use ONLY for read-heavy sequential-region decode paths.
 bool SafeReadBytesSeq(const void* addr, void* dst, std::size_t size) noexcept;
 
 // Typed read. Returns std::nullopt on AV / unreadable region.
@@ -66,15 +65,13 @@ struct ThreadStackRange {
     const std::uint8_t* high;
 };
 
-// Enumerates stack ranges for every live thread in the current process. Used to
-// exclude stack residue from heap scans (findInstances false positives — stale
-// `GameObject*` locals in old frames happen to pass the first-qword check).
+// Enumerates stack ranges for every live thread in the current process. Heap scans
+// exclude them: stale `GameObject*` locals in old frames pass the first-qword
+// check and would be findInstances false positives.
 std::vector<ThreadStackRange> CollectThreadStackRanges();
 
-// Worker thread count for parallel heap scans. Leaves headroom for
-// the game + our own threads and clamps to a memory-bandwidth-sane upper bound.
-// Shared by the in-process scanners (Memory.cpp) and the IL2CPP snapshot heap
-// walk (IL2CPPAddressFinder::FindAllInstances).
+// Worker thread count for parallel heap scans. Leaves headroom for the game + our
+// own threads and clamps to a memory-bandwidth-sane upper bound.
 unsigned int ScanThreadCount() noexcept;
 
 // Per-scan thread cap. The Value Search
@@ -118,8 +115,7 @@ struct ScanStats {
     std::size_t threadStacks      = 0;  // count of stack ranges collected
 };
 
-// Unity-aware value scan support.
-// Typed comparisons used by `ScanForValue` and the scanFieldValue RPC.
+// Typed comparisons for the Unity-aware value scan.
 // Wire-side enums in [docs/pipe-protocol.md](../../docs/pipe-protocol.md);
 // these mirror the C# `ScanDataType` / `ValueScanType` shape.
 enum class ValueDataType : int {
@@ -206,12 +202,10 @@ void SetScanValueHi(ValueScanRequest& req, T value) noexcept {
     ::memcpy(req.hi, &value, sizeof(T));
 }
 
-// String scan support.
-// CE's UTF-16 / UTF-8 / ASCII search. Unity managed strings are UTF-16
-// length-prefixed (chars[] inline after the 16-byte object header), so
-// the natural scan target is "find this UTF-16 byte sequence anywhere in
-// committed RW memory" — that catches both managed `System.String`
-// bodies AND unmanaged engine strings.
+// String scan: CE's UTF-16 / UTF-8 / ASCII search. Unity managed strings are
+// UTF-16 length-prefixed (chars[] inline after the object header), so the natural
+// scan target is "find this UTF-16 byte sequence anywhere in committed RW memory"
+// — that catches both managed `System.String` bodies AND unmanaged engine strings.
 enum class StringEncoding : int {
     Utf16Le = 0,   // managed System.String / WCHAR_T payloads
     Utf8,
@@ -276,8 +270,7 @@ bool ScanStringSpan(const std::uint8_t* base, std::size_t size,
 //   `limit` *validated* matches).
 //
 // **`skipMapped`:** when true, also skip `MEM_MAPPED` regions (file-backed
-//   game-data mappings that can contain class-pointer values). Mirrors the
-//   Phase 29 snapshot sweep (FindAllInstances).
+//   game-data mappings that can contain class-pointer values).
 //
 // Passing a non-null `stats` populates per-call telemetry.
 std::vector<const void*> ScanForPointer(std::uintptr_t target,

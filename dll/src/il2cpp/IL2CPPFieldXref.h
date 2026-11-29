@@ -1,12 +1,12 @@
-// IL2CPPFieldXref.h — Phase 28b findFieldReferences backend (IL2CPP).
+// IL2CPPFieldXref.h — findFieldReferences backend (IL2CPP).
 //
 // Static fields: resolves the field's static-storage address via
 // `il2cpp_class_get_static_data(klass) + field.offset`, then scans the
 // executable sections of `GameAssembly.dll` via three paths:
-//   - v1 direct RIP-relative loads (`mov reg, [rip+disp32]`, `lea reg, [rip+disp32]`)
+//   - direct RIP-relative loads (`mov reg, [rip+disp32]`, `lea reg, [rip+disp32]`)
 //     and stores (`mov [rip+disp32], reg` / `0x89`) targeting that address;
-//   - v2 indirect class-pointer chains (`klass -> static_fields -> +offset`);
-//   - v3 lazy-init TypeInfo slot accesses (`slot -> klass -> static_fields`).
+//   - indirect class-pointer chains (`klass -> static_fields -> +offset`);
+//   - lazy-init TypeInfo slot accesses (`slot -> klass -> static_fields`).
 // Each hit is attributed to its enclosing method via `.pdata` function-start
 // lookup (x64) + binary search against a sorted method-pointer index.
 //
@@ -71,7 +71,7 @@ struct FindFieldRefsResult {
 // method-pointer index built from the image's classes.
 //
 // Returns ok=false + an `error` message when:
-//   - field not found / not static  (instance-field v2)
+//   - field not found / not static (FindInstanceFieldReferences takes those)
 //   - GameAssembly.dll not loaded
 //   - il2cpp_class_get_static_data unbound
 FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,

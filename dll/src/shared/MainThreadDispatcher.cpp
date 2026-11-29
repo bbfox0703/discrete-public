@@ -1,7 +1,6 @@
-// MainThreadDispatcher.cpp — Phase 20-MT.
+// MainThreadDispatcher.cpp — cross-backend main-thread marshaling queue.
 //
-// Implements the cross-backend main-thread marshaling queue. See the
-// header for the public-surface comments. The implementation choices:
+// See the header for the public-surface comments. The implementation choices:
 //
 //   * Queue is a plain std::deque under one mutex. We expect at most
 //     a handful of in-flight items per frame, so the lock contention
@@ -119,7 +118,7 @@ thread_local bool                  t_drain_in_progress = false;
 // closure); this one is set ONLY while a work item's closure is on the
 // stack. Read by ThreadAttachGuard to skip mono_thread_attach /
 // mono_thread_detach when running on the already-attached Unity main
-// thread — nested attach kills Unity's runtime handle (build #54).
+// thread — nested attach kills Unity's runtime handle.
 thread_local bool                  t_inside_work_item = false;
 
 // Returns now() in milliseconds since steady_clock epoch.
@@ -168,9 +167,9 @@ std::uint32_t DetectMainThreadId() {
     return best_tid;
 }
 
-// RAII guard for `t_inside_work_item`: saves and restores the flag on
-// both Drain() and the inline main-thread SubmitAndWait() path so nested calls
-// and thrown exceptions never leave t_inside_work_item stuck or unset.
+// RAII guard for `t_inside_work_item`: saves and restores the flag on both Drain()
+// and the inline main-thread SubmitAndWait() path so nested calls and thrown
+// exceptions never leave t_inside_work_item stuck or unset.
 struct InsideWorkItemGuard {
     bool prev;
     InsideWorkItemGuard() noexcept : prev(t_inside_work_item) { t_inside_work_item = true; }
@@ -289,7 +288,7 @@ void Drain() {
         // enqueue without deadlock. Set the inside-work-item flag so
         // backend ThreadAttachGuards know to skip the attach/detach
         // pair (Unity main thread is already attached; nested attach
-        // tears down its handle — see build #54 forensic).
+        // tears down its handle).
         {
             InsideWorkItemGuard workGuard;
             try {

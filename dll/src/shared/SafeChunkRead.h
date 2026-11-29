@@ -1,6 +1,6 @@
 // SafeChunkRead.h — SEH-safe PE data-section enumeration and chunked memory
-// reading with page-level fallback for anti-cheat page-stripped sections
-// (B-M7 + avoids B-L5's whole-chunk loss on a single PAGE_NOACCESS page).
+// reading with page-level fallback: on an anti-cheat page-stripped section, one
+// PAGE_NOACCESS page must not cost the whole chunk.
 #pragma once
 
 #include "Memory.h"

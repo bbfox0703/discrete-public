@@ -9,7 +9,7 @@
 
 #include <windows.h>
 #include <tlhelp32.h>
-#include <immintrin.h>   // AVX2 scan inner loops (Phase 30 P2 SIMD)
+#include <immintrin.h>   // AVX2 scan inner loops
 #include <intrin.h>      // __cpuid / __cpuidex / _xgetbv / _BitScanForward
 #include <algorithm>
 #include <atomic>
@@ -22,12 +22,12 @@ namespace Discrete::Memory {
 namespace {
 
 // ---------------------------------------------------------------------------
-// Phase 30 P2 SIMD — AVX2 runtime detection. The scan inner loops below have an
-// AVX2 fast-path (32-byte-at-a-time anchor / qword compare) that produces
-// byte-identical results to the scalar path; this gate decides at runtime
-// whether the host CPU + OS can run the YMM instructions. Cached once. MSVC
-// permits the AVX2 intrinsics regardless of /arch, so the fast-path only ever
-// executes when this is true; everything else falls through to scalar.
+// AVX2 runtime detection. The scan inner loops below have an AVX2 fast-path
+// (32-byte-at-a-time anchor / qword compare) that produces byte-identical
+// results to the scalar path; this gate decides at runtime whether the host
+// CPU + OS can run the YMM instructions. Cached once. MSVC permits the AVX2
+// intrinsics regardless of /arch, so the fast-path only ever executes when this
+// is true; everything else falls through to scalar.
 // ---------------------------------------------------------------------------
 bool DetectAvx2() noexcept {
     int info[4] = {0, 0, 0, 0};
@@ -240,12 +240,12 @@ bool ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
         const std::uint8_t* origBase = base + off;
         std::size_t i = 0;
 #if defined(_M_X64)
-        // Phase 30 P2 SIMD — AVX2 4-qword (32-byte) compare. _mm256_cmpeq_epi64
-        // is exact equality, so hits match the scalar loop below byte-for-byte;
-        // this only finds them faster. Runtime-gated (g_useAvx2); pre-AVX2 CPUs
-        // fall straight through to scalar. The scalar loop handles the final
-        // < 4-qword tail. x64-only: on x86 a "pointer" is a 4-byte dword
-        // (different lane width) — the rare 32-bit path stays scalar.
+        // AVX2 4-qword (32-byte) compare. _mm256_cmpeq_epi64 is exact equality, so
+        // hits match the scalar loop below byte-for-byte; this only finds them
+        // faster. Runtime-gated (g_useAvx2); pre-AVX2 CPUs fall straight through to
+        // scalar. The scalar loop handles the final < 4-qword tail. x64-only: on
+        // x86 a "pointer" is a 4-byte dword (different lane width) — the rare
+        // 32-bit path stays scalar.
         if (g_useAvx2) {
             const __m256i needle = _mm256_set1_epi64x(static_cast<long long>(target));
             for (; i + 4 <= count; i += 4) {
@@ -302,12 +302,9 @@ bool ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
 // need to exclude. (The reserved-but-not-yet-committed pages below StackLimit
 // have PAGE_GUARD and are already skipped by EnumerateCommittedRegions.)
 //
-// Phase 12d Legacy-Mono smoke (Endless Legend / LEAVES, 2026-05-19) surfaced
-// that the offsets were hardcoded x64 — on x86 we read random TEB fields and
-// produced bogus "stack" ranges that filtered out heap regions where
-// instances lived. `findInstances` returned 0 matches for x86 legacy-Mono
-// targets despite the class_ptr resolving cleanly. Scaling with
-// sizeof(void*) makes the offsets arch-correct without per-arch branches.
+// On x86 the x64 offsets read unrelated TEB fields: the bogus "stack" ranges would
+// filter out heap regions where instances live. Scaling with sizeof(void*) makes
+// the offsets arch-correct without per-arch branches.
 
 namespace {
 
@@ -329,16 +326,11 @@ using NtQueryInformationThreadFn = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG
 
 NtQueryInformationThreadFn ResolveNtQueryInformationThread() noexcept {
     // Dynamically-initialised function-local static: the C++11 rules make this
-    // resolve exactly once and block every other thread until it has.
-    //
-    // The previous `static bool tried` double-check was NOT thread-safe. Both
-    // statics were constant-initialised, so no guard was emitted, and a thread
-    // that set `tried = true` could be preempted before assigning `cached` — a
-    // concurrent caller then saw tried == true and took away a NULL pointer.
-    // Its caller reads that as "this OS cannot report thread stacks" and
-    // silently drops ALL thread-stack filtering for that scan, so stack memory
-    // gets scanned as if it were heap. Reachable on the first scan whenever two
-    // clients start one at once.
+    // resolve exactly once and block every other thread until it has. A
+    // hand-rolled "tried" flag would let a concurrent caller take away a NULL
+    // pointer, which reads as "this OS cannot report thread stacks" and silently
+    // drops ALL thread-stack filtering for that scan, so stack memory would be
+    // scanned as if it were heap.
     static const NtQueryInformationThreadFn cached = []() noexcept {
         HMODULE nt = ::GetModuleHandleW(L"ntdll.dll");
         return nt ? reinterpret_cast<NtQueryInformationThreadFn>(
@@ -432,7 +424,7 @@ bool RangesOverlap(const std::uint8_t* aLow, const std::uint8_t* aHigh,
 //     in index order yields address-ascending output with no sort. An
 //     atomic match counter early-stops once `limit` is reached (the grabbed
 //     set is always a contiguous low-index prefix → truncation keeps the
-//     lowest-address matches, matching the old serial contract).
+//     lowest-address matches).
 //
 // No per-chunk IsReadable/VirtualQuery: the region list already excludes
 // PAGE_GUARD/PAGE_NOACCESS, and every window is read through the SEH leaf, so
@@ -641,7 +633,7 @@ std::vector<const void*> ScanForPointer(std::uintptr_t target, std::size_t limit
     return matches;
 }
 
-// ---------- Typed value scan -----------------------------------
+// ---------- Typed value scan ------------------------------------------------
 //
 // Reuses the same MEM_IMAGE + thread-stack filtering as `ScanForPointer`. Each
 // region is scanned by a typed inner loop dispatched once on `req.dataType` so
@@ -842,7 +834,7 @@ std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
     return matches;
 }
 
-// ---------- String (byte-sequence) scan -----------------------
+// ---------- String (byte-sequence) scan -------------------------------------
 //
 // CE-style UTF-16 / UTF-8 / ASCII search. The caller pre-encodes the
 // needle into bytes (e.g. wstring → UTF-16LE bytes); this scanner just
@@ -860,14 +852,13 @@ bool ScanStringWindow(const std::uint8_t* buf, const std::uint8_t* origBase,
     const std::size_t end = size - needleSize;
     std::size_t i = 0;
 #if defined(_M_X64) || defined(_M_IX86)
-    // Phase 30 P2 SIMD — AVX2 anchor scan. Broadcast needle[0], test 32 bytes
-    // per step with cmpeq_epi8, then verify each candidate with the SAME memcmp
-    // the scalar path uses → hits are byte-identical. Only stride-aligned
-    // candidate starts are accepted (matching the scalar `i += stride` grid: 1
-    // for ASCII/UTF-8, 2 for UTF-16), so the SIMD finds exactly the scalar's
-    // match set. Runtime-gated; the scalar loop handles the final < 32-byte
-    // tail. Works on x64 + x86 (byte logic is bitness-agnostic; a 32-bit AVX2
-    // CPU still has YMM) — relevant for the 活俠傳 x86 Mono target.
+    // AVX2 anchor scan. Broadcast needle[0], test 32 bytes per step with
+    // cmpeq_epi8, then verify each candidate with the SAME memcmp the scalar path
+    // uses → hits are byte-identical. Only stride-aligned candidate starts are
+    // accepted (matching the scalar `i += stride` grid: 1 for ASCII/UTF-8, 2 for
+    // UTF-16), so the SIMD finds exactly the scalar's match set. Runtime-gated; the
+    // scalar loop handles the final < 32-byte tail. Works on x64 + x86 (byte logic
+    // is bitness-agnostic; a 32-bit AVX2 CPU still has YMM).
     if (g_useAvx2) {
         const __m256i first = _mm256_set1_epi8(static_cast<char>(needle[0]));
         for (; i + 32 <= size; i += 32) {

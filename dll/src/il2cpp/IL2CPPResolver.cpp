@@ -18,9 +18,9 @@ namespace Discrete::IL2CPP {
 
 namespace {
 
-// Latch permanently on success; on failure return an immutable
-// unresolved Resolver and throttle retries to once per second so early
-// startup probes never lock out later recovery.
+// Latch permanently on success; on failure return an immutable unresolved
+// Resolver and throttle retries to once per second so early startup probes never
+// lock out later recovery.
 std::atomic<const Resolver*> g_resolved{nullptr};
 const Resolver               g_unresolved{};
 std::mutex                   g_resolveMu;
@@ -71,12 +71,10 @@ void DoResolve(Resolver& out) {
     bindReq("il2cpp_domain_get_assemblies",     out.domain_get_assemblies);
     bindReq("il2cpp_assembly_get_image",        out.assembly_get_image);
     bindReq("il2cpp_image_get_name",            out.image_get_name);
-    // Unity 2018.x IL2CPP runtime didn't export these two yet — they were
-    // added between Unity 2018.x and 2019.x. Demoted from REQUIRED to OPTIONAL
-    // 2026-05-08 so the resolver's `resolved` flag flips green for Unity
-    // 2018.x targets (e.g. R-Type Dimensions EX). When unbound, the class
-    // walker falls back to the MetadataParser-table-driven path that uses
-    // `il2cpp_class_from_name` per type — slower but functional.
+    // OPTIONAL: Unity 2018.x runtimes do not export these two (added between
+    // 2018.x and 2019.x). When unbound, the class walker falls back to the
+    // MetadataParser-table-driven path that uses `il2cpp_class_from_name` per
+    // type — slower but functional.
     bindOpt("il2cpp_image_get_class_count",     out.image_get_class_count);
     bindOpt("il2cpp_image_get_class",           out.image_get_class);
     bindReq("il2cpp_class_from_name",           out.class_from_name);
@@ -99,7 +97,7 @@ void DoResolve(Resolver& out) {
     bindOpt("il2cpp_class_get_declaring_type",  out.class_get_declaring);
     bindOpt("il2cpp_class_get_nested_types",    out.class_get_nested_types);
     bindOpt("il2cpp_class_get_static_field_data", out.class_get_static_data);
-    // Phase 10 follow-up: array element-class metadata for walkArray + B-L2 rank check.
+    // Array element-class metadata for walkArray + the rank check.
     bindOpt("il2cpp_class_get_element_class",   out.class_get_element_class);
     bindOpt("il2cpp_class_get_rank",            out.class_get_rank);
     bindOpt("il2cpp_class_value_size",          out.class_value_size);
@@ -123,10 +121,10 @@ void DoResolve(Resolver& out) {
     bindOpt("il2cpp_free",                      out.free);
     // Type → class bridge for inspector enum / value-type detection.
     bindOpt("il2cpp_class_from_il2cpp_type",    out.class_from_il2cpp_type);
-    // Managed-method invocation. Optional at resolve time so
-    // pre-19 features (handshake / class walking / findMethodInstances)
-    // keep working on minimal Unity builds where these are missing; the
-    // callMethod handler refuses cleanly when runtime_invoke is unbound.
+    // Managed-method invocation. Optional at resolve time so the features that do
+    // not invoke (handshake / class walking / findMethodInstances) keep working on
+    // minimal Unity builds where these are missing; the callMethod handler refuses
+    // cleanly when runtime_invoke is unbound.
     bindOpt("il2cpp_runtime_invoke",            out.runtime_invoke);
     bindOpt("il2cpp_object_unbox",              out.object_unbox);
     bindOpt("il2cpp_object_get_class",          out.object_get_class);
@@ -134,9 +132,9 @@ void DoResolve(Resolver& out) {
     bindOpt("il2cpp_gchandle_new",              out.gchandle_new);
     bindOpt("il2cpp_gchandle_free",             out.gchandle_free);
 
-    // Disconnect-time GC drain — closes the "game shutdown is slow after
-    // a Phase 28 IL walker / value-scan run" complaint. Exported by every
-    // modern Unity IL2CPP runtime under the canonical name.
+    // Disconnect-time GC drain: without it, finalizers queued by a long RPC all
+    // run at game shutdown. Exported by every modern Unity IL2CPP runtime under
+    // the canonical name.
     bindOpt("il2cpp_gc_collect",                out.gc_collect);
 
     out.resolved = (okReq == totalReq);

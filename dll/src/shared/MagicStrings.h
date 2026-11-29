@@ -12,10 +12,10 @@ inline constexpr const wchar_t* PipeName = L"\\\\.\\pipe\\DiscreteBfx";
 
 // Logging ------------------------------------------------------------------
 inline constexpr const wchar_t* LogRootEnvVar = L"LOCALAPPDATA";
-// Log root: %LOCALAPPDATA%\discrete\Logs\ — matches the repo name. Until
-// 2026-11 it was `Discrete_Dumper\Logs`; the UI migrates the user-state files
-// from that folder and ages its old logs out (see AppDataMigration.cs). Mirror
-// const in `ui/UnityDumpUI.Core/Constants.cs`.
+// Log root: %LOCALAPPDATA%\discrete\Logs\ — matches the repo name. The UI
+// migrates the user-state files of the older `Discrete_Dumper\Logs` folder and
+// ages its logs out (see AppDataMigration.cs). Mirror const in
+// `ui/UnityDumpUI.Core/Constants.cs`.
 inline constexpr const wchar_t* LogRootSubpath = L"discrete\\Logs";
 
 // DLL log categories (one subfolder each, per Archiutecture.md)
@@ -67,134 +67,70 @@ inline constexpr const char* CmdIL2CPPGetMetadataStrings      = "il2cppGetMetada
 inline constexpr const char* CmdIL2CPPGetMetadataTypeFields   = "il2cppGetMetadataTypeFields";
 inline constexpr const char* CmdIL2CPPGetMetadataRegistration = "il2cppGetMetadataRegistration";
 
-// Address finder (reverse lookup): identify which managed
-// instance + class an arbitrary process address belongs to. Inverse of
-// findInstances.
+// Address finder (reverse lookup): identify which managed instance + class an
+// arbitrary process address belongs to. Inverse of findInstances.
 inline constexpr const char* CmdWhatIsAt              = "whatIsAt";
 inline constexpr const char* CmdGetClassRangeStats    = "getClassRangeStats";
 
-// Reverse-property lookup. Given a class spec + a fixed
-// byte offset from the instance base, scan the heap for live instances
-// (same scan findInstances uses) and decode the field at each
-// instance+offset. Inverse of walkInstance (one instance, all fields):
-// this returns one field across all instances. Offset must already be
-// the cumulative offset from instance base (UI computes it by walking
-// the Inspector node's parent chain summing offsets, bailing if any
-// ancestor crosses a pointer-traversal field).
+// Reverse-property lookup. Given a class spec + a fixed byte offset from the
+// instance base, scan the heap for live instances (same scan findInstances uses)
+// and decode the field at each instance+offset. Inverse of walkInstance (one
+// instance, all fields): this returns one field across all instances. Offset must
+// already be the cumulative offset from instance base.
 inline constexpr const char* CmdListFieldValuesAcrossInstances =
     "listFieldValuesAcrossInstances";
 
 // Find method instances + AOB pattern generator.
-// findMethodInstances enumerates every overload of a named method on a class
-// and returns each one's native address + decoded signature + a symbol-safe
-// human-readable suffix used for AA script symbol naming.
-// getMethodAobPattern reads N bytes at the supplied address and returns an
-// AOB pattern string with rel32/RIP-relative byte slots wildcarded.
+// findMethodInstances enumerates every overload of a named method on a class and
+// returns each one's native address + decoded signature + a symbol-safe
+// human-readable suffix for AA script symbol naming.
+// getMethodAobPattern reads N bytes at the supplied address and returns an AOB
+// pattern string with rel32/RIP-relative byte slots wildcarded.
 inline constexpr const char* CmdFindMethodInstances   = "findMethodInstances";
 inline constexpr const char* CmdGetMethodAobPattern   = "getMethodAobPattern";
 
-// Lua-callable Unity methods (managed invocation).
-// callMethod resolves a method by class + name (+ optional signatureMatch
-// to disambiguate overloads), marshals primitive / null / address / string /
-// value-struct args into a void** params array, calls the runtime invoke entry
-// point on either IL2CPP or Mono (static and instance methods, with optional
-// main-thread marshaling), and returns the decoded return value plus any
+// Lua-callable Unity methods (managed invocation). callMethod resolves a method by
+// class + name (+ optional signatureMatch to disambiguate overloads), marshals
+// primitive / null / address / string / value-struct args into a void** params
+// array, calls the runtime invoke entry point (static and instance methods, with
+// optional main-thread marshaling), and returns the decoded return value plus any
 // captured managed exception. See docs/pipe-protocol.md and docs/lua-invoke.md.
 inline constexpr const char* CmdCallMethod            = "callMethod";
 
-// Inspector field write-back. Given an instance address,
-// a field offset (cumulative from the instance base), a type tag (same
-// taxonomy as Phase 19 callMethod arg builders), and a JSON-typed value,
-// write sizeof(type) bytes to instance+offset via SEH-protected
-// SafeWriteBytes. Backend-agnostic (no Mono/IL2CPP API calls — just
-// process memory write). v1 scope: primitives + raw address. Reference-
-// type writes (System.String, object pointer) deferred to v2 for GC
-// root marshaling.
+// Inspector field write-back. Given an instance address, a field offset
+// (cumulative from the instance base), a type tag and a JSON-typed value, write
+// sizeof(type) bytes to instance+offset via SEH-protected SafeWriteBytes.
+// Backend-agnostic: a process memory write, no Mono/IL2CPP API calls. Primitives +
+// raw address only: a reference-type write (System.String, object pointer) needs
+// GC-root marshaling.
 inline constexpr const char* CmdSetInstanceField      = "setInstanceField";
 
-// Cross-class symbol finder. Walks every class in the given
-// assembly, iterates its fields + methods, and returns rows whose name
-// contains the supplied substring (case-insensitive). The UI exposes
-// this as a Tab so the user no longer has to click each class in turn
-// when hunting a property like "MaxHP" that could live anywhere.
-// Both backends accept the same args:
-//   assembly: string (required)
-//   pattern : string (required, ASCII case-insensitive substring)
-//   kinds   : optional ["field"|"method"] — default both
-//   limit   : optional int — default 200, hard-cap 5000
+// Cross-class symbol finder: walks every class in scope, iterates its fields +
+// methods, and returns rows whose name contains the supplied substring
+// (case-insensitive). Wire shape: docs/pipe-protocol.md `searchSymbols`.
 inline constexpr const char* CmdSearchSymbols         = "searchSymbols";
 
-// Field → Methods cross-reference. Inverse of Phase 25
-// `searchSymbols`: given a Unity field, list every method that reads
-// and/or writes it.
+// Field → Methods cross-reference. Inverse of `searchSymbols`: given a Unity
+// field, list every method that reads and/or writes it.
 //
-// Mono path (28a): walks the IL bytecode of every method declared in
-// the target assembly via `mono_method_get_header` + per-op decode,
-// matches the IL operand against the target field's metadata token
-// (0x04xxxxxx). Exact, no false positives. Generic methods scanned
-// once at the open-generic level — instantiated versions share the
-// same IL so a token match counts for every instantiation
-// (mirrors dnSpy).
+// Mono: walks the IL bytecode of every method declared in the target assembly and
+// matches each operand against the target field's metadata token (0x04xxxxxx).
+// Exact, no false positives. Generic methods are scanned once at the open-generic
+// level — instantiated versions share the same IL so a token match counts for
+// every instantiation (mirrors dnSpy).
 //
-// IL2CPP path (28b): static fields ONLY in v1. Scans GameAssembly.dll
-// `.text` for `mov reg, [rip+disp32]` / `lea reg, [rip+disp32]`
-// instructions whose target equals the field's static-storage address
-// (`il2cpp_class_get_static_data(klass) + field.offset`). Each hit is
-// attributed to its enclosing method via binary search against a
-// sorted method-pointer index built from the same `class_get_methods`
-// walk the rest of the IL2CPP backend uses. Instance fields return
-// `error: "field references for instance fields not supported on
-// IL2CPP backend in v1"` so the UI can surface the limitation
-// gracefully.
+// IL2CPP: scans GameAssembly.dll code. Static fields are matched by their storage
+// address, directly or through the class-pointer chain; instance fields by
+// displacement within the declaring class's own methods (heuristic).
 //
-// Wire request:
-//   { assembly: string, ns: string, class: string, fieldName: string,
-//     kind?: "any"|"read"|"write" (default "any"), limit?: int (default 200,
-//     cap 5000) }
-//
-// Wire response:
-//   { ok: bool,
-//     field: { name, offset, type, isStatic, token (Mono only),
-//              staticAddress (IL2CPP static only) },
-//     references: [
-//       { assembly, namespace, class, method, signature?, methodToken,
-//         address (hex; null when Mono JIT skipped), isStatic,
-//         kind: "read"|"write", confidence: "exact",
-//         ilOffset (Mono only) } ],
-//     scanned_methods: int, truncated: bool,
-//     error?: string }
+// Wire shape: docs/pipe-protocol.md `findFieldReferences`.
 inline constexpr const char* CmdFindFieldReferences   = "findFieldReferences";
 
-// Phase 28b-v3 — investigation diagnostic. Given a class FQN, reports
-// every storage slot (GameAssembly.dll non-exec sections + committed RW
-// heap regions) holding the Il2CppClass* and its static_fields pointer,
-// plus 128 bytes of surrounding context for each. Used to determine
-// empirically how compiler-generated `<>c` lambda-cache classes are
-// referenced from AOT code when the Phase 28b-v2 ClassPointerScanner
-// finds 0 module slots.
-//
-// Request args:
-//   assembly  : string (required)
-//   ns        : string (default "")
-//   class     : string (required)
-//   heapScan  : bool   (default true — scan committed RW heap too)
-//   heapLimit : int    (default 64; per-pointer cap on heap slots)
-//
-// Response (success):
-//   { ok: true,
-//     classFqn,
-//     classPtr, staticFieldsPtr,
-//     staticFieldsOffsetInClass,
-//     module: { base, size, sections: [{ name, va, size, characteristics }] },
-//     classStructDump : "hex...",
-//     moduleClassPtrSlots:        [{ address, section, surroundingHex }],
-//     moduleStaticFieldsSlots:    [{ address, section, surroundingHex }],
-//     heapClassPtrSlots:          [{ address, regionBase, regionSize,
-//                                    regionProtect, regionType,
-//                                    surroundingHex }],
-//     heapStaticFieldsSlots:      same as above,
-//     stats: { moduleBytesScanned, heapRegionsScanned, heapBytesScanned,
-//              heapRegionsSkipped, heapCapHit } }
+// Diagnostic for a class the IL2CPP field-xref chain detector finds no slot for:
+// reports every storage slot (GameAssembly.dll non-exec sections + committed RW
+// heap regions) holding the Il2CppClass* and its static_fields pointer, with the
+// surrounding bytes of each. Wire shape: docs/pipe-protocol.md
+// `diagnoseClassReferences`.
 inline constexpr const char* CmdDiagnoseClassReferences = "diagnoseClassReferences";
 
 // Dump N sample lazy-init slot addresses with the raw bytes around each:
@@ -214,71 +150,20 @@ inline constexpr const char* CmdDiagnoseClassReferences = "diagnoseClassReferenc
 //               contextHex, contextSlotOffset }] }
 inline constexpr const char* CmdDumpLazyInitSlots       = "dumpLazyInitSlots";
 
-// Unity-aware value scan (First Scan).
-// Searches process memory (or a single class's live instances in
-// class-scoped mode) for primitive values matching the request and
-// filters non-Unity-managed hits via the Phase 17 whatIsAt class-range
-// cache. Wire request fields:
-//   dataType  : "int8"|"int16"|"int32"|"int64"
-//               |"uint8"|"uint16"|"uint32"|"uint64"
-//               |"float"|"double"  (string scan lives)
-//   scanType  : "exact"|"range"  (changed/unchanged/etc. live in 27b)
-//   value     : number (exact match) or range lower bound
-//   valueTo   : number (range upper bound, inclusive — required when
-//               scanType == "range")
-//   tolerance : number (float/double epsilon match; default 0.0001
-//               matches CE's default float epsilon)
-//   classScope: bool (true = class-scoped mode — requires assembly +
-//               namespace + name, matching resolveClassFromArgs)
-//   assembly  : string (class-scoped mode only)
-//   namespace : string (class-scoped mode only — empty allowed)
-//   name      : string (class-scoped mode only)
-//   alignment : int (1/2/4/8 — defaults to sizeof(dataType); set to
-//               1 for "fast scan" misaligned search)
-//   limit     : int (default 50_000, hard-cap 50_000 — applies AFTER
-//               whatIsAt filter so callers always see at most this many
-//               managed candidates)
-//   maxBackwardScan : int (default 16384, cap 16384 — passed through to
-//               whatIsAt; bumped from the Phase 17 default 4096 because
-//               value-scan candidates can land deep inside very large
-//               MonoBehaviour subclasses)
-// Response shape:
-//   { ok: true, candidates: [ { addr, instAddr, asm, ns, class, field,
-//                               fieldOffset, fieldKind, currentValue,
-//                               nearestField? } ],
-//     scannedBytes, droppedNonManaged, truncated, count, mode }
-//   mode = "global"|"class-scoped".
+// Unity-aware value scan (First Scan). Searches process memory (or, class-scoped,
+// a single class's live instances) for values matching the request and filters
+// non-Unity-managed hits via the whatIsAt class-range cache, so `limit` counts
+// managed candidates. maxBackwardScan defaults higher than whatIsAt's: value-scan
+// candidates can land deep inside very large MonoBehaviour subclasses. Wire shape:
+// docs/pipe-protocol.md `scanFieldValue`.
 inline constexpr const char* CmdScanFieldValue        = "scanFieldValue";
 
-// Session-state RPCs for CE-style First Scan / Next Scan
-// workflow. `beginValueScan` takes the same args as `scanFieldValue`
-// but additionally stores the candidate list server-side under a
-// generated `sessionId`. Subsequent `refineValueScan` calls re-read
-// each candidate's current value, compare against the session's
-// previous-value snapshot per the supplied scanType, and prune the
-// session in place. `endValueScan` releases the session buffer.
-//
-// `beginValueScan` request additions (over scanFieldValue):
-//   (none — sessionId is server-allocated and returned)
-// `beginValueScan` response additions:
-//   sessionId (uint64 as decimal string for JSON-safe wire shape)
-//
-// `refineValueScan` request:
-//   sessionId : string (decimal uint64) — required
-//   scanType  : "exact"|"range"|"changed"|"unchanged"
-//               |"increased"|"decreased"|"newValue"
-//   value     : number (required for exact/range/newValue)
-//   valueTo   : number (required for range; upper bound)
-//   limit     : int (optional cap on returned candidate rows;
-//               default 5000)
-// `refineValueScan` response:
-//   { ok, sessionId, scanType, count, totalCandidates, removed,
-//     dataType, candidates: [...] }
-//   `count` = candidates emitted this call (capped by limit).
-//   `totalCandidates` = remaining session size after pruning.
-//   `removed` = number pruned this round.
-//
-// `endValueScan` request: { sessionId }. Response: { ok, sessionId, dropped }.
+// Session-state RPCs for the CE-style First Scan / Next Scan workflow.
+// `beginValueScan` takes the same args as `scanFieldValue` and also stores the
+// candidate list server-side under a generated `sessionId` (a decimal string on
+// the wire: JSON-safe uint64). `refineValueScan` re-reads each candidate's current
+// value, compares it against the session's previous-value snapshot per the
+// scanType, and prunes the session in place. `endValueScan` releases the session.
 //
 // Sessions are scoped to the creating pipe client (ownerClientId), drop
 // immediately when that client disconnects (DropForOwner), and auto-expire
@@ -304,7 +189,7 @@ inline constexpr const char* CmdRefineGroupScan       = "refineGroupScan";
 inline constexpr const char* CmdQueryGroupCandidates  = "queryGroupCandidates";
 inline constexpr const char* CmdEndGroupScan          = "endGroupScan";
 
-// Phase 20-MT — diagnostic snapshot of the main-thread dispatcher state.
+// Diagnostic snapshot of the main-thread dispatcher state.
 // Args: (none).
 // Returns: { initialized, hook_installed, main_thread_id, tick_count,
 //            submit_count, drain_count, timeout_count, reject_count,
@@ -326,81 +211,26 @@ inline constexpr const char* CmdGetDispatcherStats    = "getDispatcherStats";
 //     scanned_classes, truncated, missing_assemblies? }
 inline constexpr const char* CmdDumpIl2cppSymbols     = "dumpIl2cppSymbols";
 
-// Phase C follow-up — bulk getClassInfo across every user-assembly class
-// in ONE pipe RPC. Replaces the N×getClassInfo client-side loop that
-// `Il2cppHeaderBatchExporter` used to do (and that caused the SaGa F2R
-// >60s slow-quit documented in lessons-learned.md "Phase C follow-up").
-// Backend-symmetric: both Mono and IL2CPP register the same name; Mono
-// methods carry null `address` because the JIT addr doesn't survive
-// restart. Request:
-//   { assemblies: ["Assembly-CSharp", ...], limit?: int }
-// Response:
-//   { rows:[ {assembly, namespace, name, parent?, fields:[...],
-//             methods:[...], error?} ],
-//     count, scanned, truncated, missing_assemblies? }
+// Bulk getClassInfo across every user-assembly class in ONE pipe RPC: an
+// N×getClassInfo client loop is far slower. Backend-symmetric: both Mono and
+// IL2CPP register the same name; Mono methods carry null `address` because the JIT
+// addr doesn't survive restart. Wire shape: docs/pipe-protocol.md `dumpClassInfo`.
 inline constexpr const char* CmdDumpClassInfo         = "dumpClassInfo";
 
-// "全抓" snapshot & diff. Three-RPC lifecycle (mirrors the
-// Phase 27b beginValueScan / refineValueScan / endValueScan shape):
+// "全抓" snapshot & diff. Three-RPC lifecycle (mirrors the value-scan session):
 //
-//   snapshotBegin  — runs ONE wide heap walk on the active backend,
-//     groups every live managed instance by its class pointer, and
-//     caches the (assembly, class, instances[]) plan under a server-
-//     allocated sessionId. Default scope = all assemblies returned by
-//     `getAssemblies`; caller can narrow via the `assemblies` array.
-//     Default `instanceCap=100` per class, `arrayCap=50` per T[] /
-//     List<T> field. Hard-caps 8192 / 4096 (raised 2026-05-27 from
-//     1024 / 256 — dense classes were silently clipped at the prior
-//     ceiling).
-//     When `arrayElementFields=true`, each
-//     reference-type array element's own object fields are captured one
-//     level deep (up to `elementFieldCap`, default 16 / hard-cap 64) so
-//     the UI can pivot array elements by an inner field. `arrayElementTargets`
-//     (optional) limits this to matching "FQN" / "FQN.fieldName" entries.
-//     On 32-bit (x86) targets, blanket capture (targets empty) is refused
-//     for OOM safety — the response echoes the effective `arrayElementFields`.
-//     Request:
-//       { assemblies?: string[],   // default = all visible assemblies
-//         instanceCap?: int,       // default 100, hard-cap 8192
-//         arrayCap?: int,          // default 50,  hard-cap 4096
-//         arrayElementFields?: bool,        // default false (Layer B)
-//         elementFieldCap?: int,            // default 16, hard-cap 64
-//         elementCaptureBudget?: int,       // default 20000 element-set ATTEMPTS;
-//                                           //   memory + object_get_class ceiling
-//                                           //   so blanket capture can't OOM-CTD
-//         captureStaticValues?: bool,       // default false — static metadata
-//                                           //   always emitted; values opt-in (IL2CPP)
-//         arrayElementTargets?: string[] }  // "FQN" or "FQN.fieldName"
-//     Response:
-//       { ok, snapshotId, capturedAt, gameBuildId, gameSessionId,
-//         instanceCap, arrayCap, arrayElementFields, elementFieldCap,
-//         totalClasses, totalInstances,
-//         plan: [{ assembly, classCount, instanceCount }],
-//         scanStats: { regionsTotal, regionsScanned, bytesScanned, ... } }
+//   snapshotBegin — runs ONE wide heap walk on the active backend, groups every
+//     live managed instance by its class pointer, and caches the (assembly, class,
+//     instances[]) plan under a server-allocated snapshotId.
+//     `arrayElementFields` captures each reference-type array element's own fields
+//     one level deep, so the UI can pivot array elements by an inner field; on x86
+//     targets, blanket capture (no `arrayElementTargets`) is refused for OOM
+//     safety and the response echoes the effective value. `elementCaptureBudget`
+//     caps element-set ATTEMPTS: a memory + object_get_class ceiling.
+//   snapshotChunk — emits the next N classes' decoded data.
+//   snapshotEnd — drops the session. Sessions also auto-expire after inactivity.
 //
-//   snapshotChunk — emits the next N classes' decoded data. Reads each
-//     class's static fields (via the existing ResolveStaticFieldAddress
-//     primitive) and walks every captured instance's fields (the same
-//     code path walkInstance uses). T[] / List<T> fields are walked
-//     inline up to `arrayCap` elements — Phase 27c element resolution
-//     is exercised here as a bundled live smoke.
-//     Request:
-//       { snapshotId: string,
-//         cursor?: int,            // default 0; pass `nextCursor` from
-//                                  // the previous response to continue
-//         limit?:  int }           // max classes per chunk; default 32,
-//                                  // hard-cap 200
-//     Response:
-//       { ok, snapshotId, cursor, nextCursor, done,
-//         classes: [{ assembly, namespace, name, parent?,
-//                     statics:  [...],         // {name, type, offset, address, value/ptr/string/error}
-//                     instances:[{ address,
-//                                  fields:[...same shape + arrayElements?] }] }] }
-//
-//   snapshotEnd — drops the cached plan. Sessions also auto-expire 5
-//     minutes after the last Chunk call.
-//     Request:  { snapshotId: string }
-//     Response: { ok, snapshotId, dropped }
+// Arguments, caps and wire shape: docs/pipe-protocol.md `snapshotBegin`.
 inline constexpr const char* CmdSnapshotBegin         = "snapshotBegin";
 inline constexpr const char* CmdSnapshotChunk         = "snapshotChunk";
 inline constexpr const char* CmdSnapshotEnd           = "snapshotEnd";

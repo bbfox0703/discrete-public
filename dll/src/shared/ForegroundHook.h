@@ -12,13 +12,11 @@
 //      the mouse isn't trapped across the whole desktop; pass through untouched
 //      when the game is genuinely foreground so in-game mouse-look is unaffected.
 //
-// Why native (not the managed UnityEngine.Application.set_runInBackground path
-// that Scene/SceneEnumerator already drives): IL2CPP STRIPS set_runInBackground
-// on real shipping games (see memory reference_il2cpp_strips_runinbackground —
-// R-Type Dimensions EX, 0 refs), so the managed setter is method-not-found. This
-// hook is pure Win32 / user32: it works regardless of the managed runtime and
-// even while the game thread is idle. Engine-agnostic — compiles into both the
-// Mono and IL2CPP DLLs (lives in shared/).
+// Why native, and not only the managed UnityEngine.Application.set_runInBackground
+// path: IL2CPP STRIPS set_runInBackground on real shipping games, so the managed
+// setter can be method-not-found. This hook is pure Win32 / user32: it works
+// regardless of the managed runtime and even while the game thread is idle.
+// Engine-agnostic — compiles into both the Mono and IL2CPP DLLs (lives in shared/).
 #pragma once
 
 namespace Discrete::ForegroundHook {

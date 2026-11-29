@@ -1,8 +1,8 @@
 // PipeSecurity.h — Windows named-pipe security descriptor and flag helpers.
 //
-// Extracted into a shared header so both PipeServer.cpp and offline C++
-// self-tests (dll/tests/dll_core_test.cpp) exercise the exact same kernel
-// security descriptor and CreateNamedPipeW flags on x64 and x86.
+// Header-only so PipeServer.cpp and the offline C++ self-tests
+// (dll/tests/dll_core_test.cpp) exercise the exact same kernel security
+// descriptor and CreateNamedPipeW flags on x64 and x86.
 #pragma once
 
 #ifndef NOMINMAX

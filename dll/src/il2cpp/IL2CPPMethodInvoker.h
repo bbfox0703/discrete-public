@@ -1,10 +1,9 @@
-// IL2CPPMethodInvoker.h — Phase 19a/c callMethod backend (IL2CPP).
+// IL2CPPMethodInvoker.h — callMethod backend (IL2CPP).
 //
 // Resolves a method by class + name (+ optional signatureMatch substring),
 // marshals typed CallArgs into the IL2CPP `void**` params array, invokes
-// `il2cpp_runtime_invoke`, captures managed exceptions, and unboxes the
-// return value into a typed CallReturn. 19a delivered static-only; 19c
-// added instance dispatch + string in/out marshaling.
+// `il2cpp_runtime_invoke` (static or instance), captures managed exceptions,
+// and unboxes the return value into a typed CallReturn.
 #pragma once
 
 #include "IL2CPPTypes.h"
@@ -32,7 +31,7 @@ enum class CallArgKind {
     Float,
     Double,
     Char,
-    String,    // 19c — alloc Il2CppString* via il2cpp_string_new(utf8).
+    String,    // alloc Il2CppString* via il2cpp_string_new(utf8).
     Address,
     ValueStruct,  // value-type-by-value arg (Vector3/Quaternion/…) — raw
                   // little-endian struct bytes carried in `bytes`. params[i]
@@ -44,7 +43,7 @@ struct CallArg {
     std::int64_t  i64  = 0;        // signed integer carrier
     std::uint64_t u64  = 0;        // unsigned integer / address / char carrier
     double        f    = 0.0;      // float / double carrier (separate so cast-loss is visible)
-    std::string   s;               // utf-8 (string args — deferred to 19c)
+    std::string   s;               // utf-8 (string args)
     std::vector<std::uint8_t> bytes;  // ValueStruct — raw struct value bytes
 };
 
@@ -59,7 +58,7 @@ struct CallReturn {
         UnsignedInt,  // any unsigned integer width — value in u64
         Float,        // single or double — value in f
         Address,      // reference-type return, raw managed pointer in u64
-        String,       // 19c — managed string decoded to UTF-8 in s
+        String,       // managed string decoded to UTF-8 in s
         ValueStruct,  // value-type-by-value return — raw unboxed bytes in `bytes`
         Unsupported,  // value-type-by-value return we can't decode
     };
@@ -83,10 +82,8 @@ struct CallMethodResult {
     std::int64_t  elapsedMs       = 0;
 };
 
-// 19c: pass `instance == 0` for static methods (silently ignored if the
-// resolved method is non-static); pass the managed object pointer
-// (typically from findInstances / whatIsAt) for instance dispatch. Method
-// resolution validates and routes accordingly.
+// `instance` is the managed object for an instance method (an error when it is
+// 0) and is ignored for a static one.
 // `wantStructReturn` opts into decoding a value-type-by-value return
 // (Vector3/Quaternion/…) into CallReturn::bytes: the boxed return is unboxed
 // and `class_value_size` (or `structReturnSizeHint` when the export is

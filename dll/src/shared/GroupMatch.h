@@ -37,8 +37,6 @@ struct SlotMatches {
 };
 
 // Implemented in Rust (dll/rust/src/group_match.rs) behind GroupMatchRs.cpp.
-// The original header-only C++ (Kuhn's augmenting path, recursive) was
-// removed when Phase R2 closed; it is in git history (last in aae48d3).
 
 // True when every slot can be assigned a DISTINCT leaf (a System of Distinct
 // Representatives exists). `nLeaves` bounds the leaf-index space; leaf

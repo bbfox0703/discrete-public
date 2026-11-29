@@ -2,11 +2,10 @@
 // IL2CPP also requires the calling thread to be attached for runtime APIs
 // that touch managed state.
 //
-// Phase 20-MT extension: when the dispatcher's Drain is currently
-// invoking a work item on the Unity main thread, we MUST skip attach +
-// detach — the main thread is already attached to the runtime, and
-// nested attach/detach tears down Unity's own thread handle (mirror of
-// the Mono build #54 forensic; same failure mode reproduces on IL2CPP).
+// While the dispatcher's Drain is invoking a work item on the Unity main
+// thread, the guard MUST skip attach + detach: the main thread is already
+// attached to the runtime, and a nested attach/detach tears down Unity's own
+// thread handle.
 #pragma once
 
 #include "IL2CPPResolver.h"
@@ -22,12 +21,10 @@ public:
             mainThreadSkip_ = true;
             return;
         }
-        // Phase 27 follow-up — reentrancy counter (mirror of the Mono
-        // guard's fix). 4000+ per-candidate WhatIsAt attaches were
-        // leaking finalizable Il2CppThread refs that BDWGC ran on
-        // process shutdown, accumulating a 30-40s hang. Outer scan-
-        // handler guard does ONE real attach; inner guards become
-        // counter-only no-ops.
+        // Reentrancy counter (as in the Mono guard). Every real attach leaves a
+        // finalizable Il2CppThread behind that the GC runs at process shutdown,
+        // so thousands of per-candidate attaches stall the exit. The outer
+        // guard does ONE real attach; inner guards are counter-only.
         if (s_attach_depth > 0) {
             ++s_attach_depth;
             reentrant_ = true;

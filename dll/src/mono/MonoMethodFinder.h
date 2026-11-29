@@ -1,8 +1,8 @@
-// MonoMethodFinder.h — Phase 18 findMethodInstances backend (Mono).
+// MonoMethodFinder.h — findMethodInstances backend (Mono).
 // Enumerates every overload of a named method on a class, decodes each
-// signature (param types, return type) via the mono_signature_get_* exports
-// added in 18a-1, and JIT-compiles each match to expose its native code
-// address for downstream registerSymbol / AOB scan use.
+// signature (param types, return type) via the mono_signature_get_* exports,
+// and JIT-compiles each match to expose its native code address for downstream
+// registerSymbol / AOB scan use.
 #pragma once
 
 #include "MonoTypes.h"

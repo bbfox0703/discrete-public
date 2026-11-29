@@ -1,4 +1,4 @@
-// IL2CPPMethodInvoker.cpp — Phase 19a callMethod backend (IL2CPP).
+// IL2CPPMethodInvoker.cpp — callMethod backend (IL2CPP).
 
 #include "IL2CPPMethodInvoker.h"
 
@@ -445,8 +445,8 @@ bool ResolveOverload(Il2CppClass* klass,
     return true;
 }
 
-// Decode the System.String at `strPtr` (a managed Il2CppString*) into UTF-8.
-// Uses ManagedLayout pointer-scaled offsets (B-L8 symmetry with Mono).
+// Decode the System.String at `strPtr` (a managed Il2CppString*) into UTF-8,
+// through ManagedLayout's pointer-scaled offsets.
 std::string DecodeManagedString(std::uintptr_t strPtr) {
     if (strPtr == 0) return {};
     auto rd = [](std::uintptr_t a, void* dst, std::size_t n) {
@@ -842,7 +842,7 @@ CallMethodResult CallMethod(Il2CppClass* klass,
         return finish();
     }
 
-    // 19c — instance dispatch supported.
+    // Static methods ignore `instance`; a non-static one requires it.
     void* invokeObj = nullptr;
     if (!m.isStatic) {
         if (instance == 0) {
@@ -857,8 +857,8 @@ CallMethodResult CallMethod(Il2CppClass* klass,
         return finish();
     }
 
-    // RAII GC-root pin list keeps every allocated Il2CppString* alive
-    // across subsequent allocations and through il2cpp_runtime_invoke.
+    // RAII GC-root pin list keeps every allocated Il2CppString* alive across
+    // subsequent allocations and through il2cpp_runtime_invoke.
     using PinFn  = std::uintptr_t (*)(void*);
     using FreeFn = void (*)(std::uintptr_t);
     PinFn pinFn = (r.gchandle_new != nullptr && r.gchandle_free != nullptr)
@@ -875,7 +875,7 @@ CallMethodResult CallMethod(Il2CppClass* klass,
         : nullptr;
     Shared::ScopedGcPinList<std::uintptr_t, PinFn, FreeFn> gcPins(pinFn, freeFn);
 
-    // Build the params array with B-M1 formal-type validation.
+    // Build the params array, validating each argument against the formal type.
     std::vector<std::uint64_t> slots(args.size(), 0u);
     std::vector<void*>         paramPtrs(args.size(), nullptr);
     std::vector<std::vector<std::uint8_t>> structBackings;

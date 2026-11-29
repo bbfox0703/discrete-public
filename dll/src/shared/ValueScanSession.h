@@ -1,4 +1,4 @@
-// ValueScanSession.h — Phase 27b session container for CE-style First Scan /
+// ValueScanSession.h — session container for the CE-style First Scan /
 // Next Scan workflow. The session holds the candidate list between RPCs so
 // the client can `refineValueScan(sessionId, scanType)` instead of
 // re-running the full memory scan on every step.
@@ -71,9 +71,9 @@ public:
                         std::vector<Candidate> candidates,
                         std::uint64_t ownerClientId = 0);
 
-    // Run `fn(dataType, candidates&)` under the manager's lock. Returns
-    // false if the session doesn't exist, expired, or belongs to a different
-    // client. `fn` may mutate the candidates vector.
+    // Run `fn(dataType, candidates&)` under the manager's lock. Returns false if
+    // the session doesn't exist, expired, or belongs to a different client. `fn`
+    // may mutate the candidates vector.
     template <typename Fn>
     bool RefineWith(std::uint64_t sessionId, Fn&& fn, std::uint64_t callerClientId = 0) {
         std::lock_guard<std::mutex> lk(mu_);

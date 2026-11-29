@@ -29,7 +29,7 @@ struct ExecSection {
     std::size_t    size;
 };
 
-// v1 static path. One single-hop RIP-relative candidate whose absolute target
+// Direct static path. One single-hop RIP-relative candidate whose absolute target
 // equals the requested address: `ip` is the instruction start, `opcode` the
 // primary opcode (0x8B MOV r,m / 0x8D LEA = read; 0x89 MOV m,r = write).
 struct RipCandidate {

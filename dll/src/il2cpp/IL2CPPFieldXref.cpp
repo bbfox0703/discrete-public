@@ -333,9 +333,9 @@ ResolvedStaticField ResolveStaticField(const Il2CppImage* image,
     // emitted (IL2CPP path) — the field's metadata token never appears in
     // executable code. IL2CPP additionally returns NULL from
     // class_get_static_data for enum-only classes because there's no real
-    // static storage block to allocate. Either way, Phase 28 v1 cannot
-    // find references to literal fields; surface the limit clearly so the
-    // user knows it's a semantic constraint, not a backend bug.
+    // static storage block to allocate. Either way there is nothing to find;
+    // surface the limit clearly so the user knows it's a semantic constraint,
+    // not a backend bug.
     if ((out.flags & 0x40u) != 0) {
         out.error =
             "literal const field (or enum member) — the C# compiler inlines "
@@ -374,15 +374,15 @@ ResolvedStaticField ResolveStaticField(const Il2CppImage* image,
     return out;
 }
 
-// Phase 28b instance path — resolve an INSTANCE field's class + offset.
-// Mirrors ResolveStaticField's field-iteration prefix but does NOT touch
-// static storage (no class_get_static_data) and rejects STATIC fields
-// (the caller routes those to ResolveStaticField). `out.offset` is the
-// field's offset within the Il2CppObject INCLUDING the object header — the
-// exact value the AOT codegen encodes as the disp in `mov reg, [base+disp]`,
-// so it can be compared directly against a decoded memory operand's
-// displacement. `out.address` stays null (no single storage address for an
-// instance field — it lives per-object on the GC heap).
+// Resolves an INSTANCE field's class + offset. Mirrors ResolveStaticField's
+// field-iteration prefix but does NOT touch static storage (no
+// class_get_static_data) and rejects STATIC fields, which belong to
+// ResolveStaticField. `out.offset` is the field's offset within the
+// Il2CppObject INCLUDING the object header — the exact value the AOT codegen
+// encodes as the disp in `mov reg, [base+disp]`, so it can be compared directly
+// against a decoded memory operand's displacement. `out.address` stays null (no
+// single storage address for an instance field — it lives per-object on the GC
+// heap).
 ResolvedStaticField ResolveInstanceField(const Il2CppImage* image,
                                          const std::string& ns,
                                          const std::string& className,
@@ -576,8 +576,7 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
 
     // Scan kernel (IL2CPPFieldXrefScan): every single-hop RIP-relative
     // candidate, in scan order. The kind filter, method attribution and limit
-    // cut-off are applied here in that same order, so the result (and the
-    // counters logged below) match the original inline loop exactly.
+    // cut-off are applied here in that same order.
     bool ripCancelled = false;
     bool ripTruncated = false;
     for (const auto& c : XrefScan::ScanRipRelative(sections, targetAddr,
@@ -610,28 +609,26 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                " truncated=" + (result.truncated ? "1" : "0"));
 
     // ---------------------------------------------------------------------
-    // Phase 28b-v2 — class-pointer chained-disassembly fallback.
+    // Class-pointer chain fallback.
     //
-    // When v1's single-hop RIP scan returned 0 matches AND the field's
-    // static-storage address sits OUTSIDE GameAssembly.dll's module image
-    // (= IL2CPP allocated `static_fields` on the runtime heap, which is
-    // the ~universal case for user-code statics), the v1 scanner was
-    // structurally unable to see references. v2 chases the 2-hop chain
-    // the AOT code actually emits:
+    // Runs when the direct RIP scan returned 0 matches AND the field's
+    // static-storage address sits OUTSIDE GameAssembly.dll's module image.
+    // IL2CPP allocates `static_fields` on the runtime heap for practically all
+    // user-code statics, and a RIP-relative operand cannot reach it. The AOT
+    // code goes through a 2-hop chain instead:
     //     mov R1, [rip + CLASS_PTR_DISP32]    ; hop 1 — class pointer load
     //     mov R2, [R1 + STATIC_FIELDS_OFF]    ; hop 2 — deref to static block
     //     mov R3, [R2 + FIELD_OFFSET]         ; hop 3 — read (or write/lea)
     //
-    // Stage A (offline-ish): locate every `.data` / `.rdata` slot holding
+    // Stage A: locate every `.data` / `.rdata` slot holding
     //   `(uintptr_t)target.klass` — these are the `[rip + DISP32]` targets
     //   we'll scan for in stage B.
     // Stage B (executable scan + forward-trace, IL2CPPChainDetector): for
     //   each candidate hop-1 load, decode forward to confirm hops 2 + 3 with
     //   the expected offsets.
     //
-    // Only fires when v1 returned 0 — preserves backward compatibility
-    // for the rare case where the static IS baked into the module image
-    // (then v1 is authoritative + already returned the matches).
+    // When the static IS baked into the module image the direct scan is
+    // authoritative and has already returned the matches.
     {
         const std::size_t gaSize = ModuleHelper::GetModuleSize(MagicStrings::ModuleIL2CPP);
         const std::uintptr_t gaLo = reinterpret_cast<std::uintptr_t>(gaBase);
@@ -645,7 +642,7 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                     "FieldXref: v2 chain detection unavailable — "
                     "offsetof(static_fields) discovery failed at init");
             } else {
-                // ---- v2 direct slots (Phase 28b-v2) -------------------------
+                // ---- direct slots (the class pointer sits in .data now) -----
                 auto slots = EnumerateClassPointerSlots(target.klass);
                 const std::size_t v2SlotCount = slots.size();
 
@@ -663,8 +660,8 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                     const auto& lazySlots = EnumerateLazyInitSlots();
                     v3CandidateSlots = lazySlots.size();
 
-                    // Fast dedup against v2 slots — small set, linear scan
-                    // is fine for the common case (v2 returns 0-12 slots).
+                    // Dedup against the direct slots: a small set, so a linear
+                    // scan is fine.
                     auto slotAlreadyKnown = [&slots](std::uintptr_t addr) {
                         for (const auto& existing : slots) {
                             if (existing.address == addr) return true;
@@ -738,10 +735,9 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                         " bytesScanned=" + std::to_string(v2stats.bytesScanned) +
                         " failedReads=" + std::to_string(v2stats.failedReads));
 
-                    // Build the v3-slot address set so we can tag each match
-                    // with the right confidence ("chain-lazy" for hits whose
-                    // hop-1 IP loads from a v3-only slot, "chain-exact" for
-                    // hits surfaced via v2's direct-slot set).
+                    // The slots found through lazy init alone, so each match can be
+                    // tagged with its confidence: "chain-lazy" for those,
+                    // "chain-exact" for the direct-slot set.
                     std::unordered_set<std::uintptr_t> v3OnlySlots;
                     if (v3MatchingSlots > 0) {
                         v3OnlySlots.reserve(v3MatchingSlots);
@@ -750,11 +746,10 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                         }
                     }
 
-                    // Attribute each chain hit to its enclosing method via
-                    // the existing v1 method-pointer index. Apply read/write
-                    // filter at this layer (v2 already knows kind from the
-                    // chain shape, but the user-requested filter is enforced
-                    // here for parity with the v1 path).
+                    // Attribute each chain hit to its enclosing method via the
+                    // method-pointer index. The chain shape gives the kind; the
+                    // requested read/write filter is applied here, as on the
+                    // direct-scan path.
                     //
                     // ChainMatch does not carry which slot hop-1 referenced, so a
                     // hit is tagged "chain-lazy" only when no direct slot existed.
@@ -833,7 +828,7 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
 }
 
 // ---------------------------------------------------------------------------
-// Phase 28b instance path — INSTANCE-field reverse lookup.
+// INSTANCE-field reverse lookup.
 //
 // Static fields have a single RIP-addressable (or chain-reachable) storage
 // address, so the static scanner can match the WHOLE .text. Instance fields
@@ -846,14 +841,14 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
 // scan to the DECLARING CLASS'S OWN METHODS only (where `this` is an instance
 // of the target type, making disp==fieldOffset a plausible field access).
 // Within those methods every `[gpReg + fieldOffset]` access (base != RIP /
-// RSP / RBP, no index) is emitted as a HEURISTIC match — we do NOT taint-track
-// `this` in v1, so offset collisions with other objects touched in the same
+// RSP / RBP, no index) is emitted as a HEURISTIC match — `this` is not
+// taint-tracked, so offset collisions with other objects touched in the same
 // method are possible. The UI surfaces confidence="heuristic" + an advisory.
 //
-// Known v1 recall gaps (documented, accepted): external classes accessing a
-// public field are missed (out of scope); cross-method inlining of accessors
-// is missed (inherent vs Mono's pre-JIT IL walk); rbp-spilled `this` reloads
-// are still matched (we match the displacement, not the base provenance).
+// Accepted recall gaps: external classes accessing a public field are missed
+// (out of scope); cross-method inlining of accessors is missed (inherent vs
+// Mono's pre-JIT IL walk); rbp-spilled `this` reloads are still matched (the
+// displacement is matched, not the base provenance).
 FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
                                                 const std::string& ns,
                                                 const std::string& className,
@@ -944,9 +939,9 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
     // Decode ranges of the declaring class's methods. end = next-greater
     // address in the FULL sorted index (the next method's entry), clamped to
     // start+cap and the section end.
-    // rangeOrdinal = scannedDeclMethods after that range's method was counted.
-    // The original inline loop stopped walking methods at the limit, so a
-    // truncated scan logs the ordinal of the method that hit it, not the total.
+    // rangeOrdinal = scannedDeclMethods after that range's method was counted,
+    // so a truncated scan logs the ordinal of the method that hit the limit, not
+    // the total.
     std::vector<XrefScan::MethodRange> ranges;
     std::vector<const MethodIndexEntry*> rangeMethod;
     std::vector<std::size_t> rangeOrdinal;
@@ -983,7 +978,7 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
 
     // Scan kernel (IL2CPPFieldXrefScan): every `[gpr + fieldOffset]` memory
     // operand in those ranges, in decode order. Kind filter and limit apply
-    // here in the same order as the original inline loop.
+    // here in that same order.
     bool instCancelled = false;
     bool instTruncated = false;
     for (const auto& h : XrefScan::ScanInstanceAccesses(ranges, fieldOffset,

@@ -60,8 +60,8 @@ fs::path LogBaseDirectory() {
     if (n > 0 && n < MAX_PATH) {
         return fs::path(buf) / MagicStrings::LogRootSubpath;
     }
-    // Use non-throwing temp_directory_path(ec) so Log::Init() inside
-    // DllMain can never throw std::filesystem::filesystem_error.
+    // The non-throwing temp_directory_path(ec), so Log::Init() inside DllMain can
+    // never throw std::filesystem::filesystem_error.
     std::error_code ec;
     fs::path base = fs::temp_directory_path(ec);
     if (ec || base.empty()) {
@@ -339,10 +339,10 @@ void Write(std::wstring_view category, std::string_view message) {
 
         RotateIfNeeded(dir);
 
-        // Open with FILE_APPEND_DATA + full sharing (including DELETE)
-        // and emit the full formatted line in a single WriteFile call. The
-        // kernel guarantees FILE_APPEND_DATA writes land atomically at EOF
-        // across separate Logger copies (proxy / backend / second DLL) and
+        // Open with FILE_APPEND_DATA + full sharing (including DELETE) and emit
+        // the full formatted line in a single WriteFile call. The kernel
+        // guarantees FILE_APPEND_DATA writes land atomically at EOF across
+        // separate Logger copies (proxy / backend / second DLL) and
         // FILE_SHARE_DELETE allows concurrent rotation without sharing errors.
         fs::path file = dir / MagicStrings::LogCurrentFileName;
         std::string line = Timestamp();

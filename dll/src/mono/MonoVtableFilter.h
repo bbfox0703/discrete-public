@@ -1,6 +1,5 @@
-// MonoVtableFilter.h — MonoVTable* alignment and structural validation
-//. Shared by MonoAddressFinder.cpp and offline x64/x86 C++
-// self-tests so WhatIsAt, FindAllInstances, and ReverseLookupIndex enforce
+// MonoVtableFilter.h — MonoVTable* alignment and structural validation. Pure and
+// header-only, so every heap walk and the offline x64/x86 self-tests enforce
 // identical vtable criteria.
 #pragma once
 
@@ -29,7 +28,7 @@ inline constexpr bool IsPlausibleMonoVtableCandidate(std::uintptr_t addr) noexce
 //   * vt[+0] (MonoClass*) is 8-byte aligned and >= 0x10000
 //   * vt[+2*ptr] (MonoDomain*) equals the process's non-null rootDomainAddr
 // Rejects MonoType / RuntimeTypeHandle / internal structs whose +0 holds a
-// MonoClass* across WhatIsAt, FindAllInstances, and ReverseLookupIndex alike.
+// MonoClass*.
 inline constexpr bool ValidateMonoVtableHeader(std::uintptr_t vtAddr,
                                                std::uintptr_t klassAt0,
                                                std::uintptr_t domainAt2Ptr,

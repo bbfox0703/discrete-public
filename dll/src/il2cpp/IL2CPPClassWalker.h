@@ -24,17 +24,17 @@ struct FieldEntry {
     std::string   typeName;
     std::int32_t  offset = 0;          // normalized offset (-1 sentinel for thread-static/invalid)
     std::uint32_t flags  = 0;
-    // Phase 11.5 follow-up: enum / value-type detection — see Mono walker
-    // for the full rationale. Defaults to false; populated only when the
-    // type → class bridge (il2cpp_class_from_il2cpp_type) is available.
+    // Enum / value-type detection — see the Mono walker for the rationale.
+    // Defaults to false; populated only when the type → class bridge
+    // (il2cpp_class_from_il2cpp_type) is available.
     bool          isEnum             = false;
     bool          isValueType        = false;
     std::string   underlyingTypeName;
-    // Runtime class of an inline value-type STRUCT field
-    // (isValueType && !isEnum, not a primitive), captured during ReadClassInfo
-    // so the decode paths recurse into struct members by class pointer instead
-    // of re-resolving by name. nullptr otherwise. Never owned. See the Mono
-    // walker for the full rationale.
+    // Runtime class of an inline value-type STRUCT field (isValueType &&
+    // !isEnum, not a primitive), captured during ReadClassInfo so the decode
+    // paths recurse into struct members by class pointer instead of
+    // re-resolving by name. nullptr otherwise. Never owned. See the Mono walker
+    // for the full rationale.
     Il2CppClass*  valueTypeClass     = nullptr;
     // For 1D array fields (`T[]`), element layout resolved once via
     // il2cpp_class_get_element_class + il2cpp_class_is_valuetype +
@@ -72,11 +72,9 @@ Il2CppClass*            FindClass(const Il2CppImage* image,
                                   const std::string& ns, const std::string& name);
 ClassInfoResult         ReadClassInfo(Il2CppClass* klass);
 
-// SEH-guarded il2cpp_object_get_class on a raw managed
-// object pointer. Returns nullptr if the resolver lacks the export, the
-// pointer is null, or the call faults (false-positive / garbage array slot).
-// Used by the snapshot reference-array inner-field capture to resolve each
-// element object's runtime class before walking its fields.
+// SEH-guarded il2cpp_object_get_class on a raw managed object pointer. Returns
+// nullptr if the resolver lacks the export, the pointer is null, or the call
+// faults (false-positive / garbage array slot).
 Il2CppClass*            ClassOfObject(std::uintptr_t objPtr);
 
 /// SEH-guarded sanity probe used by callers that resolve an
@@ -102,10 +100,9 @@ struct StaticFieldAddress {
 };
 StaticFieldAddress ResolveStaticFieldAddress(Il2CppClass* klass, const std::string& fieldName);
 
-/// Phase 29a-v3 — batch static-base resolver. Mirror of
-/// `Mono::ResolveStaticBaseAddress`. Returns nullptr when the class has
-/// no static storage or the resolver isn't bound. Caller computes
-/// per-field addresses as `base + f.offset` using offsets already in
+/// A class's static storage base. Mirror of `Mono::ResolveStaticBaseAddress`.
+/// Returns nullptr when the class has no static storage or the resolver isn't
+/// bound. Per-field addresses are `base + f.offset`, using offsets already in
 /// hand from <see cref="ReadClassInfo"/>.
 void* ResolveStaticBaseAddress(Il2CppClass* klass);
 

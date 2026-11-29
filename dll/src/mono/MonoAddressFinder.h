@@ -47,7 +47,7 @@ struct AddressLookup {
     std::string  ns;
     std::string  className;
     std::ptrdiff_t fieldOffset = 0;
-    // Phase 17b
+    // Field resolution, as in IL2CPP::AddressLookup.
     FieldHit       field;
     FieldHit       nearestField;
     std::ptrdiff_t nearestFieldDelta = 0;
@@ -139,8 +139,7 @@ public:
     //
     // reuseWindowMs > 0 opts into a process-wide cache of the sorted base list:
     // if a previous Build() ran within the window, its bases are copied instead
-    // of re-walking the heap (ms vs ~48s on a 2 GB heap). Used by the aggregate
-    // "any numeric width" value scan, which fans out N back-to-back scans whose
+    // of re-walking the heap. For a fan-out of back-to-back scans whose
     // instance-base lists are identical. 0 (default) = always a fresh walk —
     // single / refine scans must stay fresh because a GC cycle between calls
     // would invalidate stale bases (same freshness rationale as WhatIsAt).

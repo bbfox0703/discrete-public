@@ -110,9 +110,8 @@ const char* SehClassNamespaceProbe(fn_class_get_namespace fn, Il2CppClass* k) {
     __try { return fn(k); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-// Phase 27d follow-up — walk declaring-type chain to support nested
-// classes (Outer/Inner). Returns the outer class via `out`. Used to
-// build the slash-form name that FindClass + walkInstance expect.
+// Steps from a nested class to its declaring (outer) class, nullptr at the top
+// level. The chain builds the slash-form name (Outer/Inner) FindClass accepts.
 Il2CppClass* SehClassDeclaringProbe(fn_class_get_declaring fn, Il2CppClass* k) {
     __try { return fn(k); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -125,9 +124,8 @@ const char* SehImageNameProbe(fn_image_get_name fn, const Il2CppImage* img) {
     __try { return fn(img); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-// SEH-protected field-walk primitives. Used by ResolveFieldAt
-// to enumerate a class's instance fields and compute each field's storage
-// size without crashing on ill-formed metadata.
+// SEH-protected field-walk primitives: enumerate a class's instance fields and
+// compute each field's storage size without crashing on ill-formed metadata.
 Il2CppClass* SehParentLookup(fn_class_get_parent fn, Il2CppClass* k) {
     __try { return fn(k); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -445,9 +443,8 @@ std::string StripDllSuffix(const std::string& s) {
     return s;
 }
 
-// Resolved field row used by ResolveFieldAt. Same shape as
-// FieldHit but without the offset-classifier yet (fillin happens after we
-// pick a winner).
+// A resolved field row. Same shape as FieldHit, without the offset classifier:
+// that is filled in once a winner is picked.
 struct ResolvedField {
     std::string   name;
     std::string   typeName;
@@ -458,8 +455,8 @@ struct ResolvedField {
     bool          isEnum      = false;
     std::string   underlyingTypeName;
     std::string   declaredIn;
-    // Struct class of an inline value-type (non-enum) field, so a
-    // hit landing inside it can be named to the component (`_position.y`).
+    // Struct class of an inline value-type (non-enum) field, so a hit landing
+    // inside it can be named to the component (`_position.y`).
     Il2CppClass*  valueTypeClass = nullptr;
 };
 
@@ -471,9 +468,8 @@ std::size_t SizeOfPrimitive(const std::string& t) {
     if (t == "System.Int16"   || t == "System.UInt16" || t == "System.Char") return 2;
     if (t == "System.Int32"   || t == "System.UInt32" || t == "System.Single") return 4;
     if (t == "System.Int64"   || t == "System.UInt64" || t == "System.Double") return 8;
-    // Pointer-sized. Identical to 8 in this backend (IL2CPP ships x64 only),
-    // but spelled as the constant so a future x86 port cannot silently inherit
-    // the bug this exact literal caused on the x86 Mono side.
+    // Pointer-sized. Equals 8 in this backend (IL2CPP is x64 only), but spelled
+    // as the constant because a literal 8 is wrong on x86.
     if (t == "System.IntPtr"  || t == "System.UIntPtr") return ManagedLayout::kPointerSize;
     return 0;
 }
@@ -582,9 +578,9 @@ OwnMemory::Vector<ResolvedField> EnumerateInstanceFields(Il2CppClass* klass) {
                         int s = SehValueSizeProbe(r.class_value_size, fc);
                         if (s > 0) sz = static_cast<std::size_t>(s);
                     }
-                    // Remember the struct class for value-type
-                    // (non-enum, NON-primitive) fields so an interior hit names
-                    // its component. Primitives MUST stay null: their internal
+                    // Remember the struct class for value-type (non-enum,
+                    // NON-primitive) fields so an interior hit names its
+                    // component. Primitives MUST stay null: their internal
                     // self-typed field would make NameStructComponent recurse
                     // forever on an unchanged interior offset (see Mono twin).
                     if (rf.isValueType && !rf.isEnum && !TypeNameIsPrimitive(rf.typeName))
@@ -597,9 +593,7 @@ OwnMemory::Vector<ResolvedField> EnumerateInstanceFields(Il2CppClass* klass) {
                 sz = SizeOfPrimitive(rf.typeName);
             }
             if (sz == 0) {
-                // Reference type or unresolved type → pointer width. Spelled as
-                // the constant rather than 8 (same value here, IL2CPP is x64
-                // only) so the intent survives a future x86 port.
+                // Reference type or unresolved type → pointer width.
                 sz = ManagedLayout::kPointerSize;
             }
             rf.size = sz;
@@ -630,20 +624,15 @@ std::string ClassifyKind(const ResolvedField& rf, std::ptrdiff_t fieldOffset) {
     return "pointer";
 }
 
-// Promote an interior hit on an inline value-type struct field to
-// the specific component (`_position.y`). Mirror of the Mono twin: struct member
-// offsets are header-inclusive, so struct-relative = member.offset −
-// kObjectHeader matches the queried interior offset. Rewrites `fh` in place;
-// recurses for nested struct members, depth-capped against any repeating-class
-// chain. Caller holds the ThreadAttachGuard.
-// Core of the struct-member-by-offset resolution, shared by the inline
-// value-type FIELD path (NameStructComponent) and the value-type ARRAY-ELEMENT
-// path (ResolveArrayElementSafe). Given a value-type struct class and an
-// `interior` byte offset WITHIN the struct (0 = struct base), find the member
-// containing it and rewrite `fh`: name = namePrefix + member ("_position." +
-// "y", or "[3]." + "count_"), plus type/size/kind/interiorOffset. `baseOffset`
-// is the struct's absolute offset within the containing object so fh.offset
-// stays absolute. Recurses one level per nested value struct, depth-capped.
+// Struct-member-by-offset resolution, shared by inline value-type FIELDS and
+// value-type ARRAY ELEMENTS. Given a value-type struct class and an `interior`
+// byte offset WITHIN the struct (0 = struct base), find the member containing it
+// and rewrite `fh`: name = namePrefix + member ("_position." + "y", or "[3]." +
+// "count_"), plus type/size/kind/interiorOffset. Member offsets are
+// header-inclusive, so struct-relative = member.offset - kObjectHeader.
+// `baseOffset` is the struct's absolute offset within the containing object, so
+// fh.offset stays absolute. Recurses one level per nested value struct,
+// depth-capped against any repeating-class chain.
 // PRECONDITION: `structClass` is a validated real Il2CppClass; caller holds a
 // ThreadAttachGuard.
 void NameValueStructMember(Il2CppClass* structClass, std::ptrdiff_t interior,
@@ -1172,9 +1161,9 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Array element resolution. If klass is an array type, compute
-    // the element index from the queried offset and report it as an array-
-    // element instead of falling through to declared-field resolution.
+    // Array element resolution. If klass is an array type, compute the element
+    // index from the queried offset and report it as an array element instead of
+    // falling through to declared-field resolution.
     //
     // GUARD: il2cpp_class_get_element_class returns the class ITSELF for a
     // NON-array class (see the `!= ce.klass` non-array test used during
@@ -1282,10 +1271,8 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         return out;
     }
 
-    // Phase 27 perf — bulk-read the entire backward range in 4KB chunks
-    // instead of one SafeReadBytes per 8-byte step. Cuts ~2K VirtualQuery
-    // syscalls down to ~4 per WhatIsAt call. On a 500-result global
-    // scan, end-to-end goes from ~16s to ~4-5s.
+    // Bulk-read the entire backward range in 4KB chunks: one SafeReadBytes per
+    // 8-byte step would cost a VirtualQuery syscall each.
     OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
     {
         constexpr std::size_t kPageBytes = 4096;

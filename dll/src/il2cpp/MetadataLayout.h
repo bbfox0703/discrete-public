@@ -2,24 +2,22 @@
 //
 // global-metadata.dat is purely a tagged-offset blob — every reference is a
 // 32-bit byte offset into the file, not a runtime pointer. So the file layout
-// itself is bitness-neutral. The bitness concern (per Phase 5 Resolved
-// Decisions) only kicks in when we cross-link these tables to live runtime
-// pointers like Il2CppClass*; that wrapper layer lives elsewhere.
+// itself is bitness-neutral. Bitness only matters when these tables are
+// cross-linked to live runtime pointers like Il2CppClass*, which is not done
+// here.
 //
-// Phase 14c covers v24 (Unity 2018.4-2019.x, e.g. SaGa Frontier Remastered),
-// v29 (Unity 2021.x-2022.1 AND Unity 6 / 6000.0.x — Unity 6 reverted to v29,
-// e.g. SaGa Frontier 2 Remastered), and v31 (Unity 2022.2-2023.x, e.g.
-// Emberward / Farthest Frontier). v27 (Unity 2020) is deferred — no test
-// target locally and the format shares the v29 layout per upstream sources.
-// The HEADER prefix up to typeDefinitionsOffset is the same across
-// v24/v27/v29/v31 — we read just that span via HeaderV29 and dispatch the
-// trailing TypeDefinition layout per version.
+// Versions: v24 (Unity 2018-2019.x), v27 (Unity 2020), v29 (Unity
+// 2021.x-2022.1 AND Unity 6 / 6000.0.x, which went back to v29), v31 (Unity
+// 2022.2-2023.x) and v32-v39. The HEADER prefix up to typeDefinitionsOffset is
+// the same for every flat-header version — we read just that span via HeaderV29
+// and dispatch the trailing TypeDefinition layout per version. v27 shares the
+// v29 layout.
 //
-// v32+ (Unity 2023+ / Unity 6.1+) coverage added below. v32-v37 keep the
-// flat header layout but v35 drops two struct fields:
-//   • Il2CppTypeDefinition.elementTypeIndex (was at offset 20 in v29) —
+// v32-v37 (Unity 2023+ / Unity 6.1+) keep the flat header layout but v35 drops
+// two struct fields:
+//   • Il2CppTypeDefinition.elementTypeIndex (at offset 20 in v29) —
 //     stride goes 88 → 84 bytes.
-//   • Il2CppStringLiteral.length — entry size 8 → 4 bytes; length is now
+//   • Il2CppStringLiteral.length — entry size 8 → 4 bytes; length is
 //     recovered from the delta to the next entry's dataIndex.
 // v38 rewrites the header into Il2CppSectionMetadata{offset,size,count}
 // triplets per table (12 bytes each, ~30 sections) AND introduces
@@ -61,10 +59,10 @@ struct StringLiteralEntry {
     std::int32_t  dataIndex;    // offset into stringLiteralData blob
 };
 
-// HeaderV29 covers the leading fields up to typeDefinitions{Offset,Size},
-// which is everything segment 2 needs. Layout matches Il2CppGlobalMetadata
-// Header for Unity 2021.3 / metadata v29. v27 / v31 differ in trailing
-// fields but share this prefix.
+// HeaderV29 covers the leading fields up to typeDefinitions{Offset,Size} and
+// images / assemblies. Layout matches Il2CppGlobalMetadataHeader for Unity
+// 2021.3 / metadata v29. v27 / v31 differ in trailing fields but share this
+// prefix.
 struct HeaderV29 {
     std::int32_t sanity;
     std::int32_t version;
@@ -108,13 +106,11 @@ struct HeaderV29 {
     std::int32_t interfaceOffsetsSize;
     std::int32_t typeDefinitionsOffset;
     std::int32_t typeDefinitionsSize;
-    // Phase D-5.1 — needed to cross-link MethodDefinitions to native
-    // AOT addresses via the codeGenModules table. These follow
-    // typeDefinitions in the v24.2+ flat header (v24.0/v24.1 have
-    // `rgctxEntriesOffset/Count` between, but that pre-v24.2 path
-    // doesn't have codeGenModules anyway, so we deliberately offset-
-    // mismatch on the old versions — EnumerateImages stays a no-op
-    // there).
+    // Cross-links MethodDefinitions to native AOT addresses via the
+    // codeGenModules table. These follow typeDefinitions in the v24.2+ flat
+    // header. v24.0/v24.1 have `rgctxEntriesOffset/Count` between, but those
+    // versions have no codeGenModules anyway, so images are not read there and
+    // EnumerateImages returns nothing.
     std::int32_t imagesOffset;
     std::int32_t imagesSize;
     std::int32_t assembliesOffset;
@@ -154,13 +150,13 @@ struct TypeDefinition_v29 {
 
 struct FieldDefinition_v29 {
     std::int32_t  nameIndex;   // -> string heap
-    std::int32_t  typeIndex;   // -> types[] (parsed in segment 2c)
+    std::int32_t  typeIndex;   // -> types[] (in the binary, not in this file)
     std::uint32_t token;
 };
 
 // FieldDefault encodes the constant value for a single field. dataIndex
 // points into fieldAndParameterDefaultValueData. The blob's interpretation
-// requires the typeIndex (decoded in segment 2c).
+// requires the typeIndex.
 struct FieldDefaultValue_v29 {
     std::int32_t fieldIndex;   // global index into fields[]
     std::int32_t typeIndex;    // -> types[]
@@ -172,23 +168,22 @@ struct FieldDefaultValue_v29 {
 // Unity dropped fields from `Il2CppTypeDefinition` over the 2018.x
 // release cycle without bumping the metadata version number:
 //
-//   v24.0 (Unity ~2017-2018.1, e.g. R-Type Dimensions 2018.1.9f2):
+//   v24.0 (Unity ~2017-2018.1):
 //     has `customAttributeIndex` + `byrefTypeIndex` +
 //     `rgctxStartIndex` + `rgctxCount`. 104-byte stride.
 //   v24.1 (Unity ~2018.2):
 //     drops `customAttributeIndex`. 100-byte stride.
 //   v24.2 / v24.3 / v24.4 (Unity ~2018.3-2018.4):
 //     drops `rgctxStartIndex` + `rgctxCount`. 92-byte stride.
-//   v24.5 (Unity 2019.x — SaGa Frontier Remastered / FFVI PR):
+//   v24.5 (Unity 2019.x):
 //     same fields as v24.2-24.4. 92-byte stride. Final v24 layout
 //     before v27 drops `byrefTypeIndex` too.
 //
-// `TypeDefinition_v24` below is v24.2-v24.5 (92-byte stride) — the
-// most common shape in the wild and the one our test corpus validated
-// against. The variants for older Unity 2018 builds follow below as
-// `TypeDefinition_v24_0` (104 bytes) and `TypeDefinition_v24_1`
-// (100 bytes); `Parser::DetectV24Variant()` probes which one matches
-// by checking which stride lands TypeDef[0].token at 0x02000001.
+// `TypeDefinition_v24` below is v24.2-v24.5 (92-byte stride), the most
+// common shape in the wild. The variants for older Unity 2018 builds follow
+// below as `TypeDefinition_v24_0` (104 bytes) and `TypeDefinition_v24_1`
+// (100 bytes); the parser's `detect_v24_variant` (dll/rust) probes which one
+// matches by checking which stride lands TypeDef[0].token at 0x02000001.
 
 // v24.2-v24.5 (Unity ~2018.3-2019.x): only `byrefTypeIndex` from the
 // v24 deprecated-fields set survives. 17 int32 + 8 uint16 + 2 uint32 = 92 bytes.
@@ -257,8 +252,8 @@ struct TypeDefinition_v24_1 {
     std::uint32_t token;
 };
 
-// v24.0 (Unity ~2017-2018.1, e.g. R-Type Dimensions 2018.1.9f2): adds
-// `customAttributeIndex` after `namespaceIndex` to the v24.1 layout.
+// v24.0 (Unity ~2017-2018.1): adds `customAttributeIndex` after
+// `namespaceIndex` to the v24.1 layout.
 // 20 int32 + 8 uint16 + 2 uint32 = 104 bytes.
 struct TypeDefinition_v24_0 {
     std::int32_t  nameIndex;
@@ -366,8 +361,8 @@ struct MethodDefinition_v24_1 {
     std::uint16_t parameterCount;
 };
 
-// v24.0 (Unity ~2017-2018.1, e.g. R-Type Dimensions): the v24.1 layout
-// plus `customAttributeIndex` inserted after `parameterStart`.
+// v24.0 (Unity ~2017-2018.1): the v24.1 layout plus `customAttributeIndex`
+// inserted after `parameterStart`.
 // 12 int32/uint32 + 4 uint16 = 56 bytes.
 struct MethodDefinition_v24_0 {
     std::uint32_t nameIndex;
@@ -389,10 +384,10 @@ struct MethodDefinition_v24_0 {
 };
 
 // Il2CppImageDefinition — assembly-file (DLL/EXE) descriptor in metadata.
-// Phase D-5 needs this to map a global method index to its owning image,
-// so the cross-link to `codeGenModules[image_name].methodPointers[]` can
-// happen offline (live runtime path uses il2cpp_class_get_image which
-// reads MethodInfo->klass->image directly).
+// Maps a global method index to its owning image, so the cross-link to
+// `codeGenModules[image_name].methodPointers[]` can happen offline (the live
+// runtime path uses il2cpp_class_get_image, which reads
+// MethodInfo->klass->image directly).
 //
 // Layout cross-checked against vendor/Il2CppDumperV35plus/Il2Cpp/Metadata
 // Class.cs:267-288. v24.0 / v24.1 variants differ (Min=24.1 fields gain/
@@ -431,13 +426,8 @@ struct ParameterDefinition_v24_0 {
     std::int32_t  typeIndex;
 };
 
-// v31 (Unity 2022.2+) TypeDefinition layout — empirically identical to v29
-// (88-byte stride, IL token at offset 84). Verified by hex-dumping
-// Farthest Frontier + Emberward typeDefinitions tables and locating the
-// canonical TypeDef token 0x02000003 at row 2: only stride=88 / token@+84
-// produced clean alignment for both files. v31's "31" version bump is
-// likely about header / images / assemblies trailing changes we don't
-// touch, not the TypeDefinition row itself.
+// v31 (Unity 2022.2+) TypeDefinition layout — identical to v29 (88-byte stride,
+// IL token at offset 84): v31's changes are elsewhere in the file.
 using TypeDefinition_v31 = TypeDefinition_v29;
 
 // FieldDefinition + FieldDefaultValue layouts haven't changed across v24

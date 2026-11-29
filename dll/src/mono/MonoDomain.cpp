@@ -43,10 +43,10 @@ bool SehAssemblyForeach(fn_assembly_foreach fn, EnumCtx* ctx, unsigned long& out
 }
 #pragma warning(pop)
 
-// OnAssembly runs INSIDE Mono's mono_assemblies_lock. It MUST be
-// noexcept and swallow all C++ exceptions (e.g. std::bad_alloc under x86
-// address-space pressure) locally so no exception ever unwinds across the
-// runtime lock frame and leaks mono_assemblies_lock permanently.
+// OnAssembly runs INSIDE Mono's mono_assemblies_lock. It MUST be noexcept and
+// swallow all C++ exceptions (e.g. std::bad_alloc under x86 address-space
+// pressure) locally so no exception ever unwinds across the runtime lock frame and
+// leaks mono_assemblies_lock permanently.
 void OnAssembly(void* asmPtr, void* userData) noexcept {
     auto* ctx = static_cast<EnumCtx*>(userData);
     if (ctx == nullptr || ctx->out == nullptr || ctx->callbackFailed) return;

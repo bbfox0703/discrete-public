@@ -1,5 +1,5 @@
-// ValueRefineRs.cpp — Phase R2. Implements the ValueRefine.h API over the
-// Rust port (dll/rust/src/value.rs, C ABI dc_value_refine_compare in
+// ValueRefineRs.cpp — implements the ValueRefine.h API over the Rust core
+// (dll/rust/src/value.rs, C ABI dc_value_refine_compare in
 // dll/rust/include/discrete_core.h).
 //
 // This file holds no comparison logic: it only marshals arguments. The Rust

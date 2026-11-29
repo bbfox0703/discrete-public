@@ -37,18 +37,11 @@ std::atomic<HMODULE> g_real{nullptr};
 // callback on a high-priority timer thread that is documented as forbidden to
 // block), and timeKillEvent is routinely called FROM that callback.
 //
-// The previous version was neither. It did an InterlockedCompareExchange and
-// made the losing thread spin `for (i < 1000) Sleep(0)` waiting for the winner
-// — blocking, inside a callback that must not block. Worse, the spin was
-// BOUNDED: if it expired, g_real stayed null, ResolveExport returned null, and
-// the thunk executed `return fn args;` through a null pointer. Nothing checked.
-// g_real was also a plain HMODULE read across threads with no barrier.
-//
-// None of that machinery bought anything: Proxy_LoadRealDll is already
-// serialised by its own SRWLOCK, caches by name, and FreeLibrary's the loser's
-// duplicate handle, and LoadLibraryW is refcounted. Racing callers therefore
-// converge on the same handle on their own. So just call it — no CAS, no spin,
-// no expiry window, nothing to re-enter.
+// No CAS and no spin: Proxy_LoadRealDll is already serialised by its own SRWLOCK,
+// caches by name, and FreeLibrary's the loser's duplicate handle, and LoadLibraryW
+// is refcounted, so racing callers converge on the same handle. A bounded wait
+// for a "winner" would both block and, when it expired, leave a thunk to call
+// through a null pointer.
 void EnsureReal() noexcept {
     if (g_real.load(std::memory_order_acquire) != nullptr) return;
     HMODULE m = Discrete::Proxy::Proxy_LoadRealDll(L"winmm.dll");

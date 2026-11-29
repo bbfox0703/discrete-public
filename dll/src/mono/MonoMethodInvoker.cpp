@@ -1,4 +1,4 @@
-// MonoMethodInvoker.cpp — Phase 19b callMethod backend (Mono).
+// MonoMethodInvoker.cpp — callMethod backend (Mono).
 //
 // Mirror of IL2CPPMethodInvoker.cpp. The shape (single-pass overload
 // resolver, formal-type-validated marshaling with GC-root pinning, SEH-wrapped
@@ -389,7 +389,7 @@ bool ResolveOverload(MonoClass* klass,
             cand.isAbstract = (flags & kMethodAbstract) != 0u;
         }
 
-        // Decode signature when the optional Phase 18 exports are bound.
+        // Decode the signature when its optional exports are bound.
         if (r.method_signature != nullptr) {
             MonoMethodSignature* sig = SehMethodSig(r.method_signature, m);
             if (sig != nullptr) {
@@ -851,7 +851,7 @@ CallMethodResult CallMethod(MonoClass* klass,
         return finish();
     }
 
-    // 19c — instance dispatch supported.
+    // Static methods ignore `instance`; a non-static one requires it.
     void* invokeObj = nullptr;
     if (!m.isStatic) {
         if (instance == 0) {
@@ -866,8 +866,8 @@ CallMethodResult CallMethod(MonoClass* klass,
         return finish();
     }
 
-    // RAII GC-root pin list keeps every allocated MonoString* alive
-    // across subsequent allocations and through mono_runtime_invoke.
+    // RAII GC-root pin list keeps every allocated MonoString* alive across
+    // subsequent allocations and through mono_runtime_invoke.
     using PinFn  = std::uint32_t (*)(void*);
     using FreeFn = void (*)(std::uint32_t);
     PinFn pinFn = (r.gchandle_new != nullptr && r.gchandle_free != nullptr)
@@ -884,7 +884,7 @@ CallMethodResult CallMethod(MonoClass* klass,
         : nullptr;
     Shared::ScopedGcPinList<std::uint32_t, PinFn, FreeFn> gcPins(pinFn, freeFn);
 
-    // Build the params array with B-M1 formal-type validation.
+    // Build the params array, validating each argument against the formal type.
     std::vector<std::uint64_t> slots(args.size(), 0u);
     std::vector<void*>         paramPtrs(args.size(), nullptr);
     std::vector<std::vector<std::uint8_t>> structBackings;

@@ -4,12 +4,12 @@
 // `build.cmd publish`. Zero external test-framework dependencies; exits 0 when
 // every check passes and 1 on the first failure (or summary failure).
 //
-// Coverage:
+// Areas covered (examples):
 //   * NormalizeFieldOffset ([ThreadStatic] SIZE_MAX / uint32 max / negative / normal)
 //   * ResolveArrayElementLayout (reference-type stride never overwritten by class_value_size)
 //   * DecodeIl2CppFieldDefaultByTag & ClrTypeNameToIl2CppTag (v24/v27 raw LE + v29+ compressed I4/U4)
 //   * ScanForValue / ScanForString non-noexcept + RunWorkerPool spawn-failure & worker-exception safety
-//            + live ScanForValue / ScanForString over VirtualAlloc RW pages
+//     + live ScanForValue / ScanForString over VirtualAlloc RW pages
 //   * MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
 
 #include "AddressBounds.h"
@@ -105,7 +105,7 @@ void Test_CH1_NormalizeFieldOffset() {
 }
 
 // ============================================================================
-// WalkArray element layout (reference types never take class_value_size)
+// walkArray element layout (reference types never take class_value_size)
 // ============================================================================
 void Test_CH2_ResolveArrayElementLayout() {
     using Discrete::ExportHelpers::ResolveArrayElementLayout;
@@ -208,7 +208,7 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
 
     // ---- v24 / v27 raw little-endian (Unity 2018-2020) ----
     for (std::int32_t ver : {24, 27}) {
-        // Exact C-H3 repro: `01 00 00 00` for Int32 must decode as 1 (NOT -64).
+        // `01 00 00 00` for Int32 must decode as 1 (NOT -64).
         {
             const std::uint8_t blob[] = {0x01, 0x00, 0x00, 0x00};
             json out;
@@ -217,7 +217,7 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
             CHECK(out["enc_bytes"].get<std::size_t>() == 4);
             CHECK(out["encoding"].get<std::string>() == "raw_le");
         }
-        // FF VI (Unity 2019.4) regression: `FF FF FF 7F` is Int32.MaxValue.
+        // `FF FF FF 7F` is Int32.MaxValue.
         {
             const std::uint8_t blob[] = {0xFF, 0xFF, 0xFF, 0x7F};
             json out;
@@ -573,7 +573,7 @@ void Test_AH2_ScannerExceptionSafety() {
 }
 
 // ============================================================================
-// X86 Mono vtable pointer alignment (IMT-prefixed 4-mod-8 vtables)
+// x86 Mono vtable pointer alignment (IMT-prefixed 4-mod-8 vtables)
 // ============================================================================
 void Test_BH1_MonoVtableAlignment() {
     using Discrete::Mono::IsAlignedMonoVtablePtr;
@@ -917,7 +917,7 @@ void Test_BH2_AddressBoundsAndDynamicKlass() {
         };
         auto extFn = [](const FakeEntry& e) { return e.extent; };
 
-        // Exact B-H2 repro: addr=0x1038 sits past object A's end (0x1020) -> MUST NOT match A!
+        // addr=0x1038 sits past object A's end (0x1020) -> MUST NOT match A!
         auto missNeighbor = SelectContainingEntry(bases, 0x1038u, 0x1038u, 0x0100u, extFn);
         CHECK(!missNeighbor.found);
 
@@ -1023,8 +1023,8 @@ void Test_AM1_PerClientScanCancelAndAtomicState() {
         CHECK(sawCancel.load() == 3);
     }
 
-    // A-L7 race test: concurrent Scope enter/exit vs RequestCancel must never
-    // leave an armed cancel flag once all scopes have exited.
+    // Race: concurrent Scope enter/exit vs RequestCancel must never leave an armed
+    // cancel flag once all scopes have exited.
     std::atomic<bool> done{false};
     SC::ClientToken raced(1u);
     SC::ClientSlotGuard slot(raced);
@@ -1156,7 +1156,7 @@ void Test_AM2_PipeLineBufferPreservesPipelinedBytes() {
 void Test_AM11_StringScanAvx2TailAlignment() {
     using namespace Discrete::Memory;
 
-    // 1. Targeted regression: buffer of 60 bytes with stride=6 and needle="XY".
+    // 1. Buffer of 60 bytes with stride=6 and needle="XY".
     //    AVX2 covers [0, 32) -> hits at 0, 6, 12, 18, 24, 30.
     //    Scalar tail MUST resume at 36 (NOT 32!), so:
     //      - unaligned decoy at 32 is NOT matched,
@@ -1262,8 +1262,8 @@ void Test_CM3_ClampMainThreadTimeoutMs() {
 }
 
 // ============================================================================
-// Indexed worker pool exception safety, thread-local
-// ScanThreadCapScope isolation, and cooperative ScanCancel abort on pointer scan
+// Indexed worker pool exception safety, thread-local ScanThreadCapScope isolation,
+// and cooperative ScanCancel abort on pointer scan
 // ============================================================================
 void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
     using namespace Discrete::Memory;
@@ -1416,8 +1416,8 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
     }
     CHECK(GetScanThreadCap() == 0u);
 
-    // 6. ScanForPointer honours a cancelled ScanCancel::Scope and
-    //    recovers cleanly after the scope exits.
+    // 6. ScanForPointer honours a cancelled ScanCancel::Scope and recovers cleanly
+    //    after the scope exits.
     {
         void* page = ::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         CHECK(page != nullptr);
@@ -1451,15 +1451,15 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
 }
 
 // ============================================================================
-// Wall-clock detour/client drain deadline, AbortPending
-// & Shutdown waking stalled SubmitAndWait workers, and inline main-thread flag
+// Wall-clock detour/client drain deadline, AbortPending & Shutdown waking stalled
+// SubmitAndWait workers, and inline main-thread flag
 // ============================================================================
 void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
     using namespace Discrete::MainThreadDispatcher;
 
-    // 1. WaitUntilZeroWithDeadline returns true immediately on zero,
-    //    drains when a side thread decrements to 0, and respects real wall-clock
-    //    timeout when stuck (never 15x timer-tick iteration inflation).
+    // 1. WaitUntilZeroWithDeadline returns true immediately on zero, drains when a
+    //    side thread decrements to 0, and respects the real wall-clock timeout when
+    //    stuck (no timer-tick inflation).
     {
         std::atomic<int> zero{0};
         CHECK(WaitUntilZeroWithDeadline(zero, 2000, 1));
@@ -1509,8 +1509,8 @@ void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
         CHECK(!IsCurrentlyDrainingOnMainThread());
     }
 
-    // 3. AbortPending() wakes a worker blocked in SubmitAndWait(30000)
-    //    immediately without disabling the dispatcher.
+    // 3. AbortPending() wakes a worker blocked in SubmitAndWait(30000) immediately
+    //    without disabling the dispatcher.
     {
         std::atomic<bool> workRan{false};
         DispatchResult workerResult{};
@@ -1537,8 +1537,8 @@ void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
         CHECK(GetStats().queue_depth == 0u);
     }
 
-    // 4. Shutdown() wakes a stalled worker immediately and rejects any
-    //    subsequent SubmitAndWait with uninitialized; Init() can re-arm it.
+    // 4. Shutdown() wakes a stalled worker immediately and rejects any subsequent
+    //    SubmitAndWait with uninitialized; Init() can re-arm it.
     {
         std::atomic<bool> workRan{false};
         DispatchResult workerResult{};
@@ -1570,8 +1570,8 @@ void Test_AM7_AM8_AL16_TeardownAndMainThreadDispatcher() {
 }
 
 // ============================================================================
-// Named-pipe security (PIPE_REJECT_REMOTE_CLIENTS, protected
-// user+SYSTEM DACL, FILE_FLAG_FIRST_PIPE_INSTANCE conflict) & module OwnsInit
+// Named-pipe security (PIPE_REJECT_REMOTE_CLIENTS, protected user+SYSTEM DACL,
+// FILE_FLAG_FIRST_PIPE_INSTANCE conflict) & module OwnsInit
 // ============================================================================
 void Test_AM3_AM4_PipeSecurityAndInitOwnership() {
     using namespace Discrete::PipeSecurity;
@@ -1650,9 +1650,9 @@ void Test_AM3_AM4_PipeSecurityAndInitOwnership() {
     CHECK(!Discrete::ModuleLifecycle::OwnsInit());
 }
 
-// Helper for A-M6/A-L14 test: raw SEH read leaf using our MemoryAccessExceptionFilter
-// directly (without IsReadable pre-check, simulating a TOCTOU / stale-cache hit
-// on a PAGE_GUARD page or C++ exception inside a guarded call).
+// Raw SEH read leaf using our MemoryAccessExceptionFilter directly (without an
+// IsReadable pre-check, simulating a TOCTOU / stale-cache hit on a PAGE_GUARD page
+// or a C++ exception inside a guarded call).
 #pragma warning(push)
 #pragma warning(disable: 4509)
 bool TestRawReadWithFilter(const void* src, void* dst, std::size_t n) noexcept {
@@ -1706,8 +1706,8 @@ void TestThrowInsideSehFilter() {
 #pragma warning(pop)
 
 // ============================================================================
-// Targeted SEH filter (never swallows C++ bad_alloc, preserves
-// PAGE_GUARD on TOCTOU hit) & 64 KiB window-boundary straddle scan parity
+// Targeted SEH filter (never swallows C++ bad_alloc, preserves PAGE_GUARD on TOCTOU
+// hit) & 64 KiB window-boundary straddle scan parity
 // ============================================================================
 void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
     using namespace Discrete::Memory;
@@ -1753,8 +1753,8 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
     }
     CHECK(caughtBadAlloc);
 
-    // 3. Touching a PAGE_GUARD page via our SEH filter returns false AND
-    //    restores PAGE_GUARD on that exact page so guard semantics survive.
+    // 3. Touching a PAGE_GUARD page via our SEH filter returns false AND restores
+    //    PAGE_GUARD on that exact page so guard semantics survive.
     {
         void* guardPage = ::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE,
                                          PAGE_READWRITE | PAGE_GUARD);
@@ -1771,9 +1771,9 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
         }
     }
 
-    // 4. Multi-window ScanForValue & ScanForString (>128 KiB region) catch
-    //    values and strings straddling the 64 KiB window seam with exact addresses
-    //    and zero duplicates.
+    // 4. Multi-window ScanForValue & ScanForString (>128 KiB region) catch values and
+    //    strings straddling the 64 KiB window seam with exact addresses and zero
+    //    duplicates.
     {
         constexpr std::size_t kBufSize = 200u * 1024u;
         void* region = ::VirtualAlloc(nullptr, kBufSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
@@ -1884,15 +1884,15 @@ void Test_AM6_AL14_SehFilterGuardPageAndWindowStraddle() {
 }
 
 // ============================================================================
-// Static field storage classification (const/literal &
-// thread-static rejection, unified int32 offset) & strict UTF-8 class names
+// Static field storage classification (const/literal & thread-static rejection,
+// unified int32 offset) & strict UTF-8 class names
 // ============================================================================
 void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
     using namespace Discrete::ManagedLayout;
     using namespace Discrete::AddressBounds;
 
-    // 1. NormalizeFieldOffset32 produces identical int32_t sentinels on
-    //    both signed Mono int and unsigned IL2CPP size_t inputs.
+    // 1. NormalizeFieldOffset32 produces identical int32_t sentinels on both signed
+    //    Mono int and unsigned IL2CPP size_t inputs.
     CHECK(NormalizeFieldOffset32<int>(0) == 0);
     CHECK(NormalizeFieldOffset32<int>(0x18) == 0x18);
     CHECK(NormalizeFieldOffset32<int>(-1) == -1);
@@ -1901,8 +1901,8 @@ void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
     CHECK(NormalizeFieldOffset32<std::size_t>(0x80000000u) == -1);
     CHECK(NormalizeFieldOffset32<std::size_t>(static_cast<std::size_t>(-1)) == -1);
 
-    // 2. ClassifyStaticFieldStorage rejects non-static, literal (0x40),
-    //    and thread-static (-1) while accepting normal static fields (incl. offset 0).
+    // 2. ClassifyStaticFieldStorage rejects non-static, literal (0x40), and
+    //    thread-static (-1) while accepting normal static fields (incl. offset 0).
     CHECK(ClassifyStaticFieldStorage(0x00u, 0x10) == StaticFieldStorageKind::NotStatic);
     CHECK(std::strcmp(StaticFieldStorageReason(StaticFieldStorageKind::NotStatic), "not_static") == 0);
 
@@ -1924,10 +1924,9 @@ void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
     CHECK(ClassifyStaticFieldStorage(kFieldAttrStatic, 0x24) == StaticFieldStorageKind::Regular);
     CHECK(std::strcmp(StaticFieldStorageReason(StaticFieldStorageKind::Regular), "") == 0);
 
-    // 3. LooksLikePlausibleClassName accepts printable ASCII + valid
-    //    multibyte UTF-8 (CJK, full-width, ConfuserEx Unicode, 4-byte emoji)
-    //    and rejects control chars, malformed/overlong/surrogate UTF-8, and
-    //    empty / unterminated buffers.
+    // 3. LooksLikePlausibleClassName accepts printable ASCII + valid multibyte UTF-8
+    //    (CJK, full-width, ConfuserEx Unicode, 4-byte emoji) and rejects control
+    //    chars, malformed/overlong/surrogate UTF-8, and empty / unterminated buffers.
     CHECK(LooksLikePlausibleClassName("PlayerController", 64));
     CHECK(LooksLikePlausibleClassName("List`1<System.Int32>", 64));
     // UTF-8 CJK ("主角資料" = E4 B8 BB E8 A7 92 E8 B3 87 E6 96 99)
@@ -1960,9 +1959,8 @@ void Test_BM4_BM5_StaticFieldStorageAndUtf8Names() {
 }
 
 // ============================================================================
-// MethodInvoker formal-type arg validation, RAII GC-root
-// pinning for string args, and safe return classification (Bool / Enum /
-// non-opt-in ValueType -> Unsupported)
+// MethodInvoker formal-type arg validation, RAII GC-root pinning for string args,
+// and safe return classification (Bool / Enum / non-opt-in ValueType -> Unsupported)
 // ============================================================================
 void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
     using namespace Discrete::Shared;
@@ -2020,7 +2018,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(ValidateCallArg(InvokeArgKind::Address, 0, kMaxStruct, pObj).route == MarshalRoute::DirectPointer);
         CHECK(ValidateCallArg(InvokeArgKind::Null, 0, kMaxStruct, pObj).route == MarshalRoute::DirectPointer);
         CHECK(ValidateCallArg(InvokeArgKind::String, 0, kMaxStruct, pObj).route == MarshalRoute::ManagedString);
-        // Crucial B-M1 guard: scalar to System.Object must be rejected (would pass &slot as MonoObject*)
+        // Scalar to System.Object must be rejected (would pass &slot as MonoObject*)
         auto rBadScalar = ValidateCallArg(InvokeArgKind::Int32, 0, kMaxStruct, pObj);
         CHECK(!rBadScalar.ok && rBadScalar.error == "arg_type_mismatch");
         CHECK(!ValidateCallArg(InvokeArgKind::ValueStruct, 12, kMaxStruct, pObj).ok);
@@ -2053,7 +2051,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(!rVecZero.ok && rVecZero.error == "value_struct_arg_bad_size");
         auto rVecTooBig = ValidateCallArg(InvokeArgKind::ValueStruct, 256, kMaxStruct, pVec3);
         CHECK(!rVecTooBig.ok && rVecTooBig.error == "value_struct_arg_bad_size");
-        // Crucial B-M1 guard: Address / scalar to struct must be rejected
+        // Address / scalar to struct must be rejected
         CHECK(!ValidateCallArg(InvokeArgKind::Address, 0, kMaxStruct, pVec3).ok);
         CHECK(!ValidateCallArg(InvokeArgKind::Float, 0, kMaxStruct, pVec3).ok);
         CHECK(!ValidateCallArg(InvokeArgKind::Null, 0, kMaxStruct, pVec3).ok);
@@ -2117,7 +2115,7 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         auto pEnumFallback = ClassifyReturnObject("MyNs.MyEnum", false, true, "", true, false);
         CHECK(pEnumFallback.action == ReturnDecodeAction::Primitive && pEnumFallback.primitiveType == "System.Int32");
 
-        // Crucial B-M3 guard: non-opted-in struct/DateTime/Nullable MUST be Unsupported (never ReferenceAddr)
+        // Non-opted-in struct/DateTime/Nullable MUST be Unsupported (never ReferenceAddr)
         auto pStructNoOptIn = ClassifyReturnObject("UnityEngine.Vector3", false, false, {}, true, false);
         CHECK(pStructNoOptIn.action == ReturnDecodeAction::Unsupported);
 
@@ -2134,12 +2132,12 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
 }
 
 // ============================================================================
-// RuntimeHealth fault latch, SEH-safe PE / stripped-page
-// chunked scanning, and unified MonoVTable domain header validation
+// RuntimeHealth fault latch, SEH-safe PE / stripped-page chunked scanning, and
+// unified MonoVTable domain header validation
 // ============================================================================
 void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
-    // 1. RuntimeHealth fault latch preserves first root-cause op, counts
-    //    subsequent faults, formats actionable restart message, and resets cleanly.
+    // 1. RuntimeHealth fault latch preserves first root-cause op, counts subsequent
+    //    faults, formats actionable restart message, and resets cleanly.
     {
         using namespace Discrete::RuntimeHealth;
         ResetForTests();
@@ -2162,7 +2160,7 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         CHECK(reason.find("mono_class_vtable") != std::string::npos);
         CHECK(reason.find("restart the game") != std::string::npos);
 
-        // Second fault increments count without clobbering original root cause.
+        // Second fault increments count without clobbering the first root cause.
         MarkRuntimeFault("mono_runtime_invoke", EXCEPTION_IN_PAGE_ERROR);
         auto s2 = GetSnapshot();
         CHECK(std::strcmp(s2.operation, "mono_class_vtable") == 0);
@@ -2173,9 +2171,9 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         CHECK(!HasFaulted());
     }
 
-    // 2. SafePeScan reads current process PE header safely, rejects
-    //    corrupt/unmapped bases without AV, and scans across PAGE_NOACCESS
-    //    anti-cheat stripped pages without losing readable neighbor pages.
+    // 2. SafePeScan reads current process PE header safely, rejects corrupt/unmapped
+    //    bases without AV, and scans across PAGE_NOACCESS anti-cheat stripped pages
+    //    without losing readable neighbor pages.
     {
         using namespace Discrete::SafePeScan;
         // Null and invalid/unmapped bases return empty without crashing.
@@ -2238,8 +2236,7 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         }
     }
 
-    // 3. ValidateMonoVtableHeader enforces identical domain + alignment
-    //    validation across WhatIsAt, FindAllInstances, and ReverseLookupIndex.
+    // 3. ValidateMonoVtableHeader enforces domain + alignment validation.
     {
         using namespace Discrete::Mono;
         const std::uintptr_t kDomain = 0x20000000u;
@@ -2268,8 +2265,8 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
 }
 
 // ============================================================================
-// Mono MemberRef matching,
-// IL2CPP .pdata-bounded enclosing method attribution, and value-type offset
+// Mono MemberRef matching, IL2CPP .pdata-bounded enclosing method attribution, and
+// value-type offset
 // ============================================================================
 void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
     using namespace Discrete::FieldXref;
@@ -2366,8 +2363,8 @@ void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
 }
 
 // ============================================================================
-// SearchSymbols single-assembly truncation & strict lossless
-// 64-bit integer / non-truncating float JSON parsing
+// SearchSymbols single-assembly truncation & strict lossless 64-bit integer /
+// non-truncating float JSON parsing
 // ============================================================================
 void Test_CM6_CM8_SearchSymbolsTruncAndStrictJsonNumerics() {
     using namespace Discrete::ExportHelpers;
@@ -2437,16 +2434,16 @@ void Test_CM6_CM8_SearchSymbolsTruncAndStrictJsonNumerics() {
 }
 
 // ============================================================================
-// Snapshot array element layout resolution (no pointer stride
-// guessing for struct/enum arrays), IL2CPP streaming instance header
-// revalidation, idempotent cursor replay, and lock-free SessionManager decode
+// Snapshot array element layout resolution (no pointer stride guessing for
+// struct/enum arrays), IL2CPP streaming instance header revalidation, idempotent
+// cursor replay, and lock-free SessionManager decode
 // ============================================================================
 void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
     using namespace Discrete::ExportHelpers;
     using namespace Discrete::Snapshot;
 
-    // 1. ResolveSnapshotArrayElementPlan across primitives, enums, named
-    //    math structs, custom structs, reference types, jagged arrays, and unknown
+    // 1. ResolveSnapshotArrayElementPlan across primitives, enums, named math structs,
+    //    custom structs, reference types, jagged arrays, and unknown
     {
         const SnapshotArrayElemHint noHint{};
 
@@ -2534,7 +2531,7 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
               == SnapshotArrayElemDecodeKind::Unknown);
     }
 
-    // 2. C-M5(1): Live IL2CPP object header validation
+    // 2. Live IL2CPP object header validation
     {
         const std::uintptr_t klassA = static_cast<std::uintptr_t>(0x12345678u);
         const std::uintptr_t klassB = static_cast<std::uintptr_t>(0x12349999u);
@@ -2544,7 +2541,7 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
         CHECK(!IsLiveIl2CppInstanceHeader(0, 0));
     }
 
-    // 3. C-M5(2): Idempotent streaming cursor tracking
+    // 3. Idempotent streaming cursor tracking
     {
         std::size_t hwm = 0;
         CHECK(ShouldChargeStreamingPlanRow(0, hwm) && hwm == 1u);
@@ -2556,9 +2553,9 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
         CHECK(ShouldChargeStreamingPlanRow(2, hwm) && hwm == 3u);
     }
 
-    // 4. C-M5(3): SessionManager::View releases global mutex before streaming
-    //    decode / sleep; concurrent SessionManager::End completes immediately
-    //    while the caller's local shared_ptr keeps the decoder alive cleanly.
+    // 4. SessionManager::View releases global mutex before streaming decode / sleep;
+    //    concurrent SessionManager::End completes immediately while the caller's local
+    //    shared_ptr keeps the decoder alive cleanly.
     {
         struct BlockingMockDecoder final : public ISnapshotStreamDecoder {
             std::atomic<bool> entered{false};
@@ -2673,9 +2670,8 @@ void Test_DM6_MethodTokenPointerIndex() {
 }
 
 // ============================================================================
-// Strict address parser, UTF-16 char decode, RPC limit
-// clamp, 32-bit dynamic OOM threshold, and ComputeGameBuildId missing-module
-// empty return
+// Strict address parser, UTF-16 char decode, RPC limit clamp, 32-bit dynamic OOM
+// threshold, and ComputeGameBuildId missing-module empty return
 // ============================================================================
 void Test_CL4_CL5_CL7_ValidationAndBuildId() {
     using Discrete::ExportHelpers::ClampRpcLimit;
@@ -2781,8 +2777,8 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
 }
 
 // ============================================================================
-// Session ownership isolation, per-owner DropForOwner cleanup, and
-// Snapshot sharedClasses off-lock payload lifetime
+// Session ownership isolation, per-owner DropForOwner cleanup, and Snapshot
+// sharedClasses off-lock payload lifetime
 // ============================================================================
 void Test_CL6_SessionOwnershipAndSharedClasses() {
     // 1. Snapshot::SessionManager owner enforcement + DropForOwner + sharedClasses survival
@@ -2894,8 +2890,8 @@ void Test_CL6_SessionOwnershipAndSharedClasses() {
 }
 
 // ============================================================================
-// RetryPolicy throttle & SafePeScan::ScanReadableSpans page
-// fallback preserving readable pages before AND after a PAGE_NOACCESS page
+// RetryPolicy throttle & SafePeScan::ScanReadableSpans page fallback preserving
+// readable pages before AND after a PAGE_NOACCESS page
 // ============================================================================
 void Test_BL1_BL5_RetryThrottleAndPageFallback() {
     // 1. RetryPolicy::CanRetryNow & NonZeroTick
@@ -2914,10 +2910,9 @@ void Test_BL1_BL5_RetryThrottleAndPageFallback() {
         CHECK(CanRetryNow(nearMax, 950u, 1000u));
     }
 
-    // 2. 4-page region with page 2 set to PAGE_NOACCESS; single 16 KiB
-    //    chunk fails whole-chunk read, falls back to 4 KiB pages, visits
-    //    pages 0+1 (8 KiB coalesced BEFORE bad page) and page 3 (4 KiB AFTER),
-    //    and reports failedPages == 1.
+    // 2. 4-page region with page 2 set to PAGE_NOACCESS; single 16 KiB chunk fails
+    //    whole-chunk read, falls back to 4 KiB pages, visits pages 0+1 (8 KiB coalesced
+    //    BEFORE bad page) and page 3 (4 KiB AFTER), and reports failedPages == 1.
     {
         constexpr std::size_t kPage = 4096u;
         constexpr std::size_t kTotal = 4u * kPage;
@@ -2966,8 +2961,8 @@ void Test_BL1_BL5_RetryThrottleAndPageFallback() {
 }
 
 // ============================================================================
-// MethodSignatureFormat humanSuffix disambiguation &
-// ComputeBackwardScanRange near-zero clamping
+// MethodSignatureFormat humanSuffix disambiguation & ComputeBackwardScanRange
+// near-zero clamping
 // ============================================================================
 void Test_BL10_BL11_MethodSignatureAndScanRange() {
     // 1. ShortenManagedTypeName + MakeHumanSuffix

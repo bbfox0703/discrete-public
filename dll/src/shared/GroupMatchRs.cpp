@@ -1,23 +1,19 @@
-// GroupMatchRs.cpp — Phase R2. Implements the Discrete::GroupMatch API declared
-// in GroupMatch.h over the Rust port
-// (dll/rust/src/group_match.rs, C ABI "Phase R2: GroupMatch SDR" in
+// GroupMatchRs.cpp — implements the Discrete::GroupMatch API declared in
+// GroupMatch.h over the Rust core (dll/rust/src/group_match.rs; C ABI in
 // dll/rust/include/discrete_core.h).
 //
-// The legacy header-only implementation was removed when R2 closed (git
-// history, last in aae48d3). No matching logic lives here: each function
-// flattens std::vector<SlotMatches> into the CSR arrays of the contract
+// No matching logic lives here: each function flattens std::vector<SlotMatches>
+// into the CSR arrays of the contract
 // (slot s = leaves[offsets[s] .. offsets[s+1])) and makes one dc_gm_* call.
 //
 // Exceptions: the only throwing operations are this file's own std::vector
-// allocations (std::bad_alloc), exactly as the legacy inline code could throw
-// from its own vectors. They happen before / after the Rust call, never
+// allocations (std::bad_alloc). They happen before / after the Rust call, never
 // across it — the dc_gm_* functions are extern "C", never throw, and catch
 // their own panics.
 //
-// The one behavioural deviation from the legacy code is inside Rust: when the
-// Rust side cannot allocate its nLeaves-sized working buffers it returns "no
-// assignment" (0) where the legacy std::vector would have thrown. See the
-// module docs in group_match.rs.
+// When the Rust side cannot allocate its nLeaves-sized working buffers it
+// returns "no assignment" (0) rather than throwing. See the module docs in
+// group_match.rs.
 
 #include "GroupMatch.h"
 
@@ -50,8 +46,8 @@ FlatSlots Flatten(const std::vector<SlotMatches>& m) {
     f.leaves.reserve(total);
     f.offsets.push_back(0);
     for (const SlotMatches& s : m) {
-        // Copied verbatim: duplicates, negative and out-of-range indices are
-        // preserved so the Rust side sees exactly what the legacy code saw.
+        // Copied verbatim: the Rust side handles duplicates, negative and
+        // out-of-range indices.
         f.leaves.insert(f.leaves.end(), s.leafIdx.begin(), s.leafIdx.end());
         f.offsets.push_back(f.leaves.size());
     }
@@ -67,7 +63,7 @@ const std::int32_t* LeavesPtr(const FlatSlots& f) {
 }  // namespace
 
 bool HasDistinctAssignment(const std::vector<SlotMatches>& m, int nLeaves) {
-    // Same early-out as the legacy code (and the Rust side); skips flattening.
+    // Same early-out as the Rust side; skips flattening.
     if (m.empty() || nLeaves < 0) return false;
     const FlatSlots f = Flatten(m);
     return dc_gm_has_distinct_assignment(f.offsets.data(), LeavesPtr(f),

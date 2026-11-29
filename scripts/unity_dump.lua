@@ -3,8 +3,6 @@
 --                  start the JSON-RPC pipe server.
 -- ============================================================
 --
--- Phase 11: replaces `Test-Handshake.ps1` for CE-driven workflows.
---
 -- How to use:
 --   1. Drop Discrete-Mono.dll + Discrete-IL2CPP.dll into
 --      <CE-install>/discrete/  (alongside CE.exe).

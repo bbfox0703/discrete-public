@@ -1,7 +1,7 @@
 // ForegroundHook.cpp — see ForegroundHook.h.
 //
-// Ported from UE5CEDumper's Grausam. Faithful to the original mechanism;
-// adapted to discrete's Logger + shared-MinHook discipline.
+// Same mechanism as UE5CEDumper's Grausam, on discrete's Logger +
+// shared-MinHook discipline.
 
 #include "ForegroundHook.h"
 

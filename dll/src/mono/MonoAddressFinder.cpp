@@ -444,9 +444,9 @@ std::string StripDllSuffix(const std::string& s) {
     return s;
 }
 
-// See il2cpp/IL2CPPAddressFinder.cpp for the design rationale
-// (the two implementations are kept symmetric except where the Mono and
-// IL2CPP runtime APIs diverge).
+// See il2cpp/IL2CPPAddressFinder.cpp for the design rationale (the two
+// implementations are kept symmetric except where the Mono and IL2CPP runtime
+// APIs diverge).
 struct ResolvedField {
     std::string   name;
     std::string   typeName;
@@ -457,9 +457,9 @@ struct ResolvedField {
     bool          isEnum      = false;
     std::string   underlyingTypeName;
     std::string   declaredIn;
-    // For an inline value-type STRUCT field (isValueType &&
-    // !isEnum, not a primitive), the field's struct class, so a hit landing
-    // INSIDE the struct can be named to the specific component (`_position.y`).
+    // For an inline value-type STRUCT field (isValueType && !isEnum, not a
+    // primitive), the field's struct class, so a hit landing INSIDE the struct can
+    // be named to the specific component (`_position.y`).
     MonoClass*    valueTypeClass = nullptr;
 };
 
@@ -546,13 +546,13 @@ std::vector<ResolvedField> EnumerateInstanceFields(MonoClass* klass) {
                         int s = SehValueSizeProbe(r.class_value_size, fc);
                         if (s > 0) sz = static_cast<std::size_t>(s);
                     }
-                    // Remember the struct class for value-type
-                    // (non-enum, NON-primitive) fields so an interior hit can be
-                    // named to its component. Primitives MUST stay null: their
-                    // single internal field (e.g. System.Single.m_value) is of
-                    // their own type, so storing the class would make
-                    // NameStructComponent recurse into a self-referential field
-                    // with an unchanged interior offset → infinite recursion.
+                    // Remember the struct class for value-type (non-enum,
+                    // NON-primitive) fields so an interior hit can be named to its
+                    // component. Primitives MUST stay null: their single internal
+                    // field (e.g. System.Single.m_value) is of their own type, so
+                    // storing the class would make NameStructComponent recurse
+                    // into a self-referential field with an unchanged interior
+                    // offset → infinite recursion.
                     if (rf.isValueType && !rf.isEnum && !TypeNameIsPrimitive(rf.typeName))
                         rf.valueTypeClass = fc;
                 }
@@ -587,16 +587,16 @@ std::string ClassifyKind(const ResolvedField& rf, std::ptrdiff_t fieldOffset) {
     return "pointer";
 }
 
-// When the queried offset lands INSIDE an inline value-type struct
-// field (e.g. a Vector3 `_position` at +0x14C, hit at +0x150 = the `.y` float),
-// name the specific component (`_position.y`) instead of reporting a generic
-// "interior" hit on the whole struct. The struct's own member offsets are
-// header-inclusive (boxed convention — Vector3.x = 0x10), so the struct-relative
-// offset is `member.offset - kObjectHeader`, which matches the queried interior
-// offset. Rewrites `fh` in place (name → parent.member, type/offset/size → the
-// member). Recurses for nested struct members (Bounds.center.y), depth-capped
-// as a belt-and-suspenders guard against any repeating-class / zero-progress
-// chain. Caller holds the ThreadAttachGuard (EnumerateInstanceFields needs it).
+// When the queried offset lands INSIDE an inline value-type struct field (e.g. a
+// Vector3 `_position` at +0x14C, hit at +0x150 = the `.y` float), name the
+// specific component (`_position.y`) instead of reporting a generic "interior" hit
+// on the whole struct. The struct's own member offsets are header-inclusive (boxed
+// convention — Vector3.x = 0x10), so the struct-relative offset is
+// `member.offset - kObjectHeader`, which matches the queried interior offset.
+// Rewrites `fh` in place (name → parent.member, type/offset/size → the member).
+// Recurses for nested struct members (Bounds.center.y), depth-capped against any
+// repeating-class / zero-progress chain. Caller holds the ThreadAttachGuard
+// (EnumerateInstanceFields needs it).
 void NameStructComponent(const ResolvedField& parent, std::ptrdiff_t fieldOffset,
                          FieldHit& fh, int depthLeft = 4) {
     if (depthLeft <= 0) return;
@@ -653,9 +653,8 @@ FieldHit MakeFieldHit(const ResolvedField& rf, std::ptrdiff_t fieldOffset, bool 
     fh.interiorOffset = (fh.kind == "interior")
         ? (fieldOffset - static_cast<std::ptrdiff_t>(rf.offset))
         : 0;
-    // Promote an interior hit on a value-type struct to the
-    // specific component (`_position.y`). No-op for primitives / pointers /
-    // base-of-struct hits.
+    // Promote an interior hit on a value-type struct to the specific component
+    // (`_position.y`). No-op for primitives / pointers / base-of-struct hits.
     if (exact) NameStructComponent(rf, fieldOffset, fh);
     return fh;
 }
@@ -708,9 +707,9 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
     out.klassPtr    = klassPtr;
     out.fieldOffset = static_cast<std::ptrdiff_t>(addr - p);
 
-    // Phase 27d follow-up — walk nesting chain so nested classes round-trip
-    // via walkInstance / FindClass. Mono uses `mono_class_get_nesting_type`
-    // (counterpart of IL2CPP's class_get_declaring).
+    // Walk the nesting chain so nested classes round-trip via walkInstance /
+    // FindClass. Mono uses `mono_class_get_nesting_type` (counterpart of IL2CPP's
+    // class_get_declaring).
     const char* name = (r.class_get_name != nullptr)
         ? SehClassNameProbe(r.class_get_name, k) : nullptr;
     std::string leaf = (name != nullptr) ? name : "";
@@ -741,9 +740,9 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         }
     }
 
-    // Array element resolution. If klass is an array type (T[] /
-    // List<T>'s _items), compute element index from the offset instead of
-    // falling through to per-field resolution.
+    // Array element resolution. If klass is an array type (T[] / List<T>'s
+    // _items), compute element index from the offset instead of falling through to
+    // per-field resolution.
     //
     // GUARD: mono_class_get_element_class returns the class ITSELF for a
     // NON-array class (element_class == klass), so `elemClass != nullptr` alone
@@ -751,8 +750,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
     // fields as "[N]" elements with a bogus pointer-size element stride, and
     // (via field.present being set unconditionally below) defeating the group
     // scan's droppedNoField prune. Only treat it as an array when the element
-    // class is genuinely a DIFFERENT class. This mirrors the IL2CPP idiom at
-    // IL2CPPAddressFinder.cpp (`SehElementClassProbe(...) != ce.klass`).
+    // class is genuinely a DIFFERENT class.
     bool resolvedAsArray = false;
     MonoClass* elemClass = nullptr;
     if (IsMonoArrayClass(k, elemClass)) {
@@ -884,7 +882,7 @@ ClassRangeStats GetClassRangeStats() {
     return s;
 }
 
-// What a header word turned out to be.
+// The verdict on a header word.
 struct VtableVerdict {
     std::uintptr_t   klass = 0;                             // 0 = not a vtable
     bool             isDynamic = false;                     // klass names no TypeDef
@@ -964,12 +962,9 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         return out;
     }
 
-    // Phase 27 perf: bulk-read the entire backward range in one shot
-    // instead of paying per-8-byte SafeReadBytes (each does a VirtualQuery
-    // ~µs). For a 16 KB scan, that's 2048 → 4 syscalls. On 活俠傳 a 500-
-    // result scan dropped from 16 s to ~4-5 s. Pages that AV are zero-
-    // filled so the inner loop sees "no candidate" — same effective
-    // behavior as the old per-step code.
+    // Bulk-read the entire backward range in 4KB chunks: one SafeReadBytes per
+    // pointer-sized step would cost a VirtualQuery each. Pages that AV are
+    // zero-filled, so the inner loop sees "no candidate" there.
     OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
     {
         constexpr std::size_t kPageBytes = 4096;
@@ -1153,24 +1148,12 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
     qwords.reserve(1024);
     slots.reserve(1024);
 
-    // Phase 29a-v4 — yield every N bytes scanned (running tally
-    // across regions). Live-smoke on 活俠傳 (Mono x86 / Unity
-    // 2020.3) build #627 showed the heap walk freezing the game
-    // even though the decode loop already yields per batch: the
-    // walk reads ~1.1 GB of process memory in a tight inner loop,
-    // saturating memory bandwidth + polluting CPU cache, starving
-    // the game's main thread regardless of attach state (walk does
-    // not hold an attach). Sleep(0) every ~16 MB scanned gives the
-    // game's main thread scheduling slices without meaningfully
-    // slowing the walk (Sleep(0) returns in microseconds when no
-    // other thread is ready). 16 MB on a 1 GB heap = ~64 yields.
-    // Sleep(1) instead of Sleep(0). Sleep(0) only yields if another
-    // thread is ready; Sleep(1) forcibly gives up >=1ms of timeslice
-    // regardless. For 活俠傳-class targets the game's main thread may
-    // not be "ready" by Windows scheduler accounting (waiting on
-    // page-ins after our scan cleared its working set from L3), so
-    // Sleep(0) returned immediately and yielded nothing. Sleep(1)
-    // gives the kernel time to page the game's working set back in.
+    // Yield every N bytes scanned (running tally across regions). The walk reads
+    // the whole heap in a tight loop, which saturates memory bandwidth and the
+    // CPU cache and can starve the game's main thread, whatever the attach state
+    // (the walk holds no attach). Sleep(1), not Sleep(0): Sleep(0) yields only to
+    // a thread that is ready, and the main thread may be waiting on page-ins after
+    // the scan evicted its working set. Sleep(1) always gives up the timeslice.
     constexpr std::size_t kYieldEveryBytes = 16ull * 1024ull * 1024ull;
     std::size_t bytesSinceYield = 0;
 
@@ -1183,17 +1166,11 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
         out.regionsTotal++;
 
         if (r.type == MEM_IMAGE) { out.regionsSkipImage++; continue; }
-        // 2026-05-28: skip MEM_MAPPED too. Mono BDWGC heap is always
-        // MEM_PRIVATE (VirtualAlloc/HeapAlloc backed), so file-backed
-        // mappings (asset files, save data, memory-mapped resources)
-        // are pure noise for the snapshot. Live-smoke on Mortal
-        // (活俠傳) build #647 showed ~100 false positives per snapshot
-        // coming from MEM_MAPPED regions where game data happened to
-        // contain values matching known Mono vtable pointers. Each
-        // false positive eats one slot of the per-class cap, pushing
-        // real instances past the limit. Counted in regionsSkipImage
-        // for now (didn't add a separate counter to avoid touching
-        // BulkInstancesResult layout — same family of skip).
+        // Skip MEM_MAPPED too. Mono's BDWGC heap is always MEM_PRIVATE
+        // (VirtualAlloc/HeapAlloc backed), so file-backed mappings (asset files,
+        // save data) only contribute data that happens to look like a known
+        // vtable pointer, and each such false positive eats one slot of the
+        // per-class cap. Counted in regionsSkipImage: same family of skip.
         if (r.type == MEM_MAPPED) { out.regionsSkipImage++; continue; }
 
         const std::uint8_t* regionEnd = r.base + r.size;
@@ -1389,9 +1366,9 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
         if (vtMemo.size() < kMaxMemoEntries) vtMemo[key] = 0;
     };
 
-    // Single-threaded by design (see header): the Mono heap walk carries the
-    // 活俠傳 BDWGC-freeze risk, so we reuse FindAllInstances' Sleep(1)-yield
-    // pacing rather than the IL2CPP index's parallel sweep.
+    // Single-threaded by design (see header): a Mono heap walk can starve the
+    // game's main thread, so it keeps FindAllInstances' Sleep(1)-yield pacing
+    // rather than the IL2CPP index's parallel sweep.
     constexpr std::size_t kYieldEveryBytes = 16ull * 1024ull * 1024ull;
     std::size_t bytesSinceYield = 0;
     std::size_t qtotal = 0;
