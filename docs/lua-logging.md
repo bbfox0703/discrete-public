@@ -177,12 +177,19 @@ generated `[ENABLE]` and `[DISABLE]` block:
    _G.DISCRETE_HAD_ERROR = false
    ```
 
-2. **Gates its own progress `print()`s** behind `if DISCRETE_DEBUG == 1`. Keep
-   the "file missing from CT" / "parse error" / "Enable Load Discrete Bridge
-   first" prints **ungated** — those are `err`-level, and each is immediately
-   followed by `return`, which skips the close-tail so the block ends with the
-   Lua Engine visible. (Failures raised inside a self-loaded helper set
-   `_G.DISCRETE_HAD_ERROR` via that helper's `err()`/`eprint()`.)
+2. **Gates its own progress `print()`s** behind `if DISCRETE_DEBUG == 1`, and
+   reports every failure with **`error(...)`**, after setting
+   `_G.DISCRETE_HAD_ERROR = true`. Never `print` + `return`: CE ticks an entry
+   whose script returns, so the user would see an enabled entry that did
+   nothing. `error()` makes CE reject the enable, skips the close-tail and
+   leaves the Lua Engine visible with the message. This covers:
+   - a missing prerequisite ("file missing from CT", "parse error", "Enable
+     Load Discrete Bridge first");
+   - a **failed registration**. The register helpers print why and return
+     `false`; the block collects the results in a local `registered`, and when
+     one is false it unregisters its symbols (the entry's `[DISABLE]` will never
+     run) and raises. Emit that with `AaLuaLoader.AppendRegistrationCheck`, and
+     before anything is scheduled for later.
 
 3. **Closes the engine as the last statement**, guarded on both globals:
 
@@ -193,7 +200,7 @@ generated `[ENABLE]` and `[DISABLE]` block:
    ```
 
 Emit steps 1 and 3 via a shared helper (extend `AaLuaLoader`, e.g.
-`AppendHadErrorReset` / `AppendCloseLuaEngineTail`) so every generator produces
+`AppendHadErrorReset` / `AppendRegistrationCheck` / `AppendCloseLuaEngineTail`) so every generator produces
 the identical tail. **Generator unit tests that assert on the emitted string
 must be updated in lockstep.**
 
@@ -232,7 +239,7 @@ Two per-generator caveats:
       (close-tail inside the deferred `discrete_runAfterAsm` callback),
       `AddressLookupAaScriptGenerator`, `BootstrapAaScriptGenerator` (+ their tests)
       and the shared `AaLuaLoader` `AppendHadErrorReset`/`AppendCloseLuaEngineTail`
-      tail (also flags the two `AppendSelfLoad` failure prints).
+      tail (`AppendSelfLoad` failures raise an error).
 - [x] `CallMethodAaScriptGenerator` — **deliberate exception**: emits NO close-tail
       (a call-method AA shows its result), and `prettyPrint` always prints (`emit`).
 - [x] `dist/*.lua` re-synced (all six twins byte-identical, LF-only).

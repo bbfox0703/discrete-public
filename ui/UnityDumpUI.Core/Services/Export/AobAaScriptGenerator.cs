@@ -232,11 +232,10 @@ public static class AobAaScriptGenerator
         // findMethodInstances + signature filter + registerSymbol. The
         // AA's [ENABLE] block calls into the bridge instead of aobscan.
         //
-        // Trade-off: the AA now requires the bridge to be loaded first
-        // ("Load Discrete Bridge" enabled). The early-return guard
-        // surfaces a clear error if not. For IL2CPP overloads
-        // (ModuleName populated) we keep the AOB form — it's
-        // self-contained and doesn't pay the bridge round-trip.
+        // Trade-off: the AA requires the bridge to be loaded first
+        // ("Load Discrete Bridge" enabled); a guard raises an error if not.
+        // For IL2CPP overloads (ModuleName populated) we keep the AOB form —
+        // it's self-contained and doesn't pay the bridge round-trip.
         bool anyMonoJit = false;
         for (int i = 0; i < overloads.Count; ++i)
             if (string.IsNullOrEmpty(overloads[i].ModuleName)) { anyMonoJit = true; break; }
@@ -298,10 +297,42 @@ public static class AobAaScriptGenerator
         // registrations against unresolved symbols every check.
         sb.AppendLine("if syntaxcheck then return end");
 
+        // Mono JIT registrations go through the bridge. Independent of the asm
+        // scan (mono_compile_method resolves directly), so they run immediately.
+        // Every failure here raises, which makes CE drop the whole script, so they
+        // come before the deferred block: nothing may be left scheduled.
+        if (anyMonoJit)
+        {
+            sb.AppendLine("if not _G.discrete_bridgeLoaded then");
+            sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
+            sb.AppendLine("  error('[Discrete] Enable \"Load Discrete Bridge\" first (Mono JIT methods resolve via the bridge)')");
+            sb.AppendLine("end");
+            // Self-load registerMethodSymbol from the CT (the Create-AA action
+            // embedded unity_symbols.lua alongside this entry).
+            AaLuaLoader.AppendSelfLoad(sb, "unity_symbols.lua", "registerMethodSymbol");
+            sb.AppendLine("local registered = true");
+            var monoSymbols = new List<string>();
+            for (int i = 0; i < overloads.Count; ++i)
+            {
+                var ov = overloads[i];
+                if (!string.IsNullOrEmpty(ov.ModuleName)) continue;
+                monoSymbols.Add(LuaSqEscape(symbols[i]));
+                // registerMethodSymbol(symbolName, assembly, ns, class, method, sigFilter?)
+                // ov.Signature is the formal-param-list rendering (e.g.
+                // "(System.Int32)") — passed verbatim as the filter.
+                sb.Append("registered = registerMethodSymbol('").Append(LuaSqEscape(symbols[i])).Append("', ")
+                  .Append('\'').Append(LuaSqEscape(ov.Assembly ?? "")).Append("', ")
+                  .Append('\'').Append(LuaSqEscape(ov.Namespace ?? "")).Append("', ")
+                  .Append('\'').Append(LuaSqEscape(ov.ClassName)).Append("', ")
+                  .Append('\'').Append(LuaSqEscape(ov.MethodName)).Append("', ")
+                  .Append('\'').Append(LuaSqEscape(ov.Signature ?? "")).AppendLine("') and registered");
+            }
+            AaLuaLoader.AppendRegistrationCheck(sb, monoSymbols);
+            sb.AppendLine();
+        }
+
         // Symbol-dependent work runs AFTER the {$asm} pass (see
-        // discrete_runAfterAsm). Scheduled FIRST — before the Mono-JIT bridge
-        // guard, which may early-return — so an IL2CPP offset/log entry is never
-        // skipped by a mixed-backend script. Inside the deferred callback:
+        // discrete_runAfterAsm). Inside the deferred callback:
         //   1. Offset-adjusted method-entry symbols for unique AOBs whose match
         //      start precedes the entry (getAddressSafe tolerates a missing
         //      anchor from a failed scan without erroring the whole AA).
@@ -333,38 +364,6 @@ public static class AobAaScriptGenerator
         sb.AppendLine("end)");
         sb.AppendLine();
 
-        // Mono JIT registrations go through the bridge. Independent of the asm
-        // scan (mono_compile_method resolves directly), so they run immediately
-        // here rather than in the deferred block. Guard with discrete_bridgeLoaded
-        // — without the bridge, registerMethodSymbol is undefined and the entry
-        // would silently no-op.
-        if (anyMonoJit)
-        {
-            sb.AppendLine("if not _G.discrete_bridgeLoaded then");
-            sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
-            sb.AppendLine("  error('[Discrete] Enable \"Load Discrete Bridge\" first (Mono JIT methods resolve via the bridge)')");
-            sb.AppendLine("end");
-            // Self-load registerMethodSymbol from the CT (the Create-AA action
-            // embedded unity_symbols.lua alongside this entry).
-            AaLuaLoader.AppendSelfLoad(sb, "unity_symbols.lua", "registerMethodSymbol");
-            for (int i = 0; i < overloads.Count; ++i)
-            {
-                var ov = overloads[i];
-                if (string.IsNullOrEmpty(ov.ModuleName))
-                {
-                    // registerMethodSymbol(symbolName, assembly, ns, class, method, sigFilter?)
-                    // Quote arguments. ov.Signature is the formal-param-list rendering
-                    // (e.g. "(System.Int32)") — passed verbatim as the filter; sufficient
-                    // when there's a unique formal-param-list-named overload.
-                    sb.Append("registerMethodSymbol('").Append(LuaSqEscape(symbols[i])).Append("', ")
-                      .Append('\'').Append(LuaSqEscape(ov.Assembly ?? "")).Append("', ")
-                      .Append('\'').Append(LuaSqEscape(ov.Namespace ?? "")).Append("', ")
-                      .Append('\'').Append(LuaSqEscape(ov.ClassName)).Append("', ")
-                      .Append('\'').Append(LuaSqEscape(ov.MethodName)).Append("', ")
-                      .Append('\'').Append(LuaSqEscape(ov.Signature ?? "")).AppendLine("')");
-                }
-            }
-        }
         sb.AppendLine();
 
         sb.AppendLine("[DISABLE]");
@@ -381,7 +380,7 @@ public static class AobAaScriptGenerator
         {
             sb.AppendLine("{$lua}");
             sb.AppendLine("if syntaxcheck then return end");
-            // E-L1: reset the shared did-anything-fail flag on [DISABLE] too so
+            // Reset the shared did-anything-fail flag on [DISABLE] too so
             // a prior failed [ENABLE] does not keep CE's Lua Engine stuck open
             // on subsequent clean disables (docs/lua-logging.md).
             AaLuaLoader.AppendHadErrorReset(sb);

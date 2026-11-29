@@ -98,10 +98,7 @@ public static class MonoRegisterSymbolAaScriptGenerator
         // class-lookup logic. Checking the discrete-namespaced symbol
         // guarantees my helper code is what runs.
         // If the helper file is missing — user hasn't run "Inject Discrete
-        // Bridge" yet — print a clear instruction and bail. No silent
-        // no-op (the worst failure mode from Phase 22 live smoke).
-        // E-L11: delegate to the shared AaLuaLoader helper instead of keeping a
-        // hand-inlined copy that can drift from the other AA generators.
+        // Bridge" yet — the loader raises an error with a clear instruction.
         sb.AppendLine("-- Lazy-load DLL-free Mono helpers from the cheat table.");
         sb.AppendLine("-- Idempotent across multiple register AAs on the same CT.");
         AaLuaLoader.AppendSelfLoad(
@@ -120,6 +117,7 @@ public static class MonoRegisterSymbolAaScriptGenerator
         // vs (String, Int32), repeated-type overloads like (Int32) vs
         // (Int32, Int32), and array suffixes like Int32 vs Int32[].
         sb.AppendLine("-- Register one symbol per overload (JIT-resolved at enable, relaunch-safe).");
+        sb.AppendLine("local registered = true");
         for (int i = 0; i < overloads.Count; ++i)
         {
             var ov = overloads[i];
@@ -132,13 +130,15 @@ public static class MonoRegisterSymbolAaScriptGenerator
               .Append(ov.Signature)
               .Append("   (last-seen address ").Append(ov.Address ?? "?").AppendLine(")");
 
-            sb.Append("_G.discrete_mono_registerSymbolEx('").Append(LuaSqEscape(symbols[i])).Append("', ")
+            sb.Append("registered = _G.discrete_mono_registerSymbolEx('").Append(LuaSqEscape(symbols[i])).Append("', ")
               .Append('\'').Append(LuaSqEscape(ov.Namespace ?? "")).Append("', ")
               .Append('\'').Append(LuaSqEscape(ov.ClassName)).Append("', ")
               .Append('\'').Append(LuaSqEscape(ov.MethodName)).Append("', ")
-              .Append(RenderParamTypesTable(ov.ParamTypes)).AppendLine(")");
+              .Append(RenderParamTypesTable(ov.ParamTypes)).AppendLine(") and registered");
             sb.AppendLine();
         }
+        AaLuaLoader.AppendRegistrationCheck(sb, symbols.Select(LuaSqEscape));
+        sb.AppendLine();
 
         // Quiet success closes CE's Lua Engine; a helper failure set
         // _G.DISCRETE_HAD_ERROR (via its eprint) so the window stays up.
@@ -158,9 +158,7 @@ public static class MonoRegisterSymbolAaScriptGenerator
         // EVERY [ENABLE]/[DISABLE] block clears the flag so the close-tail
         // judges this run, not an earlier one.
         AaLuaLoader.AppendHadErrorReset(sb);
-        // unregisterSymbol may not exist if [ENABLE] bailed before
-        // registering anything (helper file missing, etc.). pcall keeps
-        // the disable path harmless in that case.
+        // pcall: the symbol may already be gone (CE's "delete all symbols").
         for (int i = 0; i < overloads.Count; ++i)
         {
             sb.Append("pcall(unregisterSymbol, '")

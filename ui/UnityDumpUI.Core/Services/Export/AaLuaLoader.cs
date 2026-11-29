@@ -8,6 +8,7 @@
 // chunk pattern (first used by MonoRegisterSymbolAaScriptGenerator) so every
 // generator emits the same robust, idempotent loader.
 
+using System.Collections.Generic;
 using System.Text;
 
 namespace UnityDumpUI.Core.Services.Export;
@@ -18,9 +19,9 @@ internal static class AaLuaLoader
     /// Append a lua block that lazy-loads <paramref name="fileName"/> out of
     /// the cheat table and runs it (defining its globals). Guarded on
     /// <paramref name="sentinelGlobal"/> being nil so it loads once per CT
-    /// even across many AAs. On a missing file it prints a clear instruction
-    /// and <c>return</c>s from the enclosing AA [ENABLE] block (so the caller
-    /// should emit this near the top, after the syntaxcheck guard).
+    /// even across many AAs. A missing or unparsable file raises an error carrying a
+    /// clear instruction, so CE does not tick the entry (emit this near the top,
+    /// after the syntaxcheck guard).
     /// </summary>
     /// <param name="sb">Target builder (the [ENABLE] block being built).</param>
     /// <param name="fileName">CT table-file name, e.g. <c>unity_invoke.lua</c>.</param>
@@ -65,6 +66,25 @@ internal static class AaLuaLoader
     public static void AppendHadErrorReset(StringBuilder sb)
     {
         sb.AppendLine("_G.DISCRETE_HAD_ERROR = false");
+    }
+
+    /// <summary>
+    /// Emit the end of a run of symbol registrations that collected their outcome in
+    /// the Lua local <c>registered</c>: when one failed, undo the others and raise an
+    /// error, so CE does not tick an entry that lacks a symbol (its [DISABLE] would
+    /// never run). The helper already printed why.
+    /// </summary>
+    /// <param name="sb">Target builder (the [ENABLE] block being built).</param>
+    /// <param name="symbolLiterals">The symbols, already escaped for a single-quoted
+    /// Lua literal.</param>
+    public static void AppendRegistrationCheck(StringBuilder sb, IEnumerable<string> symbolLiterals)
+    {
+        sb.AppendLine("if not registered then");
+        foreach (string s in symbolLiterals)
+            sb.Append("  pcall(unregisterSymbol, '").Append(s).AppendLine("')");
+        sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
+        sb.AppendLine("  error('[Discrete] a symbol could not be registered -- see the message above')");
+        sb.AppendLine("end");
     }
 
     /// <summary>

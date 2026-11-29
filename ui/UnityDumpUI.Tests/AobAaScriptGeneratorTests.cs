@@ -83,6 +83,21 @@ public class AobAaScriptGeneratorTests
     }
 
     [Fact]
+    public void Build_MonoJit_FailedRegistrationRaises_BeforeAnythingIsScheduled()
+    {
+        string s = AobAaScriptGenerator.Build(new[] { MonoJitOverload(), Il2cppOverload() });
+        string enable = s.Substring(0, s.IndexOf("[DISABLE]", StringComparison.Ordinal));
+
+        int guard = enable.IndexOf("if not _G.discrete_bridgeLoaded then", StringComparison.Ordinal);
+        int call  = enable.IndexOf("registered = registerMethodSymbol('Mathf_Abs_int32'", StringComparison.Ordinal);
+        int fail  = enable.IndexOf("if not registered then", StringComparison.Ordinal);
+        int undo  = enable.IndexOf("pcall(unregisterSymbol, 'Mathf_Abs_int32')", StringComparison.Ordinal);
+        int err   = enable.IndexOf("error('[Discrete] a symbol could not be registered", StringComparison.Ordinal);
+        int defer = enable.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < call && call < fail && fail < undo && undo < err && err < defer, s);
+    }
+
+    [Fact]
     public void Build_MonoJitOverload_UsesBridgeCall_NotAobscan()
     {
         // Phase 22f live-smoke regression (second iteration). Surfaced
