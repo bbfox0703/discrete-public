@@ -8,6 +8,7 @@
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
 #include "../shared/Memory.h"
+#include "../shared/OwnMemory.h"
 #include "../shared/PagedSweep.h"
 #include "../shared/ParallelScanDriver.h"
 #include "../shared/RuntimeHealth.h"
@@ -57,8 +58,8 @@ constexpr std::uintptr_t kKlassHeaderBytes = 512u;  // also the calibration scan
 
 // Immutable once published: a lookup copies the shared_ptr, never the vectors.
 struct KlassSets {
-    std::vector<std::uintptr_t> classSet;   // sorted TypeDef Il2CppClass*
-    std::vector<std::uintptr_t> imageSet;   // sorted loaded Il2CppImage*
+    OwnMemory::Vector<std::uintptr_t> classSet;   // sorted TypeDef Il2CppClass*
+    OwnMemory::Vector<std::uintptr_t> imageSet;   // sorted loaded Il2CppImage*
     std::uintptr_t              minKlass = 0;
     std::uintptr_t              maxKlass = 0;
     KlassSpan                   span;
@@ -78,7 +79,7 @@ using KlassSetsPtr = std::shared_ptr<const KlassSets>;
 struct Cache {
     std::mutex   mu;       // guards `sets` and `extentInfo`
     KlassSetsPtr sets;     // null until built
-    std::unordered_map<std::uintptr_t, ClassExtentInfo> extentInfo;  // klass → static size info
+    OwnMemory::Map<std::uintptr_t, ClassExtentInfo> extentInfo;  // klass → static size info
 
     std::mutex    buildMu;  // one builder at a time; never taken by lookups
     std::uint64_t buildFailTickMs = 0;
@@ -86,7 +87,7 @@ struct Cache {
     AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
 };
 Cache& cache() {
-    static Cache* p = new Cache();
+    static Cache* p = OwnMemory::NewLeaked<Cache>();
     return *p;
 }
 
@@ -417,7 +418,7 @@ std::size_t ComputeIl2CppInstanceExtent(std::uintptr_t instanceAddr, Il2CppClass
 
 // Sorted membership set for one heap sweep.
 struct SweepSet {
-    std::vector<std::uintptr_t> klasses;
+    OwnMemory::Vector<std::uintptr_t> klasses;
     std::uintptr_t              lo = 0;
     std::uintptr_t              hi = 0;
 
@@ -484,13 +485,13 @@ bool TypeNameIsPrimitive(const std::string& t) {
 // Walk the parent chain (depth-capped, mirrors walkInstance) and emit a flat
 // list of every INSTANCE field in offset order, oldest-class fields first.
 // Caller must hold a ThreadAttachGuard.
-std::vector<ResolvedField> EnumerateInstanceFields(Il2CppClass* klass) {
-    std::vector<ResolvedField> out;
+OwnMemory::Vector<ResolvedField> EnumerateInstanceFields(Il2CppClass* klass) {
+    OwnMemory::Vector<ResolvedField> out;
     if (klass == nullptr) return out;
     const auto& r = GetResolver();
     if (!r.resolved || r.class_get_fields == nullptr) return out;
 
-    std::vector<Il2CppClass*> chain;
+    OwnMemory::Vector<Il2CppClass*> chain;
     for (Il2CppClass* cur = klass; cur != nullptr && chain.size() < 16; ) {
         chain.push_back(cur);
         if (r.class_get_parent == nullptr) break;
@@ -875,9 +876,9 @@ constexpr std::size_t kNotArrayCap = 1u << 19;   // 524288 distinct values
 
 struct ArrayMemoState {
     std::mutex                         arrayKlassMu;
-    std::vector<ArrayKlassEntry>       arrayKlassSet;   // sorted by arrayKlass
+    OwnMemory::Vector<ArrayKlassEntry> arrayKlassSet;   // sorted by arrayKlass
     std::mutex                         notArrayMu;
-    std::unordered_set<std::uintptr_t> notArrayKlass;
+    OwnMemory::Set<std::uintptr_t>     notArrayKlass;
     std::atomic<bool>                  notArrayFull{false};
 };
 
@@ -1046,7 +1047,7 @@ bool BuildClassRangeCache() {
     if (CurrentSets()) return true;
     if (!RetryPolicy::CanRetryNow(cache().buildFailTickMs, ::GetTickCount64())) return false;
 
-    auto sets = std::make_shared<KlassSets>();
+    auto sets = std::allocate_shared<KlassSets>(OwnMemory::Allocator<KlassSets>());
     if (!IsResolved()) {
         Log::Write(MagicStrings::LogCategoryWalk,
                    "AddrFinder: BuildClassRangeCache: il2cpp not resolved");
@@ -1066,7 +1067,7 @@ bool BuildClassRangeCache() {
         cache().buildFailTickMs = RetryPolicy::NonZeroTick(::GetTickCount64());
         return false;
     }
-    auto seal = [](std::vector<std::uintptr_t>& v) {
+    auto seal = [](OwnMemory::Vector<std::uintptr_t>& v) {
         std::sort(v.begin(), v.end());
         v.erase(std::unique(v.begin(), v.end()), v.end());
         v.shrink_to_fit();
@@ -1285,7 +1286,7 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
     // instead of one SafeReadBytes per 8-byte step. Cuts ~2K VirtualQuery
     // syscalls down to ~4 per WhatIsAt call. On a 500-result global
     // scan, end-to-end goes from ~16s to ~4-5s.
-    std::vector<std::uint8_t> bulkBuf(bulkBytes, 0);
+    OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
     {
         constexpr std::size_t kPageBytes = 4096;
         std::size_t off = 0;
@@ -1382,7 +1383,7 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) { out.reason = "il2cpp_thread_attach_failed"; return out; }
 
-    std::vector<std::uint8_t> bulkBuf(bulkBytes, 0);
+    OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
     {
         constexpr std::size_t kPageBytes = 4096;
         std::size_t off = 0;
@@ -1604,7 +1605,7 @@ bool SeedDynamicKlasses(const KlassSets& sets, const std::vector<SweepChunk>& ch
     const std::uintptr_t lo = sets.imageSet.front();
     const std::uintptr_t hi = sets.imageSet.back();
     const unsigned int nthreads = SweepThreads(chunks.size());
-    std::vector<std::vector<std::uintptr_t>> perThread(nthreads);
+    std::vector<OwnMemory::Vector<std::uintptr_t>> perThread(nthreads);
     const bool complete = SweepInParallel(chunks, nthreads,
         [&](unsigned int tid, const SweepChunk& c) {
             SweepChunkWords(c.base, c.size, [&](std::uintptr_t addr, std::uintptr_t word) {
@@ -1678,7 +1679,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
     // truncates again, so the captured subset is the lowest-address one whatever
     // the thread timing (cross-snapshot diffs depend on that).
     const unsigned int nthreads = SweepThreads(chunks.size());
-    std::vector<std::unordered_map<Il2CppClass*, std::vector<std::uintptr_t>>> perThread(nthreads);
+    std::vector<OwnMemory::Map<Il2CppClass*, std::vector<std::uintptr_t>>> perThread(nthreads);
     std::vector<std::size_t> qScanned(nthreads, 0);
     out.incomplete = !SweepInParallel(chunks, nthreads,
         [&](unsigned int tid, const SweepChunk& c) {
@@ -1764,7 +1765,7 @@ bool DescribeDynamicKlass(Il2CppClass* klass, std::string& ns, std::string& name
 // (matches the class-cache pattern) so process exit skips the destructor.
 struct RevIndexCache {
     std::mutex                 mu;
-    std::vector<ReverseLookupIndex::Entry> bases;
+    OwnMemory::Vector<ReverseLookupIndex::Entry> bases;
     DWORD                      builtAtTick = 0;
     bool                       valid       = false;
 };
@@ -1813,7 +1814,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     set.Seal();
 
     const unsigned int nthreads = SweepThreads(chunks.size());
-    std::vector<std::vector<std::pair<std::uintptr_t, std::uintptr_t>>> perThread(nthreads);
+    std::vector<OwnMemory::Vector<std::pair<std::uintptr_t, std::uintptr_t>>> perThread(nthreads);
     std::vector<std::size_t> qScanned(nthreads, 0);
     const bool complete = SweepInParallel(chunks, nthreads,
         [&](unsigned int tid, const SweepChunk& c) {

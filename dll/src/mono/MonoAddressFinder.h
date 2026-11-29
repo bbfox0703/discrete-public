@@ -8,6 +8,7 @@
 #pragma once
 
 #include "MonoTypes.h"
+#include "../shared/OwnMemory.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -92,7 +93,7 @@ struct DynamicKlassScope {
 // "All instances of all known classes" in one heap pass, grouped by class, at
 // most `perClassCap` addresses per class.
 struct BulkInstancesResult {
-    std::unordered_map<MonoClass*, std::vector<std::uintptr_t>> byClass;
+    OwnMemory::Map<MonoClass*, std::vector<std::uintptr_t>> byClass;
     std::size_t                          totalQwordsScanned = 0;
     std::size_t                          totalInstances     = 0;
     std::size_t                          regionsTotal       = 0;
@@ -103,7 +104,7 @@ struct BulkInstancesResult {
     std::size_t                          vtablesResolved    = 0;
     bool                                 cancelled          = false;
     bool                                 incomplete         = false;  // a region was cut short by low memory
-    std::vector<MonoClass*>              dynamicKlasses;     // generic instantiations in byClass
+    OwnMemory::Vector<MonoClass*>        dynamicKlasses;     // generic instantiations in byClass
     bool                                 dynamicTruncated   = false;
 };
 BulkInstancesResult FindAllInstances(std::size_t perClassCap,
@@ -162,7 +163,7 @@ public:
     struct Entry { std::uintptr_t base; std::uintptr_t vtable; std::uintptr_t klass; };
 
 private:
-    std::vector<Entry> bases_;           // sorted ascending by base
+    OwnMemory::Vector<Entry> bases_;     // sorted ascending by base
     // Locality cache — see IL2CPP::ReverseLookupIndex for why caching
     // [lastBase_, lastNextBase_) (not [base, base+window)) is the correct
     // invariant for skipping the binary search.

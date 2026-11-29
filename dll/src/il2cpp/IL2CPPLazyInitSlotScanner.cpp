@@ -193,7 +193,7 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
     // plenty of margin.
     constexpr std::size_t kChunkSize    = 1024u * 1024u;
     constexpr std::size_t kTailOverlap  = 32u;
-    std::vector<std::uint8_t> buf;
+    OwnMemory::Vector<std::uint8_t> buf;
     buf.reserve(kChunkSize);
 
     // Post-call IL2CPP class-init signature bytes (15 bytes total, including

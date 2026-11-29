@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Memory.h"
+#include "OwnMemory.h"
 
 #include <windows.h>
 
@@ -68,13 +69,15 @@ inline std::vector<SectionRange> ListInitDataSectionsSafe(const std::uint8_t* mo
 // spanLen)` for each contiguous readable sub-span — never AVing and never
 // losing readable pages adjacent to a stripped page.
 //
+// `scratch` holds copies of the scanned memory, hence not a heap vector.
+//
 // `onSpan` returns `true` to continue scanning, `false` to stop early.
 template <typename OnSpanFn>
 inline void ScanReadableSpans(const std::uint8_t* base,
                               std::size_t size,
                               std::size_t chunkBytes,
                               std::size_t overlapBytes,
-                              std::vector<std::uint8_t>& scratch,
+                              OwnMemory::Vector<std::uint8_t>& scratch,
                               OnSpanFn&& onSpan,
                               std::size_t* outFailedPages = nullptr) {
     if (base == nullptr || size == 0 || chunkBytes == 0) return;

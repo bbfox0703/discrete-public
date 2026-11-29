@@ -106,6 +106,16 @@ MonoClass* ClassOfObject(std::uintptr_t objPtr);
 // class_get_parent / field-walk path and crash the game.
 bool ProbeKlassValid(MonoClass* klass);
 
+// Guarded accessors for a class of any origin. The caller holds a
+// ThreadAttachGuard. "" / false / nullptr when the export is missing or faults.
+std::string ClassLeafName(MonoClass* klass);
+std::string ClassNamespace(MonoClass* klass);
+bool        ClassIsValueType(MonoClass* klass);
+// mono_class_vtable in the root domain. Creates the vtable when the class has
+// none yet, which must not be done for thousands of classes in a row (see
+// ReadClassInfo). A fault latches RuntimeHealth.
+MonoVTable* ClassVTable(MonoClass* klass);
+
 // --- runtime ops (Phase 3 segment 3) ---------------------------------------
 
 struct StaticFieldAddress {

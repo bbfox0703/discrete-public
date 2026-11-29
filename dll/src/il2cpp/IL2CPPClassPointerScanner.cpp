@@ -103,7 +103,7 @@ std::vector<ClassPointerSlot> EnumerateClassPointerSlots(
     // here — every slot is 8-byte aligned at section start, so chunk
     // boundaries fall on slot boundaries when `want` is a multiple of 8.
     constexpr std::size_t kChunkSize = 1024u * 1024u;
-    std::vector<std::uint8_t> buf;
+    OwnMemory::Vector<std::uint8_t> buf;
     buf.reserve(kChunkSize);
 
     // B-L5: Anti-cheat page-strip tolerance via SafePeScan::ScanReadableSpans —

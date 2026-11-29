@@ -177,7 +177,7 @@ bool DoFind(State& outState) {
     // Diagnostic: log up to N near-misses where typesCount looks plausible.
     constexpr int kMaxNearMissLogs = 8;
     int nearMisses = 0;
-    std::vector<std::uint8_t> scratch;
+    OwnMemory::Vector<std::uint8_t> scratch;
     scratch.reserve(kScanChunkBytes);
 
     for (const auto& sec : sections) {

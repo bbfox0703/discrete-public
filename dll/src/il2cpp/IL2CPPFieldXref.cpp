@@ -199,9 +199,9 @@ void* ReadMethodPointer(const MethodInfo* m) {
 // Walk every class in `image` and accumulate a sorted method-pointer
 // index. Out-parameter receives the total methods walked (drives the
 // `scanned_methods` response field).
-std::vector<MethodIndexEntry> BuildMethodIndex(const Il2CppImage* image,
+OwnMemory::Vector<MethodIndexEntry> BuildMethodIndex(const Il2CppImage* image,
                                                 std::size_t* outMethodCount) {
-    std::vector<MethodIndexEntry> idx;
+    OwnMemory::Vector<MethodIndexEntry> idx;
     if (outMethodCount != nullptr) *outMethodCount = 0;
     if (image == nullptr) return idx;
 
@@ -248,7 +248,7 @@ std::vector<MethodIndexEntry> BuildMethodIndex(const Il2CppImage* image,
     return idx;
 }
 
-const MethodIndexEntry* FindEnclosing(const std::vector<MethodIndexEntry>& idx,
+const MethodIndexEntry* FindEnclosing(const OwnMemory::Vector<MethodIndexEntry>& idx,
                                        std::uintptr_t ip) {
     return FieldXref::FindEnclosingMethodExact(idx, ip, LookupFunctionFragment);
 }
@@ -517,7 +517,7 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
 
     // Method-pointer index drives the IP → method attribution. Built once,
     // reused for every hit.
-    std::vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
+    OwnMemory::Vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
                                                                  &result.scannedMethods);
     if (ScanCancel::IsCancelRequested()) {
         result.cancelled = true;
@@ -916,7 +916,7 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
 
     // Full sorted method index (drives method-end via next-greater address
     // and the scanned-method count).
-    std::vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
+    OwnMemory::Vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
                                                                  &result.scannedMethods);
     if (ScanCancel::IsCancelRequested()) {
         result.cancelled = true;

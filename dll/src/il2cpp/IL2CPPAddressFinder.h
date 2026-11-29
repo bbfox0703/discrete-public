@@ -9,6 +9,7 @@
 #pragma once
 
 #include "IL2CPPTypes.h"
+#include "../shared/OwnMemory.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -124,7 +125,7 @@ struct DynamicKlassScope {
 // pointer, at most `perClassCap` addresses per class (the lowest ones). The keys
 // are raw Il2CppClass*; the caller resolves names under a ThreadAttachGuard.
 struct BulkInstancesResult {
-    std::unordered_map<Il2CppClass*, std::vector<std::uintptr_t>> byClass;
+    OwnMemory::Map<Il2CppClass*, std::vector<std::uintptr_t>> byClass;
     std::size_t                          totalQwordsScanned = 0;
     std::size_t                          totalInstances     = 0;
     std::size_t                          regionsTotal       = 0;
@@ -134,7 +135,7 @@ struct BulkInstancesResult {
     std::size_t                          bytesScanned       = 0;
     bool                                 cancelled          = false;
     bool                                 incomplete         = false;  // a worker ran out of memory
-    std::vector<Il2CppClass*>            dynamicKlasses;     // in scope; not all have instances
+    OwnMemory::Vector<Il2CppClass*>      dynamicKlasses;     // in scope; not all have instances
     bool                                 dynamicTruncated   = false;  // some may be missing
 };
 BulkInstancesResult FindAllInstances(std::size_t perClassCap,
@@ -198,7 +199,7 @@ public:
     struct Entry { std::uintptr_t base; std::uintptr_t klass; };
 
 private:
-    std::vector<Entry> bases_;           // sorted ascending by base
+    OwnMemory::Vector<Entry> bases_;     // sorted ascending by base
     // Locality cache — adjacent value-scan candidates usually fall in the same
     // instance. Remember the last hit's base AND the next base above it; a new
     // addr whose 8-rounded `start` lies in [lastBase_, lastNextBase_) provably

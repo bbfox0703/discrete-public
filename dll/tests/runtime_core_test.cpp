@@ -13,6 +13,7 @@
 #include "Memory.h"
 #include "MethodInvokeValidation.h"
 #include "OpenGenericGuard.h"
+#include "OwnMemory.h"
 #include "PagedSweep.h"
 #include "RuntimeGate.h"
 #include "RuntimeHealth.h"
@@ -29,11 +30,14 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
+#include <memory_resource>
 #include <new>
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -667,6 +671,147 @@ void Test_BR13_PublishOnce() {
     for (const Value* v : got) CHECK(v == got[0] && v != nullptr && v->b == 8);
 }
 
+bool Contains(const std::vector<const void*>& matches, const void* p) {
+    return std::find(matches.begin(), matches.end(), p) != matches.end();
+}
+
+bool RegionListed(const void* p) {
+    const auto* b = static_cast<const std::uint8_t*>(p);
+    for (const auto& r : Discrete::Memory::EnumerateCommittedRegions()) {
+        if (b >= r.base && b < r.base + r.size) return true;
+    }
+    return false;
+}
+
+// A word kept in OwnMemory must not be reported by a scan for it, the same word
+// on the heap must be: the second half proves the scan would have seen it.
+template <typename OwnContainer>
+void CheckInvisible(const OwnContainer& own, const void* where, std::uintptr_t word) {
+    std::vector<std::uintptr_t> heap(512u, 0u);
+    heap[300] = word;
+    const auto matches = Discrete::Memory::ScanForPointer(word, 4096u);
+    CHECK(Contains(matches, &heap[300]));
+    CHECK(!Contains(matches, where));
+    CHECK(!RegionListed(where));
+    CHECK(RegionListed(heap.data()));
+    CHECK(!own.empty());
+    heap[300] = 0u;
+}
+
+// Header-word look-alike nothing else in this process holds.
+std::uintptr_t UniqueWord() {
+    static std::uint64_t n = ::GetTickCount64() * 2654435761u + ::GetCurrentProcessId();
+    n = n * 6364136223846793005ull + 1442695040888963407ull;
+    return (static_cast<std::uintptr_t>(n) | (std::uintptr_t{1} << (sizeof(void*) * 8u - 2u))) &
+           ~std::uintptr_t{7};
+}
+
+void Test_AR15_OwnMemoryIsNotScanned() {
+    namespace OM = Discrete::OwnMemory;
+    {
+        // Every size class, and the blocks of their own.
+        for (const std::size_t count : {1u, 20u, 200u, 2000u, 4000u, 100000u}) {
+            const std::uintptr_t word = UniqueWord();
+            OM::Vector<std::uintptr_t> v(count, word);
+            CheckInvisible(v, &v[count - 1u], word);
+        }
+        const std::uintptr_t word = UniqueWord();
+        OM::Map<std::uintptr_t, std::uintptr_t> m;
+        m.emplace(word, 1u);
+        CheckInvisible(m, &m.begin()->first, word);
+
+        OM::Set<std::uintptr_t> set{word};
+        CheckInvisible(set, &*set.begin(), word);
+
+        // A copy stays inside; with a polymorphic allocator it would not.
+        const OM::Vector<std::uintptr_t> src(64u, word);
+        const OM::Vector<std::uintptr_t> copy = src;
+        CheckInvisible(copy, &copy[5], word);
+
+        struct Holder { std::uintptr_t header = 0; std::uintptr_t size() const { return 1u; } bool empty() const { return false; } };
+        auto* leaked = OM::NewLeaked<Holder>();
+        leaked->header = word;
+        CheckInvisible(*leaked, &leaked->header, word);
+    }
+    {
+        // A walk's memory, with the std::pmr containers.
+        const std::uintptr_t word = UniqueWord();
+        OM::Arena arena;
+        std::pmr::vector<std::uintptr_t> v(&arena);
+        std::pmr::unordered_map<std::uintptr_t, std::uintptr_t> m(&arena);
+        for (std::size_t i = 0; i < 5000u; ++i) {
+            v.push_back(word);
+            m[i] = word;
+        }
+        CheckInvisible(v, &v[4000], word);
+        CheckInvisible(m, &m.begin()->second, word);
+    }
+}
+
+void Test_AR15_OwnMemoryRegistry() {
+    namespace OM = Discrete::OwnMemory;
+    const OM::Usage before = OM::GetUsage();
+    const void* base = nullptr;
+    {
+        OM::Arena arena;
+        CHECK(OM::GetUsage().blocks == before.blocks);   // nothing until first use
+
+        void* small = arena.allocate(24u, 8u);
+        CHECK(OM::GetUsage().blocks == before.blocks + 1u);
+        MEMORY_BASIC_INFORMATION mbi{};
+        ::VirtualQuery(small, &mbi, sizeof(mbi));
+        base = mbi.AllocationBase;
+        CHECK(OM::RegistrySnapshot().Owns(base));
+        CHECK(!OM::RegistrySnapshot().Owns(static_cast<const char*>(base) + 4096));
+
+        // Freed pieces are used again, by size class.
+        arena.deallocate(small, 24u, 8u);
+        CHECK(arena.allocate(32u, 8u) == small);
+        CHECK(arena.allocate(32u, 8u) != small);
+        for (std::size_t n = 1u; n <= 40000u; n = n * 3u / 2u + 1u) {
+            void* p = arena.allocate(n, 16u);
+            CHECK((reinterpret_cast<std::uintptr_t>(p) & 15u) == 0u);
+            std::memset(p, 0xA5, n);
+            arena.deallocate(p, n, 16u);
+        }
+
+        // A large request has a block of its own and gives it back when freed.
+        const OM::Usage mid = OM::GetUsage();
+        void* big = arena.allocate(3u * 1024u * 1024u, 16u);
+        CHECK(OM::GetUsage().blocks == mid.blocks + 1u);
+        arena.deallocate(big, 3u * 1024u * 1024u, 16u);
+        CHECK(OM::GetUsage().blocks == mid.blocks && OM::GetUsage().bytes == mid.bytes);
+
+        bool threw = false;
+        try {
+            (void)arena.allocate((std::numeric_limits<std::size_t>::max)() / 2u, 16u);
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        CHECK(threw);
+        CHECK(OM::GetUsage().blocks == mid.blocks);
+    }
+    // The arena's blocks left the registry with it.
+    CHECK(OM::GetUsage().blocks == before.blocks && OM::GetUsage().bytes == before.bytes);
+    CHECK(!OM::RegistrySnapshot().Owns(base));
+
+    // Concurrent use next to region walks.
+    std::atomic<bool> bad{false};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&bad, t]() {
+            for (int i = 0; i < 400; ++i) {
+                OM::Vector<std::uintptr_t> v(static_cast<std::size_t>(i * 37 % 9000 + 1), static_cast<std::uintptr_t>(t + 1));
+                if (v.front() != static_cast<std::uintptr_t>(t + 1) ||
+                    v.back()  != static_cast<std::uintptr_t>(t + 1)) bad = true;
+            }
+        });
+    }
+    for (int i = 0; i < 5; ++i) (void)Discrete::Memory::EnumerateCommittedRegions();
+    for (auto& t : threads) t.join();
+    CHECK(!bad.load());
+}
+
 void Test_BR14_SystemEnum() {
     using Discrete::ExportHelpers::IsSystemEnum;
     CHECK(IsSystemEnum("System", "Enum"));
@@ -689,6 +834,8 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR12_LongKlassNames();
     Test_BR13_PublishOnce();
     Test_BR14_SystemEnum();
+    Test_AR15_OwnMemoryIsNotScanned();
+    Test_AR15_OwnMemoryRegistry();
     checks   += g_checks;
     failures += g_failures;
 }

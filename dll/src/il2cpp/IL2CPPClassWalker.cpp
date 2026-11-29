@@ -242,6 +242,25 @@ void* ReadMethodPointer(const MethodInfo* m) {
 
 }  // namespace
 
+std::string ClassLeafName(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_name == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_name, klass));
+}
+
+std::string ClassNamespace(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_namespace == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_namespace, klass));
+}
+
+bool ClassIsValueType(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    // The export returns a C++ bool: only its low byte is defined.
+    return klass != nullptr && r.class_is_valuetype != nullptr &&
+           (SehClassIsValueType(r.class_is_valuetype, klass) & 0xFF) != 0;
+}
+
 bool ProbeKlassValid(Il2CppClass* klass) {
     if (klass == nullptr) return false;
     const auto& r = GetResolver();
@@ -253,8 +272,8 @@ bool ProbeKlassValid(Il2CppClass* klass) {
     return KlassLooksValid_Attached(klass);
 }
 
-std::vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
-    std::vector<ClassEntry> out;
+OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
+    OwnMemory::Vector<ClassEntry> out;
     if (image == nullptr) return out;
 
     const auto& r = GetResolver();

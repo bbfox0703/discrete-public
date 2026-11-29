@@ -296,8 +296,8 @@ inline std::uintptr_t ContiguousFunctionEnd(std::uintptr_t start, std::uintptr_t
 
 // Enclosing-method attribution over the unwind table.
 //
-// `Entry` must expose `std::uintptr_t address`. `idx` must be sorted ascending
-// by `address`. `lookup(addr, FunctionFragment&)` returns true iff the unwind
+// `Index` is a random-access container whose elements expose `std::uintptr_t
+// address`, sorted ascending by it. `lookup(addr, FunctionFragment&)` returns true iff the unwind
 // table covers `addr`.
 //
 // Rules:
@@ -310,10 +310,11 @@ inline std::uintptr_t ContiguousFunctionEnd(std::uintptr_t start, std::uintptr_t
 //      has an unwind entry that ends at or before `ip`.
 inline constexpr std::size_t kLeafFallbackMaxBytes = 256u;
 
-template <typename Entry, typename LookupFn>
-inline const Entry* FindEnclosingMethodExact(const std::vector<Entry>& idx,
-                                             std::uintptr_t ip,
-                                             LookupFn&& lookup) {
+template <typename Index, typename LookupFn>
+inline const typename Index::value_type* FindEnclosingMethodExact(const Index& idx,
+                                                                  std::uintptr_t ip,
+                                                                  LookupFn&& lookup) {
+    using Entry = typename Index::value_type;
     if (idx.empty()) return nullptr;
 
     FunctionFragment frag;

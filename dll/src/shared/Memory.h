@@ -54,7 +54,8 @@ struct CommittedRegion {
     unsigned long       type;      // MEM_IMAGE / MEM_MAPPED / MEM_PRIVATE
 };
 
-// Enumerates committed, readable, non-guarded regions in the host process.
+// Enumerates committed, readable, non-guarded regions in the host process,
+// except the blocks of OwnMemory.
 std::vector<CommittedRegion> EnumerateCommittedRegions();
 
 // One thread's stack range. `low` = StackLimit (current end of committed stack);

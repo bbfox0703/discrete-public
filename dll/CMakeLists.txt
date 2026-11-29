@@ -80,6 +80,8 @@ set(DLL_SHARED_SOURCES
     src/shared/MainThreadDispatcher.h
     src/shared/Memory.cpp
     src/shared/Memory.h
+    src/shared/OwnMemory.cpp
+    src/shared/OwnMemory.h
     src/shared/ParallelScanDriver.h
     src/shared/ModuleHelper.cpp
     src/shared/ModuleHelper.h

@@ -24,6 +24,8 @@
 // × ~100 instance addresses each) so swap-on-move matters.
 #pragma once
 
+#include "OwnMemory.h"
+
 #include <nlohmann/json.hpp>
 
 #include <chrono>
@@ -150,7 +152,7 @@ struct Session {
     // unless the user opts in — keeps snapshots leaner + matches the Mono
     // path (which captures static metadata only to avoid the vtable freeze).
     bool                                   captureStaticValues = false;
-    std::vector<ClassPlanItem>             plan;            // for the heap-walk result (kept for diagnostics)
+    OwnMemory::Vector<ClassPlanItem>       plan;            // for the heap-walk result (kept for diagnostics)
     std::vector<PlanAssemblyEntry>         planByAssembly;  // for the Begin response
     std::size_t                            totalInstances  = 0;
 

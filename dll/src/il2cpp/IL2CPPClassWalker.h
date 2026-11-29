@@ -5,6 +5,7 @@
 #pragma once
 
 #include "IL2CPPTypes.h"
+#include "../shared/OwnMemory.h"
 
 #include <cstdint>
 #include <string>
@@ -52,10 +53,12 @@ struct MethodEntry {
     void*         pointer = nullptr;   // AOT native code address
 };
 
+// An Il2CppClass* is an object-header word, so whatever holds one outside a stack
+// frame lives in OwnMemory (a ClassInfo in an OwnMemory::Map, say).
 struct ClassInfo {
     ClassEntry               self;
     ClassEntry               parent;
-    std::vector<FieldEntry>  fields;
+    OwnMemory::Vector<FieldEntry> fields;
     std::vector<MethodEntry> methods;
 };
 
@@ -64,7 +67,7 @@ struct ClassInfoResult {
     ClassInfo info;
 };
 
-std::vector<ClassEntry> EnumerateClasses(const Il2CppImage* image);
+OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image);
 Il2CppClass*            FindClass(const Il2CppImage* image,
                                   const std::string& ns, const std::string& name);
 ClassInfoResult         ReadClassInfo(Il2CppClass* klass);
@@ -82,6 +85,12 @@ Il2CppClass*            ClassOfObject(std::uintptr_t objPtr);
 /// <c>il2cpp_class_get_name(klass)</c> yields a non-empty C string without
 /// access-violating. Falls back to false on any SEH or null-export.
 bool ProbeKlassValid(Il2CppClass* klass);
+
+// Guarded accessors for a class of any origin. "" / false when the export is
+// missing or faults.
+std::string ClassLeafName(Il2CppClass* klass);
+std::string ClassNamespace(Il2CppClass* klass);
+bool        ClassIsValueType(Il2CppClass* klass);
 
 struct StaticFieldAddress {
     bool          ok      = false;

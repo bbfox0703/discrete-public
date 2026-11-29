@@ -30,6 +30,7 @@
 #pragma once
 
 #include "IL2CPPTypes.h"
+#include "../shared/OwnMemory.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -60,7 +61,7 @@ struct DiagnosticSlot {
     unsigned long  regionType    = 0;
     /// 128 bytes of context: 64 before the slot + 64 starting at the slot.
     /// Captured as raw bytes for hex formatting on the wire side.
-    std::vector<std::uint8_t> context;
+    OwnMemory::Vector<std::uint8_t> context;
     /// Index of the matched qword within `context` (always 64 in v1; kept
     /// as a field so future variations can report off-center matches).
     std::size_t    contextSlotOffset = 64;
@@ -105,7 +106,7 @@ struct DiagnosticResult {
 
     /// 256-byte dump of the class struct itself (helps see neighboring
     /// fields without a separate readMemory round-trip).
-    std::vector<std::uint8_t> classStructDump;
+    OwnMemory::Vector<std::uint8_t> classStructDump;
 
     /// Slots in GameAssembly.dll non-executable sections holding the class ptr.
     std::vector<DiagnosticSlot> moduleClassPtrSlots;

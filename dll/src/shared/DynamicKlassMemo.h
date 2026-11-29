@@ -5,13 +5,12 @@
 // dll_core_test drives it with a counting validator.
 #pragma once
 
+#include "OwnMemory.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
-#include <vector>
 
 namespace Discrete::AddressBounds {
 
@@ -80,7 +79,7 @@ public:
         return InsertLocked(klass, kind);
     }
 
-    std::vector<std::pair<std::uintptr_t, DynamicKlassKind>> Klasses() const {
+    OwnMemory::Vector<std::pair<std::uintptr_t, DynamicKlassKind>> Klasses() const {
         std::lock_guard<std::mutex> lk(mu_);
         return {positive_.begin(), positive_.end()};
     }
@@ -102,11 +101,11 @@ private:
         return true;
     }
 
-    mutable std::mutex                                   mu_;
-    std::unordered_map<std::uintptr_t, DynamicKlassKind> positive_;
-    std::unordered_set<std::uintptr_t>                   negative_;
-    std::size_t                                          positiveCap_;
-    std::size_t                                          negativeCap_;
+    mutable std::mutex                               mu_;
+    OwnMemory::Map<std::uintptr_t, DynamicKlassKind> positive_;
+    OwnMemory::Set<std::uintptr_t>                   negative_;
+    std::size_t                                      positiveCap_;
+    std::size_t                                      negativeCap_;
 };
 
 }  // namespace Discrete::AddressBounds

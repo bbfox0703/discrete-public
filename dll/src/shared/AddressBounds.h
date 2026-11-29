@@ -302,9 +302,9 @@ struct ContainingSelection {
 /// does not reach `addr` (e.g. an embedded klass/vtable pointer field inside a
 /// larger enclosing object), while rejecting hits that fall past every nearby
 /// object's end (preventing neighbor-object misattribution).
-template <typename Entry, typename ExtentFn>
+template <typename Entry, typename Alloc, typename ExtentFn>
 ContainingSelection<Entry> SelectContainingEntry(
-    const std::vector<Entry>& bases,
+    const std::vector<Entry, Alloc>& bases,
     std::uintptr_t addr,
     std::uintptr_t start,
     std::uintptr_t lowest,

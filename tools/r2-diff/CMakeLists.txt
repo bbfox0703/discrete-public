@@ -22,6 +22,8 @@ add_executable(r2-dump
     # Memory::SafeReadBytes, which RustCore::SafeReadShim (the dc_read_fn the
     # chain detector reads through) wraps. Pulls in ScanCancel.h (header-only).
     ${_r2_dll_src}/shared/Memory.cpp
+    # Memory.cpp leaves its blocks out of the region list.
+    ${_r2_dll_src}/shared/OwnMemory.cpp
     # ModuleHelper::GetModuleBase(L"GameAssembly.dll"): how the chain wrapper
     # finds the module.
     ${_r2_dll_src}/shared/ModuleHelper.cpp
@@ -56,6 +58,8 @@ set_target_properties(r2-dump PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINAR
 add_executable(xref-dump
     xref_dump.cpp
     ${_r2_dll_src}/shared/Memory.cpp
+    # Memory.cpp leaves its blocks out of the region list.
+    ${_r2_dll_src}/shared/OwnMemory.cpp
     ${_r2_dll_src}/shared/Logger.cpp
     ${DISCRETE_XREF_SCAN_SOURCE}
     # SafeReadShim + log sink.

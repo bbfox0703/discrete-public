@@ -486,6 +486,31 @@ MonoClass* ClassOfObject(std::uintptr_t objPtr) {
     return SehObjectGetClass(r.object_get_class, reinterpret_cast<MonoObject*>(objPtr));
 }
 
+std::string ClassLeafName(MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_name == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_name, klass));
+}
+
+std::string ClassNamespace(MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_namespace == nullptr) return {};
+    return SafeStr(SehCall(r.class_get_namespace, klass));
+}
+
+bool ClassIsValueType(MonoClass* klass) {
+    const auto& r = GetResolver();
+    return klass != nullptr && r.class_is_valuetype != nullptr &&
+           SehClassIsValueType(r.class_is_valuetype, klass) != 0;
+}
+
+MonoVTable* ClassVTable(MonoClass* klass) {
+    const auto& r = GetResolver();
+    MonoDomain* domain = GetRootDomain();
+    if (klass == nullptr || domain == nullptr || r.class_vtable == nullptr) return nullptr;
+    return SehVTable(r.class_vtable, domain, klass);
+}
+
 bool ProbeKlassValid(MonoClass* klass) {
     if (klass == nullptr) return false;
     const auto& r = GetResolver();

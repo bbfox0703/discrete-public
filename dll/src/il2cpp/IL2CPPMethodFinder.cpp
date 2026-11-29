@@ -123,7 +123,7 @@ FindMethodResult FindMethodInstances(Il2CppClass* klass,
     std::string classDisplay;
     std::string classNs;
     {
-        std::vector<Il2CppClass*> chain;
+        OwnMemory::Vector<Il2CppClass*> chain;
         Il2CppClass* cur = klass;
         for (int depth = 0; cur != nullptr && depth < 16; ++depth) {
             chain.push_back(cur);

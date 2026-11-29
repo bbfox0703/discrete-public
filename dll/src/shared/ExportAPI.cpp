@@ -14,6 +14,7 @@
 #include "Memory.h"
 #include "ModuleHelper.h"
 #include "ModuleLifecycle.h"
+#include "OwnMemory.h"
 #include "GroupMatch.h"
 #include "ValueRefine.h"
 #include "GroupScanSession.h"
@@ -533,7 +534,7 @@ json CaptureIl2cppStructFields(const StructDecodeFieldFn& decodeField,
     if (sc == nullptr || depthLeft <= 0) return json::object();
     if (!IL2CPP::ProbeKlassValid(sc)) return json{{"struct_error", "invalid struct class"}};
 
-    static std::unordered_map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> s_cache;
+    static Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> s_cache;
     static std::mutex s_mtx;
     IL2CPP::ClassInfoResult res;
     {
@@ -773,8 +774,8 @@ public:
                                             const std::function<json(std::uintptr_t)>&)>;
 
     Il2cppStreamDecoder(IL2CPP::Il2CppDomain* domain,
-                        std::vector<Snapshot::ClassPlanItem> plan,
-                        std::unordered_map<IL2CPP::Il2CppClass*, char> knownIlKlasses,
+                        Discrete::OwnMemory::Vector<Snapshot::ClassPlanItem> plan,
+                        Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, char> knownIlKlasses,
                         std::size_t arrayCap,
                         std::size_t instanceDecodeBudget,
                         std::size_t elementFieldCap,
@@ -975,7 +976,7 @@ private:
         if (knownIlKlasses_.find(ec) == knownIlKlasses_.end())
             return json{{"element_class_error", "class_out_of_scope"}};
         const auto& r = IL2CPP::GetResolver();
-        std::vector<IL2CPP::Il2CppClass*> echain;
+        Discrete::OwnMemory::Vector<IL2CPP::Il2CppClass*> echain;
         for (IL2CPP::Il2CppClass* cur = ec; cur != nullptr && echain.size() < 16; ) {
             echain.push_back(cur);
             if (r.class_get_parent == nullptr) break;
@@ -1053,7 +1054,7 @@ private:
         };
         if (item.isDynamic) classEntry["genericInstance"] = true;
 
-        std::vector<IL2CPP::Il2CppClass*> chain;
+        Discrete::OwnMemory::Vector<IL2CPP::Il2CppClass*> chain;
         for (IL2CPP::Il2CppClass* cur = k; cur != nullptr && chain.size() < 16; ) {
             chain.push_back(cur);
             if (r.class_get_parent == nullptr) break;
@@ -1129,7 +1130,7 @@ private:
             IL2CPP::Il2CppClass* valueTypeClass;  // Phase 31-2 (Phase B)
             Discrete::ExportHelpers::SnapshotArrayElemHint arrayElemHint;  // C-M4
         };
-        std::vector<FieldDesc> fieldDescs;
+        Discrete::OwnMemory::Vector<FieldDesc> fieldDescs;
         for (std::size_t ci = chain.size(); ci > 0; --ci) {
             const auto& pr = *chainInfo[ci - 1];
             if (!pr.ok) continue;
@@ -1278,8 +1279,8 @@ private:
     }
 
     IL2CPP::Il2CppDomain* domain_;
-    std::vector<Snapshot::ClassPlanItem> plan_;
-    std::unordered_map<IL2CPP::Il2CppClass*, char> knownIlKlasses_;
+    Discrete::OwnMemory::Vector<Snapshot::ClassPlanItem> plan_;
+    Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, char> knownIlKlasses_;
     std::size_t arrayCap_;
     std::size_t instanceDecodeBudget_;
     std::size_t elementFieldCap_;
@@ -1296,7 +1297,7 @@ private:
     WalkArrayFn   walkArrayElementsInline_;
 
     mutable std::mutex decodeMu_;
-    std::unordered_map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> globalClassInfo_;
+    Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> globalClassInfo_;
 
     std::size_t highWaterCursor_          = 0;
     std::size_t decodedClasses_           = 0;
@@ -2760,7 +2761,7 @@ void RegisterCoreHandlers() {
         std::uintptr_t dataAddr = arrayPtr + ManagedLayout::kArrayDataOffset;
         std::size_t    n = (length < cap) ? static_cast<std::size_t>(length) : cap;
 
-        std::vector<std::uint8_t> rawBuf;
+        Discrete::OwnMemory::Vector<std::uint8_t> rawBuf;
         if (plan.kind == Discrete::ExportHelpers::SnapshotArrayElemDecodeKind::RawValueStruct) {
             rawBuf.resize(plan.elemSize);
         }
@@ -2830,7 +2831,7 @@ void RegisterCoreHandlers() {
         if (size == 0 || size > 1 * 1024 * 1024) {
             return json{{"error", "'size' must be in [1, 1048576]"}};
         }
-        std::vector<std::uint8_t> buf(size);
+        OwnMemory::Vector<std::uint8_t> buf(size);
         if (!Memory::SafeReadBytes(reinterpret_cast<void*>(addr), buf.data(), size)) {
             return json{
                 {"error", "memory not readable"},
@@ -2921,7 +2922,7 @@ void RegisterCoreHandlers() {
         if (args.contains("size") && args["size"].is_number_unsigned()) {
             std::size_t size = args["size"].get<std::size_t>();
             if (size > 0 && size <= 4096) {
-                std::vector<std::uint8_t> buf(size);
+                OwnMemory::Vector<std::uint8_t> buf(size);
                 if (Memory::SafeReadBytes(reinterpret_cast<void*>(cur), buf.data(), size)) {
                     result["size"] = size;
                     result["hex"] = bytesToHex(buf.data(), buf.size());
@@ -3002,9 +3003,9 @@ void RegisterCoreHandlers() {
                 IL2CPP::Il2CppClass* k = (img != nullptr) ? IL2CPP::FindClass(img, elemNs, elemNm) : nullptr;
                 if (k != nullptr) {
                     elemClassResolved = true;
-                    if (r.class_get_name      != nullptr) elemClassName = r.class_get_name(k)      ? r.class_get_name(k)      : "";
-                    if (r.class_get_namespace != nullptr) elemClassNs   = r.class_get_namespace(k) ? r.class_get_namespace(k) : "";
-                    if (r.class_is_valuetype != nullptr) elemIsValueType = r.class_is_valuetype(k) != 0;
+                    elemClassName   = IL2CPP::ClassLeafName(k);
+                    elemClassNs     = IL2CPP::ClassNamespace(k);
+                    elemIsValueType = IL2CPP::ClassIsValueType(k);
                     // Only query class_value_size for value types (C-H2).
                     if (elemIsValueType && r.class_value_size != nullptr) {
                         classValueSize = SehValueSize(r.class_value_size, k);
@@ -3024,9 +3025,9 @@ void RegisterCoreHandlers() {
                     Mono::ThreadAttachGuard guard(domain);
                     if (guard.Attached()) {
                         elemClassResolved = true;
-                        if (r.class_get_name      != nullptr) elemClassName = r.class_get_name(k)      ? r.class_get_name(k)      : "";
-                        if (r.class_get_namespace != nullptr) elemClassNs   = r.class_get_namespace(k) ? r.class_get_namespace(k) : "";
-                        if (r.class_is_valuetype != nullptr) elemIsValueType = r.class_is_valuetype(k) != 0;
+                        elemClassName   = Mono::ClassLeafName(k);
+                        elemClassNs     = Mono::ClassNamespace(k);
+                        elemIsValueType = Mono::ClassIsValueType(k);
                         // Only query class_value_size for value types (C-H2).
                         if (elemIsValueType && r.class_value_size != nullptr) {
                             classValueSize = SehValueSize(r.class_value_size, k);
@@ -3105,7 +3106,7 @@ void RegisterCoreHandlers() {
                     e[kv.key()] = kv.value();
             } else {
                 // Caller gave us a struct width but no name — return raw bytes.
-                std::vector<std::uint8_t> buf(std::min(elemSize, kMaxElementHexBytes));
+                OwnMemory::Vector<std::uint8_t> buf(std::min(elemSize, kMaxElementHexBytes));
                 if (rd(slotAddr, buf.data(), buf.size())) {
                     e["hex"] = bytesToHex(buf.data(), buf.size());
                     if (buf.size() < elemSize) e["hex_truncated"] = true;
@@ -4219,7 +4220,7 @@ void RegisterCoreHandlers() {
                     for (const auto& d : descs) {
                         if (ScanCancel::IsCancelRequested()) break;
                         if (d.klass == nullptr) continue;
-                        Mono::MonoVTable* vt = r.class_vtable(fsDomain, d.klass);
+                        Mono::MonoVTable* vt = Mono::ClassVTable(d.klass);
                         if (vt == nullptr) continue;
                         // skipMapped=true mirrors FindAllInstances' region filter:
                         // MEM_MAPPED (file-backed game data) can hold stray
@@ -5418,7 +5419,7 @@ void RegisterCoreHandlers() {
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vtable = r.class_vtable(domain, k);
+            vtable = Mono::ClassVTable(k);
         }
         if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
 
@@ -5587,7 +5588,7 @@ void RegisterCoreHandlers() {
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vtable = r.class_vtable(domain, k);
+            vtable = Mono::ClassVTable(k);
         }
         if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
 
@@ -5836,7 +5837,7 @@ void RegisterCoreHandlers() {
             {
                 Mono::ThreadAttachGuard guard(domain);
                 if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-                vtable = r.class_vtable(domain, k);
+                vtable = Mono::ClassVTable(k);
             }
             if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
 
@@ -6525,13 +6526,13 @@ void RegisterCoreHandlers() {
         // offsets are header-inclusive, so addr+offset is already correct → 0.
         // Walk parent chain (cap at 16 levels — defends against pathological loops)
         // and query class_is_valuetype under the SAME ThreadAttachGuard (C-L3:
-        // direct Mono r.class_* calls must never run outside an attach guard).
+        // Mono runtime calls must never run outside an attach guard).
         long structHeaderAdjust = 0;
         std::vector<Mono::MonoClass*> chain;
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            if (r.class_is_valuetype != nullptr && r.class_is_valuetype(k) != 0) {
+            if (Mono::ClassIsValueType(k)) {
                 structHeaderAdjust = static_cast<long>(ManagedLayout::kObjectHeader);
             }
             for (Mono::MonoClass* cur = k; cur != nullptr && chain.size() < 16; ) {
@@ -6713,7 +6714,7 @@ void RegisterCoreHandlers() {
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vt = r.class_vtable(domain, k);
+            vt = Mono::ClassVTable(k);
         }
         if (vt == nullptr) return json{{"error", "mono_class_vtable returned null"}};
         return json{
@@ -7772,7 +7773,7 @@ void RegisterCoreHandlers() {
 
         // Hex-encode byte buffers for the wire (no base64 — keeps the
         // response copy-pasteable into a debugger watch window).
-        auto bytesToHex = [](const std::vector<std::uint8_t>& bytes) {
+        auto bytesToHex = [](const auto& bytes) {
             std::string out;
             out.reserve(bytes.size() * 2);
             static constexpr char kHex[] = "0123456789ABCDEF";
@@ -7875,7 +7876,7 @@ void RegisterCoreHandlers() {
         if (bytesAfter <= 0)  bytesAfter = 48;
         if (bytesAfter > 256) bytesAfter = 256;
 
-        auto bytesToHex = [](const std::vector<std::uint8_t>& bytes) {
+        auto bytesToHex = [](const auto& bytes) {
             std::string out;
             out.reserve(bytes.size() * 2);
             static constexpr char kHex[] = "0123456789ABCDEF";
@@ -8391,13 +8392,13 @@ void RegisterCoreHandlers() {
             std::string         name;
             IL2CPP::Il2CppClass* klass = nullptr;
         };
-        std::vector<ClassDesc> descs;
+        OwnMemory::Vector<ClassDesc> descs;
         // Phase 29f (Layer B) — set of every enumerated in-scope class. The
         // element-field capturer only deep-walks an element whose runtime
         // class is in here, so a garbage/out-of-scope class that
         // object_get_class hands back for a false-positive array slot can't
         // reach the field walk and crash the game (the x64 IL2CPP CTD).
-        std::unordered_map<IL2CPP::Il2CppClass*, char> knownIlKlasses;
+        OwnMemory::Map<IL2CPP::Il2CppClass*, char> knownIlKlasses;
         for (const auto& assemblyName : requestedAssemblies) {
             if (ScanCancel::IsCancelRequested()) {
                 return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
@@ -9012,7 +9013,7 @@ void RegisterCoreHandlers() {
         if (args.value("sane", false)) {
             const auto& rr = IL2CPP::GetResolver();
             IL2CPP::Il2CppDomain* dom = IL2CPP::GetDomain();
-            std::vector<IL2CPP::Il2CppClass*> chain;
+            Discrete::OwnMemory::Vector<IL2CPP::Il2CppClass*> chain;
             if (dom != nullptr) {
                 IL2CPP::ThreadAttachGuard guard(dom);
                 if (guard.Attached()) {
@@ -9988,10 +9989,10 @@ void RegisterCoreHandlers() {
         // (IL2CPP path still wants its own live-smoke to confirm — gated on
         // class_is_valuetype so reference walks are never affected.)
         const long structHeaderAdjust =
-            (r.class_is_valuetype != nullptr && r.class_is_valuetype(k) != 0)
+            IL2CPP::ClassIsValueType(k)
                 ? static_cast<long>(ManagedLayout::kObjectHeader) : 0;
 
-        std::vector<IL2CPP::Il2CppClass*> chain;
+        Discrete::OwnMemory::Vector<IL2CPP::Il2CppClass*> chain;
         {
             IL2CPP::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "il2cpp_thread_attach failed"}};
@@ -10023,7 +10024,7 @@ void RegisterCoreHandlers() {
         // (see the Mono handler for the rationale: avoids re-running
         // ReadClassInfo's field/method enumeration for recurring classes during
         // deep drilldown). Mutex for concurrent interactive/bulk pipes.
-        static std::unordered_map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> s_walkClassCache;
+        static Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult> s_walkClassCache;
         static std::mutex s_walkClassCacheMtx;
 
         json fields = json::array();
@@ -10762,8 +10763,16 @@ int Discrete_StartPipe() {
         int rc = Discrete_Init();
         if (rc != 0) return rc;
     }
-    if (Discrete::PipeServer::IsRunning()) return 0;
-    return Discrete::PipeServer::Start() ? 0 : 1;
+    if (!Discrete::PipeServer::IsRunning() && !Discrete::PipeServer::Start()) return 1;
+    // So that a caller asking Discrete_IsPipeListening next gets a settled answer.
+    // Bounded: CE's GUI thread waits for this call.
+    constexpr std::uint32_t kFirstInstanceWaitMs = 500;
+    Discrete::PipeServer::WaitForFirstInstance(kFirstInstanceWaitMs);
+    return 0;
+}
+
+std::int32_t Discrete_IsPipeListening() {
+    return Discrete::PipeServer::OwnsPipeName() ? 1 : 0;
 }
 
 void Discrete_StopPipe() {

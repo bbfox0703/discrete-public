@@ -157,7 +157,7 @@ void ScanRangeForPointer(std::uintptr_t base, std::size_t size,
     // buffer is fully overwritten by SafeReadBytes before it is read, so its
     // prior contents never matter. thread_local keeps the parallel scan paths
     // independent without a lock.
-    thread_local std::vector<std::uint8_t> buf;
+    thread_local OwnMemory::Vector<std::uint8_t> buf;
     if (buf.size() < kChunkSize) buf.resize(kChunkSize);
 
     // Use SafePeScan::ScanReadableSpans so an AC-stripped / guarded page

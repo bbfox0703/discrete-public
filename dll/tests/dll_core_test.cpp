@@ -2206,7 +2206,7 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
             BOOL stripped = ::VirtualProtect(base + kPage, kPage, PAGE_NOACCESS, &oldProt);
             CHECK(stripped != 0);
 
-            std::vector<std::uint8_t> scratch;
+            Discrete::OwnMemory::Vector<std::uint8_t> scratch;
             bool sawMarker0 = false;
             bool sawMarker2 = false;
             std::size_t spanCount = 0;
@@ -2935,7 +2935,7 @@ void Test_BL1_BL5_RetryThrottleAndPageFallback() {
             DWORD oldProt = 0;
             CHECK(::VirtualProtect(mem + 2u * kPage, kPage, PAGE_NOACCESS, &oldProt) != FALSE);
 
-            std::vector<std::uint8_t> scratch;
+            Discrete::OwnMemory::Vector<std::uint8_t> scratch;
             std::size_t failedPages = 0;
             std::size_t spanCount = 0;
             std::size_t totalReadBytes = 0;

@@ -2,6 +2,7 @@
 
 #include "Memory.h"
 
+#include "OwnMemory.h"
 #include "ParallelScanDriver.h"
 #include "ScanCancel.h"
 #include "SehFilter.h"
@@ -161,6 +162,7 @@ bool SafeWriteBytes(void* addr, const void* src, std::size_t size) noexcept {
 
 std::vector<CommittedRegion> EnumerateCommittedRegions() {
     std::vector<CommittedRegion> out;
+    const OwnMemory::RegistrySnapshot own;
     SYSTEM_INFO si{};
     ::GetSystemInfo(&si);
 
@@ -176,7 +178,8 @@ std::vector<CommittedRegion> EnumerateCommittedRegions() {
 
         if (mbi.State == MEM_COMMIT &&
             !(mbi.Protect & PAGE_GUARD) &&
-            !(mbi.Protect & PAGE_NOACCESS)) {
+            !(mbi.Protect & PAGE_NOACCESS) &&
+            !own.Owns(mbi.AllocationBase)) {
             CommittedRegion r{};
             r.base    = static_cast<const std::uint8_t*>(mbi.BaseAddress);
             r.size    = static_cast<std::size_t>(mbi.RegionSize);

@@ -8,6 +8,7 @@
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
 #include "../shared/Memory.h"
+#include "../shared/OwnMemory.h"
 #include "../shared/PagedSweep.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/ScanCancel.h"
@@ -53,8 +54,8 @@ constexpr std::size_t kExtentInfoCap = 262144u;
 
 // Immutable once published: a lookup copies the shared_ptr, never the vectors.
 struct KlassSets {
-    std::vector<std::uintptr_t> classSet;   // sorted TypeDef MonoClass*
-    std::vector<std::uintptr_t> imageSet;   // sorted loaded MonoImage*
+    OwnMemory::Vector<std::uintptr_t> classSet;   // sorted TypeDef MonoClass*
+    OwnMemory::Vector<std::uintptr_t> imageSet;   // sorted loaded MonoImage*
     std::uintptr_t              minKlass = 0;
     std::uintptr_t              maxKlass = 0;
 
@@ -73,10 +74,10 @@ using KlassSetsPtr = std::shared_ptr<const KlassSets>;
 struct Cache {
     std::mutex   mu;       // guards everything down to `extentInfo`
     KlassSetsPtr sets;     // null until built
-    std::unordered_map<std::uintptr_t, std::uintptr_t>  vtableToKlass;  // verified vtables only
+    OwnMemory::Map<std::uintptr_t, std::uintptr_t>  vtableToKlass;  // verified vtables only
     std::uintptr_t minVtable = 0;
     std::uintptr_t maxVtable = 0;
-    std::unordered_map<std::uintptr_t, ClassExtentInfo> extentInfo;     // klass → static size info
+    OwnMemory::Map<std::uintptr_t, ClassExtentInfo> extentInfo;     // klass → static size info
 
     std::mutex    buildMu;  // one builder at a time; never taken by lookups
     std::uint64_t buildFailTickMs = 0;
@@ -84,7 +85,7 @@ struct Cache {
     AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
 };
 Cache& cache() {
-    static Cache* p = new Cache();
+    static Cache* p = OwnMemory::NewLeaked<Cache>();
     return *p;
 }
 
@@ -814,7 +815,7 @@ bool BuildClassRangeCache() {
     if (CurrentSets()) return true;
     if (!RetryPolicy::CanRetryNow(cache().buildFailTickMs, ::GetTickCount64())) return false;
 
-    auto sets = std::make_shared<KlassSets>();
+    auto sets = std::allocate_shared<KlassSets>(OwnMemory::Allocator<KlassSets>());
     if (!IsResolved()) {
         Log::Write(MagicStrings::LogCategoryWalk,
                    "AddrFinder: BuildClassRangeCache: mono not resolved");
@@ -834,7 +835,7 @@ bool BuildClassRangeCache() {
         cache().buildFailTickMs = RetryPolicy::NonZeroTick(::GetTickCount64());
         return false;
     }
-    auto seal = [](std::vector<std::uintptr_t>& v) {
+    auto seal = [](OwnMemory::Vector<std::uintptr_t>& v) {
         std::sort(v.begin(), v.end());
         v.erase(std::unique(v.begin(), v.end()), v.end());
         v.shrink_to_fit();
@@ -969,7 +970,7 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
     // result scan dropped from 16 s to ~4-5 s. Pages that AV are zero-
     // filled so the inner loop sees "no candidate" — same effective
     // behavior as the old per-step code.
-    std::vector<std::uint8_t> bulkBuf(bulkBytes, 0);
+    OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
     {
         constexpr std::size_t kPageBytes = 4096;
         std::size_t off = 0;
@@ -1047,7 +1048,7 @@ std::size_t UnreadableBytesFrom(std::uintptr_t addr) noexcept {
 // Collect the vtable-shaped words of one region. Growth happens outside any SEH
 // frame. False when memory ran out: the output then misses part of the region.
 bool SweepRegionLoad(const std::uint8_t* base, std::size_t size,
-                     std::vector<std::uintptr_t>& outQwords,
+                     std::pmr::vector<std::uintptr_t>& outQwords,
                      std::vector<const std::uint8_t*>& outAddrs)
 {
     constexpr std::size_t kWindowBytes = 64u * 1024u;
@@ -1108,11 +1109,12 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
 
     // klass to record instances under, or null for a vtable that is not recorded
     // (not a vtable at all, an array, or a generic outside the scope).
-    std::unordered_map<std::uintptr_t, MonoClass*> vtMemo;
+    OwnMemory::Arena walkMemory;   // vtable words of this walk; released at its end
+    std::pmr::unordered_map<std::uintptr_t, MonoClass*> vtMemo(&walkMemory);
     auto memoNegative = [&vtMemo](std::uintptr_t key) {
         if (vtMemo.size() < kMaxMemoEntries) vtMemo[key] = nullptr;
     };
-    std::unordered_set<std::uintptr_t> dynamicSeen;
+    OwnMemory::Set<std::uintptr_t> dynamicSeen;
 
     // A dynamic klass is recorded only when it is a generic instantiation of an
     // image in scope. Deciding here keeps addresses the caller would throw away
@@ -1144,7 +1146,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
     auto regions = Memory::EnumerateCommittedRegions();
     auto stacks  = Memory::CollectThreadStackRanges();
 
-    std::vector<std::uintptr_t>     qwords;
+    std::pmr::vector<std::uintptr_t> qwords(&walkMemory);
     std::vector<const std::uint8_t*> slots;
     qwords.reserve(1024);
     slots.reserve(1024);
@@ -1324,7 +1326,7 @@ bool DescribeDynamicKlass(MonoClass* klass, std::string& ns, std::string& name) 
 // process exit doesn't run the vector destructor.
 struct RevIndexCache {
     std::mutex                 mu;
-    std::vector<ReverseLookupIndex::Entry> bases;
+    OwnMemory::Vector<ReverseLookupIndex::Entry> bases;
     DWORD                      builtAtTick = 0;   // GetTickCount() at last build
     bool                       valid       = false;
 };
@@ -1379,7 +1381,8 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     // this is a throwaway index. Negatives are capped exactly as in
     // FindAllInstances: this walk covers the same multi-GB heap, so an
     // uncapped negative memo grows just as far inside the game's address space.
-    std::unordered_map<std::uintptr_t, std::uintptr_t> vtMemo;
+    OwnMemory::Arena walkMemory;
+    std::pmr::unordered_map<std::uintptr_t, std::uintptr_t> vtMemo(&walkMemory);
     auto memoNegative = [&vtMemo](std::uintptr_t key) {
         if (vtMemo.size() < kMaxMemoEntries) vtMemo[key] = 0;
     };
@@ -1391,7 +1394,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     std::size_t bytesSinceYield = 0;
     std::size_t qtotal = 0;
 
-    std::vector<std::uintptr_t>      qwords;
+    std::pmr::vector<std::uintptr_t> qwords(&walkMemory);
     std::vector<const std::uint8_t*> slots;
     qwords.reserve(1024);
     slots.reserve(1024);
