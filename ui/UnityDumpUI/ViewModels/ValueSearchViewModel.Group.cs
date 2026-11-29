@@ -252,6 +252,13 @@ public sealed partial class ValueSearchViewModel
         {
             var result = await _backend.RefineGroupScanAsync(GroupSessionId!, slots, 500, ct)
                 .ConfigureAwait(true);
+            if (IsSessionGone(result.Error))
+            {
+                GroupSessionId = null;
+                ErrorMessage   = SessionExpiredMessage;
+                StatusMessage  = "Next Scan failed.";
+                return;
+            }
             if (!string.IsNullOrEmpty(result.Error))
             {
                 ErrorMessage  = result.Error;
@@ -317,12 +324,11 @@ public sealed partial class ValueSearchViewModel
     private bool CanGroupEndSession()  => !IsBusy && HasGroupSession;
 
     /// <summary>Map a slot's display dataType to the wire keyword the DLL parses.
-    /// The aggregate sentinels become "aggregateNoByte" / "aggregateAll"; concrete
-    /// types pass through.</summary>
+    /// Concrete types pass through.</summary>
     private static string WireDataType(string display) => display switch
     {
-        AggregateNoByte => "aggregateNoByte",
-        AggregateAll    => "aggregateAll",
+        AggregateNoByte => ValueScanWireEncoder.AggregateNoByte,
+        AggregateAll    => ValueScanWireEncoder.AggregateAll,
         _               => display,
     };
 }

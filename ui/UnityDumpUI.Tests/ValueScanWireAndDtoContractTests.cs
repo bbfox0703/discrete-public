@@ -387,4 +387,31 @@ public class ValueScanWireAndDtoContractTests
             await server.DisposeAsync().ConfigureAwait(true);
         }
     }
+
+    [Theory]
+    [InlineData("42", "42")]
+    [InlineData("-7", "-7")]
+    [InlineData("0x10", "16")]
+    [InlineData("638500000000000123", "638500000000000123")]
+    [InlineData("18446744073709551615", "18446744073709551615")]
+    [InlineData("0xFFFFFFFFFFFFFFFF", "18446744073709551615")]
+    [InlineData("3.75", "3.75")]
+    public void ValueScanWireEncoder_AggregateKeywords_EncodeLosslessNumbers(string text, string wire)
+    {
+        foreach (string dt in new[] { ValueScanWireEncoder.AggregateNoByte, ValueScanWireEncoder.AggregateAll })
+        {
+            Assert.True(ValueScanWireEncoder.TryEncodeNumericArg(dt, text, out JsonElement el, out string err), err);
+            Assert.Equal(JsonValueKind.Number, el.ValueKind);
+            Assert.Equal(wire, el.GetRawText());
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("NaN")]
+    [InlineData("1e999")]
+    public void ValueScanWireEncoder_AggregateKeywords_RejectNonNumbers(string text)
+        => Assert.False(ValueScanWireEncoder.TryEncodeNumericArg(
+            ValueScanWireEncoder.AggregateNoByte, text, out _, out _));
 }
