@@ -1,4 +1,4 @@
-//! C ABI for the metadata parser — the "Phase R1" section of
+//! C ABI for the metadata parser — the "global-metadata.dat parser" section of
 //! `include/discrete_core.h`, implemented exactly:
 //!
 //! * every body runs inside [`crate::ffi::guard`] with a fallback equal to

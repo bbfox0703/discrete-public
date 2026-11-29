@@ -13,12 +13,12 @@
 //! with `from_le_bytes` on a bounds-checked slice. The `const` assertions at
 //! the bottom pin every stride to the value the C++ `static_assert`s pin.
 //!
-//! Coverage history (from the C++ header):
+//! Coverage (from the C++ header):
 //!
-//! Phase 14c covers v24 (Unity 2018.4-2019.x, e.g. SaGa Frontier Remastered),
-//! v29 (Unity 2021.x-2022.1 AND Unity 6 / 6000.0.x — Unity 6 reverted to v29,
-//! e.g. SaGa Frontier 2 Remastered), and v31 (Unity 2022.2-2023.x, e.g.
-//! Emberward / Farthest Frontier). v27 (Unity 2020) shares the v29 layout per
+//! v24 (Unity 2018.4-2019.x, e.g. SaGa Frontier Remastered), v29 (Unity
+//! 2021.x-2022.1 AND Unity 6 / 6000.0.x — Unity 6 reverted to v29, e.g. SaGa
+//! Frontier 2 Remastered) and v31 (Unity 2022.2-2023.x, e.g. Emberward /
+//! Farthest Frontier). v27 (Unity 2020) shares the v29 layout per
 //! upstream sources. The HEADER prefix up to typeDefinitionsOffset is the same
 //! across v24/v27/v29/v31 — we read just that span via `HEADER_V29` and
 //! dispatch the trailing TypeDefinition layout per version.
@@ -70,7 +70,7 @@ pub mod header_prefix {
 /// trailing fields and share this prefix. Every field is an int32, so the
 /// byte offset of field N is `4 * N`.
 ///
-/// Phase D-5.1 — images / assemblies follow typeDefinitions in the v24.2+
+/// Images / assemblies follow typeDefinitions in the v24.2+
 /// flat header. v24.0 / v24.1 have `rgctxEntriesOffset/Count` in between;
 /// that pre-v24.2 path has no codeGenModules anyway, so the parser
 /// deliberately never reads images there (EnumerateImages stays a no-op).
@@ -572,7 +572,7 @@ pub mod method_definition_v38 {
 // ---------------------------------------------------------------------------
 
 /// `Il2CppImageDefinition` — assembly-file (DLL/EXE) descriptor in metadata.
-/// Phase D-5 needs this to map a global method index to its owning image, so
+/// Maps a global method index to its owning image, so
 /// the cross-link to `codeGenModules[image_name].methodPointers[]` can happen
 /// offline. Layout cross-checked against
 /// vendor/Il2CppDumperV35plus/Il2Cpp/MetadataClass.cs:267-288. v24.0 / v24.1

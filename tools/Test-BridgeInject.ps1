@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Drive the AOBMaker CE plugin pipe directly to verify Phase 22's
+    Drive the AOBMaker CE plugin pipe directly to verify the
     bridge-inject pipeline. Doesn't require a Unity game — just CE 7.6+
     with the AOBMaker plugin loaded and any cheat table open.
 

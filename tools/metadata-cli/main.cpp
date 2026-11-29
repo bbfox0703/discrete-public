@@ -189,9 +189,8 @@ int CmdInfo(const std::wstring& path) {
                    "docs/il2cpp-metadata-crosscheck.md)\n", stderr);
         return 1;
     }
-    // Phase 14c shipped v24 / v29 / v31 type-table parsing. v27 (Unity 2020)
-    // still skipped — no test target locally. Anything else falls through
-    // to the strings-only path with a stderr note.
+    // A version whose type tables the parser does not read leaves the count 0
+    // and gets the strings-only path with a stderr note.
     std::uint32_t typeCount = p.TypeDefinitionCount();
     bool typeTablesParsed = typeCount > 0;
     std::string v24Label = p.v24SubVersionLabel();
@@ -331,9 +330,7 @@ int CmdTypes(const std::wstring& path, const BinaryEnrichment* enr) {
     return 0;
 }
 
-// Phase D-5.1 smoke — list every Image (assembly DLL) in the metadata.
-// Used to validate the new MetadataParser image-table read across the
-// v29 / v31 / v39 corpus before D-5.2's cross-linker leans on it.
+// List every Image (assembly DLL) in the metadata.
 int CmdImages(const std::wstring& path) {
     Parser p;
     if (!Discrete::Cli::LoadMetadata(p, path)) {
@@ -373,7 +370,7 @@ int CmdMethods(const std::wstring& path) {
     // FQN for usability (declaringTypeIndex is otherwise opaque without
     // a follow-up GetTypeDefinition call). Parameter types stay as
     // raw indices — they reference the runtime Il2CppType table which
-    // lives in the binary, not metadata.dat (deferred to Phase D).
+    // lives in the binary, not metadata.dat.
     std::uint32_t count = p.MethodDefinitionCount();
     for (std::uint32_t i = 0; i < count; ++i) {
         auto md = p.GetMethodDefinition(static_cast<std::int32_t>(i));

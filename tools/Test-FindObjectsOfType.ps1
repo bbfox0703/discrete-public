@@ -1,17 +1,16 @@
 ﻿<#
 .SYNOPSIS
-    Phase 20a-2 verification — replay the Object.FindObjectsOfType(Type, bool)
+    Replay the Object.FindObjectsOfType(Type, bool)
     recipe end-to-end via raw pipe RPCs (no CE / Lua needed).
 
 .DESCRIPTION
-    `unity_scene.lua` pivoted in Phase 20a to use Unity's authoritative
-    enumeration API for GameObjects because the findInstances heap-scan
-    heuristic was returning IL2CPP RGCTX metadata records as false positives.
+    GameObjects are enumerated through Unity's authoritative API because a
+    findInstances heap scan returns IL2CPP RGCTX metadata records as false
+    positives.
 
     The 2-arg overload `UnityEngine.Object.FindObjectsOfType(Type type,
-    bool includeInactive)` was the only one that survived IL2CPP code stripping
-    on SaGa F2R (Unity 2021, 2026-05-08); the recipe was wired into the Lua
-    bridge but the session ended before end-to-end verification.
+    bool includeInactive)` is the one IL2CPP code stripping keeps on
+    SaGa F2R (Unity 2021).
 
     This smoke replays the 4-step recipe over the DLL pipe:
 

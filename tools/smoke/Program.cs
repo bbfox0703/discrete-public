@@ -1,5 +1,5 @@
-// Headless smoke harness for audit #4 items B-4 / B-4b (ProxyInstaller
-// ownership checks). Drives the real WindowsProxyInstaller against SYNTHETIC
+// Headless smoke harness for the ProxyInstaller
+// ownership checks. Drives the real WindowsProxyInstaller against SYNTHETIC
 // game folders in the scratchpad — never a real game install.
 //
 // Fake games are 32-bit PEs on purpose: WindowsProxyInstaller.SourceDir() then

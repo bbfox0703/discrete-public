@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for tools/check_no_local_paths.py (A-M12 ReDoS fix)."""
+"""Regression tests for tools/check_no_local_paths.py."""
 
 import importlib.util
 import pathlib
@@ -43,7 +43,7 @@ def main() -> int:
     for sample in negatives:
         assert pat.search(sample) is None, f"unexpected match on: {sample!r}"
 
-    # A-M12 ReDoS regression: long non-matching paths with many separators must
+    # ReDoS guard: long non-matching paths with many separators must
     # complete in linear time (< 0.1s), not exponential backtracking.
     evil_samples = [
         "C:/" + "a/" * 50 + "x",

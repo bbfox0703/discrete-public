@@ -3,8 +3,8 @@
 --                     fields and method addresses.
 -- ============================================================
 --
--- Phase 11. Run AFTER unity_dump.lua has injected the DLL. Adds CE
--- symbols using the Archiutecture.md naming convention so cheat tables
+-- Run AFTER unity_dump.lua has injected the DLL. Adds CE symbols using the
+-- Archiutecture.md naming convention so cheat tables
 -- can reference fields by readable name (e.g. via
 -- `[Unity:Assembly-CSharp:MainGame.PLY_WORK.HP] = 999`).
 --
@@ -25,10 +25,10 @@
 --   Unity:{Asm}:{Ns}.{Cls}.s_{Field}    -> static field absolute address
 --   Unity:{Asm}:{Ns}.{Cls}.m_{Method}   -> method native address (when known)
 --
--- Method names previously used `::` as the separator. CE's symbol resolver
--- treats `::` as ambiguous and falls through to a slow Mono-runtime
--- enumeration that can hang the UI for minutes. The `.m_` form mirrors
--- `.s_` for static fields and resolves through the fast local-symbol path.
+-- Method names use `.m_` and never `::`: CE's symbol resolver treats `::`
+-- as ambiguous and falls through to a slow Mono-runtime enumeration that
+-- can hang the UI for minutes. The `.m_` form mirrors `.s_` for static
+-- fields and resolves through the fast local-symbol path.
 --
 -- Backend differences:
 --   IL2CPP: every method has a baked-in address; getClassInfo returns it
@@ -569,8 +569,8 @@ function registerMethodOverloads(assembly, ns, name, method, opts)
     return registered
 end
 
---- Phase 22 follow-up: register ONE specific overload under a caller-
---- chosen short symbol name. Same DLL path as registerMethodOverloads
+--- Register ONE specific overload under a caller-chosen short symbol name.
+--- Same DLL path as registerMethodOverloads
 --- (findMethodInstances → mono_compile_method server-side / AOT
 --- pointer for IL2CPP) but trims the result to the first match
 --- against `sigFilter` and uses the caller's name verbatim instead of

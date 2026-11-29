@@ -1,12 +1,10 @@
 //! IL2CPP `global-metadata.dat` parser.
 //!
 //! A behaviour-identical Rust port of the C++
-//! `Discrete::IL2CPP::Metadata::Parser` (dll/src/il2cpp/MetadataParser.cpp +
-//! MetadataLayout.h; the .cpp was removed when R1 closed, git history last in
-//! 5748299). The C++ class is kept as a thin wrapper over the C ABI
-//! in [`ffi`] (declared in `include/discrete_core.h`, "Phase R1" section), so
-//! every consumer — the IL2CPP backend, `ExportAPI`, `metadata-cli` — keeps
-//! its API.
+//! `Discrete::IL2CPP::Metadata::Parser` (MetadataParser.cpp + MetadataLayout.h;
+//! git history, last in 5748299). The C++ class is a thin wrapper over the
+//! C ABI in [`ffi`] (declared in `include/discrete_core.h`, section "IL2CPP
+//! global-metadata.dat parser"), so its consumers keep its API.
 //!
 //! * [`layout`] — versioned on-disk row layouts, strides and index sizes
 //!   (v24.0 / v24.1 / v24.2-5 / v27 / v29 / v31 / v32-37 / v38-39).

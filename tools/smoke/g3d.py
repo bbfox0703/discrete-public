@@ -1,18 +1,17 @@
-"""D-1 / D-2 on 32-bit Mono, third attempt - with the two harness mistakes fixed.
+"""D-1 / D-2 on 32-bit Mono.
 
 D-1 identity gate
-  Earlier attempts picked "instances" that were really inline value-type structs
-  living inside some other object, so whatIsAt correctly named the ENCLOSING
-  object's fields and the harness scored it as a miss. Worse, the check used to
-  validate a candidate (walkInstance values == ReadProcessMemory at base+offset)
-  is circular: both sides read the same base, so an inline struct passes.
-  Fix: an address is only accepted as an instance base if whatIsAt(base) itself
-  reports the class we asked for AT OFFSET 0. That is independent of anything we
-  computed, and it is exactly the claim D-1 tests.
+  A candidate "instance" can really be an inline value-type struct living inside
+  some other object; whatIsAt then correctly names the ENCLOSING object's fields.
+  Validating a candidate by walkInstance values == ReadProcessMemory at
+  base+offset cannot tell them apart: both sides read the same base, so an inline
+  struct passes. So an address is only accepted as an instance base if
+  whatIsAt(base) itself reports the class we asked for AT OFFSET 0. That is
+  independent of anything we computed, and it is exactly the claim D-1 tests.
 
 D-2 without needing a real IntPtr[]
-  The bug was a hard-coded 8 for IntPtr/UIntPtr element size, so on x86 walkArray
-  would stride 8 through a 4-byte array: half the elements, wrong values, reads
+  With a hard-coded 8 for the IntPtr/UIntPtr element size, walkArray on x86
+  strides 8 through a 4-byte array: half the elements, wrong values, reads
   past the end. On x86 sizeof(IntPtr) == sizeof(Int32) == 4, so walking a REAL
   4-byte array twice - once declared System.Int32 (control) and once declared
   System.IntPtr (the fixed path) - must agree on count and on every value, and

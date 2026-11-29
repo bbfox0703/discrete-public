@@ -6,10 +6,10 @@
   SnapshotFieldEntry, JsonDocument, ...).
 
 .DESCRIPTION
-  Confirms the Phase 29g root causes (string duplication / FieldIndex
-  doubling / JsonElement retention) BEFORE optimizing, and gives
-  before/after numbers for the acceptance target (1 snap < ~2 GB,
-  3 snaps < ~6 GB on SaGa Frontier 2 Remastered).
+  Shows how much of the heap string duplication, the FieldIndex and
+  JsonElement retention hold, and gives before/after numbers for an
+  optimization (acceptance target on SaGa Frontier 2 Remastered:
+  1 snapshot < ~2 GB, 3 snapshots < ~6 GB).
 
   IMPORTANT — profile a JIT build, NOT the shipping Native AOT build.
   dotnet-gcdump uses EventPipe heap-dump events, which CoreCLR (JIT)
@@ -124,7 +124,7 @@ if ($lines.Count -le 2) {
 Write-Host "`n-- Top $Top types (by retained size) --" -ForegroundColor White
 $lines | Select-Object -First $Top | ForEach-Object { Write-Host $_ }
 
-# Highlight the Phase 29g suspects wherever they appear in the full report.
+# Highlight the memory suspects wherever they appear in the full report.
 $suspects = @(
     'System\.String\b',
     'System\.Char\[\]',

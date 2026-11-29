@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 5 v32+ smoke — verify metadata-cli accepts synthetic
+    Verify metadata-cli accepts synthetic
     global-metadata.dat fixtures for versions v29/v31/v35/v38/v39.
 
 .DESCRIPTION
@@ -8,9 +8,8 @@
     tables), writes each to a temp file, runs `metadata-cli info` against
     it, and asserts the parsed version + table counts match expectations.
 
-    This is the "fully autonomous" leg of v32+ verification — no real Unity
-    target needed. The real-game live-smoke (Songs of Silence / v39) is
-    tracked separately as task 21d.
+    Fully autonomous: no real Unity target needed. It does not replace a
+    live smoke on a real v38/v39 game.
 
     Coverage:
       • v29 flat header (HeaderV29) — control case

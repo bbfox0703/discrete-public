@@ -1,4 +1,4 @@
-// RegistrationFinder.h — Phase D step 3. Offline counterpart to the
+// RegistrationFinder.h — offline counterpart to the
 // runtime `IL2CPPMetadataRegistration::Find()` scanner.
 //
 // Operates on PE file bytes + the parsed Image (from PEParser.h) —
@@ -9,26 +9,22 @@
 //
 // What it finds: the `Il2CppMetadataRegistration` struct's location
 // (as an RVA) inside `GameAssembly.dll`, plus the `types[]` array
-// RVA and count. Together these unlock the Phase D-4 method-pointer
+// RVA and count. Together these unlock method-pointer
 // resolution (cross-link metadata MethodDefinitions to native
 // addresses) without launching the game.
 //
-// Limitations vs the runtime scanner (deliberate, for now):
+// Limitations vs the runtime scanner (deliberate):
 //   * Validates the candidate's structural shape + types[] sampling;
-//     doesn't deref every type pointer (the runtime needs that for
-//     Il2CppType tag decode, which we can do later).
-//   * Defaults assume x64 (the only IL2CPP Windows shape in our
-//     corpus); x86 IL2CPP would need a parallel struct with 4-byte
-//     pointers — TBD when we hit a 32-bit IL2CPP target.
+//     doesn't deref every type pointer (only the runtime's Il2CppType
+//     tag decode needs that).
+//   * Assumes x64 pointers; a 32-bit IL2CPP image would need a parallel
+//     struct with 4-byte pointers.
 //
-// What actually works (verified build #500): v24.0 / v29 / v31 / v39
-// all parse cleanly with one shared 0x80-byte struct shape. The
+// One shared 0x80-byte struct shape parses v24.0 / v29 / v31 / v39: the
 // metadata.dat format version (v24 / v29 / v31 / v38 section-headers
 // / v39 variable-width indices) changes the on-disk metadata layout
-// but NOT the runtime registration struct — the runtime side stayed
-// stable across the whole span, so this offline scanner works
-// version-agnostically (same finding as Phase 5 segment 2d for the
-// in-process scanner: structural shape is version-portable).
+// but NOT the runtime registration struct, so this scanner is
+// version-agnostic (as is the in-process one).
 
 #pragma once
 

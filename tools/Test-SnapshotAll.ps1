@@ -1,22 +1,21 @@
 ﻿<#
 .SYNOPSIS
-    SnapshotBegin / snapshotChunk / snapshotEnd smoke test.
+    snapshotBegin / snapshotChunk / snapshotEnd smoke test.
 
 .DESCRIPTION
-    Exercises the new "全抓" snapshot pipe RPCs end-to-end. The Phase
-    29a-v2 redesign moves all decode work into snapshotBegin (under one
-    outer ThreadAttachGuard) so snapshotChunk is pure slicing — see
-    docs/plan.md §Phase 29a for the legacy-32-bit Mono freeze that
-    forced this redesign.
+    Exercises the "全抓" snapshot pipe RPCs end-to-end. On Mono,
+    snapshotBegin does all decode work (under one outer ThreadAttachGuard)
+    and snapshotChunk is pure slicing: attaching per chunk freezes legacy
+    32-bit Mono games.
 
     Each step prints HH:MM:SS.fff + elapsed-since-start + delta-from-last
     so you can pinpoint where time goes without relying on subjective
     feel. Chunk loop emits a per-chunk row plus running RPC latency
     stats.
 
-    Bundles Phase 27c live smoke for array element capture. Real-array
+    Also covers array element capture. Real-array
     captures (typeName has '.' or '/') are shown under "sample array
-    fields"; open-generic placeholder arrays (T[]) are now filtered at
+    fields"; open-generic placeholder arrays (T[]) are filtered at
     the DLL side and reported as a stat. Array-decode error path
     (implausible_length / header_unreadable) is reported separately as
     "array fields with errors".
@@ -40,7 +39,7 @@
     Class entries to pretty-print at the end.
 
 .PARAMETER SampleArrayFields
-    Array fields to pretty-print as Phase 27c smoke evidence.
+    Array fields to pretty-print as array-capture evidence.
 
 .PARAMETER TimeoutMs
     Pipe connect timeout. Default 60s.

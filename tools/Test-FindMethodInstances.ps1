@@ -14,7 +14,7 @@
     "Vector3" to pick `Vector3.Set(Vector3)` over `Vector3.Set(float, float, float)`.
 
 .PARAMETER ClassAssembly / Namespace / Name
-    Class to query. Defaults match Phase 18's canonical test case
+    Class to query. Defaults to a class with several overloads
     (UnityEngine.Vector3.Set on the IL2CPP path).
 
 .PARAMETER Method

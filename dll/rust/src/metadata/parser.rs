@@ -1166,7 +1166,7 @@ impl Parser {
             self.detect_v24_variant();
         }
 
-        // Phase D-5.1 — images table read, deferred until after v24
+        // Images table read, deferred until after v24
         // sub-version detection. v24.0/v24.1 headers have
         // rgctxEntriesOffset/Count between typeDefinitions and images, so
         // images stay 0/0 there. v38+ already populated them above.

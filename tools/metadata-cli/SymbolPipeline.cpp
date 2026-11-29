@@ -310,9 +310,8 @@ std::string RenderDd64(const PipelineResult& r,
         out << "    }";
     };
 
-    // Class labels (best-effort: classRva is 0 in offline mode, so we skip
-    // them here — Phase D-5 follow-up could add an Il2CppClass*-pointer-
-    // array finder to populate these). Method labels carry the load.
+    // Class labels are best-effort: classRva is 0 in offline mode, so they
+    // are skipped here. Method labels carry the load.
     for (const auto& m : r.methods) {
         emitLabel(BuildMethodLabel(m), m.addressRva);
     }

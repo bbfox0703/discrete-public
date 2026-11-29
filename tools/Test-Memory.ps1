@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 6 segment A — exercise readMemory / writeMemory / resolvePointer.
+    Exercise readMemory / writeMemory / resolvePointer.
     Backend-agnostic: works on Mono and IL2CPP variants.
 
 .DESCRIPTION

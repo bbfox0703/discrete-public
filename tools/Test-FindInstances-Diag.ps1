@@ -21,7 +21,7 @@
     `walkInstance` and characterises them so the live player can be told apart
     offline:
 
-      1. getClassRangeStats  -> region context (logged, NOT used to filter)
+      1. getClassRangeStats  -> region context (logged, never a filter)
       2. findInstances       -> all matches
       3. per match: walkInstance -> every managed field + live value
 

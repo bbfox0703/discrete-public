@@ -1,4 +1,4 @@
-// RegistrationFinder.cpp — Phase D step 3. See header for design.
+// RegistrationFinder.cpp — see header for design.
 //
 // Algorithm mirror of dll/src/il2cpp/IL2CPPMetadataRegistration.cpp's
 // `TestCandidate`, adapted for file bytes:
@@ -24,9 +24,7 @@
 //     mapped section). Plus a types[] sample: 5 spread indices
 //     deref → check Il2CppType tag byte at +10 is in [0x01..0x20].
 //
-// Output: the registration's RVA + types array RVA + count. The
-// caller (CLI subcommand or, later, Phase D-4 method resolver)
-// consumes those.
+// Output: the registration's RVA + types array RVA + count.
 
 #include "RegistrationFinder.h"
 

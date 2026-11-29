@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 5 segment 3 — call getMetadataStats and pretty-print the verdict.
+    Call getMetadataStats and pretty-print the verdict.
 
 .DESCRIPTION
     Probes the loaded metadata for stripped/obfuscated patterns. Reports the

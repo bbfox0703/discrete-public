@@ -2,10 +2,9 @@
 -- unity_invoke.lua — call managed Unity methods via the DLL pipe.
 -- ============================================================
 --
--- Phase 19e. Sibling of `unity_symbols.lua`. Closes the long-standing
--- CLAUDE.md goal:
--- invoke managed methods (Mono JIT or IL2CPP AOT) from CE Lua with
--- marshaled args + typed return values + managed-exception capture.
+-- Sibling of `unity_symbols.lua`: invoke managed methods (Mono JIT or
+-- IL2CPP AOT) from CE Lua with marshaled args + typed return values +
+-- managed-exception capture.
 --
 -- Wire spec: docs/lua-invoke.md. Same `\\.\pipe\DiscreteBfx` protocol
 -- as the sibling scripts; assumes the DLL is already injected (run
@@ -676,7 +675,7 @@ function callUnityMethod(assembly, namespace, class, method, args, opts)
             body.instance = tostring(opts.instance)
         end
     end
-    -- Phase 20-MT: run on the Unity main thread (required for engine methods
+    -- Run on the Unity main thread (required for engine methods
     -- that touch the scene graph, e.g. Transform.set_position).
     local rpcTimeoutMs = tonumber(opts.rpcTimeoutMs)
     if opts.mainThread then
@@ -875,16 +874,16 @@ end
 
 -- ---------- Inspector field write-back ---------------------
 --
--- setField / setInstanceField wrap the new setInstanceField pipe RPC
+-- setField / setInstanceField wrap the setInstanceField pipe RPC
 -- (spec: docs/pipe-protocol.md §"setInstanceField"). Inverse of the
 -- per-field read in walkInstance — given a field's storage address +
 -- wire type + a typed value, writes sizeof(type) bytes through the DLL's
 -- SEH-protected SafeWriteBytes.
 --
--- v1 scope: primitives (bool / int8..int64 / uint8..uint64 / float /
--- double / char) plus raw address. Reference-type writes
--- (System.String, object pointer) are deferred to v2 — they need
--- mono_string_new / il2cpp_string_new plus proper GC-root marshaling.
+-- Writable types: primitives (bool / int8..int64 / uint8..uint64 / float /
+-- double / char) plus raw address. Reference types (System.String, object
+-- pointer) are not: they need mono_string_new / il2cpp_string_new plus
+-- proper GC-root marshaling.
 --
 -- The DLL accepts both shortform wire tags ("int32") and CLR-style names
 -- ("System.Int32") — pass whatever the walkInstance row gave you.

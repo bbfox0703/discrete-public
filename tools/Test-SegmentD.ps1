@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 6 segment D — exercise registerSymbol / lookupSymbol / listSymbols /
+    Exercise registerSymbol / lookupSymbol / listSymbols /
     monoGetVTable / getEnumValues.
 
 .DESCRIPTION

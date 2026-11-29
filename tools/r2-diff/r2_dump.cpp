@@ -1,11 +1,9 @@
-// r2_dump.cpp — Phase R2 regression driver (r2-dump.exe, never shipped).
+// r2_dump.cpp — regression driver for the Rust kernels (r2-dump.exe, never
+// shipped).
 //
-// Until R2 closed this source was built twice -- against the Rust ports and
-// against the legacy C++ -- and tools/verify/r2_rust_diff.py required
-// byte-identical output. The legacy flavour is gone (git history, last in
-// aae48d3); tools/verify/r2_golden.py now compares r2-dump's output with
-// hashes recorded from that proven output. It calls ONLY the public C++
-// APIs of the four R2 modules:
+// tools/verify/r2_golden.py compares r2-dump's output with hashes recorded
+// from output proven byte-identical to the legacy C++ (git history, last in
+// aae48d3). It calls ONLY the public C++ APIs of the four modules:
 //   Discrete::Aob::BuildPattern
 //   Discrete::GroupMatch::HasDistinctAssignment / ResolveAssignment
 //   Discrete::ValueRefine::CompareCandidateForRefine

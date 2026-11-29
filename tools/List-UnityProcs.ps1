@@ -9,9 +9,8 @@
 
     The Arch column distinguishes 32-bit (x86, WOW64) from 64-bit (x64)
     targets — Test-Handshake.ps1 / Inject-Dll.ps1 auto-route 32-bit
-    targets through dist\x86\inject-x86.exe + dist\x86\Discrete-Mono.dll
-, but you should still notice the column so you know
-    which DLL is going to load.
+    targets through dist\x86\inject-x86.exe + dist\x86\Discrete-Mono.dll,
+    but check the column so you know which DLL is going to load.
 
     Use the reported PID as input to .\tools\Test-Handshake.ps1.
 

@@ -1,12 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Phase 20-MT stress smoke — sustained callMethod burst with both
-    main_thread=false (legacy worker-thread path) and main_thread=true
-    (new dispatcher path). Side-by-side latency + game-freeze comparison.
+    Main-thread dispatcher stress smoke — sustained callMethod burst with both
+    main_thread=false (worker-thread path) and main_thread=true
+    (dispatcher path). Side-by-side latency + game-freeze comparison.
 
 .DESCRIPTION
-    Designed to surface the Phase 20a freeze (~2048 sustained Unity icalls
-    locked up SaGa F2R). The user runs this against a live Unity game with
+    Designed to surface the freeze that sustained Unity icalls from a worker
+    thread can cause (~2048 of them lock up SaGa F2R). The user runs this
+    against a live Unity game with
     DiscreteUI / Test-Handshake already injected; the script:
 
       1. Sends `getDispatcherStats` to verify the hook is installed +

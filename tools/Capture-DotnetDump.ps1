@@ -2,8 +2,7 @@
 .SYNOPSIS
   Capture a full managed-heap dump of the running DiscreteUI with
   dotnet-dump and print a `dumpheap -stat` type histogram (NO object cap, unlike
-  dotnet-gcdump which truncates at 10,000,000 objects). Resolves the FieldIndex
-  weight question the truncated gcdump left open.
+  dotnet-gcdump which truncates at 10,000,000 objects).
 
 .DESCRIPTION
   dotnet-gcdump caps collection at 10M objects, so on a multi-GB heap it only
@@ -51,7 +50,7 @@ param(
 $ErrorActionPreference = 'Stop'
 function Write-Section($text) { Write-Host "`n=== $text ===" -ForegroundColor Cyan }
 
-# Phase 29g suspect types — the regex used to highlight rows in dumpheap -stat.
+# Memory-suspect types — the regex that highlights rows in dumpheap -stat.
 $suspectPattern = @(
     'System\.String\b',
     'System\.Char\[\]',

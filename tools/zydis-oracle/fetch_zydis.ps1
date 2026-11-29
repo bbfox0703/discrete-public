@@ -4,9 +4,9 @@
 
 .DESCRIPTION
     The Rust decoder adapter (dll/rust/src/chain/decode.rs) reproduces what
-    Zydis 5.0 at commit 17bc6fb said for the legacy C++ chain detector and
-    instance-field xref scan. This oracle proves that against THAT Zydis, so the
-    commit is pinned here, independent of the DLL build (which no longer uses
+    Zydis 5.0 at 17bc6fb says for the chain detector and the instance-field
+    xref scan. This oracle proves that against THAT Zydis, so the
+    revision is pinned here, independent of the DLL build (which does not use
     Zydis).
 
     Idempotent: a clone already on the pin with its nested submodules intact is

@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn terminal_trim_mono_getter() {
-        // AobPattern.h: a 24-byte Mono getter asked for 48 bytes used to sign
+        // AobPattern.h: a 24-byte Mono getter asked for 48 bytes must not sign
         // its JIT bookkeeping tail `C3 01 04 01 00 04 02 00 00 …`.
         let getter = "48 83 EC 08 48 89 0C 24 48 8B 05 10 20 30 40 48 8B 40 10 48 83 C4 08 C3";
         let tail = "01 04 01 00 04 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00";

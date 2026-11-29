@@ -5,8 +5,8 @@
 //   into a 32-bit target from an x64 process is fragile: the remote
 //   LoadLibraryW lives in WOW64's kernel32.dll, not the x64 one, and the
 //   thread-handle exit code can't carry a 32-bit HMODULE value back through
-//   the x64 thread API cleanly. The robust pattern (used by BepInEx,
-//   MelonLoader, etc.) is to spawn a tiny x86 helper that does the inject
+//   the x64 thread API cleanly. The robust pattern (BepInEx and MelonLoader
+//   do the same) is to spawn a tiny x86 helper that does the inject
 //   from same-bitness world. That's this tool.
 //
 // Usage:

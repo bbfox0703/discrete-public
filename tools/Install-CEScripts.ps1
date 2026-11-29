@@ -92,11 +92,9 @@ Write-Info ("Source mode: {0}" -f $Mode)
 # ---------------------------------------------------------------------------
 # Build file list per mode
 #
-# Lua scripts are picked up by glob (`*.lua`) — matches the same convention
-# `build.ps1`'s dist-copy step uses, so any new script the project adds gets
-# deployed automatically without touching this file. Earlier hardcoded list
-# was missing `unity_addrfind.lua` AND `unity_invoke.lua`
-#, forcing manual copies. DLL names stay enumerated since we
+# Lua scripts are picked up by glob (`*.lua`) — the same convention the dist
+# copy uses — so a new script is deployed without touching this file. DLL
+# names are enumerated since we
 # only ship two specific backend DLLs (the dist tree contains other DLLs
 # we don't want to deploy into CE — Skia, HarfBuzz, Avalonia native libs).
 # ---------------------------------------------------------------------------

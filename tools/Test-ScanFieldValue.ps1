@@ -3,7 +3,7 @@
     Unity-aware value scan (scanFieldValue) smoke test.
 
 .DESCRIPTION
-    Exercises the new `scanFieldValue` pipe RPC in both modes:
+    Exercises the `scanFieldValue` pipe RPC in both modes:
       * global       — walks committed RW pages and filters non-managed
                        hits via whatIsAt. Slower First Scan
                        but no class hint required.

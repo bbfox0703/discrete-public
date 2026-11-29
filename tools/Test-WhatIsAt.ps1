@@ -6,9 +6,8 @@
     Strategy A backward scan: given any address, walk backwards in 8-byte
     strides looking for a managed object header (first qword == valid
     runtime class pointer / Mono vtable). Reports the containing instance
+    runtime class pointer / Mono vtable). Reports the containing instance
     + class + raw offset, plus the declared field whose
-    [offset, offset+size) range contains the queried offset.
-
     The script first calls findInstances on a target class to obtain a
     real instance address, then probes a series of offsets within that
     instance (the base, +0x8, +0x10, ...) to verify the lookup correctly

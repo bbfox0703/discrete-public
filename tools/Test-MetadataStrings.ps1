@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Dumps a window of string literals from global-metadata.dat (Phase 5 / IL2CPP).
+    Dumps a window of string literals from global-metadata.dat (IL2CPP).
 
 .DESCRIPTION
     Calls the il2cppGetMetadataStrings pipe command. Assumes the IL2CPP DLL is
