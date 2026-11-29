@@ -94,16 +94,17 @@ public static partial class CeXmlExporter
                   varType: PointerVartype(options), showAsHex: true);
 
         // Inherited fields first, then self's declared fields.
+        List<FieldEntry> layout = TemplateExportHelpers.ChainFields(self, ancestors);
         if (ancestors is { Count: > 0 })
         {
             foreach (GetClassInfoResult anc in ancestors)
                 await EmitFieldsAsync(sb, "      ", idGen, anc, isInherited: true,
                                       assemblyName, options, lookup, visited,
-                                      currentDepth: 0, ct).ConfigureAwait(false);
+                                      currentDepth: 0, ct, layout: layout).ConfigureAwait(false);
         }
         await EmitFieldsAsync(sb, "      ", idGen, self, isInherited: false,
                               assemblyName, options, lookup, visited,
-                              currentDepth: 0, ct).ConfigureAwait(false);
+                              currentDepth: 0, ct, layout: layout).ConfigureAwait(false);
 
         CloseGroup(sb, "    ");
 
@@ -191,7 +192,9 @@ public static partial class CeXmlExporter
             foreach (WalkedField wf in rootFields)
                 await EmitWalkedFieldLiveAsync(sb, "      ", idGen, wf, assemblyName,
                                                options, live, visited,
-                                               currentDepth: 0, ct).ConfigureAwait(false);
+                                               currentDepth: 0, ct,
+                                               room: TemplateExportHelpers.RoomAt(rootFields, wf.Offset))
+                    .ConfigureAwait(false);
         }
 
         CloseGroup(sb, "    ");
@@ -298,9 +301,10 @@ public static partial class CeXmlExporter
         string?            assemblyName,
         ExportOptions      options,
         IClassInfoLookup?  lookup,
-        CancellationToken  ct = default)
+        CancellationToken  ct = default,
+        IReadOnlyList<FieldEntry>? layout = null)
         => RenderFieldsAsync(baseAddress, new[] { field }, declaringClass,
-                             assemblyName, options, lookup, ct);
+                             assemblyName, options, lookup, ct, layout);
 
     /// <summary>
     /// Multi-field variant of <see cref="RenderFieldAsync"/> — emits one
@@ -310,6 +314,8 @@ public static partial class CeXmlExporter
     /// multi-selected rows (Ctrl/Shift-click); single-element input matches
     /// the single-field shape byte-for-byte so the legacy path is unaffected.
     /// </summary>
+    /// <param name="layout">The fields of every class of the object, where the caller has
+    /// them: what bounds a field of unknown width.</param>
     public static async Task<string> RenderFieldsAsync(
         string                     baseAddress,
         IReadOnlyList<FieldEntry>  fields,
@@ -317,7 +323,8 @@ public static partial class CeXmlExporter
         string?                    assemblyName,
         ExportOptions              options,
         IClassInfoLookup?          lookup,
-        CancellationToken          ct = default)
+        CancellationToken          ct = default,
+        IReadOnlyList<FieldEntry>? layout = null)
     {
         if (fields is null || fields.Count == 0)
             throw new ArgumentException("at least one field required", nameof(fields));
@@ -343,13 +350,16 @@ public static partial class CeXmlExporter
         // resolves correctly without polluting the user's existing CE table.
         OpenGroup(sb, "    ", idGen, rootName, baseAddress,
                   offsets: null, collapsed: false, varType: PointerVartype(options), showAsHex: true);
+        List<FieldEntry> known = TemplateExportHelpers.ChainFields(declaringClass, null);
+        known.AddRange(fields);
+        if (layout is not null) known.AddRange(layout);
         foreach (FieldEntry field in fields)
         {
             await EmitOneFieldAsync(sb, "      ", idGen, field,
                                     isInherited: false, assemblyName,
                                     options, lookup, visited,
                                     currentDepth: 0, ct,
-                                    room: TemplateExportHelpers.RoomAt(declaringClass.Fields ?? fields, field.Offset))
+                                    room: TemplateExportHelpers.RoomAt(known, field.Offset))
                 .ConfigureAwait(false);
         }
         CloseGroup(sb, "    ");
@@ -366,16 +376,20 @@ public static partial class CeXmlExporter
         GetClassInfoResult info, bool isInherited,
         string? assemblyName, ExportOptions options,
         IClassInfoLookup? lookup, HashSet<string> visited,
-        int currentDepth, CancellationToken ct, int offsetAdjust = 0)
+        int currentDepth, CancellationToken ct, int offsetAdjust = 0,
+        IReadOnlyList<FieldEntry>? layout = null)
     {
         if (info.Fields is not { Count: > 0 } fields) return;
+        // The rest of the inheritance chain, where it is known: a derived class's first field
+        // follows its base's last one.
+        layout ??= fields;
         foreach (FieldEntry f in fields.Where(x => !x.Static))
         {
             ct.ThrowIfCancellationRequested();
             await EmitOneFieldAsync(sb, indent, ids, f, isInherited,
                                     assemblyName, options, lookup, visited,
                                     currentDepth, ct, offsetAdjust,
-                                    TemplateExportHelpers.RoomAt(fields, f.Offset)).ConfigureAwait(false);
+                                    TemplateExportHelpers.RoomAt(layout, f.Offset)).ConfigureAwait(false);
         }
     }
 
@@ -386,7 +400,8 @@ public static partial class CeXmlExporter
     /// reference classes (<c>Offsets=[0]</c> deref group). Contiguous
     /// collections (<c>T[]</c> and <c>List&lt;T&gt;</c>) emit proper
     /// SZARRAY (<c>4*ptr</c>) and <c>_items</c> (<c>2*ptr</c>) pointer chains.
-    /// <paramref name="room"/> is the distance to the next field: no leaf is wider.
+    /// <paramref name="room"/> is the distance to the next field: no leaf whose width is a
+    /// guess is wider.
     /// </summary>
     private static async Task EmitOneFieldAsync(
         StringBuilder sb, string indent, IdGen ids,
@@ -452,15 +467,15 @@ public static partial class CeXmlExporter
 
         // Ambiguous type: classify via lookup even at the depth cap and whatever the
         // namespace, so an enum or ValueType struct is never mis-emitted as a deref.
-        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
-            f.Type, assemblyName, ptr,
+        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyFieldAsync(
+            f, assemblyName, ptr,
             TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
 
         switch (tc.Category)
         {
         case TemplateExportHelpers.TypeCategory.Enum:
         case TemplateExportHelpers.TypeCategory.KnownValue:
-            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, addr, Math.Min(tc.SafeSize, room), options);
+            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, addr, tc.SafeSize, options);
             return;
 
         case TemplateExportHelpers.TypeCategory.ValueStruct:
@@ -487,7 +502,7 @@ public static partial class CeXmlExporter
             {
                 // Not expanded: an inline leaf of the struct's own size (NO Offsets=[0]).
                 int size = (await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false)).SafeSize;
-                EmitTypedValue(sb, indent, ids, desc, null, addr, Math.Min(size, room), options);
+                EmitTypedValue(sb, indent, ids, desc, null, addr, size, options);
             }
             return;
 
@@ -525,15 +540,11 @@ public static partial class CeXmlExporter
         CloseGroup(sb, indent);
     }
 
-    /// <summary>Inline layout of a classified value struct, size 0 when it is not known.</summary>
-    private static async Task<TemplateExportHelpers.InlineLayout> MeasureStructAsync(
+    private static Task<TemplateExportHelpers.InlineLayout> MeasureStructAsync(
         TemplateExportHelpers.TypeClass tc, string? assemblyName, int ptr,
         IClassInfoLookup? lookup, CancellationToken ct)
-        => tc.LayoutKnown
-            ? await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                tc.Info!, assemblyName, ptr,
-                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)
-            : new TemplateExportHelpers.InlineLayout(0, 1);
+        => TemplateExportHelpers.LayoutOfAsync(
+            tc, assemblyName, ptr, TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct);
 
     private static async Task EmitTemplateCollectionAsync(
         StringBuilder sb, string indent, IdGen ids,

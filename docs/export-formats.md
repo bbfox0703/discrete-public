@@ -91,7 +91,9 @@ Each field is classified by `WalkedFieldKind` and rendered:
 - **Scalar** (`int`, `float`, `bool`, `enum`): `<VariableType>`
   matching CE's primitive types (`4 Bytes`, `Float`, `Byte`, etc.).
   Enum fields use the underlying integer type, engine and BCL enums
-  (`UnityEngine.KeyCode`, `System.DayOfWeek`) included.
+  (`UnityEngine.KeyCode`, `System.DayOfWeek`) included. When it cannot be told, the
+  record is as wide as the reported size, else as the room to the next field up to 4
+  bytes, else one byte.
 - **Pointer** (managed reference type): wrapped in a `GroupHeader`
   entry with `<Offsets><Offset>0</Offset></Offsets>` for the deref.
   If `Drilldown depth > 0`, a child `<CheatEntries>` block walks the
@@ -104,9 +106,18 @@ Each field is classified by `WalkedFieldKind` and rendered:
   geometry / color structs expand; any other engine / BCL value
   (`LayerMask`, `System.Decimal`, `Nullable<T>`, …) is one inline leaf of its
   own size — `Array of byte` with a `<ByteLength>` when no CE integer type fits. So is
-  a struct at the depth cap. A value whose size is not known (an open generic, a class
-  that does not resolve) is one `Byte`, marked `(size unknown)` in verbose mode: a record
-  never reaches past the field it stands for, so editing it cannot change the next one.
+  a struct at the depth cap. A record never reaches past the value it stands for, so
+  editing it cannot change the next one:
+  - the size the runtime reports (`value_size` in
+    [pipe-protocol.md](pipe-protocol.md)) is taken as it is;
+  - without one, the size is what the members certainly occupy: no trailing padding
+    (a `Pack` is not on the wire), and one byte for a member whose class does not
+    resolve;
+  - with neither (an open generic, a class that does not resolve) it is one `Byte`,
+    marked `(size unknown)` in verbose mode;
+  - a size that is known stands even where another field lies inside it: that is a
+    member of the same explicit layout, not a neighbour. Only a guessed width ends at
+    the next field, and the next field may belong to a base or a derived class.
 - **Unknown type**: every type that is not a built-in is looked up by name,
   whatever its namespace, only to tell a value from a reference. An engine /
   BCL type that cannot be resolved stays a pointer-sized leaf: it may be a
@@ -377,8 +388,11 @@ Key differences from the single-class `.h`:
   padding included) and are held by value (`Game_Stat stat;`); an enum is
   `enum class Game_Kind : uint8_t {};`. Either is written before the first struct
   that holds it, so it may appear under another assembly's banner; its own place
-  then says `is defined above`. A value type that is larger than the room its field
-  has is a comment. Engine value types other than the math structs are bytes.
+  then says `is defined above`. A struct's size is the reported one, else that of its
+  resolved members, bounded by the least room a field of it has; a type outside the
+  dumped assemblies (an engine enum) is the shape the runtime reports for the field,
+  else the bytes it has room for. A guess never makes a struct larger. Engine value
+  types other than the math structs are bytes.
 - **No flattened inheritance**: each struct declares only its own
   declared fields, with a `// inherits <Parent>` banner so the
   reader walks the chain manually. Avoids the depth-first explosion

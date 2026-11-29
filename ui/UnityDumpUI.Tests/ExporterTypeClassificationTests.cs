@@ -275,13 +275,13 @@ public class ExporterTypeClassificationTests
         XDocument xml = await CeXml(hero, lookup, depth: 4);
         XElement inner = Entry(xml, "inner :");
         Assert.Null(inner.Element("Offsets"));
-        Assert.Equal("16", (string?)inner.Element("ByteLength"));
+        Assert.Equal("12", (string?)inner.Element("ByteLength"));   // its members; the padding is not certain
         Assert.NotNull(Entry(xml, "next :").Element("Offsets"));   // a reference cycle stays a deref
 
         XDocument csx = await Csx(hero, lookup, depth: 4);
         XElement csxInner = Elem(csx, "inner");
         Assert.Equal("Array of byte", (string?)csxInner.Attribute("Vartype"));
-        Assert.Equal("16", (string?)csxInner.Attribute("Bytesize"));
+        Assert.Equal("12", (string?)csxInner.Attribute("Bytesize"));
     }
 
     [Fact]

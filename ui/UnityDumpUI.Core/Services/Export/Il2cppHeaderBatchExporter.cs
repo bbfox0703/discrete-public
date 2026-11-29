@@ -89,6 +89,7 @@ public static class Il2cppHeaderBatchExporter
                         Parent    = row.Parent,
                         Fields    = row.Fields,
                         Methods   = row.Methods,
+                        ValueSize = row.ValueSize,
                     });
             }
         }
@@ -202,6 +203,8 @@ public static class Il2cppHeaderBatchExporter
         private string[] _names = Array.Empty<string>();
         private State[] _state = Array.Empty<State>();
         private int[] _size = Array.Empty<int>();
+        // Per value type without a reported size: the rooms the fields of it have.
+        private readonly Dictionary<int, HashSet<int>> _rooms = new();
 
         private readonly StringBuilder _body = new(64 * 1024);
         private bool _usesMath;
@@ -227,6 +230,7 @@ public static class Il2cppHeaderBatchExporter
             {
                 Namespace = ns ?? string.Empty, Name = name,
                 Parent = info.Parent, Fields = info.Fields, Methods = info.Methods,
+                ValueSize = info.ValueSize,
             };
             _pool.Add((_sections[^1].Assembly, fqn, info));
             _byInfo[info] = entry;
@@ -243,6 +247,7 @@ public static class Il2cppHeaderBatchExporter
                 _pool.Select(p => new Il2cppHeaderNames.Entry(p.Assembly, p.Info.Namespace, p.Info.Name)).ToList());
             _state = new State[_pool.Count];
             _size  = new int[_pool.Count];
+            MeasureRooms();
 
             int failed = 0;
             foreach (Section s in _sections)
@@ -286,6 +291,30 @@ public static class Il2cppHeaderBatchExporter
                     new BatchStats(assembliesScanned, _pool.Count, failed, _methods, _fields));
         }
 
+        // What the holders of a value type say about its size: the field's reported size, else
+        // the room it has.
+        private void MeasureRooms()
+        {
+            foreach ((string assembly, _, GetClassInfoResult info) in _pool)
+            {
+                if (info.Fields is not { Count: > 0 } all) continue;
+                List<FieldEntry> fields = all.Where(f => !f.Static && f.Offset >= 0).OrderBy(f => f.Offset).ToList();
+                for (int i = 0; i < fields.Count; ++i)
+                {
+                    FieldEntry f = fields[i];
+                    if (string.IsNullOrEmpty(f.Type) || Find(assembly, string.Empty, f.Type) is not { } type
+                        || type.ValueSize is > 0 || !TemplateExportHelpers.IsValueTypeClass(type)) continue;
+                    if (f.ValueSize is > 0) { type.ValueSize = f.ValueSize; continue; }
+                    int j = i + 1;
+                    while (j < fields.Count && fields[j].Offset == f.Offset) ++j;
+                    if (j == fields.Count) continue;
+                    int entry = _byInfo[type];
+                    if (!_rooms.TryGetValue(entry, out HashSet<int>? rooms)) _rooms[entry] = rooms = new HashSet<int>();
+                    rooms.Add(fields[j].Offset - f.Offset);
+                }
+            }
+        }
+
         // Write entry's definition, its by-value members' definitions first.
         private void Emit(int entry, string sectionAssembly, CancellationToken ct)
         {
@@ -317,15 +346,30 @@ public static class Il2cppHeaderBatchExporter
                 invalid = instance.Count - sorted.Count;
 
                 TemplateExportHelpers.ClassResolver resolve = ResolverFor(assembly);
-                // Every class is in memory, so these complete synchronously.
+                // Every class is in memory, so these complete synchronously. The size of a value
+                // type nobody reported is that of its members, resolved ones only: a guess would
+                // push the members of every struct that holds it.
+                int size = 0;
+                int? limit = null;
+                if (isValue)
+                {
+                    TemplateExportHelpers.InlineLayout il = TemplateExportHelpers
+                        .ComputeInlineStructLayoutAsync(info, assembly, _ptr, resolve, ct).GetAwaiter().GetResult();
+                    size = info.ValueSize is int vs and > 0 ? vs
+                        : TemplateExportHelpers.AlignUp(il.SafeSize, il.SafeAlign);
+                    limit = size;
+                    // A room smaller than the members is an overlap in the holder, not a bound.
+                    if (info.ValueSize is not > 0 && _rooms.TryGetValue(entry, out HashSet<int>? rooms)
+                        && rooms.Where(r => r >= il.SafeSize).DefaultIfEmpty(0).Min() is > 0 and int bound)
+                    {
+                        size  = Math.Min(size, bound);
+                        limit = bound;
+                    }
+                }
                 CHeader.ResolvedField[] resolved = CHeader.ResolveAsync(
-                    sorted, assembly, _ptr, resolve, tc => NameValueType(tc, sectionAssembly, ct), ct)
+                    sorted, assembly, _ptr, resolve, tc => NameValueType(tc, sectionAssembly, ct), ct, limit)
                     .GetAwaiter().GetResult();
-                int minSize = isValue
-                    ? TemplateExportHelpers.ComputeInlineStructLayoutAsync(info, assembly, _ptr, resolve, ct)
-                        .GetAwaiter().GetResult().Size
-                    : 0;
-                layout = CHeader.LayOut(sorted, resolved, sections: false, minSize);
+                layout = CHeader.LayOut(sorted, resolved, sections: false, minSize: size);
                 _size[entry] = layout.Size;
                 _usesMath |= layout.UsesUnityMath;
                 _fields += layout.Members.Count;

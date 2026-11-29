@@ -133,6 +133,7 @@ public static class CsxExporter
         var body = new StringBuilder(2048);
         int totalSize = 0;
 
+        List<FieldEntry> layout = TemplateExportHelpers.ChainFields(self, ancestors);
         if (ancestors is { Count: > 0 })
         {
             foreach (GetClassInfoResult anc in ancestors)
@@ -141,7 +142,7 @@ public static class CsxExporter
                     body, "      ", anc, isInherited: true,
                     baseOffset: 0, offsetAdjust: 0, namePrefix: null,
                     assemblyName, options, lookup, visited,
-                    currentDepth: 0, ptr, ct).ConfigureAwait(false);
+                    currentDepth: 0, ptr, ct, layout).ConfigureAwait(false);
                 if (end > totalSize) totalSize = end;
             }
         }
@@ -149,7 +150,7 @@ public static class CsxExporter
             body, "      ", self, isInherited: false,
             baseOffset: 0, offsetAdjust: 0, namePrefix: null,
             assemblyName, options, lookup, visited,
-            currentDepth: 0, ptr, ct).ConfigureAwait(false);
+            currentDepth: 0, ptr, ct, layout).ConfigureAwait(false);
         if (selfEnd > totalSize) totalSize = selfEnd;
 
         OpenStructure(sb, "  ", structName, totalSize);
@@ -224,7 +225,8 @@ public static class CsxExporter
         int baseOffset, int offsetAdjust, string? namePrefix,
         string? assemblyName, ExportOptions options,
         IClassInfoLookup? lookup, HashSet<string> visited,
-        int currentDepth, int ptr, CancellationToken ct)
+        int currentDepth, int ptr, CancellationToken ct,
+        IReadOnlyList<FieldEntry>? layout = null)
     {
         if (info.Fields is not { Count: > 0 } fields) return baseOffset;
         string declaredIn = DeclaredInLabel(info);
@@ -239,7 +241,7 @@ public static class CsxExporter
                 ? $"{fieldName} : {f.Type ?? "?"}  (inherited from {declaredIn})"
                 : $"{fieldName} : {f.Type ?? "?"}";
 
-            int room = TemplateExportHelpers.RoomAt(fields, f.Offset);   // no element is wider
+            int room = TemplateExportHelpers.RoomAt(layout ?? fields, f.Offset);   // bounds a guessed width
             ManagedTypeShape shape = UnityTypeMap.Resolve(f.Type);
 
             // 1. Known primitive / non-pointer scalar (math structs expand to components).
@@ -299,14 +301,14 @@ public static class CsxExporter
             // 4. Ambiguous type: classify via lookup even at the depth cap and whatever
             //    the namespace, so an enum or ValueType struct never emits
             //    Vartype="Pointer".
-            TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
-                f.Type, assemblyName, ptr,
+            TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyFieldAsync(
+                f, assemblyName, ptr,
                 TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
 
             if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                             or TemplateExportHelpers.TypeCategory.KnownValue)
             {
-                int vsz = Math.Min(tc.SafeSize, room);
+                int vsz = tc.SafeSize;
                 EmitInlineValue(sb, indent, fieldOffset, tc.ScalarType, vsz, desc);
                 if (fieldOffset + vsz > maxEnd) maxEnd = fieldOffset + vsz;
                 continue;
@@ -339,7 +341,7 @@ public static class CsxExporter
                     }
                 }
                 // Empty, or of unknown size: one byte, the least a value takes.
-                sz = Math.Min(Math.Max(sz, 1), room);
+                sz = Math.Max(sz, 1);
                 EmitFlat(sb, indent, fieldOffset, "Array of byte", sz, desc, "hexadecimal");
                 if (fieldOffset + sz > maxEnd) maxEnd = fieldOffset + sz;
                 continue;
@@ -396,15 +398,11 @@ public static class CsxExporter
         return maxEnd;
     }
 
-    /// <summary>Inline layout of a classified value struct, size 0 when it is not known.</summary>
-    private static async Task<TemplateExportHelpers.InlineLayout> MeasureStructAsync(
+    private static Task<TemplateExportHelpers.InlineLayout> MeasureStructAsync(
         TemplateExportHelpers.TypeClass tc, string? assemblyName, int ptr,
         IClassInfoLookup? lookup, CancellationToken ct)
-        => tc.LayoutKnown
-            ? await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                tc.Info!, assemblyName, ptr,
-                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)
-            : new TemplateExportHelpers.InlineLayout(0, 1);
+        => TemplateExportHelpers.LayoutOfAsync(
+            tc, assemblyName, ptr, TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct);
 
     /// <summary>One flat element for an inline value: typed when
     /// <paramref name="scalarType"/> names a CLR primitive, else opaque bytes.</summary>

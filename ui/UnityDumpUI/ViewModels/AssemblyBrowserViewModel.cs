@@ -719,6 +719,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
             }
         }
         if (entries.Count == 0) return;
+        var layout = new List<FieldEntry>();
+        foreach (GetClassInfoResult info in _currentChain)
+            if (info.Fields is not null) layout.AddRange(info.Fields);
 
         string assembly = SelectedAssembly?.Name ?? "Assembly";
 
@@ -733,7 +736,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
             CopyCeXmlProgress = "exporting…";
             string xml = await CeXmlExporter.RenderFieldsAsync(
                 CeXmlBaseAddress, entries, declaring, assembly,
-                CurrentExportOptions, _backend, ct).ConfigureAwait(true);
+                CurrentExportOptions, _backend, ct, layout).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
             bool copied = await ClipboardCopy.ReportAsync(

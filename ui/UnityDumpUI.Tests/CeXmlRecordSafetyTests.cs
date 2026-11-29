@@ -51,6 +51,8 @@ public class CeXmlRecordSafetyTests
             return this;
         }
 
+        public GetClassInfoResult ClassInfo(string ns, string name) => _classes[$"{ns}.{name}"];
+
         public Task<GetClassInfoResult?> GetClassInfoAsync(string a, string ns, string n, CancellationToken ct = default)
             => Task.FromResult(_classes.TryGetValue($"{ns}.{n}", out GetClassInfoResult? c) ? c : null);
         public Task<ReadMemoryResult> ReadMemoryAsync(string address, int size, CancellationToken ct = default)
@@ -257,7 +259,7 @@ public class CeXmlRecordSafetyTests
     [InlineData("Game.Three", 3)]
     [InlineData("Game.Four", 4)]
     [InlineData("Game.Twelve", 12)]
-    [InlineData("Game.Elsewhere", 8)]          // 4 known bytes, then a member of unknown type: at least 5, aligned to 4
+    [InlineData("Game.Elsewhere", 5)]          // 4 known bytes, then a member of unknown type
     [InlineData("Game.Open<System.Int32>", 1)] // unknown layout
     [InlineData("Game.Missing", 1)]            // unresolved
     [InlineData("Unity.Collections.Handle", 2)]
@@ -278,6 +280,190 @@ public class CeXmlRecordSafetyTests
                 Assert.Equal(width, Width(s));
             }
         }
+    }
+
+    // Pack = 1, 5 bytes: only the runtime can say that no padding follows.
+    private static FakeLive Packed(int? valueSize = null)
+    {
+        FakeLive live = new FakeLive().Class("Game", "Packed", "ValueType",
+            F("a", "System.Int32", 0x10), F("b", "System.Byte", 0x14));
+        if (valueSize is not null) live.ClassInfo("Game", "Packed").ValueSize = valueSize;
+        return live;
+    }
+
+    [Fact]
+    public async Task APackedStruct_HasNoTrailingPadding_WhereverItIs()
+    {
+        FakeLive live = Packed().Root(8,
+            W("p", "Game.Packed", 0x20, valueType: true), W("next", "System.Byte", 0x25, value: "1", valueType: true),
+            W("last", "Game.Packed", 0x28, valueType: true));
+        XDocument xml = await Live(live, ExportOptions.Defaults with { DrilldownDepth = 0 });
+        Assert.Equal(5, Width(Entry(xml, "p :")));
+        Assert.Equal(5, Width(Entry(xml, "last")));
+
+        // The last field of a class: a derived class's first field may follow at +5.
+        var hero = new GetClassInfoResult
+        {
+            Namespace = "Game", Name = "Hero", Fields = new List<FieldEntry> { F("last", "Game.Packed", 0x20) },
+        };
+        ExportOptions o = ExportOptions.Defaults with { DrilldownDepth = 0 };
+        Assert.Equal(5, Width(Entry(await Template(hero, Packed(), o), "last")));
+        string csx = await CsxExporter.RenderAsync(hero, null, "Assembly-CSharp", o, Packed(), TestContext.Current.CancellationToken);
+        Assert.Contains("Bytesize=\"5\"", csx);
+
+        FakeLive fill = Packed()
+            .Class("Game", "Unit", "Object", F("last", "Game.Packed", 0x10))
+            .Root(8, W("arr", "Game.Unit[]", 0x20, ptr: "0x0000000000500000"))
+            .Array("0x0000000000500000", NullSlot());
+        Assert.Equal(5, Width(Entry(await Live(fill, ExportOptions.Defaults with { DrilldownDepth = 2, FillEmptyArraySlots = true }), "last")));
+    }
+
+    private static WalkArrayResult NullSlot() => new()
+    {
+        Length = 1, Count = 1, IsPointer = true, ElementSize = 8, ElementClassName = "Unit",
+        DataAddress = "0x0000000000500020",
+        Elements = new List<WalkedArrayElement> { new() { Index = 0, Address = "0x0000000000500020", Ptr = Null } },
+    };
+
+    [Fact]
+    public async Task TheRuntimesSize_IsTaken_FromTheClassOrTheField()
+    {
+        ExportOptions o = ExportOptions.Defaults with { DrilldownDepth = 0 };
+        WalkedField byField = W("f", "Game.Missing", 0x20, valueType: true);
+        byField.ValueSize = 3;
+        WalkedField generic = W("g", "Game.Open<System.Int32>", 0x24, valueType: true);
+        generic.ValueSize = 16;
+        FakeLive live = Packed(8).Class("Game", "Open`1", "ValueType", F("v", "T", 0))
+            .Root(8, byField, generic, W("c", "Game.Packed", 0x40, valueType: true));
+        XDocument xml = await Live(live, o);
+        Assert.Equal(3, Width(Entry(xml, "f :")));
+        Assert.Equal(16, Width(Entry(xml, "g :")));
+        Assert.Equal(8, Width(Entry(xml, "c :")));   // the padding is certain now
+
+        var hero = new GetClassInfoResult
+        {
+            Namespace = "Game", Name = "Hero",
+            Fields = new List<FieldEntry>
+            {
+                new() { Name = "key", Type = "UnityEngine.KeyCode", Offset = 0x20, IsEnum = true, IsValueType = true, UnderlyingType = "System.Int16", ValueSize = 2 },
+                new() { Name = "odd", Type = "UnityEngine.Odd", Offset = 0x22, IsEnum = true, IsValueType = true, ValueSize = 1 },
+                new() { Name = "val", Type = "UnityEngine.Handle", Offset = 0x28, IsValueType = true, ValueSize = 24 },
+                new() { Name = "end", Type = "Game.Missing", Offset = 0x40, IsValueType = true, ValueSize = 5 },
+            },
+        };
+        xml = await Template(hero, lookup: null, o);
+        Assert.Equal(2, Width(Entry(xml, "key")));
+        Assert.Equal("1", (string?)Entry(xml, "key").Element("ShowAsSigned"));
+        Assert.Equal(1, Width(Entry(xml, "odd")));
+        Assert.Equal(24, Width(Entry(xml, "val")));
+        Assert.Equal(5, Width(Entry(xml, "end")));
+        Assert.Empty(xml.Descendants("Offsets"));
+    }
+
+    [Theory]
+    [InlineData(8)]
+    [InlineData(4)]
+    public async Task Live_AGuessedWidth_StopsAtTheNextField(int ptr)
+    {
+        FakeLive live = new FakeLive().Root(ptr,
+            W("r", "Other.Thing", 0x20, ptr: Null), W("b", "System.Byte", 0x22, value: "1", valueType: true),
+            W("free", "Other.Thing", 0x28, ptr: Null));
+        XDocument xml = await Live(live, ExportOptions.Defaults with { PointerSize = ptr });
+        Assert.Equal(2, Width(Entry(xml, "r :")));
+        Assert.Equal(ptr, Width(Entry(xml, "free")));
+    }
+
+    [Fact]
+    public async Task Room_SpansTheInheritanceChain()
+    {
+        var parent = new GetClassInfoResult
+        {
+            Namespace = "Game", Name = "Base", Fields = new List<FieldEntry> { F("what", "UnityEngine.Unknown", 0x20) },
+        };
+        var self = new GetClassInfoResult
+        {
+            Namespace = "Game", Name = "Hero", Fields = new List<FieldEntry> { F("own", "System.Int32", 0x24) },
+        };
+        ExportOptions o = ExportOptions.Defaults with { DrilldownDepth = 0 };
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        XDocument xml = XDocument.Parse(await CeXmlExporter.RenderAsync(
+            "X", self, new[] { parent }, "Assembly-CSharp", o, null, ct));
+        Assert.Equal(4, Width(Entry(xml, "what")));
+        Assert.Contains("Bytesize=\"4\"", (await CsxExporter.RenderAsync(self, new[] { parent }, null, o, new FakeLive(), ct))
+            .Split('\n').Single(l => l.Contains("what")));
+
+        // Copy of selected fields: across levels, and with the chain the caller knows.
+        FieldEntry what = parent.Fields[0], own = self.Fields[0];
+        Assert.Equal(4, Width(Entry(XDocument.Parse(await CeXmlExporter.RenderFieldsAsync(
+            "0x1000", new[] { what, own }, parent, null, o, null, ct)), "what")));
+        Assert.Equal(4, Width(Entry(XDocument.Parse(await CeXmlExporter.RenderFieldAsync(
+            "0x1000", what, parent, null, o, null, ct, new[] { what, own })), "what")));
+
+        FakeLive fill = new FakeLive()
+            .Class("Game", "Base", "Object", F("what", "UnityEngine.Unknown", 0x10))
+            .Class("Game", "Unit", "Object", F("own", "System.Int32", 0x14))
+            .Root(8, W("arr", "Game.Unit[]", 0x20, ptr: "0x0000000000500000"))
+            .Array("0x0000000000500000", NullSlot());
+        fill.ClassInfo("Game", "Unit").Parent = new ClassRef { Namespace = "Game", Name = "Base" };
+        Assert.Equal(4, Width(Entry(await Live(fill, ExportOptions.Defaults with { DrilldownDepth = 2, FillEmptyArraySlots = true }), "what")));
+    }
+
+    [Fact]
+    public async Task AnOverlappingMember_DoesNotShrinkAStructOfKnownSize()
+    {
+        var union = new GetClassInfoResult
+        {
+            Namespace = "Game", Name = "Union",
+            Fields = new List<FieldEntry>
+            {
+                F("whole", "Game.Twelve", 0x20), F("inner", "System.Byte", 0x21), F("low", "System.Int32", 0x20),
+            },
+        };
+        ExportOptions o = ExportOptions.Defaults with { DrilldownDepth = 0 };
+        Assert.Equal(12, Width(Entry(await Template(union, Structs(8), o), "whole")));
+        Assert.Contains("Bytesize=\"12\"", (await CsxExporter.RenderAsync(
+            union, null, null, o, Structs(8), TestContext.Current.CancellationToken)).Split('\n').Single(l => l.Contains("whole")));
+    }
+
+    private static WalkedField Enum(string name, string type, int offset, int? valueSize = null)
+    {
+        WalkedField f = W(name, type, offset, value: "1", valueType: true);
+        f.IsEnum = true;
+        f.ValueSize = valueSize;
+        return f;
+    }
+
+    [Fact]
+    public async Task Live_EnumOfUnknownUnderlyingType_UsesItsSize_ThenItsRoom_ThenOneByte()
+    {
+        FakeLive live = new FakeLive()
+            .Class("System", "DayOfWeek", "Enum", F("value__", "System.Int32", 0x10))
+            .Class("Game", "Outer/Mid/Inner", "Enum", F("value__", "System.Int16", 0x10))
+            .Root(8, Enum("sized", "Other.A", 0x20, 2), Enum("room2", "Other.B", 0x22), Enum("room8", "Other.C", 0x24),
+                     Enum("bcl", "System.DayOfWeek", 0x2C), Enum("nested", "Game.Outer.Mid.Inner", 0x30), Enum("last", "Other.D", 0x34));
+        XDocument xml = await Live(live, ExportOptions.Defaults);
+        Assert.Equal(2, Width(Entry(xml, "sized")));
+        Assert.Equal(2, Width(Entry(xml, "room2")));
+        Assert.Equal(4, Width(Entry(xml, "room8")));   // the C# default, inside its room
+        Assert.Equal(4, Width(Entry(xml, "bcl")));
+        Assert.Equal(2, Width(Entry(xml, "nested")));
+        Assert.Equal(1, Width(Entry(xml, "last")));
+    }
+
+    [Fact]
+    public async Task Live_FlattenedAndCollapsedEnums_FollowTheSameRule()
+    {
+        const string obj = "0x0000000000660000";
+        FakeLive live = new FakeLive()
+            .Class("System", "DayOfWeek", "Enum", F("value__", "System.Int64", 0x10))
+            .Root(8, W("s", "Game.S", 0x20, valueType: true), W("p", "Game.Box", 0x40, ptr: obj))
+            .Object($"0x{0xB920:X16}", Enum("a", "Other.A", 0), Enum("b", "System.DayOfWeek", 8), Enum("c", "Other.C", 16))
+            .Object(obj, Enum("e", "Other.A", 0x10));
+        XDocument xml = await Live(live, ExportOptions.Defaults with { FlattenValueStructs = true, CollapseLeafPointers = true });
+        Assert.Equal(4, Width(Entry(xml, "s ▸ a")));
+        Assert.Equal(8, Width(Entry(xml, "s ▸ b")));
+        Assert.Equal(1, Width(Entry(xml, "s ▸ c")));
+        Assert.Equal(1, Width(Entry(xml, "p ▸ e")));
     }
 
     [Fact]

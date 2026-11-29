@@ -1535,7 +1535,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         {
             WalkedFieldNode child = WalkedFieldNode.FromArrayElement(
                 e, elementType, result.IsPointer,
-                indent: node.IndentLevel + 1, actions: _actions);
+                indent: node.IndentLevel + 1, actions: _actions, elementSize: result.ElementSize);
             child.Parent = node;
             node.Children.Add(child);
         }
@@ -2494,7 +2494,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
 
     public static WalkedFieldNode FromArrayElement(
         WalkedArrayElement e, string elementType, bool isPointerArray,
-        int indent, WalkedFieldActions actions)
+        int indent, WalkedFieldActions actions, int elementSize = 0)
     {
         string display = FormatArrayElement(e);
         WalkedFieldKind kind;
@@ -2542,6 +2542,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             StringLength = e.StringLength,
             Value        = e.Value,
             IsValueType  = !isPointerArray,
+            ValueSize    = !isPointerArray && elementSize > 0 ? elementSize : null,
         };
 
         return new WalkedFieldNode(

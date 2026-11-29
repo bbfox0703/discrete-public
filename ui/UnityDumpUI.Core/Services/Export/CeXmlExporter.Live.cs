@@ -45,13 +45,15 @@ public static partial class CeXmlExporter
     /// <see cref="InstanceFieldClassifier"/> kind the Inspector uses. Cycle-
     /// detected on the concrete deref'd address; pointer/struct drilldown is
     /// bounded by <see cref="ExportOptions.DrilldownDepth"/>.
+    /// <paramref name="room"/> is the distance to the next field: no leaf whose width is a
+    /// guess is wider.
     /// </summary>
     private static async Task EmitWalkedFieldLiveAsync(
         StringBuilder sb, string indent, IdGen ids,
         WalkedField f, string? assemblyName, ExportOptions options,
         ILiveExportSource live, HashSet<string> visited,
         int currentDepth, CancellationToken ct,
-        string? addrOverride = null)
+        string? addrOverride = null, int room = int.MaxValue)
     {
         ct.ThrowIfCancellationRequested();
         string desc = FieldDesc(f.Name, f.Type, options, f.Offset);
@@ -120,19 +122,13 @@ public static partial class CeXmlExporter
             case WalkedFieldKind.Leaf:
             {
                 if (f.IsEnum)
-                {
-                    (string evt, bool esigned) = EnumLeafShape(
-                        f.UnderlyingType
-                        ?? await ResolveEnumUnderlyingAsync(f.Type, assemblyName, live, ct).ConfigureAwait(false));
-                    EmitLeaf(sb, indent, ids, desc, vartype: evt,
-                             showAsHex: false, showAsSigned: esigned, address: rel, offsets: null);
-                    return;
-                }
-                if (f.IsValueType)
-                    await EmitInlineValueLeafAsync(sb, indent, ids, desc, f.Type, rel, assemblyName,
+                    await EmitEnumLeafAsync(sb, indent, ids, desc, f, rel, offsets: null, room, assemblyName,
+                                            live, ct).ConfigureAwait(false);
+                else if (f.IsValueType)
+                    await EmitInlineValueLeafAsync(sb, indent, ids, desc, f, rel, assemblyName,
                                                    options, live, ct).ConfigureAwait(false);
                 else
-                    EmitTypedValue(sb, indent, ids, desc, f.Type, rel, ptrSize, options);
+                    EmitTypedValue(sb, indent, ids, desc, f.Type, rel, Math.Min(ptrSize, room), options);
                 return;
             }
 
@@ -177,7 +173,8 @@ public static partial class CeXmlExporter
                             if (options.CollapseLeafPointers && kids.Count == 1
                                 && IsFlattenableScalarLive(kids[0]))
                             {
-                                EmitCollapsedLeafPointer(sb, indent, ids, f, kids[0], options, rel);
+                                await EmitCollapsedLeafPointerAsync(sb, indent, ids, f, kids[0], options, rel,
+                                                                    assemblyName, live, ct).ConfigureAwait(false);
                                 return;
                             }
                             // Collapse a single-child pointer spine into one multi-level
@@ -196,7 +193,8 @@ public static partial class CeXmlExporter
                                       varType: null, showAsHex: true);
                             foreach (WalkedField cf in kids)
                                 await EmitWalkedFieldLiveAsync(sb, indent + "  ", ids, cf, assemblyName,
-                                                               options, live, visited, currentDepth + 1, ct)
+                                                               options, live, visited, currentDepth + 1, ct,
+                                                               room: TemplateExportHelpers.RoomAt(kids, cf.Offset))
                                     .ConfigureAwait(false);
                             CloseGroup(sb, indent);
                             return;
@@ -232,7 +230,7 @@ public static partial class CeXmlExporter
                 if (!canDrill || engineInternal || TemplateExportHelpers.IsOpaqueFrameworkValueStruct(f.Type)
                     || string.IsNullOrEmpty(f.Address))
                 {
-                    await EmitInlineValueLeafAsync(sb, indent, ids, desc, f.Type, rel, assemblyName,
+                    await EmitInlineValueLeafAsync(sb, indent, ids, desc, f, rel, assemblyName,
                                                    options, live, ct).ConfigureAwait(false);
                     return;
                 }
@@ -259,7 +257,8 @@ public static partial class CeXmlExporter
                                     && members.TrueForAll(m => IsFlattenableLeafLive(m, allowStrings: true));
                                 if (flattenScalars || flattenRecords)
                                 {
-                                    EmitFlattenedStructLive(sb, indent, ids, f, members, options, rel);
+                                    await EmitFlattenedStructLiveAsync(sb, indent, ids, f, members, options, rel,
+                                                                       assemblyName, live, ct).ConfigureAwait(false);
                                     return;   // finally removes fcycle
                                 }
                                 // Not flattenable — emit the normal nested group from the
@@ -269,7 +268,8 @@ public static partial class CeXmlExporter
                                           varType: null, showAsHex: true);
                                 foreach (WalkedField cf in members)
                                     await EmitWalkedFieldLiveAsync(sb, indent + "  ", ids, cf, assemblyName,
-                                                                   options, live, visited, currentDepth + 1, ct)
+                                                                   options, live, visited, currentDepth + 1, ct,
+                                                                   room: TemplateExportHelpers.RoomAt(members, cf.Offset))
                                         .ConfigureAwait(false);
                                 CloseGroup(sb, indent);
                                 return;
@@ -321,12 +321,14 @@ public static partial class CeXmlExporter
         }
     }
 
-    /// <summary>Emit an inline value that is not expanded as one record of its own size, from its
-    /// class: the walk reports no size. A built-in math struct still shows its components.</summary>
+    /// <summary>Emit an inline value that is not expanded as one record of its own size: the one
+    /// the walk reports, else its class's. A built-in math struct still shows its
+    /// components.</summary>
     private static async Task EmitInlineValueLeafAsync(
-        StringBuilder sb, string indent, IdGen ids, string desc, string? type, string rel,
+        StringBuilder sb, string indent, IdGen ids, string desc, WalkedField f, string rel,
         string? assemblyName, ExportOptions options, ILiveExportSource live, CancellationToken ct)
     {
+        string? type = f.Type;
         int ptr = TemplateExportHelpers.NormalizePointerSize(options.PointerSize);
         string? scalar = null;
         int size = 0;
@@ -342,13 +344,12 @@ public static partial class CeXmlExporter
         {
             TemplateExportHelpers.ClassResolver resolve =
                 (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
-            TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
-                type, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+            TemplateExportHelpers.TypeClass tc = TemplateExportHelpers.WithShape(
+                await TemplateExportHelpers.ClassifyAsync(type, assemblyName, ptr, resolve, ct).ConfigureAwait(false),
+                isEnum: false, f.IsValueType, underlyingType: null, f.ValueSize ?? 0);
             scalar = tc.ScalarType;
-            size = tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct && tc.LayoutKnown
-                ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                    tc.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).SafeSize
-                : tc.SafeSize;
+            size = (await TemplateExportHelpers.LayoutOfAsync(
+                tc, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).SafeSize;
         }
         EmitTypedValue(sb, indent, ids, desc, scalar, rel, size, options);
     }
@@ -417,7 +418,8 @@ public static partial class CeXmlExporter
         if (resolved is null) return;
         foreach (WalkedField cf in resolved)
             await EmitWalkedFieldLiveAsync(sb, indent, ids, cf, assemblyName,
-                                           options, live, visited, currentDepth, ct)
+                                           options, live, visited, currentDepth, ct,
+                                           room: TemplateExportHelpers.RoomAt(resolved, cf.Offset))
                 .ConfigureAwait(false);
     }
 
@@ -510,7 +512,8 @@ public static partial class CeXmlExporter
         if (fields is null) return;
         foreach (WalkedField cf in fields)
             await EmitWalkedFieldLiveAsync(sb, indent, ids, cf, assemblyName,
-                                           options, live, visited, currentDepth, ct)
+                                           options, live, visited, currentDepth, ct,
+                                           room: TemplateExportHelpers.RoomAt(fields, cf.Offset))
                 .ConfigureAwait(false);
     }
 
@@ -609,9 +612,10 @@ public static partial class CeXmlExporter
     /// offsets (<c>parentOffset + memberOffset</c>), one CE entry per member.
     /// Scalars become typed leaves; enums signed-int leaves; (records mode)
     /// String members the canonical 2-level deref leaf.</summary>
-    private static void EmitFlattenedStructLive(
+    private static async Task EmitFlattenedStructLiveAsync(
         StringBuilder sb, string indent, IdGen ids,
-        WalkedField parent, List<WalkedField> members, ExportOptions options, string baseRel)
+        WalkedField parent, List<WalkedField> members, ExportOptions options, string baseRel,
+        string? assemblyName, ILiveExportSource live, CancellationToken ct)
     {
         foreach (WalkedField child in members)
         {
@@ -637,9 +641,9 @@ public static partial class CeXmlExporter
             }
             else if (child.IsEnum)
             {
-                (string evt, bool esigned) = EnumLeafShape(child.UnderlyingType);
-                EmitLeaf(sb, indent, ids, label, vartype: evt,
-                         showAsHex: false, showAsSigned: esigned, address: rel, offsets: null);
+                await EmitEnumLeafAsync(sb, indent, ids, label, child, rel, offsets: null,
+                                        TemplateExportHelpers.RoomAt(members, child.Offset),
+                                        assemblyName, live, ct).ConfigureAwait(false);
             }
             else
             {
@@ -652,9 +656,10 @@ public static partial class CeXmlExporter
     /// <c>&lt;Address&gt;+ptrOff&lt;/Address&gt; &lt;Offsets&gt;[fieldOff]&lt;/Offsets&gt;</c>
     /// — CE dereferences the pointer at <c>parent + ptrOff</c> then reads the
     /// scalar at <c>+ fieldOff</c>, no group wrapper.</summary>
-    private static void EmitCollapsedLeafPointer(
+    private static async Task EmitCollapsedLeafPointerAsync(
         StringBuilder sb, string indent, IdGen ids,
-        WalkedField ptr, WalkedField child, ExportOptions options, string baseRel)
+        WalkedField ptr, WalkedField child, ExportOptions options, string baseRel,
+        string? assemblyName, ILiveExportSource live, CancellationToken ct)
     {
         string label = $"{ptr.Name} ▸ {child.Name}";
         if (options.VerboseDescription && !string.IsNullOrEmpty(child.Type))
@@ -668,9 +673,8 @@ public static partial class CeXmlExporter
         var offsets = new[] { child.Offset };
         if (child.IsEnum)
         {
-            (string evt, bool esigned) = EnumLeafShape(child.UnderlyingType);
-            EmitLeaf(sb, indent, ids, label, vartype: evt,
-                     showAsHex: false, showAsSigned: esigned, address: rel, offsets: offsets);
+            await EmitEnumLeafAsync(sb, indent, ids, label, child, rel, offsets, room: int.MaxValue,
+                                    assemblyName, live, ct).ConfigureAwait(false);
         }
         else
         {
@@ -732,7 +736,8 @@ public static partial class CeXmlExporter
                       varType: null, showAsHex: true);
             foreach (WalkedField cf in curChildren)
                 await EmitWalkedFieldLiveAsync(sb, indent + "  ", ids, cf, assemblyName,
-                                               options, live, visited, currentDepth + 1, ct)
+                                               options, live, visited, currentDepth + 1, ct,
+                                               room: TemplateExportHelpers.RoomAt(curChildren, cf.Offset))
                     .ConfigureAwait(false);
             CloseGroup(sb, indent);
         }
@@ -742,27 +747,42 @@ public static partial class CeXmlExporter
         }
     }
 
-    /// <summary>CE VariableType and signedness of an enum leaf: those of its
-    /// underlying integer type, or a signed Int32 (the C# default) when the walk did
-    /// not report one.</summary>
-    private static (string Vartype, bool Signed) EnumLeafShape(string? underlyingType)
+    /// <summary>Emit an enum leaf as its underlying integer: the one the walk reports, else its
+    /// class's. Where neither is known it is as wide as the reported size, else as the room
+    /// allows up to the C# default of four bytes, else one byte.</summary>
+    private static async Task EmitEnumLeafAsync(
+        StringBuilder sb, string indent, IdGen ids, string desc, WalkedField f, string rel,
+        int[]? offsets, int room, string? assemblyName, ILiveExportSource live, CancellationToken ct)
     {
-        string t = string.IsNullOrEmpty(underlyingType) || UnityTypeMap.Resolve(underlyingType).IsPointer
-            ? "System.Int32" : underlyingType;
-        return (UnityTypeMap.Resolve(t).CeTypeKeyword, UnityTypeMap.CeDisplay(t).ShowAsSigned);
+        string? underlying = TemplateExportHelpers.IsIntegerType(f.UnderlyingType)
+            ? f.UnderlyingType
+            : await ResolveEnumUnderlyingAsync(f.Type, assemblyName, live, ct).ConfigureAwait(false);
+        string vartype;
+        bool signed = true;
+        if (underlying is not null)
+        {
+            vartype = UnityTypeMap.Resolve(underlying).CeTypeKeyword;
+            signed  = UnityTypeMap.CeDisplay(underlying).ShowAsSigned;
+        }
+        else
+        {
+            int max = f.ValueSize is int vs and > 0 ? vs : room == int.MaxValue ? 1 : Math.Min(room, 4);
+            vartype = TemplateExportHelpers.OpaqueVartype(TemplateExportHelpers.ScalarWidth(max));
+        }
+        EmitLeaf(sb, indent, ids, desc, vartype: vartype,
+                 showAsHex: false, showAsSigned: signed, address: rel, offsets: offsets);
     }
 
-    /// <summary>Underlying type of the enum <paramref name="type"/> from its class, for
-    /// the walk payloads that carry no <c>underlying_type</c> (embedded dictionary
-    /// pairs). Null when it cannot be resolved.</summary>
+    /// <summary>Underlying type of the enum <paramref name="type"/> from its class, whatever its
+    /// namespace and nesting. Null when it cannot be resolved.</summary>
     private static async Task<string?> ResolveEnumUnderlyingAsync(
         string? type, string? assemblyName, ILiveExportSource live, CancellationToken ct)
     {
-        if (!InstanceFieldClassifier.TryParseClassName(type, out string ns, out string name)) return null;
-        GetClassInfoResult? info = await ResolveClassInfoAsync(assemblyName, ns, name, live, ct)
-            .ConfigureAwait(false);
-        return info is not null && TemplateExportHelpers.IsEnumClass(info)
-            ? TemplateExportHelpers.ResolveEnumUnderlyingType(info) : null;
+        TemplateExportHelpers.ClassResolver resolve =
+            (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
+        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
+            type, assemblyName, 8, resolve, ct).ConfigureAwait(false);
+        return tc.Category == TemplateExportHelpers.TypeCategory.Enum ? tc.ScalarType : null;
     }
 
     /// <summary>One segment label for a folded chain — bare field name plus an
@@ -853,7 +873,8 @@ public static partial class CeXmlExporter
             // +2 depth for the two derefs consumed above (matches the List path).
             await EmitWalkedFieldLiveAsync(sb, pairIndent, ids, pair, assemblyName,
                                            options, live, visited, currentDepth + 2, ct,
-                                           addrOverride: pairRel)
+                                           addrOverride: pairRel,
+                                           room: pair.Offset < f.DictStride ? f.DictStride - pair.Offset : int.MaxValue)
                 .ConfigureAwait(false);
         }
 
@@ -997,16 +1018,8 @@ public static partial class CeXmlExporter
                 (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
             elemClass = await TemplateExportHelpers.ClassifyAsync(
                 elementType, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
-            elemLayout = elemClass.Category switch
-            {
-                TemplateExportHelpers.TypeCategory.Enum
-                    or TemplateExportHelpers.TypeCategory.KnownValue =>
-                    new TemplateExportHelpers.InlineLayout(elemClass.Size, 1, elemClass.SafeSize, 1),
-                TemplateExportHelpers.TypeCategory.ValueStruct when elemClass.LayoutKnown =>
-                    await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                        elemClass.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false),
-                _ => elemLayout,
-            };
+            elemLayout = await TemplateExportHelpers.LayoutOfAsync(
+                elemClass, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
             if (walk.IsPointer && elemLayout.Size > 0)
                 walk = await WalkAsync(elemLayout.Size).ConfigureAwait(false);
             else
@@ -1388,30 +1401,33 @@ public static partial class CeXmlExporter
         StringBuilder sb, string indent, IdGen ids,
         string? assemblyName, string ns, string name, ExportOptions options,
         ILiveExportSource live, HashSet<string> typeVisited, int currentDepth,
-        CancellationToken ct)
+        CancellationToken ct, List<FieldEntry>? derived = null)
     {
         GetClassInfoResult? info = await ResolveClassInfoAsync(assemblyName, ns, name, live, ct)
             .ConfigureAwait(false);
         if (info is null) return;
         await EmitMetadataClassAsync(sb, indent, ids, info, assemblyName, options, live,
-                                     typeVisited, currentDepth, ct).ConfigureAwait(false);
+                                     typeVisited, currentDepth, ct, derived: derived).ConfigureAwait(false);
     }
 
     /// <summary>Emit an already-resolved class's inherited-then-declared fields.
     /// Walks the base-class chain first (mirrors the live inheritance-chain walk),
     /// bounded by a type-keyed visited set + <see cref="ExportOptions.DrilldownDepth"/>.
     /// Every field is addressed relative to the (deref'd) object, or to the inline
-    /// struct when <paramref name="offsetAdjust"/> strips its boxed header.</summary>
+    /// struct when <paramref name="offsetAdjust"/> strips its boxed header.
+    /// <paramref name="derived"/> holds the fields of the classes derived from this one.</summary>
     private static async Task EmitMetadataClassAsync(
         StringBuilder sb, string indent, IdGen ids, GetClassInfoResult info,
         string? assemblyName, ExportOptions options, ILiveExportSource live,
         HashSet<string> typeVisited, int currentDepth, CancellationToken ct,
-        int offsetAdjust = 0)
+        int offsetAdjust = 0, List<FieldEntry>? derived = null)
     {
         string typeKey = $"{info.Namespace}.{info.Name}";
         if (!typeVisited.Add(typeKey)) return;   // self-referential type — stop
         try
         {
+            List<FieldEntry> layout = TemplateExportHelpers.ChainFields(info, null);
+            if (derived is not null) layout.AddRange(derived);
             // Inherited fields first. Stop at framework / value-type base classes
             // (System.Object / ValueType / Enum and any framework namespace).
             if (info.Parent is { Name: { Length: > 0 } pn } parent
@@ -1420,7 +1436,7 @@ public static partial class CeXmlExporter
             {
                 await EmitMetadataBodyAsync(sb, indent, ids, assemblyName,
                                             parent.Namespace ?? string.Empty, pn, options,
-                                            live, typeVisited, currentDepth, ct).ConfigureAwait(false);
+                                            live, typeVisited, currentDepth, ct, layout).ConfigureAwait(false);
             }
             if (info.Fields is { Count: > 0 } fields)
             {
@@ -1431,7 +1447,7 @@ public static partial class CeXmlExporter
                     await EmitMetadataFieldAsync(sb, indent, ids, fld, assemblyName,
                                                  options, live, typeVisited, currentDepth, ct,
                                                  offsetAdjust,
-                                                 TemplateExportHelpers.RoomAt(fields, fld.Offset))
+                                                 TemplateExportHelpers.RoomAt(layout, fld.Offset))
                         .ConfigureAwait(false);
                 }
             }
@@ -1448,7 +1464,7 @@ public static partial class CeXmlExporter
     /// unresolvable type and a depth-capped reference are a watchable pointer leaf
     /// (a metadata layout has no live SZARRAY offset, so nested arrays are never
     /// fabricated). <paramref name="room"/> is the distance to the next field: no leaf
-    /// is wider.</summary>
+    /// whose width is a guess is wider.</summary>
     private static async Task EmitMetadataFieldAsync(
         StringBuilder sb, string indent, IdGen ids, FieldEntry fld,
         string? assemblyName, ExportOptions options, ILiveExportSource live,
@@ -1480,13 +1496,13 @@ public static partial class CeXmlExporter
 
         TemplateExportHelpers.ClassResolver resolve =
             (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
-        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
-            fld.Type, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyFieldAsync(
+            fld, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
 
         if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                         or TemplateExportHelpers.TypeCategory.KnownValue)
         {
-            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, rel, Math.Min(tc.SafeSize, room), options);
+            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, rel, tc.SafeSize, options);
             return;
         }
 
@@ -1498,12 +1514,11 @@ public static partial class CeXmlExporter
                               && !IsFrameworkReferenceType(fld.Type));
         if (!drill)
         {
-            int size = !valueStruct ? ptr
-                : tc.LayoutKnown
-                    ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                        tc.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).SafeSize
-                    : 0;
-            EmitTypedValue(sb, indent, ids, desc, null, rel, Math.Min(size, room), options);
+            int size = valueStruct
+                ? (await TemplateExportHelpers.LayoutOfAsync(
+                    tc, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).SafeSize
+                : Math.Min(ptr, room);
+            EmitTypedValue(sb, indent, ids, desc, null, rel, size, options);
             return;
         }
 

@@ -215,7 +215,7 @@ public class HeaderCompileTests
         Assert.Contains("[name: Game_Stat]", holder);
         Assert.Contains("    Game_Remote far_;    // +0x38 ", holder);
         Assert.Contains("    Game_Outer_Three three;    // +0x48 ", holder);
-        Assert.Contains("value type — unknown size; omitted", holder);   // `tight` has 4 of its 16 bytes
+        Assert.Contains("    uint8_t tight[0x4];    // +0x4C  Game.Stat (value type, at most 4B)", holder);
         Assert.Contains("    int32_t cut;    // +0x50 ", holder);
         Assert.Contains("is defined above, before its first use by value. Class: Game.Stat", text);
 
@@ -224,6 +224,70 @@ public class HeaderCompileTests
         Assert.Contains("    uint8_t mat[0x40];    // +0x50 ", types);
         Assert.Contains("    uint8_t key[0x4];    // +0x4C ", types);
         Assert.Contains("#define DISCRETE_UNITY_MATH_TYPES", text);
+    }
+
+    private static FieldEntry Shaped(string name, string type, int offset, int size, string? underlying = null)
+        => new()
+        {
+            Name = name, Type = type, Offset = offset, IsValueType = true, ValueSize = size,
+            IsEnum = underlying is not null, UnderlyingType = underlying,
+        };
+
+    private static DumpedClassRow Sized(int valueSize, DumpedClassRow row)
+    {
+        row.ValueSize = valueSize;
+        return row;
+    }
+
+    // Structs whose members or packing the pool alone does not give the size of.
+    private static List<DumpedClassRow> OutsideTypes() => new()
+    {
+        // StructLayout(Size = 12), reported for the class itself.
+        Sized(12, C(CSharp, "Game", "Alone", "ValueType", F("a", "System.Int32", 0x10))),
+        // An engine enum, without and with what the runtime says about it.
+        C(CSharp, "Game", "Binding", "ValueType", F("id", "System.Int32", 0x10), F("key", "UnityEngine.KeyCode", 0x14)),
+        C(CSharp, "Game", "Shaped", "ValueType",
+            F("id", "System.Int16", 0x10), Shaped("key", "UnityEngine.KeyCode", 0x14, 4, "System.Int32"),
+            Shaped("h", "UnityEngine.Handle", 0x18, 3)),
+        // Held nowhere by value, so nothing bounds it.
+        C(CSharp, "Game", "Loose", "ValueType", F("id", "System.Int32", 0x10), F("key", "UnityEngine.KeyCode", 0x14)),
+        // Pack = 1, known only from the room its fields have.
+        C(CSharp, "Game", "Packed", "ValueType", F("a", "System.Int32", 0x10), F("b", "System.Byte", 0x14)),
+        // Pack = 1, reported.
+        C(CSharp, "Game", "Reported", "ValueType", F("a", "System.Int64", 0x10), F("b", "System.Byte", 0x18)),
+        C(CSharp, "Game", "Holder", "Object",
+            F("bind", "Game.Binding", 0x10), F("binds", "Game.Binding[]", 0x18), F("shaped", "Game.Shaped", 0x20),
+            F("pack", "Game.Packed", 0x30), F("tail", "System.Byte", 0x35), F("pack2", "Game.Packed", 0x38), F("z", "System.Int32", 0x40),
+            Shaped("rep", "Game.Reported", 0x44, 9), F("after", "System.Byte", 0x4D),
+            Shaped("gen", "Game.Opens<System.Int32>", 0x50, 24), F("end", "System.Byte", 0x68)),
+        // An explicit layout: what lies inside `whole` is not a bound on it.
+        C(CSharp, "Game", "Union", "Object",
+            Shaped("whole", "Game.Binding", 0x10, 8), F("inner", "System.Byte", 0x11), F("next", "System.Int32", 0x18)),
+    };
+
+    [Fact]
+    public void Il2cppHeader_AGuessNeverInflatesAStruct_NorCostsAHolderItsMembers()
+    {
+        string text = Render(OutsideTypes());
+        Dictionary<string, int> sizes = SizesOf(text);
+        Assert.Equal(12, sizes["Game_Alone"]);
+        Assert.Equal(8, sizes["Game_Binding"]);
+        Assert.Equal(8, sizes["Game_Loose"]);
+        Assert.Equal(5, sizes["Game_Packed"]);
+        Assert.Equal(9, sizes["Game_Reported"]);
+
+        Assert.Contains("    int32_t key;    // +0x4 ", Body(text, "Game_Shaped"));
+        Assert.Contains("    uint8_t h[0x3];    // +0x8 ", Body(text, "Game_Shaped"));
+        string holder = Body(text, "Game_Holder");
+        foreach (string member in new[]
+                 {
+                     "    Game_Binding bind;    // +0x10 ", "    Game_Shaped shaped;    // +0x20 ",
+                     "    Game_Packed pack;    // +0x30 ", "    uint8_t tail;    // +0x35 ", "    Game_Packed pack2;    // +0x38 ",
+                     "    Game_Reported rep;    // +0x44 ", "    uint8_t after;    // +0x4D ", "    uint8_t gen[0x18];    // +0x50 ",
+                 })
+            Assert.Contains(member, holder);
+        Assert.DoesNotContain("omitted", holder);
+        Assert.Contains("    Game_Binding whole;    // +0x10 ", Body(text, "Game_Union"));
     }
 
     [Fact]
@@ -277,13 +341,13 @@ public class HeaderCompileTests
         Directory.CreateDirectory(dir);
         try
         {
-            string il2cpp = Render(NastyPool());
-            await WriteAsync(dir, "il2cpp.h", il2cpp);
-            var sources = new List<string> { "il2cpp" };
+            await WriteAsync(dir, "il2cpp.h", Render(NastyPool()));
+            await WriteAsync(dir, "il2cpp2.h", Render(OutsideTypes()));
+            var sources = new List<string> { "il2cpp", "il2cpp2" };
 
             // Each class of the pool as a single-class header.
             int n = 0;
-            foreach (DumpedClassRow row in NastyPool())
+            foreach (DumpedClassRow row in NastyPool().Concat(OutsideTypes()))
             {
                 string h = SdkHeaderExporter.Render(new GetClassInfoResult
                 {
@@ -297,12 +361,12 @@ public class HeaderCompileTests
             {
                 string header = await File.ReadAllTextAsync(Path.Combine(dir, s + ".h"), TestContext.Current.CancellationToken);
                 var cpp = new StringBuilder($"#include \"{s}.h\"\n#include <cstddef>\n");
-                if (s == "il2cpp")
+                if (s.StartsWith("il2cpp", StringComparison.Ordinal))
                 {
                     foreach (Match st in s_struct.Matches(header))
                         foreach (Match m in s_member.Matches(st.Groups[2].Value))
                             cpp.Append($"static_assert(offsetof({st.Groups[1].Value}, {m.Groups[2].Value}) == 0x{m.Groups[4].Value}, \"{st.Groups[1].Value}\");\n");
-                    foreach ((string type, int size) in SizesOf(header).Where(t => t.Key != "void*"))
+                    foreach ((string type, int size) in SizesOf(header).Where(t => Regex.IsMatch(header, $@"^(struct|enum class) {Regex.Escape(t.Key)}\b", RegexOptions.Multiline)))
                         cpp.Append($"static_assert(sizeof({type}) == {size}, \"{type}\");\n");
                 }
                 await WriteAsync(dir, s + ".cpp", cpp.ToString());

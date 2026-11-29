@@ -190,7 +190,7 @@ public class CeXmlExporterLiveSlotTests
     [InlineData("System.Int16",  "2 Bytes", "1")]
     [InlineData("System.UInt32", "4 Bytes", "0")]
     [InlineData("System.Int64",  "8 Bytes", "1")]
-    [InlineData(null,            "4 Bytes", "1")]
+    [InlineData(null,            "Byte",    "1")]   // unknown: nothing an edit could overrun
     public async Task EnumField_UsesTheReportedUnderlyingType(string? underlying, string vartype, string signed)
     {
         var live = new FakeLive

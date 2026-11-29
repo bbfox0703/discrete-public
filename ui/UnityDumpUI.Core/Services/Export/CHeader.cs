@@ -224,9 +224,12 @@ internal static class CHeader
     public delegate (string Name, int Size)? ValueTypeNamer(TemplateExportHelpers.TypeClass type);
 
     /// <summary>Decide how each of <paramref name="sorted"/> (by offset) is declared.</summary>
+    /// <param name="valueSize">For a value type: its size, the upper bound of one, or 0 when
+    /// neither is known. Null for a class. It bounds the last member, which nothing follows.</param>
     public static async Task<ResolvedField[]> ResolveAsync(
         IReadOnlyList<HeaderField> sorted, string? assemblyName, int ptr,
-        TemplateExportHelpers.ClassResolver? resolve, ValueTypeNamer? namer, CancellationToken ct)
+        TemplateExportHelpers.ClassResolver? resolve, ValueTypeNamer? namer, CancellationToken ct,
+        int? valueSize = null)
     {
         var resolved = new ResolvedField[sorted.Count];
         for (int i = 0; i < sorted.Count; ++i)
@@ -235,13 +238,14 @@ internal static class CHeader
             int room = -1;
             for (int j = i + 1; j < sorted.Count && room < 0; ++j)
                 if (sorted[j].Offset > sorted[i].Offset) room = sorted[j].Offset - sorted[i].Offset;
+            if (room < 0 && valueSize is int total) room = Math.Max(total - sorted[i].Offset, 1);
             resolved[i] = await ResolveFieldAsync(
                 sorted[i].Field, room, assemblyName, ptr, resolve, namer, ct).ConfigureAwait(false);
         }
         return resolved;
     }
 
-    // room: bytes to the next member, -1 for the last one.
+    // room: bytes to the next member or the end of the value type, -1 when unbounded.
     private static async Task<ResolvedField> ResolveFieldAsync(
         FieldEntry f, int room, string? assemblyName, int ptr,
         TemplateExportHelpers.ClassResolver? resolve, ValueTypeNamer? namer, CancellationToken ct)
@@ -277,12 +281,13 @@ internal static class CHeader
 
         // 3. Unknown type — classify via metadata lookup when available so enums
         //    and value types get their true C type / byte width.
-        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
-            typeText, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyFieldAsync(
+            f, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
         switch (tc.Category)
         {
         case TemplateExportHelpers.TypeCategory.Enum:
         {
+            if (tc.ScalarType is null) return Bytes(tc.Size, $"{typeText} (enum, {tc.Size}B)");
             ManagedTypeShape us = UnityTypeMap.Resolve(tc.ScalarType, ptr);
             return new ResolvedField(
                 namer?.Invoke(tc)?.Name ?? us.CHeaderType, us.SizeBytes,
@@ -292,26 +297,23 @@ internal static class CHeader
         case TemplateExportHelpers.TypeCategory.KnownValue:
         case TemplateExportHelpers.TypeCategory.ValueStruct:
         {
-            int sz = tc.Size;
-            if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct && tc.LayoutKnown)
+            // A reported size is the field's own, whatever lies inside it (an explicit layout).
+            bool reported = f.ValueSize is > 0;
+            TemplateExportHelpers.InlineLayout il = await TemplateExportHelpers.LayoutOfAsync(
+                tc, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+            int sz = il.Size;
+            if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct && tc.LayoutKnown
+                && namer?.Invoke(tc) is { } named)
             {
-                if (namer?.Invoke(tc) is { } named)
-                {
-                    if (room < 0 || named.Size <= room)
-                        return new ResolvedField(named.Name, named.Size, IsByteArray: false, UsesUnityMath: false, typeText);
-                    sz = named.Size;
-                }
-                else
-                {
-                    sz = (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                        tc.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).Size;
-                }
+                if (reported ? named.Size == sz : room < 0 || named.Size <= room)
+                    return new ResolvedField(named.Name, named.Size, IsByteArray: false, UsesUnityMath: false, typeText);
+                if (!reported) sz = named.Size;
             }
-            if (sz > 0 && (room < 0 || sz <= room))
+            if (sz > 0 && (reported || room < 0 || sz <= room))
                 return Bytes(sz, $"{typeText} (value type, {sz}B)");
-
-            // Size could not be determined cleanly (or conflicts with next offset) —
-            // emit a comment and let padding bridge to the next known offset.
+            // Computed larger than its room (a Pack nobody sends): the room it has.
+            if (sz > 0)
+                return Bytes(room, $"{typeText} (value type, at most {room}B)");
             return new ResolvedField(
                 CType: null, ByteSize: 0,
                 IsByteArray: false, UsesUnityMath: false,
@@ -323,7 +325,8 @@ internal static class CHeader
 
         // 4. Unresolved. An engine value type of known size, or a slot too small for a
         //    pointer (an enum or a small struct), is opaque bytes so the next member
-        //    stays at its runtime offset. Anything else is taken for a reference.
+        //    stays at its runtime offset and the struct no larger than it is. Anything
+        //    else is taken for a reference.
         if (s_engineValueSizes.TryGetValue(typeText, out int engineSize) && (room < 0 || engineSize <= room))
             return Bytes(engineSize, $"{typeText} (value type, {engineSize}B)");
         if (room > 0 && room < ptr)

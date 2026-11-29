@@ -174,7 +174,8 @@ internal static class TemplateExportHelpers
     /// <param name="CycleKey">Identity of the resolved class for recursion guards.</param>
     /// <param name="ScalarType">CLR primitive an Enum / KnownValue reads as; null when
     /// the value is an opaque blob.</param>
-    /// <param name="Size">Inline byte size of an Enum / KnownValue.</param>
+    /// <param name="Size">Inline byte size of an Enum / KnownValue, and of a ValueStruct
+    /// whose size the runtime reported; 0 when it has to be computed.</param>
     /// <param name="Align">Inline alignment of an Enum / KnownValue.</param>
     /// <param name="LayoutKnown">False when <paramref name="Info"/> is an open generic
     /// definition standing in for an instantiation: good enough to tell a value from
@@ -187,12 +188,68 @@ internal static class TemplateExportHelpers
 
     /// <summary>Inline layout of a value. <see cref="Size"/> / <see cref="Align"/> count a member
     /// whose class could not be resolved as a pointer, which is what it most often is, so they serve
-    /// as a stride. <see cref="SafeSize"/> / <see cref="SafeAlign"/> count it as one byte: a record
-    /// that writes SafeSize bytes cannot reach past the value.</summary>
+    /// as a stride. <see cref="SafeSize"/> is what the value certainly occupies: it counts such a
+    /// member as one byte, and no trailing padding unless the runtime reported the size, since a
+    /// Pack nobody sends would leave it out. A record of SafeSize bytes cannot reach past the
+    /// value. <see cref="SafeAlign"/> is the alignment of the resolved members.</summary>
     public readonly record struct InlineLayout(int Size, int Align, int SafeSize, int SafeAlign)
     {
         public InlineLayout(int size, int align) : this(size, align, size, align) { }
     }
+
+    /// <summary><see cref="ClassifyAsync"/> for a field, with what the runtime said about its
+    /// type: that decides where the class could not be resolved, or is not the field's own.</summary>
+    public static async Task<TypeClass> ClassifyFieldAsync(
+        FieldEntry f, string? assemblyName, int ptr, ClassResolver? resolve, CancellationToken ct)
+        => WithShape(await ClassifyAsync(f.Type, assemblyName, ptr, resolve, ct).ConfigureAwait(false),
+                     f.IsEnum, f.IsValueType, f.UnderlyingType, f.ValueSize ?? 0);
+
+    /// <summary>Apply a field's reported shape to <paramref name="tc"/>. A shape that is absent
+    /// says nothing.</summary>
+    public static TypeClass WithShape(
+        TypeClass tc, bool isEnum, bool isValueType, string? underlyingType, int valueSize)
+    {
+        if (isEnum)
+        {
+            string? scalar = IsIntegerType(underlyingType) ? underlyingType
+                : tc.Category == TypeCategory.Enum ? tc.ScalarType : null;
+            int size = scalar is null ? valueSize : UnityTypeMap.Resolve(scalar).SizeBytes;
+            bool own = tc.Category == TypeCategory.Enum;
+            return size > 0
+                ? new TypeClass(TypeCategory.Enum, own ? tc.Info : null, own ? tc.CycleKey : null,
+                                scalar, size, size, true, size)
+                : new TypeClass(TypeCategory.ValueStruct, null, null, null, 0, 0, false);
+        }
+        if (!isValueType) return tc;
+        if (tc.Category is TypeCategory.Unresolved or TypeCategory.Reference)
+            return new TypeClass(TypeCategory.ValueStruct, null, null, null, valueSize, 0, false, valueSize);
+        bool sized = valueSize > 0 && (tc.Category == TypeCategory.ValueStruct
+                                       || (tc.Category == TypeCategory.KnownValue && tc.ScalarType is null));
+        return sized ? tc with { Size = valueSize, SafeSize = valueSize } : tc;
+    }
+
+    /// <summary>True for a type an enum may have as its underlying one.</summary>
+    public static bool IsIntegerType(string? type)
+        => type is "System.Boolean" or "System.Char" or "System.SByte" or "System.Byte"
+                or "System.Int16" or "System.UInt16" or "System.Int32" or "System.UInt32"
+                or "System.Int64" or "System.UInt64" or "System.IntPtr" or "System.UIntPtr";
+
+    /// <summary>Inline layout of a classified value; size 0 when it is not known, or not a value.</summary>
+    public static async Task<InlineLayout> LayoutOfAsync(
+        TypeClass tc, string? assemblyName, int ptr, ClassResolver? resolve, CancellationToken ct)
+        => tc.Category switch
+        {
+            TypeCategory.Enum or TypeCategory.KnownValue =>
+                new InlineLayout(tc.Size, Math.Max(tc.Align, 1), tc.SafeSize, 1),
+            TypeCategory.ValueStruct when tc.Size > 0 => Reported(tc.Size),
+            TypeCategory.ValueStruct when tc.LayoutKnown =>
+                await ComputeInlineStructLayoutAsync(tc.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false),
+            _ => new InlineLayout(0, 1),
+        };
+
+    // A size the runtime reported. It sends no alignment: the widest one the size allows.
+    private static InlineLayout Reported(int size)
+        => new(size, size % 8 == 0 ? 8 : size % 4 == 0 ? 4 : size % 2 == 0 ? 2 : 1, size, 1);
 
     /// <summary>Resolves a class by (namespace, name); null when it does not exist.</summary>
     public delegate Task<GetClassInfoResult?> ClassResolver(string ns, string name, CancellationToken ct);
@@ -234,6 +291,11 @@ internal static class TemplateExportHelpers
             info = await resolve(ns, name + "`" + arity.ToString(CultureInfo.InvariantCulture), ct)
                 .ConfigureAwait(false);
         }
+        // A class nested two or more levels deep reads as namespace segments; the lookup
+        // itself tries one level.
+        for (int depth = 2; info is null && arity == 0 && depth <= 4
+                            && TryNestedSpelling(ns, name, depth, out string ons, out string oname); ++depth)
+            info = await resolve(ons, oname, ct).ConfigureAwait(false);
         if (info is null) return unresolved;
 
         string key = $"{assemblyName ?? "?"}!{ns}.{name}";
@@ -315,8 +377,14 @@ internal static class TemplateExportHelpers
             return null;
         string inner = type.Substring(lt + 1, type.Length - lt - 2).Trim();
         InlineLayout il = await MeasureFieldAsync(
-            inner, assemblyName, ptr, resolve, new HashSet<string>(StringComparer.Ordinal), ct).ConfigureAwait(false);
-        return Known(null, il.Size + il.Align, il.Align) with { SafeSize = il.SafeSize + il.SafeAlign };
+            new FieldEntry { Type = inner }, assemblyName, ptr, resolve,
+            new HashSet<string>(StringComparer.Ordinal), ct).ConfigureAwait(false);
+        // The flag is certain; padding next to it is when T is a scalar of known width.
+        TypeClass known = Known(null, il.Size + il.Align, il.Align);
+        bool scalarInner = !UnityTypeMap.Resolve(inner, ptr).IsPointer
+            ? UnityTypeMap.TryGetKnownMathComponents(inner) is null
+            : il.SafeSize == il.Size && il.SafeSize == il.Align;
+        return scalarInner ? known : known with { SafeSize = il.SafeSize + 1 };
     }
 
     /// <summary>Split a type name for a class lookup, System.* included
@@ -353,6 +421,21 @@ internal static class TemplateExportHelpers
         return name.Length > 0;
     }
 
+    // Move the last `depth` segments of ns into the name: "N.A.B" + "C" -> "N" + "A/B/C".
+    private static bool TryNestedSpelling(string ns, string name, int depth, out string outerNs, out string nested)
+    {
+        outerNs = ns;
+        nested  = name;
+        for (int i = 0; i < depth; ++i)
+        {
+            if (outerNs.Length == 0) return false;
+            int dot = outerNs.LastIndexOf('.');
+            nested  = outerNs.Substring(dot + 1) + "/" + nested;
+            outerNs = dot < 0 ? string.Empty : outerNs.Substring(0, dot);
+        }
+        return true;
+    }
+
     /// <summary>CE VariableType for an opaque inline value of <paramref name="size"/>
     /// bytes: an integer keyword where one fits, else an Array of byte.</summary>
     public static string OpaqueVartype(int size) => size switch
@@ -381,7 +464,8 @@ internal static class TemplateExportHelpers
         GetClassInfoResult info, string? assemblyName, int ptr,
         ClassResolver? resolve, HashSet<string> measuring, CancellationToken ct)
     {
-        if (info.Fields is not { Count: > 0 } fields) return new InlineLayout(0, 1);
+        if (info.Fields is not { Count: > 0 } fields)
+            return info.ValueSize is int vs0 and > 0 ? Reported(vs0) : new InlineLayout(0, 1);
         int headerAdj = ComputeValueTypeHeaderAdjust(info, ptr);
         int maxEnd = 0, safeEnd = 0;
         int maxAlign = 1, safeAlign = 1;
@@ -391,24 +475,27 @@ internal static class TemplateExportHelpers
             if (f.Static || f.Offset < 0) continue;
             int relOff = Math.Max(0, f.Offset - headerAdj);
             InlineLayout fl = await MeasureFieldAsync(
-                f.Type, assemblyName, ptr, resolve, measuring, ct).ConfigureAwait(false);
+                f, assemblyName, ptr, resolve, measuring, ct).ConfigureAwait(false);
             maxAlign  = Math.Max(maxAlign,  fl.Align);
             safeAlign = Math.Max(safeAlign, fl.SafeAlign);
             maxEnd    = Math.Max(maxEnd,  relOff + fl.Size);
             safeEnd   = Math.Max(safeEnd, relOff + fl.SafeSize);
         }
 
+        if (info.ValueSize is int vs and > 0)
+            return new InlineLayout(vs, maxAlign, vs, safeAlign);
         return maxEnd <= 0
             ? new InlineLayout(0, 1)
-            : new InlineLayout(AlignUp(maxEnd, maxAlign), maxAlign, AlignUp(safeEnd, safeAlign), safeAlign);
+            : new InlineLayout(AlignUp(maxEnd, maxAlign), maxAlign, safeEnd, safeAlign);
     }
 
-    private static int AlignUp(int value, int align) => (value + align - 1) / align * align;
+    public static int AlignUp(int value, int align) => (value + align - 1) / align * align;
 
     private static async Task<InlineLayout> MeasureFieldAsync(
-        string? fieldType, string? assemblyName, int ptr,
+        FieldEntry field, string? assemblyName, int ptr,
         ClassResolver? resolve, HashSet<string> measuring, CancellationToken ct)
     {
+        string? fieldType = field.Type;
         ManagedTypeShape shape = UnityTypeMap.Resolve(fieldType, ptr);
         if (!shape.IsPointer)
         {
@@ -434,12 +521,14 @@ internal static class TemplateExportHelpers
             || IsNonArrayCollectionType(fieldType))
             return new InlineLayout(ptr, ptr);
 
-        TypeClass tc = await ClassifyAsync(fieldType, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+        TypeClass tc = await ClassifyFieldAsync(field, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
         switch (tc.Category)
         {
         case TypeCategory.Enum:
         case TypeCategory.KnownValue:
-            return new InlineLayout(tc.Size, tc.Align, tc.SafeSize, tc.SafeSize < tc.Size ? 1 : tc.Align);
+            return new InlineLayout(tc.Size, Math.Max(tc.Align, 1), tc.SafeSize, tc.SafeSize < tc.Size ? 1 : Math.Max(tc.Align, 1));
+        case TypeCategory.ValueStruct when tc.Size > 0:
+            return Reported(tc.Size);
         case TypeCategory.Reference:
             return new InlineLayout(ptr, ptr);
         case TypeCategory.ValueStruct when tc.LayoutKnown && measuring.Add(tc.CycleKey!):
@@ -456,16 +545,41 @@ internal static class TemplateExportHelpers
         }
     }
 
+    /// <summary>The fields of a class and its ancestors: one object's layout.</summary>
+    public static List<FieldEntry> ChainFields(GetClassInfoResult self, IReadOnlyList<GetClassInfoResult>? ancestors)
+    {
+        var all = new List<FieldEntry>();
+        if (ancestors is not null)
+            foreach (GetClassInfoResult a in ancestors)
+                if (a.Fields is not null) all.AddRange(a.Fields);
+        if (self.Fields is not null) all.AddRange(self.Fields);
+        return all;
+    }
+
     /// <summary>Bytes from <paramref name="offset"/> to the next instance field of
-    /// <paramref name="fields"/>: no field at that offset can be wider. <c>int.MaxValue</c> for
-    /// the last one.</summary>
-    public static int RoomAt(IReadOnlyList<FieldEntry> fields, int offset)
+    /// <paramref name="fields"/>, which must hold the fields of every class of the object:
+    /// <c>int.MaxValue</c> after the last one. A type whose size is a guess is no wider. A size
+    /// that is known stands: a field inside it is a member of the same union.</summary>
+    public static int RoomAt(IEnumerable<FieldEntry> fields, int offset)
     {
         int next = int.MaxValue;
         foreach (FieldEntry f in fields)
             if (!f.Static && f.Offset > offset && f.Offset < next) next = f.Offset;
         return next == int.MaxValue ? int.MaxValue : next - offset;
     }
+
+    /// <summary><see cref="RoomAt(IEnumerable{FieldEntry}, int)"/> over a walk, which lists the
+    /// whole inheritance chain.</summary>
+    public static int RoomAt(List<WalkedField> fields, int offset)
+    {
+        int next = int.MaxValue;
+        foreach (WalkedField f in fields)
+            if (f.Offset > offset && f.Offset < next) next = f.Offset;
+        return next == int.MaxValue ? int.MaxValue : next - offset;
+    }
+
+    /// <summary>The widest scalar of at most <paramref name="max"/> bytes.</summary>
+    public static int ScalarWidth(int max) => max >= 8 ? 8 : max >= 4 ? 4 : max >= 2 ? 2 : 1;
 
     /// <summary>True for a failure that concerns one lookup only, so the export may go
     /// on without it. A cancellation or a lost pipe is not: every later lookup would
