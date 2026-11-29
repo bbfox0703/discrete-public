@@ -30,7 +30,7 @@
 
 ## Module detection
 
-`GameAssembly.dll` loaded → IL2CPP. Polled with retries up to 5 s
+`GameAssembly.dll` loaded → IL2CPP. Waited for without a deadline
 because the engine module may not be present at our `DllMain` time.
 See [BackendDetector](../dll/src/shared/BackendDetector.h).
 

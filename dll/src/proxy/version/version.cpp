@@ -2,7 +2,7 @@
 // export at runtime to the real C:\Windows\System32\version.dll via
 // GetProcAddress thunks.
 //
-// Phase 12a. The Windows headers declare every version.dll export with
+// The Windows headers declare every version.dll export with
 // __declspec(dllimport), which clashes with our __declspec(dllexport)
 // (C2375). To avoid that we name the C functions Proxy_<symbol> here
 // and alias them as the public export via version.def — same approach
@@ -59,7 +59,7 @@ Fn ResolveExport(const char* name) noexcept {
 // `static std::atomic<fn_t> fn{nullptr}` stays CONSTANT-initialised (C++20
 // constexpr atomic constructor: zero-filled .bss, zero `_Init_thread_header`
 // CRT machinery) while eliminating the formal data race across concurrent
-// callers on first resolution (A-L10). Never replace with
+// callers on first resolution. Never replace with
 // `static auto fn = ResolveExport<fn_t>(...)` — a magic static would latch
 // null on a pre-CRT call and drag in CRT guard variables.
 #define PROXY_THUNK(ret, conv, name, params, args, failval)               \
@@ -93,6 +93,24 @@ PROXY_THUNK(DWORD, WINAPI, GetFileVersionInfoSizeExA,
     (DWORD f, LPCSTR a, LPDWORD b), (f, a, b), 0)
 PROXY_THUNK(DWORD, WINAPI, GetFileVersionInfoSizeExW,
     (DWORD f, LPCWSTR a, LPDWORD b), (f, a, b), 0)
+
+// No public prototype: four pointer-sized slots forward whatever it is given.
+PROXY_THUNK(DWORD_PTR, WINAPI, GetFileVersionInfoByHandle,
+    (DWORD_PTR a, DWORD_PTR b, DWORD_PTR c, DWORD_PTR d), (a, b, c, d), 0)
+
+// 0 means success for both of these families; the refusal answer is a failure bit.
+PROXY_THUNK(DWORD, WINAPI, VerFindFileA,
+    (DWORD a, LPCSTR b, LPCSTR c, LPCSTR d, LPSTR e, PUINT f, LPSTR g, PUINT h),
+    (a, b, c, d, e, f, g, h), VFF_BUFFTOOSMALL)
+PROXY_THUNK(DWORD, WINAPI, VerFindFileW,
+    (DWORD a, LPCWSTR b, LPCWSTR c, LPCWSTR d, LPWSTR e, PUINT f, LPWSTR g, PUINT h),
+    (a, b, c, d, e, f, g, h), VFF_BUFFTOOSMALL)
+PROXY_THUNK(DWORD, WINAPI, VerInstallFileA,
+    (DWORD a, LPCSTR b, LPCSTR c, LPCSTR d, LPCSTR e, LPCSTR f, LPSTR g, PUINT h),
+    (a, b, c, d, e, f, g, h), VIF_OUTOFMEMORY)
+PROXY_THUNK(DWORD, WINAPI, VerInstallFileW,
+    (DWORD a, LPCWSTR b, LPCWSTR c, LPCWSTR d, LPCWSTR e, LPCWSTR f, LPWSTR g, PUINT h),
+    (a, b, c, d, e, f, g, h), VIF_OUTOFMEMORY)
 
 PROXY_THUNK(BOOL, WINAPI, VerQueryValueA,
     (LPCVOID a, LPCSTR b, LPVOID* c, PUINT d), (a, b, c, d), FALSE)

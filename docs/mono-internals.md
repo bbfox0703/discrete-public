@@ -36,7 +36,7 @@ modules:
 | `mono.dll` | Mono — older builds (Unity 2017 and earlier) |
 | `GameAssembly.dll` | IL2CPP |
 
-Polled with retries (up to 5 s) because the engine DLL may not be
+Waited for without a deadline because the engine DLL may not be
 loaded at our `DllMain` time. Rule of one backend per process — once
 one is detected, the other backend's resolver is never touched.
 

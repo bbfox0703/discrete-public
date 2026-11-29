@@ -1,21 +1,15 @@
-// winmm.cpp — proxy DLL exporting winmm.dll's symbols (subset).
+// winmm.cpp — proxy DLL exporting winmm.dll's symbols.
 //
-// Phase 12a. Internal C functions are named Proxy_<symbol>; winmm.def
-// aliases them to the public export name. This avoids the C2375 clash
-// between our __declspec(dllexport) and the Windows headers'
-// __declspec(dllimport).
+// Internal C functions are named Proxy_<symbol>; winmm.def aliases them to the
+// public export name. This avoids the C2375 clash between our
+// __declspec(dllexport) and the Windows headers' __declspec(dllimport).
 //
-// We forward only the winmm functions Unity statically imports. If a game
-// imports a winmm function not listed here it'll fail to launch with
-// "procedure entry point not located" — extending the list is one
-// PROXY_THUNK + one .def line per export.
-//
-// The list MUST be derived from UnityPlayer.DLL, not UnityPlayer.exe. That
-// mistake shipped a proxy missing 13 of the 23 winmm symbols UnityPlayer.dll
-// statically imports (the whole waveIn* family plus waveOutGetDevCapsA/W and
-// waveOutGetPosition), which made every Unity game refuse to start with the
-// winmm proxy installed. Re-check against a real UnityPlayer.dll import table
-// before trimming anything here.
+// The list is every export of the system winmm.dll (the WOW64 copy has a few
+// more than the x64 one), because an import this DLL does not export stops the
+// importing module from loading: a game that fails to start, or a plugin that
+// raises DllNotFoundException. Which of them a game or its middleware imports
+// cannot be known in advance. tools/verify/proxy_precrt_gate.py --all compares
+// the built proxies with the system DLLs.
 //
 // NOT fixable with PE export forwarders ("waveInOpen = winmm.waveInOpen"):
 // the game directory precedes System32 in the search order, so the forward
@@ -23,7 +17,10 @@
 //
 // On x86 these are stdcall — the CALLEE pops the arguments — so every thunk's
 // parameter list must match the real export's arity exactly or the stack is
-// corrupted on return. Verify arity, not just names, when adding entries.
+// corrupted on return. The arities come from the SDK headers and, for exports
+// without a prototype there, from the `ret N` of the SysWOW64 implementation.
+// Such exports take and return DWORD_PTR: wide enough for whatever the register
+// holds.
 
 #include "../loader.h"
 
@@ -102,6 +99,12 @@ constexpr MMRESULT kTimeFail = 97;
 constexpr MMRESULT kJoyFail  = 166;
 constexpr MCIERROR kMciFail  = 257;
 
+// MCI_NO_COMMAND_TABLE (mmddk.h).
+constexpr UINT kMciNoCommandTable = static_cast<UINT>(-1);
+
+// Every parameter of a driver / callback entry point that has no public prototype.
+using Any = DWORD_PTR;
+
 }  // namespace
 
 // Internal symbol Proxy_<name>; aliased to <name> by winmm.def. The alias
@@ -126,10 +129,14 @@ constexpr MCIERROR kMciFail  = 257;
 // `static std::atomic<fn_t> fn{nullptr}` stays CONSTANT-initialised (C++20
 // constexpr atomic constructor: zero-filled .bss, zero `_Init_thread_header`
 // CRT machinery) while eliminating the formal data race across concurrent
-// callers on first resolution (A-L10). Never replace with
+// callers on first resolution. Never replace with
 // `static auto fn = ResolveExport<fn_t>(...)` — a magic static would latch
 // null on a pre-CRT call and drag in CRT guard variables.
 #define PROXY_THUNK(ret, conv, name, params, args, failval)               \
+    PROXY_THUNK_AS(ret, conv, name, #name, params, args, failval)
+
+// `lookup` is what GetProcAddress gets: a name, or MAKEINTRESOURCEA(ordinal).
+#define PROXY_THUNK_AS(ret, conv, name, lookup, params, args, failval)    \
     extern "C" ret conv Proxy_##name params {                             \
         using fn_t = ret (conv*) params;                                  \
         static std::atomic<fn_t> fn{nullptr};                             \
@@ -139,7 +146,7 @@ constexpr MCIERROR kMciFail  = 257;
                 Discrete::Proxy::Proxy_NotePreCrtCall();                  \
                 return failval;                                           \
             }                                                             \
-            resolvedFn = ResolveExport<fn_t>(#name);                      \
+            resolvedFn = ResolveExport<fn_t>(lookup);                     \
             fn.store(resolvedFn, std::memory_order_release);              \
         }                                                                 \
         return resolvedFn args;                                           \
@@ -175,6 +182,25 @@ PROXY_THUNK(MCIERROR, WINAPI, mciSendCommandW,
 // refusal answer — same for every *GetNumDevs below, where 0 means "none".
 PROXY_THUNK(MCIDEVICEID, WINAPI, mciGetDeviceIDA, (LPCSTR a), (a), 0)
 PROXY_THUNK(MCIDEVICEID, WINAPI, mciGetDeviceIDW, (LPCWSTR a), (a), 0)
+PROXY_THUNK(MCIDEVICEID, WINAPI, mciGetDeviceIDFromElementIDA, (DWORD a, LPCSTR b), (a, b), 0)
+PROXY_THUNK(MCIDEVICEID, WINAPI, mciGetDeviceIDFromElementIDW, (DWORD a, LPCWSTR b), (a, b), 0)
+PROXY_THUNK(BOOL, WINAPI, mciGetErrorStringA,
+    (MCIERROR a, LPSTR b, UINT c), (a, b, c), FALSE)
+PROXY_THUNK(BOOL, WINAPI, mciGetErrorStringW,
+    (MCIERROR a, LPWSTR b, UINT c), (a, b, c), FALSE)
+PROXY_THUNK(BOOL, WINAPI, mciExecute, (LPCSTR a), (a), FALSE)
+PROXY_THUNK(HANDLE, WINAPI, mciGetCreatorTask, (MCIDEVICEID a), (a), nullptr)
+PROXY_THUNK(BOOL, WINAPI, mciSetYieldProc,
+    (MCIDEVICEID a, void* b, DWORD c), (a, b, c), FALSE)
+PROXY_THUNK(void*, WINAPI, mciGetYieldProc, (MCIDEVICEID a, LPDWORD b), (a, b), nullptr)
+// MCI driver services.
+PROXY_THUNK(DWORD_PTR, WINAPI, mciGetDriverData, (MCIDEVICEID a), (a), 0)
+PROXY_THUNK(BOOL, WINAPI, mciSetDriverData, (MCIDEVICEID a, DWORD_PTR b), (a, b), FALSE)
+PROXY_THUNK(UINT, WINAPI, mciDriverYield, (MCIDEVICEID a), (a), 0)
+PROXY_THUNK(BOOL, WINAPI, mciDriverNotify, (HANDLE a, MCIDEVICEID b, UINT c), (a, b, c), FALSE)
+PROXY_THUNK(UINT, WINAPI, mciLoadCommandResource,
+    (HANDLE a, LPCWSTR b, UINT c), (a, b, c), kMciNoCommandTable)
+PROXY_THUNK(BOOL, WINAPI, mciFreeCommandResource, (UINT a), (a), FALSE)
 
 // waveOut* — WMM audio backend.
 PROXY_THUNK(MMRESULT, WINAPI, waveOutOpen,
@@ -195,9 +221,6 @@ PROXY_THUNK(MMRESULT, WINAPI, waveOutGetDevCapsW,
     (UINT_PTR a, void* b, UINT c), (a, b, c), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, waveOutGetPosition,
     (HWAVEOUT a, void* b, UINT c), (a, b, c), kMmFail)
-// SDL2.dll + common audio middleware (CRI / Wwise / FMOD / OpenAL / NAudio)
-// imports (A-L10). Arities verified against Windows SDK 10.0.26100.0 headers
-// for exact x86 __stdcall stack cleanup.
 PROXY_THUNK(MMRESULT, WINAPI, waveOutGetErrorTextA,
     (MMRESULT a, LPSTR b, UINT c), (a, b, c), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, waveOutGetErrorTextW,
@@ -209,10 +232,13 @@ PROXY_THUNK(MMRESULT, WINAPI, waveOutSetVolume, (HWAVEOUT a, DWORD b), (a, b), k
 PROXY_THUNK(MMRESULT, WINAPI, waveOutGetID, (HWAVEOUT a, LPUINT b), (a, b), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, waveOutMessage,
     (HWAVEOUT a, UINT b, DWORD_PTR c, DWORD_PTR d), (a, b, c, d), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, waveOutBreakLoop, (HWAVEOUT a), (a), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, waveOutGetPitch, (HWAVEOUT a, LPDWORD b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, waveOutSetPitch, (HWAVEOUT a, DWORD b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, waveOutGetPlaybackRate, (HWAVEOUT a, LPDWORD b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, waveOutSetPlaybackRate, (HWAVEOUT a, DWORD b), (a, b), kMmFail)
 
-// waveIn* — microphone capture. UnityPlayer.dll statically imports this whole
-// family (FMOD's recording path) even in games that never record, so omitting
-// any one of them blocks the process from starting.
+// waveIn* — microphone capture.
 PROXY_THUNK(UINT, WINAPI, waveInGetNumDevs, (), (), 0)
 PROXY_THUNK(MMRESULT, WINAPI, waveInGetDevCapsA,
     (UINT_PTR a, void* b, UINT c), (a, b, c), kMmFail)
@@ -239,6 +265,7 @@ PROXY_THUNK(MMRESULT, WINAPI, waveInGetErrorTextW,
     (MMRESULT a, LPWSTR b, UINT c), (a, b, c), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, waveInMessage,
     (HWAVEIN a, UINT b, DWORD_PTR c, DWORD_PTR d), (a, b, c, d), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, waveInGetID, (HWAVEIN a, LPUINT b), (a, b), kMmFail)
 
 // midiOut* / midiIn* / midiStream* — MIDI playback & capture.
 PROXY_THUNK(UINT, WINAPI, midiOutGetNumDevs, (), (), 0)
@@ -257,6 +284,23 @@ PROXY_THUNK(MMRESULT, WINAPI, midiOutPrepareHeader,
 PROXY_THUNK(MMRESULT, WINAPI, midiOutUnprepareHeader,
     (HMIDIOUT a, void* b, UINT c), (a, b, c), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, midiOutReset, (HMIDIOUT a), (a), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutGetErrorTextA,
+    (MMRESULT a, LPSTR b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutGetErrorTextW,
+    (MMRESULT a, LPWSTR b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutGetVolume, (HMIDIOUT a, LPDWORD b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutSetVolume, (HMIDIOUT a, DWORD b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutGetID, (HMIDIOUT a, LPUINT b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutMessage,
+    (HMIDIOUT a, UINT b, DWORD_PTR c, DWORD_PTR d), (a, b, c, d), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutCachePatches,
+    (HMIDIOUT a, UINT b, void* c, UINT d), (a, b, c, d), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiOutCacheDrumPatches,
+    (HMIDIOUT a, UINT b, void* c, UINT d), (a, b, c, d), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiConnect,
+    (HANDLE a, HMIDIOUT b, void* c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiDisconnect,
+    (HANDLE a, HMIDIOUT b, void* c), (a, b, c), kMmFail)
 
 PROXY_THUNK(UINT, WINAPI, midiInGetNumDevs, (), (), 0)
 PROXY_THUNK(MMRESULT, WINAPI, midiInGetDevCapsA,
@@ -269,6 +313,19 @@ PROXY_THUNK(MMRESULT, WINAPI, midiInClose, (HMIDIIN a), (a), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, midiInStart, (HMIDIIN a), (a), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, midiInStop, (HMIDIIN a), (a), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, midiInReset, (HMIDIIN a), (a), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiInPrepareHeader,
+    (HMIDIIN a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiInUnprepareHeader,
+    (HMIDIIN a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiInAddBuffer,
+    (HMIDIIN a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiInGetErrorTextA,
+    (MMRESULT a, LPSTR b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiInGetErrorTextW,
+    (MMRESULT a, LPWSTR b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiInGetID, (HMIDIIN a, LPUINT b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, midiInMessage,
+    (HMIDIIN a, UINT b, DWORD_PTR c, DWORD_PTR d), (a, b, c, d), kMmFail)
 
 PROXY_THUNK(MMRESULT, WINAPI, midiStreamOpen,
     (HMIDISTRM* a, LPUINT b, DWORD c, DWORD_PTR d, DWORD_PTR e, DWORD f),
@@ -293,11 +350,37 @@ PROXY_THUNK(MMRESULT, WINAPI, joyGetDevCapsA,
 PROXY_THUNK(MMRESULT, WINAPI, joyGetDevCapsW,
     (UINT_PTR a, void* b, UINT c), (a, b, c), kJoyFail)
 
-// mixer* — legacy audio mixer API (imported by older FMOD / DirectShow / middleware).
+PROXY_THUNK(MMRESULT, WINAPI, joyGetThreshold, (UINT a, LPUINT b), (a, b), kJoyFail)
+PROXY_THUNK(MMRESULT, WINAPI, joySetThreshold, (UINT a, UINT b), (a, b), kJoyFail)
+PROXY_THUNK(MMRESULT, WINAPI, joySetCapture,
+    (HWND a, UINT b, UINT c, BOOL d), (a, b, c, d), kJoyFail)
+PROXY_THUNK(MMRESULT, WINAPI, joyReleaseCapture, (UINT a), (a), kJoyFail)
+PROXY_THUNK(MMRESULT, WINAPI, joyConfigChanged, (DWORD a), (a), kJoyFail)
+
+// aux* — auxiliary audio devices.
+PROXY_THUNK(UINT, WINAPI, auxGetNumDevs, (), (), 0)
+PROXY_THUNK(MMRESULT, WINAPI, auxGetDevCapsA,
+    (UINT_PTR a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, auxGetDevCapsW,
+    (UINT_PTR a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, auxGetVolume, (UINT a, LPDWORD b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, auxSetVolume, (UINT a, DWORD b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, auxOutMessage,
+    (UINT a, UINT b, DWORD_PTR c, DWORD_PTR d), (a, b, c, d), kMmFail)
+
+// mixer* — legacy audio mixer API.
 PROXY_THUNK(UINT, WINAPI, mixerGetNumDevs, (), (), 0)
 PROXY_THUNK(MMRESULT, WINAPI, mixerOpen,
     (HMIXER* a, UINT b, DWORD_PTR c, DWORD_PTR d, DWORD e), (a, b, c, d, e), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, mixerClose, (HMIXER a), (a), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mixerGetDevCapsA,
+    (UINT_PTR a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mixerGetDevCapsW,
+    (UINT_PTR a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mixerGetID,
+    (HMIXEROBJ a, LPUINT b, DWORD c), (a, b, c), kMmFail)
+PROXY_THUNK(DWORD, WINAPI, mixerMessage,
+    (HMIXER a, UINT b, DWORD_PTR c, DWORD_PTR d), (a, b, c, d), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, mixerGetLineInfoA,
     (HMIXEROBJ a, void* b, DWORD c), (a, b, c), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, mixerGetLineInfoW,
@@ -324,11 +407,89 @@ PROXY_THUNK(MMRESULT, WINAPI, mmioDescend,
     (HMMIO a, void* b, const void* c, UINT d), (a, b, c, d), kMmFail)
 PROXY_THUNK(MMRESULT, WINAPI, mmioAscend, (HMMIO a, void* b, UINT c), (a, b, c), kMmFail)
 
-// PlaySound — high-level audio.
+PROXY_THUNK(MMRESULT, WINAPI, mmioGetInfo, (HMMIO a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mmioSetInfo, (HMMIO a, const void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mmioAdvance, (HMMIO a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mmioCreateChunk, (HMMIO a, void* b, UINT c), (a, b, c), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mmioFlush, (HMMIO a, UINT b), (a, b), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mmioSetBuffer,
+    (HMMIO a, LPSTR b, LONG c, UINT d), (a, b, c, d), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mmioRenameA,
+    (LPCSTR a, LPCSTR b, const void* c, DWORD d), (a, b, c, d), kMmFail)
+PROXY_THUNK(MMRESULT, WINAPI, mmioRenameW,
+    (LPCWSTR a, LPCWSTR b, const void* c, DWORD d), (a, b, c, d), kMmFail)
+PROXY_THUNK(LRESULT, WINAPI, mmioSendMessage,
+    (HMMIO a, UINT b, LPARAM c, LPARAM d), (a, b, c, d), 0)
+PROXY_THUNK(void*, WINAPI, mmioInstallIOProcA, (DWORD a, void* b, DWORD c), (a, b, c), nullptr)
+PROXY_THUNK(void*, WINAPI, mmioInstallIOProcW, (DWORD a, void* b, DWORD c), (a, b, c), nullptr)
+PROXY_THUNK(DWORD, WINAPI, mmioStringToFOURCCA, (LPCSTR a, UINT b), (a, b), 0)
+PROXY_THUNK(DWORD, WINAPI, mmioStringToFOURCCW, (LPCWSTR a, UINT b), (a, b), 0)
+
+// PlaySound — high-level audio. winmm exports the ANSI one three times: by its
+// name, as plain "PlaySound", and as a nameless ordinal 2.
 PROXY_THUNK(BOOL, WINAPI, PlaySoundA, (LPCSTR a, HMODULE b, DWORD c), (a, b, c), FALSE)
 PROXY_THUNK(BOOL, WINAPI, PlaySoundW, (LPCWSTR a, HMODULE b, DWORD c), (a, b, c), FALSE)
+#undef PlaySound   // playsoundapi.h's A/W macro would rename the thunk
+PROXY_THUNK(BOOL, WINAPI, PlaySound, (LPCSTR a, HMODULE b, DWORD c), (a, b, c), FALSE)
+PROXY_THUNK_AS(BOOL, WINAPI, Ordinal2, MAKEINTRESOURCEA(2),
+    (LPCSTR a, HMODULE b, DWORD c), (a, b, c), FALSE)
+PROXY_THUNK(BOOL, WINAPI, sndPlaySoundA, (LPCSTR a, UINT b), (a, b), FALSE)
+PROXY_THUNK(BOOL, WINAPI, sndPlaySoundW, (LPCWSTR a, UINT b), (a, b), FALSE)
+
+// Installable drivers.
+PROXY_THUNK(HANDLE, WINAPI, OpenDriver, (LPCWSTR a, LPCWSTR b, LPARAM c), (a, b, c), nullptr)
+PROXY_THUNK(LRESULT, WINAPI, CloseDriver, (HANDLE a, LPARAM b, LPARAM c), (a, b, c), 0)
+PROXY_THUNK(LRESULT, WINAPI, SendDriverMessage,
+    (HANDLE a, UINT b, LPARAM c, LPARAM d), (a, b, c, d), 0)
+PROXY_THUNK(LRESULT, WINAPI, DefDriverProc,
+    (DWORD_PTR a, HANDLE b, UINT c, LPARAM d, LPARAM e), (a, b, c, d, e), 0)
+PROXY_THUNK(HMODULE, WINAPI, DrvGetModuleHandle, (HANDLE a), (a), nullptr)
+PROXY_THUNK(HMODULE, WINAPI, GetDriverModuleHandle, (HANDLE a), (a), nullptr)
+PROXY_THUNK(BOOL, WINAPI, DriverCallback,
+    (DWORD_PTR a, DWORD b, HANDLE c, DWORD d, DWORD_PTR e, DWORD_PTR f, DWORD_PTR g),
+    (a, b, c, d, e, f, g), FALSE)
+PROXY_THUNK(UINT, WINAPI, mmDrvInstall,
+    (HANDLE a, LPCWSTR b, void* c, UINT d), (a, b, c, d), 0)
+
+// System version and tasks. mmTaskBlock and mmTaskYield return nothing.
+PROXY_THUNK(UINT, WINAPI, mmsystemGetVersion, (), (), 0)
+PROXY_THUNK(UINT, WINAPI, mmTaskCreate, (void* a, HANDLE* b, DWORD_PTR c), (a, b, c), kMmFail)
+PROXY_THUNK(void, WINAPI, mmTaskBlock, (DWORD a), (a), )
+PROXY_THUNK(BOOL, WINAPI, mmTaskSignal, (DWORD a), (a), FALSE)
+PROXY_THUNK(void, WINAPI, mmTaskYield, (), (), )
+PROXY_THUNK(DWORD, WINAPI, mmGetCurrentTask, (), (), 0)
+PROXY_THUNK(Any, WINAPI, WOWAppExit, (Any a), (a), 0)
+
+// The WOW64 copy's 16-bit support. Exported by the 32-bit DLL alone, which is why
+// these are not in winmm.def.
+#if defined(_M_IX86)
+#define PROXY_WOW_THUNK5(name, failval)                                             \
+    PROXY_THUNK(Any, WINAPI, name, (Any a, Any b, Any c, Any d, Any e),             \
+                (a, b, c, d, e), failval)                                           \
+    __pragma(comment(linker, "/EXPORT:" #name "=_Proxy_" #name "@20"))
+
+PROXY_WOW_THUNK5(aux32Message, kMmFail)
+PROXY_WOW_THUNK5(joy32Message, kJoyFail)
+PROXY_WOW_THUNK5(mci32Message, kMciFail)
+PROXY_WOW_THUNK5(mid32Message, kMmFail)
+PROXY_WOW_THUNK5(mod32Message, kMmFail)
+PROXY_WOW_THUNK5(mxd32Message, kMmFail)
+PROXY_WOW_THUNK5(tid32Message, kTimeFail)
+PROXY_WOW_THUNK5(wid32Message, kMmFail)
+PROXY_WOW_THUNK5(wod32Message, kMmFail)
+PROXY_WOW_THUNK5(NotifyCallbackData, 0)
+
+PROXY_THUNK(Any, WINAPI, WOW32DriverCallback,
+    (Any a, Any b, Any c, Any d, Any e, Any f, Any g), (a, b, c, d, e, f, g), 0)
+#pragma comment(linker, "/EXPORT:WOW32DriverCallback=_Proxy_WOW32DriverCallback@28")
+PROXY_THUNK(Any, WINAPI, WOW32ResolveMultiMediaHandle,
+    (Any a, Any b, Any c, Any d, Any e, Any f), (a, b, c, d, e, f), 0)
+#pragma comment(linker, "/EXPORT:WOW32ResolveMultiMediaHandle=_Proxy_WOW32ResolveMultiMediaHandle@24")
+#undef PROXY_WOW_THUNK5
+#endif
 
 #undef PROXY_THUNK
+#undef PROXY_THUNK_AS
 
 BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_ATTACH) {

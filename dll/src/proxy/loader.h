@@ -1,6 +1,6 @@
 // loader.h — shared helpers for the version.dll / winmm.dll proxy DLLs.
 //
-// Phase 12a. The proxy DLL gets loaded by the host game during startup
+// The proxy DLL gets loaded by the host game during startup
 // (because the .exe statically imports it), runs a tiny DllMain shim,
 // then hands off to:
 //   1. Proxy_LoadRealDll: opens the real <SystemRoot>\System32\<name>

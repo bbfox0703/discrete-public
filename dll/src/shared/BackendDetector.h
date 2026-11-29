@@ -24,8 +24,14 @@ struct DetectionResult {
     std::optional<std::uint32_t>  metadataVersion;  // IL2CPP global-metadata.dat version
 };
 
-// Performs a fresh scan of the host process. Cheap; safe to call repeatedly.
+// Full detection: backend, game data folder and engine versions. Reads files and
+// writes a log line on every call.
 DetectionResult Detect();
+
+// The backend whose runtime module is loaded right now. Module lookups and
+// nothing else, so it is fit for polling. `monoModuleName`, when given, receives
+// the runtime's module name for Backend::Mono.
+Backend ProbeBackend(std::wstring* monoModuleName = nullptr);
 
 const char* BackendName(Backend b) noexcept;
 

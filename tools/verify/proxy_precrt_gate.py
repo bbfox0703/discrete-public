@@ -50,6 +50,10 @@ Each load+call runs in a CHILD PROCESS so a fault is a reportable exit code
 rather than the death of this script.  That is the whole reason for the --child
 plumbing.
 
+`--all` also compares the proxies' export tables with the system DLLs', which needs
+no call and therefore works on x86 proxies under a 64-bit interpreter too
+(`--all --dist dist/x86`; the calling probes then report themselves as not tested).
+
 -- `--forward`: the complement --------------------------------------------
 
 A NORMAL LoadLibraryW, so DllMain runs and the CRT comes up, and the export must
@@ -203,11 +207,70 @@ def bitness_ok(path: str) -> tuple[bool, str]:
     return True, ""
 
 
+def pe_exports(path: str) -> set[str]:
+    """Export names of a PE file; an export without a name is '#<ordinal>'."""
+    with open(path, "rb") as f:
+        data = f.read()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    n_sections, opt_size = struct.unpack_from("<H", data, pe + 6)[0], struct.unpack_from("<H", data, pe + 20)[0]
+    opt = pe + 24
+    dirs = opt + (112 if struct.unpack_from("<H", data, opt)[0] == 0x20B else 96)
+    exp_rva = struct.unpack_from("<I", data, dirs)[0]
+    sections = [struct.unpack_from("<IIII", data, opt + opt_size + 40 * i + 8) for i in range(n_sections)]
+
+    def at(rva: int) -> int:
+        for vsize, va, rawsize, raw in sections:
+            if va <= rva < va + max(vsize, rawsize):
+                return rva - va + raw
+        raise ValueError("rva 0x%X is in no section of %s" % (rva, path))
+
+    if exp_rva == 0:
+        return set()
+    base, n_funcs, n_names, funcs, names, ords = struct.unpack_from("<IIIIII", data, at(exp_rva) + 16)
+    out, named = set(), set()
+    for i in range(n_names):
+        off = at(struct.unpack_from("<I", data, at(names) + 4 * i)[0])
+        out.add(data[off:data.index(b"\0", off)].decode("ascii"))
+        named.add(struct.unpack_from("<H", data, at(ords) + 2 * i)[0])
+    for i in range(n_funcs):
+        if i not in named and struct.unpack_from("<I", data, at(funcs) + 4 * i)[0] != 0:
+            out.add("#%d" % (base + i))
+    return out
+
+
+def system_dll(path: str) -> str:
+    """The system DLL that the proxy at `path` stands in for, of the same bitness."""
+    windir = os.environ.get("SystemRoot", r"C:\Windows")
+    if pe_machine(path) == IMAGE_FILE_MACHINE_I386:
+        folder = "SysWOW64"
+    else:
+        folder = "System32" if struct.calcsize("P") == 8 else "Sysnative"
+    return os.path.join(windir, folder, os.path.basename(path))
+
+
+def check_exports(path: str, indent: str = "  ") -> bool:
+    """Every export of the system DLL must be forwarded: a missing one stops the module that imports it from loading."""
+    real = system_dll(path)
+    ours, theirs = pe_exports(path), pe_exports(real)
+    missing, extra = sorted(theirs - ours), sorted(ours - theirs)
+    ok = not missing and not extra and bool(theirs)
+    print("%s[%s] %d exports, the system DLL has %d" % (indent, "ok" if ok else "FAIL", len(ours), len(theirs)))
+    if missing:
+        print("%s  missing: %s" % (indent, ", ".join(missing)))
+    if extra:
+        print("%s  not in the system DLL: %s" % (indent, ", ".join(extra)))
+    return ok
+
+
 # --------------------------------------------------------------------------
 # Child: map + call, in a process of its own
 # --------------------------------------------------------------------------
 
 def run_child(mode: str, dll: str, export: str) -> int:
+    if mode == "pin":
+        return run_pin_child(dll)
+    if mode == "precrt_all":
+        return run_precrt_all_child(dll)
     probe = probe_by_name(dll, export)
     if probe is None:
         sys.stderr.write("no probe entry for %s!%s\n" % (os.path.basename(dll), export))
@@ -250,6 +313,65 @@ def run_child(mode: str, dll: str, export: str) -> int:
     # fault", which is the primary verdict.
     print("RET=%d" % (rc & 0xFFFFFFFF))
     return EXIT_OK
+
+
+def run_pin_child(dll: str) -> int:
+    """Load and free the proxy as a launcher would. Its loader thread and its ntdll callback outlive the FreeLibrary."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.LoadLibraryW.restype = wintypes.HMODULE
+    k32.LoadLibraryW.argtypes = [wintypes.LPCWSTR]
+    k32.FreeLibrary.argtypes = [wintypes.HMODULE]
+    k32.GetModuleHandleW.restype = wintypes.HMODULE
+    k32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    h = k32.LoadLibraryW(dll)
+    if not h:
+        return EXIT_LOAD_FAILED
+    k32.FreeLibrary(h)
+    print("RET=%d" % (1 if k32.GetModuleHandleW(dll) else 0))
+    return EXIT_OK
+
+
+def run_precrt_all_child(dll: str) -> int:
+    """Call every export before DllMain. A gated thunk returns before it looks at an argument, and the x64 convention
+    lets a caller pass more of them than the callee takes."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.LoadLibraryExW.restype = wintypes.HMODULE
+    k32.LoadLibraryExW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]
+    k32.GetProcAddress.restype = ctypes.c_void_p
+    k32.GetProcAddress.argtypes = [wintypes.HMODULE, ctypes.c_void_p]
+    h = k32.LoadLibraryExW(dll, None, DONT_RESOLVE_DLL_REFERENCES)
+    if not h:
+        return EXIT_LOAD_FAILED
+    proto = ctypes.CFUNCTYPE(ctypes.c_uint64, *[ctypes.c_uint64] * 8)
+    names = sorted(pe_exports(dll))
+    for name in names:
+        text = ctypes.c_char_p(name.encode("ascii"))
+        key = int(name[1:]) if name[0] == "#" else ctypes.cast(text, ctypes.c_void_p).value
+        addr = k32.GetProcAddress(h, key)
+        if not addr:
+            return EXIT_NO_EXPORT
+        sys.stderr.write("%s\n" % name)   # the last line names the one that faulted
+        sys.stderr.flush()
+        proto(addr)(*[0] * 8)
+    print("RET=%d" % len(names))
+    return EXIT_OK
+
+
+def check_precrt_all(dll: str, indent: str = "  ") -> bool:
+    code, ret, err = call_in_child("precrt_all", dll, "-")
+    if code == EXIT_OK:
+        print("%sall %d exports => RETURNED CLEANLY" % (indent, ret))
+        return True
+    last = err.splitlines()[-1] if err else "?"
+    print("%s%-26s => %s" % (indent, last, describe_exit(code)))
+    return False
+
+
+def check_pin(dll: str, indent: str = "  ") -> bool:
+    code, ret, _ = call_in_child("pin", dll, "-")
+    ok = code == EXIT_OK and ret == 1
+    print("%s%-26s => %s" % (indent, "FreeLibrary", "still mapped" if ok else "UNMAPPED (%s)" % describe_exit(code)))
+    return ok
 
 
 def call_in_child(mode: str, dll: str, export: str):
@@ -336,6 +458,9 @@ def run_all(dist: str, baseline: str | None) -> int:
         ok, why = bitness_ok(path)
         print()
         print("=== %s ===" % path)
+        print("  [exports] complete against the system DLL of the same bitness")
+        if not check_exports(path, indent="    "):
+            failures += 1
         if not ok:
             print("  SKIPPED - %s.  NOT tested; this is not a pass." % why)
             failures += 1
@@ -346,6 +471,12 @@ def run_all(dist: str, baseline: str | None) -> int:
         for probe in PROBES[dll_name]:
             if not check_precrt(path, probe["name"], indent="    "):
                 failures += 1
+        if pe_machine(path) == IMAGE_FILE_MACHINE_AMD64 and not check_precrt_all(path, indent="    "):
+            failures += 1
+
+        print("  [pin] a host that frees the proxy must not unmap it")
+        if not check_pin(os.path.abspath(path), indent="    "):
+            failures += 1
 
         print("  [forward] normal LoadLibraryW, DllMain runs, must reach the real DLL")
         for probe in PROBES[dll_name]:
@@ -374,7 +505,7 @@ def run_all(dist: str, baseline: str | None) -> int:
         print("FAILED - %d check(s) did not pass" % failures)
         return 1
     if tested == 0:
-        # A-L19: An empty dist directory must never report PASS (exit 0).
+        # An empty dist directory must never report PASS (exit 0).
         print("NOTHING TESTED - no proxy DLLs found in %s (build ProxyDLL first)" % dist)
         return 2
     print("PASS - every gated probe returned cleanly and every forward reached the real DLL")
