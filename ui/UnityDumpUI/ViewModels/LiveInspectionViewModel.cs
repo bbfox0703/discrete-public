@@ -1830,7 +1830,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             if (!ReferenceEquals(_exportCts, myCts)) return;
             if (toCe)
             {
-                await SendToCeAsync(xml, $"{label} @ {address}", myCts).ConfigureAwait(true);
+                await SendToCeAsync(xml, $"{label} @ {address}", report, myCts).ConfigureAwait(true);
                 return;
             }
             bool copied = await ClipboardCopy.ReportAsync(
@@ -1873,7 +1873,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     private bool CanCopyInstance() => SelectedInstance is not null && HasTarget;
 
-    private async Task SendToCeAsync(string xml, string what, CancellationTokenSource myCts)
+    private async Task SendToCeAsync(string xml, string what, ExportReport report, CancellationTokenSource myCts)
     {
         CopyCeXmlProgress = "sending to CE…";
         string outcome = await CeSender!.SendAsync(xml, what, CopyToClipboardAsync, myCts.Token).ConfigureAwait(true);
@@ -1959,7 +1959,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             if (!ReferenceEquals(_exportCts, myCts)) return;
             if (toCe)
             {
-                await SendToCeAsync(xml, summary, myCts).ConfigureAwait(true);
+                await SendToCeAsync(xml, summary, report, myCts).ConfigureAwait(true);
                 return;
             }
             bool copied = await ClipboardCopy.ReportAsync(

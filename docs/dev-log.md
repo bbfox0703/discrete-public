@@ -24,6 +24,22 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1597) — CE exports: enum lists, readable strings, what was left out, batched walks `[SIBLING-IMPROVE-2026-11-29]`
+
+- **SYNC-30** Enum fields get a drop-down list in CE XML (live and template, array slots, dictionary values, flattened members). A
+  shared list lives in one owner row reached by `DropDownListLink`. Never read-only, so a [Flags] combination can be typed. Caps:
+  512 members, 256 enums. The "Enum drop-downs" toggle is on by default; CE opens its value dialog for those records.
+- **SYNC-34** A CSX string is a nested structure: length, then Unicode text.
+- **SYNC-35** Every export says what it left out (array limits, depth, cycles, unresolved types), on the status line and in CE XML
+  as a comment, and stops at 256 Mi characters with a message.
+- **SYNC-40** New RPC `walkInstances` (256 items, 250 ms, 4 MiB); the live exporter prefetches with it and falls back to single
+  walks on an older DLL. The text is identical either way over 48 generated cases.
+- Mono `getEnumValues` reads the literal through SEH.
+- **Tests:** `build.cmd test`: C# 1670, C++ 1982 / 1983, Lua 78 + 277, golden 1589 + 33; `build.cmd dll` without warnings. Not
+  verified: CE's display and paste of the lists and the CSX, batch walks in a game.
+
+-----
+
 ## 2026-11-29 (no build change) — AOBMaker: "unique" is checked, the attached game is checked, CE XML can be sent `[SIBLING-IMPROVE-2026-11-29]`
 
 - **SYNC-32** "Verified unique" needs one match in the method's own module; anything else is named. An old AOBMaker is recognised
