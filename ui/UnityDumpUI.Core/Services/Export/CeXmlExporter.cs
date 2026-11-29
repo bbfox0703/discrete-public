@@ -348,7 +348,9 @@ public static partial class CeXmlExporter
             await EmitOneFieldAsync(sb, "      ", idGen, field,
                                     isInherited: false, assemblyName,
                                     options, lookup, visited,
-                                    currentDepth: 0, ct).ConfigureAwait(false);
+                                    currentDepth: 0, ct,
+                                    room: TemplateExportHelpers.RoomAt(declaringClass.Fields ?? fields, field.Offset))
+                .ConfigureAwait(false);
         }
         CloseGroup(sb, "    ");
 
@@ -372,7 +374,8 @@ public static partial class CeXmlExporter
             ct.ThrowIfCancellationRequested();
             await EmitOneFieldAsync(sb, indent, ids, f, isInherited,
                                     assemblyName, options, lookup, visited,
-                                    currentDepth, ct, offsetAdjust).ConfigureAwait(false);
+                                    currentDepth, ct, offsetAdjust,
+                                    TemplateExportHelpers.RoomAt(fields, f.Offset)).ConfigureAwait(false);
         }
     }
 
@@ -383,13 +386,14 @@ public static partial class CeXmlExporter
     /// reference classes (<c>Offsets=[0]</c> deref group). Contiguous
     /// collections (<c>T[]</c> and <c>List&lt;T&gt;</c>) emit proper
     /// SZARRAY (<c>4*ptr</c>) and <c>_items</c> (<c>2*ptr</c>) pointer chains.
+    /// <paramref name="room"/> is the distance to the next field: no leaf is wider.
     /// </summary>
     private static async Task EmitOneFieldAsync(
         StringBuilder sb, string indent, IdGen ids,
         FieldEntry f, bool isInherited,
         string? assemblyName, ExportOptions options,
         IClassInfoLookup? lookup, HashSet<string> visited,
-        int currentDepth, CancellationToken ct, int offsetAdjust = 0)
+        int currentDepth, CancellationToken ct, int offsetAdjust = 0, int room = int.MaxValue)
     {
         int ptr = TemplateExportHelpers.NormalizePointerSize(options.PointerSize);
         int fieldOffset = Math.Max(0, f.Offset - offsetAdjust);
@@ -433,8 +437,7 @@ public static partial class CeXmlExporter
         {
             if (currentDepth < options.DrilldownDepth)
             {
-                EmitStringDerefGroup(sb, indent, ids, desc, addr, charLength: null, ptr,
-                                     minChars: options.MinStringChars);
+                EmitStringDerefGroup(sb, indent, ids, desc, addr, charLength: null, options);
             }
             else
             {
@@ -457,7 +460,7 @@ public static partial class CeXmlExporter
         {
         case TemplateExportHelpers.TypeCategory.Enum:
         case TemplateExportHelpers.TypeCategory.KnownValue:
-            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, addr, tc.Size, options);
+            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, addr, Math.Min(tc.SafeSize, room), options);
             return;
 
         case TemplateExportHelpers.TypeCategory.ValueStruct:
@@ -483,19 +486,17 @@ public static partial class CeXmlExporter
             else
             {
                 // Not expanded: an inline leaf of the struct's own size (NO Offsets=[0]).
-                int size = await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
-                EmitTypedValue(sb, indent, ids, desc, null, addr, size, options);
+                int size = (await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false)).SafeSize;
+                EmitTypedValue(sb, indent, ids, desc, null, addr, Math.Min(size, room), options);
             }
             return;
 
         // A framework type nothing is known about may be a value, so it is not
-        // dereferenced; its group would have no children anyway.
+        // dereferenced; its group would have no children anyway. Neither is a type
+        // that has less room than a pointer takes.
         case TemplateExportHelpers.TypeCategory.Unresolved
-            when TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type):
-            EmitLeaf(sb, indent, ids, desc,
-                     vartype: PointerVartype(options),
-                     showAsHex: true, showAsSigned: false,
-                     address: addr, offsets: null);
+            when room < ptr || TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type):
+            EmitTypedValue(sb, indent, ids, desc, null, addr, Math.Min(ptr, room), options);
             return;
         }
 
@@ -524,15 +525,15 @@ public static partial class CeXmlExporter
         CloseGroup(sb, indent);
     }
 
-    /// <summary>Inline size of a classified value struct, 0 when it is not known.</summary>
-    private static async Task<int> MeasureStructAsync(
+    /// <summary>Inline layout of a classified value struct, size 0 when it is not known.</summary>
+    private static async Task<TemplateExportHelpers.InlineLayout> MeasureStructAsync(
         TemplateExportHelpers.TypeClass tc, string? assemblyName, int ptr,
         IClassInfoLookup? lookup, CancellationToken ct)
         => tc.LayoutKnown
-            ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+            ? await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
                 tc.Info!, assemblyName, ptr,
-                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)).Size
-            : 0;
+                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)
+            : new TemplateExportHelpers.InlineLayout(0, 1);
 
     private static async Task EmitTemplateCollectionAsync(
         StringBuilder sb, string indent, IdGen ids,
@@ -567,15 +568,14 @@ public static partial class CeXmlExporter
             if (!elemShape.IsPointer)
             {
                 int stride = TemplateExportHelpers.IsNativeIntType(elementType) ? ptr : elemShape.SizeBytes;
-                EmitTypedSlots(sb, elemIndent, ids, elementType, dataOff, stride, options);
+                EmitTypedSlots(sb, elemIndent, ids, elementType, dataOff, stride, stride, options);
             }
             else if (IsManagedString(elementType))
             {
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
                     EmitStringDerefGroup(sb, elemIndent, ids, $"[{i}]",
-                                         RelAddr(dataOff + i * ptr), charLength: null, ptr,
-                                         minChars: options.MinStringChars,
+                                         RelAddr(dataOff + i * ptr), charLength: null, options,
                                          color: RecordColorFor(options, i));
                 }
             }
@@ -588,12 +588,14 @@ public static partial class CeXmlExporter
                 if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                                 or TemplateExportHelpers.TypeCategory.KnownValue)
                 {
-                    EmitTypedSlots(sb, elemIndent, ids, tc.ScalarType, dataOff, tc.Size, options);
+                    EmitTypedSlots(sb, elemIndent, ids, tc.ScalarType, dataOff, tc.Size, tc.SafeSize, options);
                 }
                 else if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct)
                 {
                     // Without a size there is no stride, so no slot can be addressed.
-                    int elemSize = await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
+                    TemplateExportHelpers.InlineLayout layout =
+                        await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
+                    int elemSize = layout.Size;
                     if (elemSize > 0
                         && !TemplateExportHelpers.IsOpaqueFrameworkValueStruct(elementType)
                         && visited.Add(tc.CycleKey!))
@@ -621,7 +623,7 @@ public static partial class CeXmlExporter
                     }
                     else if (elemSize > 0)
                     {
-                        EmitTypedSlots(sb, elemIndent, ids, null, dataOff, elemSize, options);
+                        EmitTypedSlots(sb, elemIndent, ids, null, dataOff, elemSize, layout.SafeSize, options);
                     }
                 }
                 else if (tc.Category == TemplateExportHelpers.TypeCategory.Reference
@@ -654,7 +656,7 @@ public static partial class CeXmlExporter
                 else
                 {
                     // Unresolved / framework ref / cycle: emit pointer-strided leaves.
-                    EmitTypedSlots(sb, elemIndent, ids, null, dataOff, ptr, options);
+                    EmitTypedSlots(sb, elemIndent, ids, null, dataOff, ptr, ptr, options);
                 }
             }
 
@@ -669,15 +671,16 @@ public static partial class CeXmlExporter
     /// <summary>Emit one inline value of CLR type <paramref name="type"/>: a built-in
     /// Unity math struct as a group of its components, a primitive as a typed leaf.
     /// A null or non-primitive type is an opaque value of <paramref name="size"/>
-    /// bytes (a pointer-sized hex leaf when the size is unknown).</summary>
+    /// bytes. When its size is not known (0) it is one Byte, the least a value takes,
+    /// so editing the record cannot reach the next field.</summary>
     private static void EmitTypedValue(
         StringBuilder sb, string indent, IdGen ids, string desc, string? type,
-        string addr, int size, ExportOptions options, string? color = null)
+        string addr, int size, ExportOptions options, string? color = null, int[]? offsets = null)
     {
         if (UnityTypeMap.TryGetKnownMathComponents(type) is { } comps)
         {
             OpenGroup(sb, indent, ids, desc, addr,
-                      offsets: null,
+                      offsets: offsets,
                       collapsed: options.CollapsePointerNodes,
                       varType: null, showAsHex: false, color: color);
             foreach (UnityTypeMap.MathComponent comp in comps)
@@ -692,27 +695,31 @@ public static partial class CeXmlExporter
         ManagedTypeShape shape = UnityTypeMap.Resolve(type, options.PointerSize);
         if (shape.IsPointer)
         {
-            string vt = size > 0 ? TemplateExportHelpers.OpaqueVartype(size) : PointerVartype(options);
-            EmitLeaf(sb, indent, ids, desc, vartype: vt,
-                     showAsHex: true, address: addr, offsets: null,
+            if (size <= 0)
+            {
+                size = 1;
+                if (options.VerboseDescription) desc += "  (size unknown)";
+            }
+            EmitLeaf(sb, indent, ids, desc, vartype: TemplateExportHelpers.OpaqueVartype(size),
+                     showAsHex: true, address: addr, offsets: offsets,
                      color: color, byteLength: size);
             return;
         }
         (bool hex, bool signed) = UnityTypeMap.CeDisplay(type);
         EmitLeaf(sb, indent, ids, desc, vartype: shape.CeTypeKeyword,
-                 showAsHex: hex, showAsSigned: signed, address: addr, offsets: null,
+                 showAsHex: hex, showAsSigned: signed, address: addr, offsets: offsets,
                  color: color, byteLength: shape.SizeBytes);
     }
 
     /// <summary>Emit <see cref="ExportOptions.ArrayLimit"/> contiguous inline slots
-    /// through <see cref="EmitTypedValue"/>.</summary>
+    /// through <see cref="EmitTypedValue"/>, each <paramref name="size"/> bytes wide.</summary>
     private static void EmitTypedSlots(
         StringBuilder sb, string indent, IdGen ids, string? type,
-        int dataOff, int stride, ExportOptions options)
+        int dataOff, int stride, int size, ExportOptions options)
     {
         for (int i = 0; i < options.ArrayLimit; ++i)
             EmitTypedValue(sb, indent, ids, $"[{i}]", type,
-                           RelAddr(dataOff + i * stride), stride, options,
+                           RelAddr(dataOff + i * stride), size, options,
                            RecordColorFor(options, i));
     }
 

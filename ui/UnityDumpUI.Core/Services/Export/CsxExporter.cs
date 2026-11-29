@@ -239,6 +239,7 @@ public static class CsxExporter
                 ? $"{fieldName} : {f.Type ?? "?"}  (inherited from {declaredIn})"
                 : $"{fieldName} : {f.Type ?? "?"}";
 
+            int room = TemplateExportHelpers.RoomAt(fields, f.Offset);   // no element is wider
             ManagedTypeShape shape = UnityTypeMap.Resolve(f.Type);
 
             // 1. Known primitive / non-pointer scalar (math structs expand to components).
@@ -305,14 +306,15 @@ public static class CsxExporter
             if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                             or TemplateExportHelpers.TypeCategory.KnownValue)
             {
-                EmitInlineValue(sb, indent, fieldOffset, tc.ScalarType, tc.Size, desc);
-                if (fieldOffset + tc.Size > maxEnd) maxEnd = fieldOffset + tc.Size;
+                int vsz = Math.Min(tc.SafeSize, room);
+                EmitInlineValue(sb, indent, fieldOffset, tc.ScalarType, vsz, desc);
+                if (fieldOffset + vsz > maxEnd) maxEnd = fieldOffset + vsz;
                 continue;
             }
 
             if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct)
             {
-                int sz = await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
+                int sz = (await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false)).SafeSize;
                 if (currentDepth < options.DrilldownDepth && tc.LayoutKnown
                     && !TemplateExportHelpers.IsOpaqueFrameworkValueStruct(f.Type)
                     && visited.Add(tc.CycleKey!))
@@ -335,23 +337,26 @@ public static class CsxExporter
                         if (inlineEnd > maxEnd) maxEnd = inlineEnd;
                         continue;
                     }
-                    sz = 1;   // empty value struct: a 1-byte inline placeholder
                 }
-                if (sz <= 0) sz = ptr;
+                // Empty, or of unknown size: one byte, the least a value takes.
+                sz = Math.Min(Math.Max(sz, 1), room);
                 EmitFlat(sb, indent, fieldOffset, "Array of byte", sz, desc, "hexadecimal");
                 if (fieldOffset + sz > maxEnd) maxEnd = fieldOffset + sz;
                 continue;
             }
 
             // 5. A framework type nothing is known about may be a value: CE would
-            //    dereference Vartype="Pointer", so it is an opaque pointer-sized slot.
-            if (fieldOffset + ptr > maxEnd) maxEnd = fieldOffset + ptr;
+            //    dereference Vartype="Pointer", so it is an opaque pointer-sized slot. So
+            //    is a type that has less room than a pointer takes.
             if (tc.Category == TemplateExportHelpers.TypeCategory.Unresolved
-                && TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type))
+                && (room < ptr || TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type)))
             {
-                EmitFlat(sb, indent, fieldOffset, TemplateExportHelpers.PointerVartype(ptr), ptr, desc, "hexadecimal");
+                int osz = Math.Min(ptr, room);
+                EmitFlat(sb, indent, fieldOffset, TemplateExportHelpers.OpaqueVartype(osz), osz, desc, "hexadecimal");
+                if (fieldOffset + osz > maxEnd) maxEnd = fieldOffset + osz;
                 continue;
             }
+            if (fieldOffset + ptr > maxEnd) maxEnd = fieldOffset + ptr;
 
             // 6. Reference class (resolved or unresolved).
             if (tc.Category == TemplateExportHelpers.TypeCategory.Reference
@@ -391,15 +396,15 @@ public static class CsxExporter
         return maxEnd;
     }
 
-    /// <summary>Inline size of a classified value struct, 0 when it is not known.</summary>
-    private static async Task<int> MeasureStructAsync(
+    /// <summary>Inline layout of a classified value struct, size 0 when it is not known.</summary>
+    private static async Task<TemplateExportHelpers.InlineLayout> MeasureStructAsync(
         TemplateExportHelpers.TypeClass tc, string? assemblyName, int ptr,
         IClassInfoLookup? lookup, CancellationToken ct)
         => tc.LayoutKnown
-            ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+            ? await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
                 tc.Info!, assemblyName, ptr,
-                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)).Size
-            : 0;
+                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)
+            : new TemplateExportHelpers.InlineLayout(0, 1);
 
     /// <summary>One flat element for an inline value: typed when
     /// <paramref name="scalarType"/> names a CLR primitive, else opaque bytes.</summary>
@@ -516,7 +521,7 @@ public static class CsxExporter
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
                     int off = dataOff + i * tc.Size;
-                    EmitInlineValue(body, elemsIndent, off, tc.ScalarType, tc.Size, $"[{i}] {elemName}");
+                    EmitInlineValue(body, elemsIndent, off, tc.ScalarType, tc.SafeSize, $"[{i}] {elemName}");
                     totalSize = off + tc.Size;
                 }
             }
@@ -524,7 +529,9 @@ public static class CsxExporter
             {
                 arrLabel = $"{elemName}[{options.ArrayLimit}]";
                 // Without a size there is no stride, so no slot can be addressed.
-                int elemSize = await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
+                TemplateExportHelpers.InlineLayout layout =
+                    await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
+                int elemSize = layout.Size;
                 if (elemSize > 0
                     && !TemplateExportHelpers.IsOpaqueFrameworkValueStruct(elementType)
                     && visited.Add(tc.CycleKey!))
@@ -551,7 +558,7 @@ public static class CsxExporter
                     for (int i = 0; i < options.ArrayLimit; ++i)
                     {
                         int off = dataOff + i * elemSize;
-                        EmitInlineValue(body, elemsIndent, off, null, elemSize, $"[{i}] {elemName}");
+                        EmitInlineValue(body, elemsIndent, off, null, layout.SafeSize, $"[{i}] {elemName}");
                         totalSize = off + elemSize;
                     }
                 }

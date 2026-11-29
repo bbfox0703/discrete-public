@@ -66,13 +66,10 @@ public sealed record ExportOptions(
 
     // ---- Feature 1: minimum CE String buffer length (opt-in) --------------
     // When EnforceMinStringLength is on, every emitted CE String <Length> is
-    // floored to MinStringLength CHARACTERS: a live string shorter than the
-    // floor still reserves the floor's worth of UTF-16 buffer (so a different
-    // save's longer string in the same field renders fully), while a string at
-    // or above the floor is left exactly as decoded. Off by default so existing
-    // string <Length> output is byte-identical. Threaded through the single
-    // EmitStringDerefGroup choke point, so it covers instance-field, flattened
-    // struct member, and array-element string surfaces alike.
+    // floored to MinStringLength characters: a live string shorter than the
+    // floor is still read up to the floor (so a different save's longer string
+    // in the same field renders fully), while a string at or above the floor is
+    // left exactly as decoded. It sizes CE's read and bounds no write.
     bool EnforceMinStringLength = false,
     int  MinStringLength        = 32,
 
@@ -89,7 +86,13 @@ public sealed record ExportOptions(
     // their own live walk — only null / empty slots are templated. Never
     // overrides the framework/engine reference skip (List<Transform> etc. stay
     // watchable leaves). Off by default → the collection emit path is unchanged.
-    bool FillEmptyArraySlots    = false)
+    bool FillEmptyArraySlots    = false,
+
+    // Leave exported CE String records editable. Off by default: each carries a
+    // read-only drop-down list (CeXmlExporter.StringRecordReadOnlyList), because
+    // CE writes a typed string whole whatever <Length> says and a managed string
+    // has no spare room after its last character.
+    bool EditableStringRecords  = false)
 {
     public static ExportOptions Defaults { get; } = new();
 

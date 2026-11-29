@@ -371,9 +371,9 @@ public static class SdkHeaderExporter
         {
             int sz = tc.Size;
             if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct && tc.LayoutKnown)
-                (sz, _) = await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+                sz = (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
                     tc.Info!, assemblyName, ptr,
-                    TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
+                    TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)).Size;
             int avail = nextDistinctOffset > f.Offset ? nextDistinctOffset - f.Offset : -1;
             if (sz > 0 && (avail < 0 || sz <= avail))
             {

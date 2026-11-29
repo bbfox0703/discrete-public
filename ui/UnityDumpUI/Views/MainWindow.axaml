@@ -656,7 +656,7 @@
                   <!-- Feature 1: minimum CE String buffer length. -->
                   <CheckBox Content="{StaticResource Browser.OptEnforceMinStringLength}"
                             IsChecked="{Binding Browser.EnforceMinStringLength, Mode=TwoWay}"
-                            ToolTip.Tip="Reserve at least this many UTF-16 characters for every CE String field/element. A currently-short string still displays a longer value under a different save; a string already at or above the floor is left as-is. Off = each string uses exactly its decoded length." />
+                            ToolTip.Tip="Reserve at least this many UTF-16 characters for every CE String field/element. A currently-short string still displays a longer value under a different save; a string already at or above the floor is left as-is. Off = each string uses exactly its decoded length. This sizes what Cheat Engine reads; it does not limit a write." />
                   <Grid ColumnDefinitions="200,160"
                         IsEnabled="{Binding Browser.EnforceMinStringLength}">
                     <TextBlock Grid.Column="0"
@@ -666,6 +666,9 @@
                                    Value="{Binding Browser.MinStringLength, Mode=TwoWay}"
                                    Minimum="0" Maximum="1024" Increment="8" />
                   </Grid>
+                  <CheckBox Content="{StaticResource Browser.OptEditableStringRecords}"
+                            IsChecked="{Binding Browser.EditableStringRecords, Mode=TwoWay}"
+                            ToolTip.Tip="Off (the default): every exported String record carries a locked drop-down list with nothing to pick, so editing its value in Cheat Engine writes nothing; the value column still shows the live string. On: the record stays editable, and Cheat Engine writes a typed string whole plus its terminator, whatever the record's length. A managed string is allocated at its exact length, so a longer text overwrites the next object on the game's heap and can crash the game, and the string's own length field is not updated." />
 
                   <Separator />
                   <CheckBox Content="{StaticResource Browser.OptRecordColors}"

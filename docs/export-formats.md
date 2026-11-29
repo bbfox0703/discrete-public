@@ -103,13 +103,35 @@ Each field is classified by `WalkedFieldKind` and rendered:
   parent (no pointer indirection). Game structs and the engine's math /
   geometry / color structs expand; any other engine / BCL value
   (`LayerMask`, `System.Decimal`, `Nullable<T>`, …) is one inline leaf of its
-  own size — `Array of byte` with a `<ByteLength>` when no CE integer type fits.
+  own size — `Array of byte` with a `<ByteLength>` when no CE integer type fits. So is
+  a struct at the depth cap. A value whose size is not known (an open generic, a class
+  that does not resolve) is one `Byte`, marked `(size unknown)` in verbose mode: a record
+  never reaches past the field it stands for, so editing it cannot change the next one.
 - **Unknown type**: every type that is not a built-in is looked up by name,
   whatever its namespace, only to tell a value from a reference. An engine /
   BCL type that cannot be resolved stays a pointer-sized leaf: it may be a
-  value, and CE would dereference it.
+  value, and CE would dereference it. When the next field is closer than a pointer, the
+  leaf ends there.
 - **String** (`System.String`): UTF-16 char buffer at `+0x14` after
-  the standard string header.
+  the standard string header. `<Length>` is in characters (CE doubles it for Unicode and
+  adds the terminator): the decoded length, at least 1, or 64 when it is not known.
+- **`<VariableType>`** is never `Pointer`: CE reads no bytes for it, so the value column
+  would be blank. A pointer slot is `4 Bytes` (x86) / `8 Bytes` (x64), shown as hex.
+
+#### String records are read-only
+
+CE writes a typed string whole, plus its terminator, at the record's address; `<Length>`
+does not limit the write (CE grows it to fit). A managed string is allocated at its exact
+length, so a longer text overwrites the next object on the game's heap, and the string's
+own length field stays stale. Every String record therefore carries
+`<DropDownList ReadOnly="1">` with the single entry `*:…`: CE gives a record with a
+drop-down list no inline editor, its list dialog leaves a trailing `*` entry out, and
+with user input disallowed and nothing to pick it writes nothing. The value column still
+shows the live string. `Editable string records` leaves the list out.
+
+The list stops CE's value editor only. These still write the record: a multi-record edit
+begun on another record, a parent record set to pass its value to its children, a hotkey,
+a freeze, Lua's `memrec.Value`, and a user who empties the list in CE's Dropdown options.
 
 ### Options panel
 
@@ -120,7 +142,8 @@ Each field is classified by `WalkedFieldKind` and rendered:
 | `Collapse pointer/array nodes` | off | Render pointer / array as a single line instead of expanding children. |
 | `Use live data` | off | Switch from structure to live mode (real addresses + walked array elements). |
 | `CE XML base address` | inferred | Override for structure mode's root `<Address>`. |
-| `Reserve a minimum string length` + `Min string length (chars)` | off / 32 | Floor every CE `String` `<Length>` to N characters. A currently-short string still reserves enough UTF-16 buffer to display a longer value under a different save; a string already ≥ N is left as-is. `ZeroTerminate=1` keeps CE stopping at the real NUL. Threaded through the single `EmitStringDerefGroup` choke point, so it covers instance-field, flattened-struct-member, and array-element string surfaces. |
+| `Reserve a minimum string length` + `Min string length (chars)` | off / 32 | Floor every CE `String` `<Length>` to N characters, so a currently-short string still displays a longer value under a different save; a string already ≥ N is left as-is. `ZeroTerminate=1` keeps CE stopping at the real NUL. It sizes what CE reads and limits no write. A length that runs past the end of a mapped region makes CE show `??`. |
+| `Editable string records` | off | Leave String records editable in CE: see [String records are read-only](#string-records-are-read-only). |
 | `Fill empty array slots` | off | Assume every array slot holds data even when a slot is a null pointer or the whole collection is empty/unallocated (the game hasn't loaded that record yet). See below. |
 
 #### `Fill empty array slots` (live mode)

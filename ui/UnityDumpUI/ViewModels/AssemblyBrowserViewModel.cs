@@ -136,6 +136,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// <summary>Feature 2: fill null pointer slots / empty collections from the
     /// element class's metadata so every array slot carries data. Off by default.</summary>
     [ObservableProperty] private bool _fillEmptyArraySlots;
+    /// <summary>Leave exported CE String records editable. Off by default: CE writes a
+    /// typed string past the game's buffer.</summary>
+    [ObservableProperty] private bool _editableStringRecords;
 
     /// <summary>Game-process pointer size (4 = x86/WOW64, 8 = x64, 0 = unknown →
     /// defaults to 8). Set by <see cref="MainWindowViewModel"/> after handshake so
@@ -159,7 +162,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         RecordColorOdd:       string.IsNullOrWhiteSpace(RecordColorOdd)  ? null : RecordColorOdd,
         EnforceMinStringLength: EnforceMinStringLength,
         MinStringLength:        Math.Max(0, MinStringLength),
-        FillEmptyArraySlots:    FillEmptyArraySlots);
+        FillEmptyArraySlots:    FillEmptyArraySlots,
+        EditableStringRecords:  EditableStringRecords);
 
     /// <summary>Raised when any persisted export knob changes, so the owner can
     /// write the full <see cref="UserSettings"/> back to disk. Distinct from the
@@ -185,6 +189,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     partial void OnEnforceMinStringLengthChanged(bool value) => ExportOptionsChanged?.Invoke();
     partial void OnMinStringLengthChanged(int value)         => ExportOptionsChanged?.Invoke();
     partial void OnFillEmptyArraySlotsChanged(bool value)    => ExportOptionsChanged?.Invoke();
+    partial void OnEditableStringRecordsChanged(bool value)  => ExportOptionsChanged?.Invoke();
 
     /// <summary>Push persisted export knobs from loaded <see cref="UserSettings"/>
     /// into the bound properties. Numeric / true-default keys are nullable in the
@@ -211,6 +216,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         EnforceMinStringLength  = s.ExportEnforceMinStringLength;
         if (s.ExportMinStringLength is int msl) MinStringLength = msl;
         FillEmptyArraySlots     = s.ExportFillEmptyArraySlots;
+        EditableStringRecords   = s.ExportEditableStringRecords;
     }
 
     /// <summary>Copy current export knobs into <paramref name="s"/> ahead of a
@@ -234,6 +240,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportEnforceMinStringLength = EnforceMinStringLength;
         s.ExportMinStringLength        = MinStringLength;
         s.ExportFillEmptyArraySlots    = FillEmptyArraySlots;
+        s.ExportEditableStringRecords  = EditableStringRecords;
     }
 
     public AssemblyBrowserViewModel(BackendAdapter backend, FileLogger logger)

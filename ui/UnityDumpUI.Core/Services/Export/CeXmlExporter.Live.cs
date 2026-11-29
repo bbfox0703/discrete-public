@@ -65,6 +65,7 @@ public static partial class CeXmlExporter
                               && !f.Value.HasValue && f.String is null;
         WalkedFieldKind kind = InstanceFieldClassifier.Classify(f, isPointerValue);
         bool canDrill = currentDepth < options.DrilldownDepth;
+        int ptrSize = TemplateExportHelpers.NormalizePointerSize(options.PointerSize);
         // Never recurse into Unity DOTS / native-backed / pointer types. They
         // are native-memory internals (SystemState*, UnsafeList<T>*,
         // NativeQueue<T>, EntityQuery, BlobAssetReference, JobHandle …), not
@@ -109,8 +110,7 @@ public static partial class CeXmlExporter
                          vartype: PointerVartype(options), showAsHex: true, address: rel, offsets: null);
                 return;
             }
-            EmitStringDerefGroup(sb, indent, ids, slabel, rel, f.StringLength, options.PointerSize,
-                                 minChars: options.MinStringChars);
+            EmitStringDerefGroup(sb, indent, ids, slabel, rel, f.StringLength, options);
             return;
         }
 
@@ -128,15 +128,11 @@ public static partial class CeXmlExporter
                              showAsHex: false, showAsSigned: esigned, address: rel, offsets: null);
                     return;
                 }
-                ManagedTypeShape shape = UnityTypeMap.Resolve(f.Type, options.PointerSize);
-                if (!shape.IsPointer)
-                {
-                    EmitTypedValue(sb, indent, ids, desc, f.Type, rel, shape.SizeBytes, options);
-                    return;
-                }
-                (bool hex, bool signed) = UnityTypeMap.CeDisplay(f.Type);
-                EmitLeaf(sb, indent, ids, desc, vartype: shape.CeTypeKeyword,
-                         showAsHex: hex, showAsSigned: signed, address: rel, offsets: null);
+                if (f.IsValueType)
+                    await EmitInlineValueLeafAsync(sb, indent, ids, desc, f.Type, rel, assemblyName,
+                                                   options, live, ct).ConfigureAwait(false);
+                else
+                    EmitTypedValue(sb, indent, ids, desc, f.Type, rel, ptrSize, options);
                 return;
             }
 
@@ -236,8 +232,8 @@ public static partial class CeXmlExporter
                 if (!canDrill || engineInternal || TemplateExportHelpers.IsOpaqueFrameworkValueStruct(f.Type)
                     || string.IsNullOrEmpty(f.Address))
                 {
-                    EmitLeaf(sb, indent, ids, desc, vartype: PointerVartype(options),
-                             showAsHex: true, address: rel, offsets: null);
+                    await EmitInlineValueLeafAsync(sb, indent, ids, desc, f.Type, rel, assemblyName,
+                                                   options, live, ct).ConfigureAwait(false);
                     return;
                 }
 
@@ -323,6 +319,38 @@ public static partial class CeXmlExporter
                          vartype: PointerVartype(options), showAsHex: true, address: rel, offsets: null);
                 return;
         }
+    }
+
+    /// <summary>Emit an inline value that is not expanded as one record of its own size, from its
+    /// class: the walk reports no size. A built-in math struct still shows its components.</summary>
+    private static async Task EmitInlineValueLeafAsync(
+        StringBuilder sb, string indent, IdGen ids, string desc, string? type, string rel,
+        string? assemblyName, ExportOptions options, ILiveExportSource live, CancellationToken ct)
+    {
+        int ptr = TemplateExportHelpers.NormalizePointerSize(options.PointerSize);
+        string? scalar = null;
+        int size = 0;
+        if (!UnityTypeMap.Resolve(type, ptr).IsPointer)
+        {
+            scalar = type;
+        }
+        else if (!string.IsNullOrEmpty(type) && type.EndsWith("*", StringComparison.Ordinal))
+        {
+            size = ptr;   // an unmanaged pointer
+        }
+        else
+        {
+            TemplateExportHelpers.ClassResolver resolve =
+                (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
+            TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
+                type, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+            scalar = tc.ScalarType;
+            size = tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct && tc.LayoutKnown
+                ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+                    tc.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).SafeSize
+                : tc.SafeSize;
+        }
+        EmitTypedValue(sb, indent, ids, desc, scalar, rel, size, options);
     }
 
     /// <summary>True for Unity DOTS / native-backed / pointer types we must
@@ -604,8 +632,7 @@ public static partial class CeXmlExporter
                 {
                     string slabel = options.VerboseDescription && child.String is not null
                         ? $"{label} = \"{child.String}\"" : label;
-                    EmitStringDerefGroup(sb, indent, ids, slabel, rel, child.StringLength, options.PointerSize,
-                                         minChars: options.MinStringChars);
+                    EmitStringDerefGroup(sb, indent, ids, slabel, rel, child.StringLength, options);
                 }
             }
             else if (child.IsEnum)
@@ -616,10 +643,7 @@ public static partial class CeXmlExporter
             }
             else
             {
-                (bool hex, bool signed) = UnityTypeMap.CeDisplay(child.Type);
-                EmitLeaf(sb, indent, ids, label,
-                         vartype: UnityTypeMap.Resolve(child.Type, options.PointerSize).CeTypeKeyword,
-                         showAsHex: hex, showAsSigned: signed, address: rel, offsets: null);
+                EmitTypedValue(sb, indent, ids, label, child.Type, rel, 0, options);
             }
         }
     }
@@ -650,10 +674,7 @@ public static partial class CeXmlExporter
         }
         else
         {
-            (bool hex, bool signed) = UnityTypeMap.CeDisplay(child.Type);
-            EmitLeaf(sb, indent, ids, label,
-                     vartype: UnityTypeMap.Resolve(child.Type, options.PointerSize).CeTypeKeyword,
-                     showAsHex: hex, showAsSigned: signed, address: rel, offsets: offsets);
+            EmitTypedValue(sb, indent, ids, label, child.Type, rel, 0, options, offsets: offsets);
         }
     }
 
@@ -967,7 +988,8 @@ public static partial class CeXmlExporter
         // engine / BCL enum or struct, a game struct from another assembly) it falls
         // back to pointer slots, so walk again with the real inline stride.
         TemplateExportHelpers.TypeClass elemClass = default;
-        int elemInlineSize = 0;
+        var elemLayout = new TemplateExportHelpers.InlineLayout(0, 1);
+        bool slotsAddressable = true;
         if (walk is not null && UnityTypeMap.Resolve(elementType).IsPointer && !IsManagedString(elementType)
             && (!walk.IsPointer || string.IsNullOrEmpty(walk.ElementClassName)))
         {
@@ -975,17 +997,26 @@ public static partial class CeXmlExporter
                 (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
             elemClass = await TemplateExportHelpers.ClassifyAsync(
                 elementType, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
-            elemInlineSize = elemClass.Category switch
+            elemLayout = elemClass.Category switch
             {
                 TemplateExportHelpers.TypeCategory.Enum
-                    or TemplateExportHelpers.TypeCategory.KnownValue => elemClass.Size,
+                    or TemplateExportHelpers.TypeCategory.KnownValue =>
+                    new TemplateExportHelpers.InlineLayout(elemClass.Size, 1, elemClass.SafeSize, 1),
                 TemplateExportHelpers.TypeCategory.ValueStruct when elemClass.LayoutKnown =>
-                    (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                        elemClass.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).Size,
-                _ => 0,
+                    await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+                        elemClass.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false),
+                _ => elemLayout,
             };
-            if (walk.IsPointer && elemInlineSize > 0)
-                walk = await WalkAsync(elemInlineSize).ConfigureAwait(false);
+            if (walk.IsPointer && elemLayout.Size > 0)
+                walk = await WalkAsync(elemLayout.Size).ConfigureAwait(false);
+            else
+            {
+                // Inline structs of unknown size: without a stride no slot can be addressed, and
+                // what the pointer walk reports as object pointers is struct data.
+                slotsAddressable = !walk.IsPointer
+                    || elemClass.Category != TemplateExportHelpers.TypeCategory.ValueStruct;
+                elemLayout = new TemplateExportHelpers.InlineLayout(0, 1);
+            }
         }
 
         // Prefer the DLL-reported data start (data_address − array object) for
@@ -1023,9 +1054,11 @@ public static partial class CeXmlExporter
             elemIndent += "  ";
         }
 
-        if (walk?.Elements is { } elems)
+        if (slotsAddressable && walk?.Elements is { } elems)
         {
             int stride = walk.ElementSize > 0 ? walk.ElementSize : ptr;
+            // The DLL's element size is the class's own; a stride measured here may be part guess.
+            int slotSize = elemLayout.SafeSize > 0 ? elemLayout.SafeSize : stride;
             bool elemIsString = IsManagedString(elementType);
             bool slotDrill = (currentDepth + 1) < options.DrilldownDepth;
             // elemIsFrameworkRef is hoisted above (also gates the fill flags):
@@ -1039,12 +1072,11 @@ public static partial class CeXmlExporter
             // every string slot so a currently-null / shorter slot still shows a
             // longer sibling's text under a different save; floored by
             // MinStringChars. Free — the walk already decoded each StringLength.
-            int fillChars = 0;
+            int? fillChars = null;
             if (fillArray && elemIsString)
             {
                 foreach (WalkedArrayElement e in elems)
-                    if (e.StringLength is int sl && sl > fillChars) fillChars = sl;
-                if (options.MinStringChars > fillChars) fillChars = options.MinStringChars;
+                    if (e.StringLength is int sl && sl <= MaxCeStringChars && sl > (fillChars ?? -1)) fillChars = sl;
             }
 
             // Feature 2 (polymorphic reference arrays): a collection declared as
@@ -1085,11 +1117,10 @@ public static partial class CeXmlExporter
                         string lbl = options.VerboseDescription && elem.String is not null
                             ? $"{slotLabel} = \"{elem.String}\"" : slotLabel;
                         // Fill on → uniform max length (fillChars) for null AND
-                        // populated slots; off → each slot's own decoded length
-                        // (with the standalone MinStringChars floor).
+                        // populated slots; off → each slot's own decoded length.
                         EmitStringDerefGroup(sb, elemIndent, ids, lbl, slotRel,
-                                             fillArray ? fillChars : elem.StringLength, ptr,
-                                             minChars: fillArray ? 0 : options.MinStringChars, color: elemColor);
+                                             fillArray ? fillChars : elem.StringLength, options,
+                                             color: elemColor);
                     }
                 }
                 else if (walk.IsPointer)
@@ -1176,13 +1207,13 @@ public static partial class CeXmlExporter
                     else
                     {
                         EmitTypedValue(sb, elemIndent, ids, slotLabel, elementType, slotRel,
-                                       stride, options, elemColor);
+                                       slotSize, options, elemColor);
                     }
                 }
                 else
                 {
                     EmitTypedValue(sb, elemIndent, ids, slotLabel, elemClass.ScalarType ?? elementType,
-                                   slotRel, stride, options, elemColor);
+                                   slotRel, slotSize, options, elemColor);
                 }
             }
         }
@@ -1399,7 +1430,8 @@ public static partial class CeXmlExporter
                     if (fld.Static) continue;
                     await EmitMetadataFieldAsync(sb, indent, ids, fld, assemblyName,
                                                  options, live, typeVisited, currentDepth, ct,
-                                                 offsetAdjust)
+                                                 offsetAdjust,
+                                                 TemplateExportHelpers.RoomAt(fields, fld.Offset))
                         .ConfigureAwait(false);
                 }
             }
@@ -1415,12 +1447,13 @@ public static partial class CeXmlExporter
     /// pointer deref group + recurse. Collections, engine / framework references, an
     /// unresolvable type and a depth-capped reference are a watchable pointer leaf
     /// (a metadata layout has no live SZARRAY offset, so nested arrays are never
-    /// fabricated).</summary>
+    /// fabricated). <paramref name="room"/> is the distance to the next field: no leaf
+    /// is wider.</summary>
     private static async Task EmitMetadataFieldAsync(
         StringBuilder sb, string indent, IdGen ids, FieldEntry fld,
         string? assemblyName, ExportOptions options, ILiveExportSource live,
         HashSet<string> typeVisited, int currentDepth, CancellationToken ct,
-        int offsetAdjust)
+        int offsetAdjust, int room)
     {
         int ptr = TemplateExportHelpers.NormalizePointerSize(options.PointerSize);
         int offset = Math.Max(0, fld.Offset - offsetAdjust);
@@ -1435,8 +1468,7 @@ public static partial class CeXmlExporter
         }
         if (IsManagedString(fld.Type))
         {
-            EmitStringDerefGroup(sb, indent, ids, desc, rel, charLength: null, options.PointerSize,
-                                 minChars: options.MinStringChars);
+            EmitStringDerefGroup(sb, indent, ids, desc, rel, charLength: null, options);
             return;
         }
         if (!string.IsNullOrEmpty(fld.Type) && UnityTypeMap.IsCollectionType(fld.Type!))
@@ -1454,7 +1486,7 @@ public static partial class CeXmlExporter
         if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                         or TemplateExportHelpers.TypeCategory.KnownValue)
         {
-            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, rel, tc.Size, options);
+            EmitTypedValue(sb, indent, ids, desc, tc.ScalarType, rel, Math.Min(tc.SafeSize, room), options);
             return;
         }
 
@@ -1466,11 +1498,12 @@ public static partial class CeXmlExporter
                               && !IsFrameworkReferenceType(fld.Type));
         if (!drill)
         {
-            int size = valueStruct && tc.LayoutKnown
-                ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
-                    tc.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).Size
-                : 0;
-            EmitTypedValue(sb, indent, ids, desc, null, rel, size, options);
+            int size = !valueStruct ? ptr
+                : tc.LayoutKnown
+                    ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+                        tc.Info!, assemblyName, ptr, resolve, ct).ConfigureAwait(false)).SafeSize
+                    : 0;
+            EmitTypedValue(sb, indent, ids, desc, null, rel, Math.Min(size, room), options);
             return;
         }
 
@@ -1581,18 +1614,12 @@ public static partial class CeXmlExporter
     /// </summary>
     private static void EmitStringDerefGroup(
         StringBuilder sb, string indent, IdGen ids,
-        string description, string rel, int? charLength, int pointerSize,
-        int minChars = 0, string? color = null)
+        string description, string rel, int? charLength, ExportOptions options,
+        string? color = null)
     {
-        int ptr = pointerSize == 4 ? 4 : 8;
+        int ptr = options.PointerSize == 4 ? 4 : 8;
         int lenOff   = 2 * ptr;          // int32 length
         int charsOff = 2 * ptr + 4;      // first UTF-16 char
-        int len = charLength is int n && n >= 0 ? n : 64;
-        // Feature 1: floor the reserved UTF-16 buffer to the configured minimum
-        // so a currently-short (or another save's longer) string still displays.
-        // ZeroTerminate=1 keeps CE stopping at the real NUL, so over-reserving is
-        // harmless. minChars==0 (feature off) leaves len exactly as decoded.
-        if (minChars > len) len = minChars;
 
         OpenGroup(sb, indent, ids, description, rel,
                   offsets: new[] { 0 }, collapsed: true,
@@ -1603,21 +1630,58 @@ public static partial class CeXmlExporter
                  vartype: "4 Bytes", showAsHex: false, showAsSigned: false,
                  address: RelAddr(lenOff), offsets: null);
 
-        // chars — CE String type. Length is in BYTES; UTF-16 → len*2, plus the
-        // trailing NUL pair. Zero-terminate so CE stops at the NUL even when
-        // the decoded length was unavailable (len fallback = 64).
         sb.Append(childIndent).Append("<CheatEntry>\n");
         sb.Append(childIndent).Append("  <ID>").Append(ids.Next()).Append("</ID>\n");
         sb.Append(childIndent).Append("  <Description>\"chars (UTF-16)\"</Description>\n");
         sb.Append(childIndent).Append("  <ShowAsSigned>0</ShowAsSigned>\n");
         sb.Append(childIndent).Append("  <VariableType>String</VariableType>\n");
-        sb.Append(childIndent).Append("  <Length>").Append(((len + 1) * 2).ToString(CultureInfo.InvariantCulture)).Append("</Length>\n");
+        sb.Append(childIndent).Append("  <Length>")
+          .Append(CeStringLength(charLength, options.MinStringChars).ToString(CultureInfo.InvariantCulture))
+          .Append("</Length>\n");
         sb.Append(childIndent).Append("  <Unicode>1</Unicode>\n");
         sb.Append(childIndent).Append("  <CodePage>0</CodePage>\n");
         sb.Append(childIndent).Append("  <ZeroTerminate>1</ZeroTerminate>\n");
+        if (!options.EditableStringRecords)
+            sb.Append(childIndent).Append("  <DropDownList ReadOnly=\"1\">")
+              .Append(XmlEscape(StringRecordReadOnlyList)).Append("</DropDownList>\n");
         sb.Append(childIndent).Append("  <Address>").Append(RelAddr(charsOff)).Append("</Address>\n");
         sb.Append(childIndent).Append("</CheatEntry>\n");
 
         CloseGroup(sb, indent);
     }
+
+    /// <summary>Longest string the DLL decodes; a longer reported length is not a string's.</summary>
+    private const int MaxCeStringChars = 65536;
+
+    /// <summary>Characters reserved for a string whose length is unknown.</summary>
+    private const int UnknownStringChars = 64;
+
+    /// <summary>
+    /// CE <c>&lt;Length&gt;</c> of a UTF-16 string record, in CHARACTERS: CE doubles it for a Unicode
+    /// string and adds the terminator itself (cheat-engine 7.5 MemoryRecordUnit.pas,
+    /// <c>getByteSize</c> / <c>GetValue</c>), so the decoded length reads exactly the string's own
+    /// buffer. A longer one may run past the end of a mapped region, where CE shows <c>??</c>, and
+    /// 0 makes CE read nothing even after the game puts text there. An empty string's object is
+    /// padded, so 1 character and its terminator are still inside it.
+    /// </summary>
+    private static int CeStringLength(int? charLength, int minChars)
+    {
+        int len = charLength is int n && n >= 0 && n <= MaxCeStringChars ? n : UnknownStringChars;
+        return Math.Max(1, Math.Max(len, Math.Min(minChars, MaxCeStringChars)));
+    }
+
+    /// <summary>
+    /// The drop-down list that makes a String record read-only in CE's value editor. CE writes a
+    /// typed value whole plus its terminator whatever <c>&lt;Length&gt;</c> says (it grows Length to
+    /// fit: cheat-engine 7.5 MemoryRecordUnit.pas, <c>TMemoryRecord.SetValue</c>), and a managed
+    /// string is allocated at its exact length, so a longer value overwrites the next heap object.
+    /// A record with a drop-down list gets no inline editor, and CE's list dialog, when user input
+    /// is disallowed, offers only the listed items, drops a trailing <c>*</c> entry and writes
+    /// nothing when none is picked; this list's one entry is that <c>*</c>. DisplayValueAsItem stays
+    /// off, so the value column shows the live string.
+    /// <para>CE still writes the record from a multi-record edit begun on another record, a parent
+    /// that passes its value to its children, a hotkey, a freeze, or Lua's <c>memrec.Value</c>.</para>
+    /// </summary>
+    private const string StringRecordReadOnlyList =
+        "*:read-only -- CE would write a typed string whole, past the buffer the game allocated";
 }

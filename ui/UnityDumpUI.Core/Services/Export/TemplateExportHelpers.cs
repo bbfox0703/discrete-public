@@ -179,9 +179,20 @@ internal static class TemplateExportHelpers
     /// <param name="LayoutKnown">False when <paramref name="Info"/> is an open generic
     /// definition standing in for an instantiation: good enough to tell a value from
     /// a reference, but its field offsets say nothing about the instantiation.</param>
+    /// <param name="SafeSize">Bytes the value certainly occupies; below
+    /// <paramref name="Size"/> when that is part guess.</param>
     public readonly record struct TypeClass(
         TypeCategory Category, GetClassInfoResult? Info, string? CycleKey,
-        string? ScalarType, int Size, int Align, bool LayoutKnown);
+        string? ScalarType, int Size, int Align, bool LayoutKnown, int SafeSize = 0);
+
+    /// <summary>Inline layout of a value. <see cref="Size"/> / <see cref="Align"/> count a member
+    /// whose class could not be resolved as a pointer, which is what it most often is, so they serve
+    /// as a stride. <see cref="SafeSize"/> / <see cref="SafeAlign"/> count it as one byte: a record
+    /// that writes SafeSize bytes cannot reach past the value.</summary>
+    public readonly record struct InlineLayout(int Size, int Align, int SafeSize, int SafeAlign)
+    {
+        public InlineLayout(int size, int align) : this(size, align, size, align) { }
+    }
 
     /// <summary>Resolves a class by (namespace, name); null when it does not exist.</summary>
     public delegate Task<GetClassInfoResult?> ClassResolver(string ns, string name, CancellationToken ct);
@@ -230,7 +241,7 @@ internal static class TemplateExportHelpers
         {
             string underlying = ResolveEnumUnderlyingType(info);
             int size = UnityTypeMap.Resolve(underlying).SizeBytes;
-            return new TypeClass(TypeCategory.Enum, info, key, underlying, size, size, layoutKnown);
+            return new TypeClass(TypeCategory.Enum, info, key, underlying, size, size, layoutKnown, size);
         }
         return IsValueTypeClass(info)
             ? new TypeClass(TypeCategory.ValueStruct, info, key, null, 0, 0, layoutKnown)
@@ -287,7 +298,7 @@ internal static class TemplateExportHelpers
         string type, string? assemblyName, int ptr, ClassResolver? resolve, CancellationToken ct)
     {
         static TypeClass Known(string? scalar, int size, int align)
-            => new(TypeCategory.KnownValue, null, null, scalar, size, align, true);
+            => new(TypeCategory.KnownValue, null, null, scalar, size, align, true, size);
 
         switch (type)
         {
@@ -303,9 +314,9 @@ internal static class TemplateExportHelpers
             || UnityTypeMap.StripArity(type.Substring(0, lt)) != "System.Nullable")
             return null;
         string inner = type.Substring(lt + 1, type.Length - lt - 2).Trim();
-        (int size, int align) = await MeasureFieldAsync(
+        InlineLayout il = await MeasureFieldAsync(
             inner, assemblyName, ptr, resolve, new HashSet<string>(StringComparer.Ordinal), ct).ConfigureAwait(false);
-        return Known(null, size + align, align);
+        return Known(null, il.Size + il.Align, il.Align) with { SafeSize = il.SafeSize + il.SafeAlign };
     }
 
     /// <summary>Split a type name for a class lookup, System.* included
@@ -356,8 +367,8 @@ internal static class TemplateExportHelpers
     /// <summary>Inline size and alignment of a <c>System.ValueType</c> struct (boxed
     /// header stripped, size padded to the largest member alignment, which is capped
     /// at <paramref name="ptr"/>): the stride of a contiguous <c>T[]</c> /
-    /// <c>List&lt;T&gt;</c>. (0, 1) when the class reports no instance field.</summary>
-    public static Task<(int Size, int Align)> ComputeInlineStructLayoutAsync(
+    /// <c>List&lt;T&gt;</c>. Size 0 when the class reports no instance field.</summary>
+    public static Task<InlineLayout> ComputeInlineStructLayoutAsync(
         GetClassInfoResult info, string? assemblyName, int ptr,
         ClassResolver? resolve, CancellationToken ct)
         => ComputeLayoutAsync(info, assemblyName, ptr, resolve,
@@ -366,31 +377,35 @@ internal static class TemplateExportHelpers
     // `measuring` holds the structs on the current nesting path only. It is never
     // the caller's expansion set: a struct re-entered through a reference is being
     // expanded further up, but its inline size is still needed here.
-    private static async Task<(int Size, int Align)> ComputeLayoutAsync(
+    private static async Task<InlineLayout> ComputeLayoutAsync(
         GetClassInfoResult info, string? assemblyName, int ptr,
         ClassResolver? resolve, HashSet<string> measuring, CancellationToken ct)
     {
-        if (info.Fields is not { Count: > 0 } fields) return (0, 1);
+        if (info.Fields is not { Count: > 0 } fields) return new InlineLayout(0, 1);
         int headerAdj = ComputeValueTypeHeaderAdjust(info, ptr);
-        int maxEnd = 0;
-        int maxAlign = 1;
+        int maxEnd = 0, safeEnd = 0;
+        int maxAlign = 1, safeAlign = 1;
 
         foreach (FieldEntry f in fields)
         {
             if (f.Static || f.Offset < 0) continue;
             int relOff = Math.Max(0, f.Offset - headerAdj);
-            (int fSize, int fAlign) = await MeasureFieldAsync(
+            InlineLayout fl = await MeasureFieldAsync(
                 f.Type, assemblyName, ptr, resolve, measuring, ct).ConfigureAwait(false);
-            if (fAlign > maxAlign) maxAlign = fAlign;
-            int end = relOff + fSize;
-            if (end > maxEnd) maxEnd = end;
+            maxAlign  = Math.Max(maxAlign,  fl.Align);
+            safeAlign = Math.Max(safeAlign, fl.SafeAlign);
+            maxEnd    = Math.Max(maxEnd,  relOff + fl.Size);
+            safeEnd   = Math.Max(safeEnd, relOff + fl.SafeSize);
         }
 
-        if (maxEnd <= 0) return (0, 1);
-        return ((maxEnd + maxAlign - 1) / maxAlign * maxAlign, maxAlign);
+        return maxEnd <= 0
+            ? new InlineLayout(0, 1)
+            : new InlineLayout(AlignUp(maxEnd, maxAlign), maxAlign, AlignUp(safeEnd, safeAlign), safeAlign);
     }
 
-    private static async Task<(int Size, int Align)> MeasureFieldAsync(
+    private static int AlignUp(int value, int align) => (value + align - 1) / align * align;
+
+    private static async Task<InlineLayout> MeasureFieldAsync(
         string? fieldType, string? assemblyName, int ptr,
         ClassResolver? resolve, HashSet<string> measuring, CancellationToken ct)
     {
@@ -398,7 +413,7 @@ internal static class TemplateExportHelpers
         if (!shape.IsPointer)
         {
             if (IsNativeIntType(fieldType))
-                return (ptr, ptr);
+                return new InlineLayout(ptr, ptr);
             int sz = shape.SizeBytes;
             // The runtimes take the alignment of their own compiler, which for Windows
             // aligns 8-byte scalars to 8 in a 32-bit build too.
@@ -410,31 +425,46 @@ internal static class TemplateExportHelpers
                 8    => UnityTypeMap.TryGetKnownMathComponents(fieldType) is null ? 8 : 4,
                 _    => 4, // the math structs are float-aligned
             };
-            return (sz, al);
+            return new InlineLayout(sz, al);
         }
 
         if (string.IsNullOrEmpty(fieldType)
+            || fieldType.EndsWith("*", StringComparison.Ordinal)
             || InstanceFieldClassifier.TryParseCollectionType(fieldType, out _, out _)
             || IsNonArrayCollectionType(fieldType))
-            return (ptr, ptr);
+            return new InlineLayout(ptr, ptr);
 
         TypeClass tc = await ClassifyAsync(fieldType, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
         switch (tc.Category)
         {
         case TypeCategory.Enum:
         case TypeCategory.KnownValue:
-            return (tc.Size, tc.Align);
+            return new InlineLayout(tc.Size, tc.Align, tc.SafeSize, tc.SafeSize < tc.Size ? 1 : tc.Align);
+        case TypeCategory.Reference:
+            return new InlineLayout(ptr, ptr);
         case TypeCategory.ValueStruct when tc.LayoutKnown && measuring.Add(tc.CycleKey!):
             try
             {
-                (int ssz, int sal) = await ComputeLayoutAsync(
+                InlineLayout sl = await ComputeLayoutAsync(
                     tc.Info!, assemblyName, ptr, resolve, measuring, ct).ConfigureAwait(false);
-                return (Math.Max(ssz, 1), sal);   // an empty struct still takes one byte
+                // An empty struct still takes one byte.
+                return sl with { Size = Math.Max(sl.Size, 1), SafeSize = Math.Max(sl.SafeSize, 1) };
             }
             finally { measuring.Remove(tc.CycleKey!); }
         default:
-            return (ptr, ptr);
+            return new InlineLayout(ptr, ptr, 1, 1);
         }
+    }
+
+    /// <summary>Bytes from <paramref name="offset"/> to the next instance field of
+    /// <paramref name="fields"/>: no field at that offset can be wider. <c>int.MaxValue</c> for
+    /// the last one.</summary>
+    public static int RoomAt(IReadOnlyList<FieldEntry> fields, int offset)
+    {
+        int next = int.MaxValue;
+        foreach (FieldEntry f in fields)
+            if (!f.Static && f.Offset > offset && f.Offset < next) next = f.Offset;
+        return next == int.MaxValue ? int.MaxValue : next - offset;
     }
 
     /// <summary>True for a failure that concerns one lookup only, so the export may go

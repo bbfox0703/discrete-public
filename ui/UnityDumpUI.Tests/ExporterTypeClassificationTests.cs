@@ -132,7 +132,7 @@ public class ExporterTypeClassificationTests
         Leaf("id",    "Array of byte", 16);
         Leaf("maybe", "8 Bytes");
         Leaf("mayIl", "Array of byte", 16);
-        Leaf("pair",  ptr == 8 ? "8 Bytes" : "4 Bytes");   // a value, but its layout is unknown
+        Leaf("pair",  "Byte");   // a value of unknown size: nothing an edit could overrun
 
         XDocument csx = await Csx(hero, Engine(ptr), ptr);
         Assert.DoesNotContain(csx.Descendants("Element"), e => (string?)e.Attribute("Vartype") == "Pointer");

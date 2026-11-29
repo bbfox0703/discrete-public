@@ -64,6 +64,7 @@ public class ExportSettingsPersistenceTests : IDisposable
             ExportRecordColorEven     = "0080FF",
             ExportRecordColorOdd      = "FF8000",
             ExportCeXmlBaseAddress    = "0xDEADBEEF",
+            ExportEditableStringRecords = true,
         };
         await store.SaveAsync(s, TestContext.Current.CancellationToken);
         UserSettings r = await store.LoadAsync(TestContext.Current.CancellationToken);
@@ -86,6 +87,7 @@ public class ExportSettingsPersistenceTests : IDisposable
         Assert.Equal("0080FF", r.ExportRecordColorEven);
         Assert.Equal("FF8000", r.ExportRecordColorOdd);
         Assert.Equal("0xDEADBEEF", r.ExportCeXmlBaseAddress);
+        Assert.True(r.ExportEditableStringRecords);
     }
 
     // ---- Older settings.json (no export keys) ---------------------------
@@ -134,8 +136,10 @@ public class ExportSettingsPersistenceTests : IDisposable
             ExportRecordColors    = true,
             ExportRecordColorEven = "ABCDEF",
             ExportDrilldownDepth  = 5,
+            ExportEditableStringRecords = true,
         };
         UserSettings c = s.Clone();
+        Assert.True(c.ExportEditableStringRecords);
         Assert.Equal(@"D:\x", c.SnapshotDbDirectory);
         Assert.True(c.ExportFlattenValueStructs);
         Assert.True(c.ExportRecordColors);
@@ -187,9 +191,13 @@ public class ExportSettingsPersistenceTests : IDisposable
             ExportDrilldownDepth      = 2,
             ExportArrayLimit          = 32,
             ExportCollapsePointerNodes = false,
+            ExportEditableStringRecords = true,
         };
         var browser = BuildBrowser();
+        Assert.False(browser.EditableStringRecords);   // off unless the user turns it on
         browser.ApplyExportSettings(s);
+        Assert.True(browser.EditableStringRecords);
+        Assert.True(browser.CurrentExportOptions.EditableStringRecords);
 
         Assert.True(browser.DescShowOffset);
         Assert.True(browser.FlattenLeafRecords);
@@ -206,6 +214,7 @@ public class ExportSettingsPersistenceTests : IDisposable
         Assert.True(s2.ExportDescShowOffset);
         Assert.True(s2.ExportFlattenLeafRecords);
         Assert.True(s2.ExportCollapseChain);
+        Assert.True(s2.ExportEditableStringRecords);
         Assert.Equal("112233", s2.ExportRecordColorEven);
         Assert.Equal(2, s2.ExportDrilldownDepth);
         Assert.False(s2.ExportCollapsePointerNodes);

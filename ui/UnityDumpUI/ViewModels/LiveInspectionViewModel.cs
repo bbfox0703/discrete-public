@@ -2541,6 +2541,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             String       = e.String,
             StringLength = e.StringLength,
             Value        = e.Value,
+            IsValueType  = !isPointerArray,
         };
 
         return new WalkedFieldNode(

@@ -149,8 +149,8 @@ public static class InstanceFieldClassifier
             return WalkedFieldKind.ValueStruct;
         }
 
-        // Rule 4 — pointer-to-class.
-        if (isPointerValue
+        // Rule 4 — pointer-to-class. A value type's "pointer" is its own data.
+        if (isPointerValue && !f.IsValueType
             && !string.IsNullOrEmpty(f.Ptr)
             && f.Ptr != "0x0000000000000000"
             && TryParseClassName(f.Type, out _, out _))
