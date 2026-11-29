@@ -79,6 +79,10 @@ param(
     # the embedded build number equals the tag.
     [switch]$NoBumpBuildNumber,
 
+    # Internal: this run is one leg of a parent build, which stamps dist\ itself
+    # once every leg succeeded.
+    [switch]$NoDistStamp,
+
     [string]$LogFile = ''
 )
 
@@ -323,7 +327,7 @@ function Assert-VendorDeps {
     return $true
 }
 
-# Phase R0: fail fast with an actionable message instead of a CMake error
+# Fail fast with an actionable message instead of a CMake error
 # halfway through configure. Both triples are needed: x64 for every target,
 # i686 for the x86 Mono DLL and the x86 test run.
 function Assert-RustToolchain {
@@ -448,7 +452,7 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     Write-Fail 'dotnet SDK not found in PATH'
     exit 1
 }
-# Check dotnet --version from $UI_DIR so ui/global.json pins the reported SDK (D-M7).
+# Check dotnet --version from $UI_DIR so ui/global.json pins the reported SDK.
 Push-Location $UI_DIR
 try     { Write-Info "dotnet: $(dotnet --version)" }
 finally { Pop-Location }
@@ -456,7 +460,7 @@ finally { Pop-Location }
 if ($Target -in @('DLL','Test','ProxyDLL','MetadataCli','All')) {
     if (-not (Assert-RustToolchain)) { exit 1 }
 }
-if ($Target -in @('DLL','ProxyDLL','MetadataCli','All')) {
+if ($Target -in @('DLL','Test','CppTest','ProxyDLL','MetadataCli','All')) {
     if (-not (Assert-VendorDeps)) { exit 1 }
 }
 
@@ -473,9 +477,8 @@ if ($Clean) {
 New-Item -ItemType Directory -Path $DIST_DIR  -Force | Out-Null
 New-Item -ItemType Directory -Path $BUILD_DIR -Force | Out-Null
 
-# D-L7: Only targets that actually compile binaries bump build_number.txt.
-# Non-build targets (Test, CppTest, Deploy, DeployScripts) leave it alone so
-# dist\build_number.txt stays aligned with the shipped binaries in dist\.
+# Only targets that compile binaries bump build_number.txt and stamp it into
+# dist\: the stamp there says which build the shipped binaries are.
 $buildTargets = @('DLL', 'ProxyDLL', 'MetadataCli', 'UI', 'All')
 if ($NoBumpBuildNumber -or ($Target -notin $buildTargets)) {
     $bnPath   = Join-Path $RepoRoot 'build_number.txt'
@@ -488,6 +491,8 @@ if ($NoBumpBuildNumber -or ($Target -notin $buildTargets)) {
 }
 
 $exitCode = 0
+# Set by a build target whose every build step succeeded.
+$script:StampBuildNumber = $false
 
 # ---------------------------------------------------------------------------
 # DLL build (CMake + Ninja, MSVC)
@@ -586,7 +591,7 @@ function Build-Dll {
         $childArgs = @('-NoProfile','-ExecutionPolicy','Bypass',
                        '-File',$PSCommandPath,
                        '-Target','DLL','-Mode',$Mode,'-Arch','x86',
-                       '-NoIdentityCheck','-NoBumpBuildNumber')
+                       '-NoIdentityCheck','-NoBumpBuildNumber','-NoDistStamp')
         # Out-Host: without it the child's output would become part of this
         # function's return value, and a non-empty array reads as success
         # even when the x86 leg failed.
@@ -644,7 +649,7 @@ function Build-Ui {
         # environment instead of its own vcvars discovery, and run a bare
         # `link`, which a coreutils link.exe ahead on PATH (Git's or MSYS2's
         # usr\bin) would answer; CppLinker names MSVC's by full path.
-        # Run from $UI_DIR so ui/global.json governs the .NET SDK version (D-M7).
+        # Run from $UI_DIR so ui/global.json governs the .NET SDK version.
         Write-Step 'Publishing UnityDumpUI (Native AOT, Release)'
         Push-Location $UI_DIR
         try {
@@ -746,7 +751,7 @@ function Run-Tests {
 }
 
 # Offline C++ DLL self-tests (dll/tests/dll_core_test.cpp), built and run on
-# BOTH x64 and x86 (WOW64) so arch-sensitive fixes (B-H1, C-H1, C-H2, A-H2)
+# BOTH x64 and x86 (WOW64) so arch-sensitive fixes
 # are verified on real 32-bit and 64-bit builds. Never copied to dist\.
 function Run-CppTestsForArch {
     param([string]$TestArch)
@@ -802,7 +807,7 @@ function Run-CppTests {
     return ($x64Ok -and $x86Ok)
 }
 
-# Phase R0: the Rust core's unit tests, for both shipping architectures. The
+# The Rust core's unit tests, for both shipping architectures. The
 # i686 test exe runs natively under WOW64, so this exercises 32-bit codegen and
 # panic unwinding without a 32-bit game. DISCRETE_METADATA_FIXTURES
 # (semicolon-separated global-metadata.dat paths) -- or, when it is unset, the
@@ -826,7 +831,7 @@ function Run-RustTests {
     }
     Write-Ok 'Rust tests passed (x64 + x86)'
 
-    # D-M4: In Publish mode, also verify the exact shipping profile + CRT
+    # In Publish mode, also verify the exact shipping profile + CRT
     # combination (release + LTO + codegen-units=1 + static CRT /MT), which
     # proves panic unwinding and ABI layout under the real release codegen.
     if ($Mode -eq 'Publish') {
@@ -852,10 +857,12 @@ function Run-RustTests {
     return $true
 }
 
-# D-M4: Golden-hash regression gate (metadata_golden.py + r2_golden.py).
+# Golden-hash regression gate (metadata_golden.py + r2_golden.py).
 # Exit 0 = PASS, exit 1 = FAIL (fails build), exit 2 = WARN (no matching fixtures).
 # When no game fixtures are configured (e.g. CI), metadata_golden is skipped with a
 # warning and r2_golden still runs its deterministic --no-images synthetic suite.
+# The harness binaries are built from the current sources first: an older
+# harness would pass a change it does not contain, or fail an updated golden file.
 function Run-GoldenTests {
     Write-Banner 'Golden-hash regression gate  |  metadata_golden + r2_golden'
     $py = Get-RepoPython
@@ -864,16 +871,17 @@ function Run-GoldenTests {
         $script:GoldenSummary = 'WARN (no uv or Python on PATH)'
         return $true
     }
-
-    $cfg = if ($Mode -eq 'Debug') { 'Debug' } else { 'Release' }
-    $cliBinDir  = Join-Path $BUILD_DIR "cli-$($cfg.ToLower())\bin"
-    $hasMetaCli = Test-Path (Join-Path $cliBinDir 'metadata-cli.exe')
-    $hasR2Tools = (Test-Path (Join-Path $cliBinDir 'r2-dump.exe')) -and (Test-Path (Join-Path $cliBinDir 'xref-dump.exe'))
-    if (-not $hasMetaCli -and -not $hasR2Tools) {
-        Write-Info "Golden scripts skipped: harness binaries not built in $cliBinDir (run -Target MetadataCli or -Target All)"
-        $script:GoldenSummary = 'SKIPPED (harness binaries not built)'
+    if ($script:DevShellLoadedFor -eq 'x86') {
+        Write-Info 'Golden scripts skipped: the harness is x64 and this run loaded the x86 environment'
+        $script:GoldenSummary = 'SKIPPED (x64 harness, -Arch x86 run)'
         return $true
     }
+    if (-not (Build-CliHarness)) {
+        Write-Fail 'the golden harness did not build'
+        $script:GoldenSummary = 'FAIL (harness build)'
+        return $false
+    }
+    $cliBinDir = Join-Path (Get-CliBuildDir) 'bin'
 
     $fixtures = @(Resolve-MetadataFixtures)
     $notes = [System.Collections.Generic.List[string]]::new()
@@ -908,24 +916,12 @@ function Run-GoldenTests {
     }
 
     if ($fixtures.Count -gt 0) {
-        if ($hasMetaCli) {
-            if (-not (& $runOne 'metadata_golden' 'tools\verify\metadata_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
-        } else {
-            $notes.Add('metadata_golden: SKIPPED (metadata-cli.exe missing)')
-        }
-        if ($hasR2Tools) {
-            if (-not (& $runOne 'r2_golden' 'tools\verify\r2_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
-        } else {
-            $notes.Add('r2_golden: SKIPPED (r2-dump/xref-dump missing)')
-        }
+        if (-not (& $runOne 'metadata_golden' 'tools\verify\metadata_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
+        if (-not (& $runOne 'r2_golden' 'tools\verify\r2_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
     } else {
         Write-Warning 'metadata_golden: SKIPPED (no DISCRETE_METADATA_FIXTURES or tools\verify\fixtures.local.txt)'
         $notes.Add('metadata_golden: SKIPPED (no fixtures)')
-        if ($hasR2Tools) {
-            if (-not (& $runOne 'r2_golden (synthetic)' 'tools\verify\r2_golden.py' @('--no-images', '--cli-dir', $cliBinDir))) { $allOk = $false }
-        } else {
-            $notes.Add('r2_golden: SKIPPED (r2-dump/xref-dump missing)')
-        }
+        if (-not (& $runOne 'r2_golden (synthetic)' 'tools\verify\r2_golden.py' @('--no-images', '--cli-dir', $cliBinDir))) { $allOk = $false }
     }
 
     $script:GoldenSummary = $notes -join '; '
@@ -940,19 +936,24 @@ function Build-ProxyDll {
     Write-Info 'The version.dll / winmm.dll proxies are built by the DLL build (BUILD_PROXIES=ON); running it.'
     return (Build-Dll)
 }
-function Build-MetadataCli {
-    # metadata-cli is x64-only (only consumer is the offline-analysis flow;
-    # parses IL2CPP metadata which has no 32-bit shipping target).
+function Get-CliBuildDir {
+    $cfg = if ($Mode -eq 'Debug') { 'Debug' } else { 'Release' }
+    return (Join-Path $BUILD_DIR "cli-$($cfg.ToLower())")
+}
+
+# metadata-cli plus the two regression drivers, r2-dump and xref-dump (never
+# shipped), which tools\verify\metadata_golden.py and r2_golden.py run. x64-only:
+# the offline-analysis flow has no 32-bit target.
+$script:CliHarnessBuilt = $false
+function Build-CliHarness {
+    if ($script:CliHarnessBuilt) { return $true }
     Enter-VsDevEnvironment -Arch x64
 
     $cfg = if ($Mode -eq 'Debug') { 'Debug' } else { 'Release' }
-    $cliBuildDir = Join-Path $BUILD_DIR "cli-$($cfg.ToLower())"
+    $cliBuildDir = Get-CliBuildDir
 
-    Write-Banner "Metadata CLI (Phase 13)  |  Mode=$cfg"
-
-    # Same clean-configure rule as Build-Dll: cmake's cache is fragile
-    # across reconfigures, so wipe before each pass. Cheap (~1s) since
-    # the CLI compiles three .cpp files.
+    # Same clean-configure rule as Build-Dll: cmake's cache is fragile across
+    # reconfigures, so wipe before each pass.
     if (Test-Path $cliBuildDir) {
         Write-Step "Removing CMake cache for clean configure ($cliBuildDir)"
         Remove-Item $cliBuildDir -Recurse -Force
@@ -968,33 +969,37 @@ function Build-MetadataCli {
         "-DSTATIC_CRT=$staticCrt" | Out-Host
     if ($LASTEXITCODE -ne 0) { Write-Fail 'cmake configure failed'; return $false }
 
-    # metadata-cli ships (copied to dist\) and feeds
-    # tools\verify\metadata_golden.py. Phase R2: r2-dump and xref-dump feed
-    # tools\verify\r2_golden.py
-    # (build-dir only, never shipped).
     Write-Step "Building metadata-cli + harness binaries ($cfg)"
     & cmake --build $cliBuildDir --target metadata-cli r2-dump xref-dump --parallel | Out-Host
     if ($LASTEXITCODE -ne 0) { Write-Fail 'metadata-cli build failed'; return $false }
 
-    $exe = Join-Path $cliBuildDir 'bin\metadata-cli.exe'
-    if (-not (Test-Path $exe)) {
-        Write-Fail "metadata-cli.exe not produced at: $exe"
-        return $false
+    foreach ($name in 'metadata-cli.exe', 'r2-dump.exe', 'xref-dump.exe') {
+        $exe = Join-Path $cliBuildDir "bin\$name"
+        if (-not (Test-Path $exe)) { Write-Fail "$name not produced at: $exe"; return $false }
     }
-    Copy-Item $exe -Destination $DIST_DIR -Force
+    $script:CliHarnessBuilt = $true
+    return $true
+}
+
+function Build-MetadataCli {
+    Write-Banner "Metadata CLI  |  Mode=$Mode"
+    if (-not (Build-CliHarness)) { return $false }
+    Copy-Item (Join-Path (Get-CliBuildDir) 'bin\metadata-cli.exe') -Destination $DIST_DIR -Force
     $sz = Get-FileSize (Join-Path $DIST_DIR 'metadata-cli.exe')
     Write-Ok "metadata-cli.exe ($sz) -> dist\"
     return $true
 }
 
 # ---------------------------------------------------------------------------
-# Companion artifacts (build_number.txt, scripts/ when present)
+# Companion artifacts (scripts/ when present, build_number.txt after a build)
 # ---------------------------------------------------------------------------
 function Copy-CompanionArtifacts {
     $bn = Join-Path $RepoRoot 'build_number.txt'
-    if (Test-Path $bn) { Copy-Item $bn -Destination $DIST_DIR -Force }
+    if ($script:StampBuildNumber -and -not $NoDistStamp -and (Test-Path $bn)) {
+        Copy-Item $bn -Destination $DIST_DIR -Force
+    }
 
-    # CE Lua bridge (Phase 11) — ship every .lua + .CT so users only
+    # CE Lua bridge — ship every .lua + .CT so users only
     # need the dist/ folder, not a checked-out repo. README ships as HTML
     # (see below) so end users can double-click without a Markdown reader.
     $scriptsDir = Join-Path $RepoRoot 'scripts'
@@ -1044,9 +1049,9 @@ function Invoke-Deploy {
         Write-Fail "Install-CEScripts.ps1 not found at $script"
         return $false
     }
-    # Refresh dist\ from scripts\ + build_number.txt before deploying so the
-    # release-mode copy (dist\ -> CE) picks up live edits without requiring
-    # a full build. Cheap; touches only Lua + companion files.
+    # Refresh dist\ from scripts\ before deploying so the release-mode copy
+    # (dist\ -> CE) picks up live edits without requiring a full build. Cheap;
+    # touches only Lua + companion files, never the build number of the binaries.
     Copy-CompanionArtifacts
     Write-Banner "Deploying to Cheat Engine ($DeployMode)"
     & $script -Mode $DeployMode | Out-Host
@@ -1054,21 +1059,24 @@ function Invoke-Deploy {
 }
 
 switch ($Target) {
-    'DLL'           { if (-not (Build-Dll))         { $exitCode = 1 } }
-    'UI'            { if (-not (Build-Ui))          { $exitCode = 1 } }
+    'DLL'           { $script:StampBuildNumber = Build-Dll }
+    'UI'            { $script:StampBuildNumber = Build-Ui }
+    'ProxyDLL'      { $script:StampBuildNumber = Build-ProxyDll }
+    'MetadataCli'   { $script:StampBuildNumber = Build-MetadataCli }
     'Test'          { if (-not (Run-Tests))         { $exitCode = 1 } }
     'CppTest'       { if (-not (Run-CppTests))      { $exitCode = 1 } }
-    'ProxyDLL'      { if (-not (Build-ProxyDll))    { $exitCode = 1 } }
-    'MetadataCli'   { if (-not (Build-MetadataCli)) { $exitCode = 1 } }
     'Deploy'        { if (-not (Invoke-Deploy 'release')) { $exitCode = 1 } }
     'DeployScripts' { if (-not (Invoke-Deploy 'scripts')) { $exitCode = 1 } }
     'All' {
-        if (-not (Build-Dll))         { $exitCode = 1 }
-        if (-not (Build-Ui))          { $exitCode = 1 }
-        if (-not (Build-MetadataCli)) { $exitCode = 1 }
-        if (-not (Run-Tests))         { $exitCode = 1 }
+        $dllOk = Build-Dll
+        $uiOk  = Build-Ui
+        $cliOk = Build-MetadataCli
+        # Tests build nothing that ships, so they do not decide the stamp.
+        $script:StampBuildNumber = $dllOk -and $uiOk -and $cliOk
+        if (-not (Run-Tests)) { $exitCode = 1 }
     }
 }
+if ($Target -in $buildTargets -and -not $script:StampBuildNumber) { $exitCode = 1 }
 
 Copy-CompanionArtifacts
 

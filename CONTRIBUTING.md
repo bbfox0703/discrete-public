@@ -8,7 +8,7 @@
 
 ## Quick start
 
-Prerequisites: Visual Studio (C++ workload), .NET SDK 10, Rust via
+Prerequisites: Visual Studio (C++ workload), the exact .NET SDK 10 version in `ui/global.json`, Rust via
 [rustup](https://rustup.rs) (`rust-toolchain.toml` pins the toolchain and
 both targets) and [uv](https://docs.astral.sh/uv/), which brings its own Python 3.12 — see [README.md §Building from source](README.md#building-from-source).
 
@@ -28,6 +28,12 @@ git config core.hooksPath .githooks
 
 If `.\build.cmd publish clean` succeeds with no `IL*` warnings, your
 toolchain is set up correctly.
+
+Bumping the .NET SDK: edit `ui/global.json`, then regenerate every
+`packages.lock.json` / `packages.aot.lock.json` with a local `.\build.cmd publish`
+and commit them together. The SDK decides the implied `Microsoft.DotNet.ILCompiler` /
+`Microsoft.NET.ILLink.Tasks` versions, and CI restores in locked mode, so one
+without the other fails the release build with `NU1004`.
 
 ### Git hooks
 

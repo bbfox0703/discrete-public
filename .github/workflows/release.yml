@@ -71,6 +71,8 @@ jobs:
           rustup target list --installed
           rustc --version
 
+      # global.json names one SDK and disables roll-forward: the SDK decides the
+      # package versions the lock files pin, so a newer one fails locked restore.
       - name: Setup .NET 10
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
