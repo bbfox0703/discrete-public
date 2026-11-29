@@ -21,6 +21,8 @@ set_target_properties(discrete_pin_probe PROPERTIES
 add_executable(discrete_dll_test
     dll_core_test.cpp
     pipe_server_test.cpp
+    runtime_core_test.cpp
+    runtime_core_test.h
     ${CMAKE_SOURCE_DIR}/dll/src/shared/GroupScanSession.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Logger.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/MainThreadDispatcher.cpp
@@ -37,6 +39,11 @@ add_dependencies(discrete_dll_test discrete_pin_probe)
 target_compile_definitions(discrete_dll_test PRIVATE DISCRETE_PIPE_SERVER_TESTING)
 
 target_link_libraries(discrete_dll_test PRIVATE advapi32)
+
+# The gate test walks the command table of the header itself.
+target_compile_definitions(discrete_dll_test PRIVATE
+    DISCRETE_MAGIC_STRINGS_H="${CMAKE_SOURCE_DIR}/dll/src/shared/MagicStrings.h"
+)
 
 target_include_directories(discrete_dll_test PRIVATE
     ${CMAKE_SOURCE_DIR}/dll/src/shared

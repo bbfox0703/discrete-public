@@ -81,6 +81,25 @@ inspect handler-level failures alongside envelope errors:
 When you get `result.error`, the rest of the result object may carry partial
 context (e.g. `step`, `address`, `trace` for `resolvePointer`).
 
+**Poisoned runtime:** when a memory fault unwound out of a Mono / IL2CPP call that
+may have held a runtime lock, every command that could enter the runtime again is
+refused before its handler runs, so that no pipe slot blocks on a lock nobody
+releases:
+
+```jsonc
+{ "id": 1, "result": { "ok": false, "error": "runtime_corrupted_restart_game",
+                       "reason": "SEH fault 0xC0000005 inside mono_class_vtable ..." } }
+```
+
+Still answered: raw memory access, sessions that only re-read memory
+(`refineValueScan`, `refineGroupScan`, `end*`, `snapshotEnd`), `cancelScan`, the
+symbol map, the dispatcher and keep-foreground commands, the offline
+`il2cppGetMetadata*` family, `ping`, and `handshake` — which then carries
+`runtime_poisoned: true`, `runtime_fault_reason`, and the last known
+`assemblies_count`. The list is `kCommandsSafeWhenPoisoned` in
+`dll/src/shared/RuntimeGate.h`; a command that is not on it is gated. Only
+restarting the game clears the state.
+
 ## Common argument conventions
 
 ### Addresses
@@ -759,26 +778,32 @@ single Unity field, returns every method that reads or writes it.
   matching `ldfld`(0x7B) / `ldflda`(0x7C) / `stfld`(0x7D) / `ldsfld`(0x7E)
   / `ldsflda`(0x7F) / `stsfld`(0x80) operand tokens against the target
   field's `mono_class_get_field_token`. Exact, no false positives.
+  MemberRef (`0x0A`) operands — fields of generic types, in any instantiation —
+  are decided from the metadata rows (field name + declaring type), so nothing is
+  loaded. Operands that could not be decided are counted in `note`.
 * **IL2CPP static** fields: resolve the field's static-storage absolute
   address via `il2cpp_class_get_static_data(klass) + field.offset`, scan
   `GameAssembly.dll`'s `.text` for `mov reg, [rip+disp32]` /
   `lea reg, [rip+disp32]` / `mov [rip+disp32], reg` instructions whose
   absolute target matches (+ a class-pointer chain detector + lazy-init slot
   scanner fallback for runtime-heap `static_fields`), then attribute each hit
-  to its enclosing method via binary search against a sorted method-pointer
-  index. `confidence: "exact"`.
+  to its enclosing method: the `.pdata` entry covering the hit, followed through
+  chained entries (shrink-wrapped or cold code) to the function's primary entry,
+  must be a method of the scanned assembly. `confidence: "exact"`.
 * **IL2CPP instance** fields: decode the **declaring class's own
   methods** for `[gpReg + fieldOffset]` accesses (base ≠ `rip`/`rsp`/`rbp`,
   no index, `disp == field.offset`), classified read/write by the memory
   operand's action (`lea` → read). `confidence: "heuristic"` — the
   displacement match is not taint-checked against `this`, and the field
   header carries **no** `staticAddress` (instance fields have no single
-  storage address). Method end is the next method's AOT entry, clamped to
-  start+8 KB / the section end, terminated at `int3` padding.
+  storage address). Method end is the end of the method's contiguous `.pdata`
+  fragments, clamped to the next method's AOT entry / start+8 KB / the section
+  end, terminated at `int3` padding. The first field of a struct sits at offset 0,
+  which compiled code encodes without a displacement; such a field yields no rows
+  and a `note` that says so.
 
-**Scope (v1)**: same-assembly references only — cross-assembly access
-uses MemberRef tokens (Mono) / methods in other images (IL2CPP), both
-deferred to v2 if a consumer asks. IL2CPP instance scan is additionally
+**Scope**: same-assembly references only — methods of other assemblies are
+not scanned. IL2CPP instance scan is additionally
 scoped to the **declaring class** (references from other classes / inlined
 accessors are missed; prefer Mono for exactness).
 
@@ -1002,7 +1027,8 @@ managed array?"` when the qword at `+0x18` exceeds 16 Mi).
 
 ### `getEnumValues` *(Both)*
 
-The named members of an enum. The width comes from the runtime `value__` field
+The named members of an enum: a class whose parent is `System.Enum` (a class
+derived from some other `Enum` is not one). The width comes from the runtime `value__` field
 (`underlying_type`), and each member's constant is decoded with it.
 
 * **IL2CPP**: reads each literal's `FieldDefault` blob from
@@ -1487,8 +1513,17 @@ rules, GC-root caveats: [lua-invoke.md](lua-invoke.md).
 // }
 //
 // → resolution failure
-// { "error": "method_not_found" }     // or "ambiguous_method", "method_is_abstract", ...
+// { "error": "method_not_found" }     // or "ambiguous_method", "method_is_abstract",
+//                                     // "open_generic_method", ...
 ```
+
+Argument kinds must match the formal parameter type; anything else answers
+`arg_type_mismatch`. Two that are easy to get wrong:
+
+| Formal type | Accepted |
+| --- | --- |
+| `T*` (unsafe pointer) | `address` / `null`; the callee receives that pointer |
+| `System.Nullable<T>` | Mono: `null`, or `address` of a boxed `T`. IL2CPP: `value-struct` with the `Nullable<T>` image |
 
 `returnValue` encoding by `returnType`:
 
@@ -1645,6 +1680,7 @@ reports is captured except the system / engine ones.
 | `elementFieldCap` | uint | fields per such element; default `16`, max `64` |
 | `elementCaptureBudget` | uint | such elements in total; default `20000` |
 | `arrayElementTargets` | string array | limit element capture to `"FQN"` / `"FQN.field"` entries |
+| `genericInstances` | bool | default `true`; rows for generic instantiations (`Pool<Bullet>`, ...) of the images in scope |
 | `parallel` | bool | default `true`; `false` forces a single scan thread |
 
 Response:
@@ -1667,6 +1703,11 @@ Response:
   "arrayCap":       50,
   "excludedSystemAssemblies": 14,
   "includeSystemAssemblies":  false,
+  "genericInstances":        true,
+  "genericClasses":          37,         // rows added for generic instantiations
+  "genericClassesSkipped":   0,          // no spellable / unique name
+  "genericClassesTruncated": false,      // some instantiations may be missing
+  "scanIncomplete":          false,      // the heap walk ran out of memory somewhere
   "gamePointerSize": 4,                  // x86 game → UI auto-clamps caps
   "gameWorkingSet":  1932735283,
   "gamePrivateUsage":2068054016
@@ -1681,6 +1722,20 @@ prevent an OOM crash. Hard caps are `instanceCap <= 8192`, `arrayCap <= 4096`,
 `elementFieldCap <= 64`, `structMemberCap <= 256`. Snapshot sessions are scoped
 to the creating pipe connection (`ownerClientId`), drop on that client's
 disconnect, and auto-expire after 5 minutes of inactivity.
+
+**Generic instantiations.** A closed generic class (`Pool<Bullet>`) has no TypeDef,
+so it gets a row of its own, marked `"genericInstance": true`, when an object of it
+is found and its image is one of the requested assemblies. `List<T>` and
+`Dictionary<K,V>` live in mscorlib, so they need `includeSystemAssemblies` (or an
+explicit scope naming it). The row's `name` is the TypeDef spelling plus the type
+arguments, `Outer/Pool`1<Game.Bullet>`: stable across captures, unique per
+assembly, and accepted as `name` by `walkInstance` together with the instance
+`address`. Arrays get no rows; their elements belong to the field that holds them.
+
+Limits: 2048 such classes per capture (512 on x86), besides `instanceCap` and the
+decode budgets that apply to every row. IL2CPP finds them with one extra heap pass.
+A narrow explicit scope on Mono uses the per-class pointer scan, which cannot find
+them, and reports `genericClassesTruncated: true`.
 
 ### `snapshotChunk`
 

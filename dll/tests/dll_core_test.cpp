@@ -37,6 +37,7 @@
 #include "SnapshotSession.h"
 #include "ThrottledRetry.h"
 #include "ValueScanSession.h"
+#include "runtime_core_test.h"
 
 #include <windows.h>
 
@@ -1993,10 +1994,10 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(rPtrNull.ok && rPtrNull.route == MarshalRoute::ValueSlot);
         CHECK(!ValidateCallArg(InvokeArgKind::Int64, 0, kMaxStruct, pIntPtr).ok);
 
-        // Unmanaged pointer (*) -> ValueSlot for Address/Null
+        // Unmanaged pointer (*) -> the pointer itself for Address/Null
         FormalParamDescriptor pRawPtr{"System.Byte*", false, false, {}, 0, false};
         auto rRaw = ValidateCallArg(InvokeArgKind::Address, 0, kMaxStruct, pRawPtr);
-        CHECK(rRaw.ok && rRaw.route == MarshalRoute::ValueSlot);
+        CHECK(rRaw.ok && rRaw.route == MarshalRoute::DirectPointer);
         CHECK(!ValidateCallArg(InvokeArgKind::Int32, 0, kMaxStruct, pRawPtr).ok);
 
         // By-ref (&) -> always rejected
@@ -2268,41 +2269,12 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
 void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
     using namespace Discrete::FieldXref;
 
-    // 1. B-M8: Token classification + generic name detection + MemberRef identity matching
+    // 1. Token classification
     {
         CHECK(IsFieldDefToken(0x04000012u));
         CHECK(!IsFieldDefToken(0x0A000012u));
         CHECK(IsMemberRefToken(0x0A000042u));
         CHECK(!IsMemberRefToken(0x04000042u));
-        CHECK(IsGenericTypeName("Singleton`1"));
-        CHECK(IsGenericTypeName("Outer`1/Inner"));
-        CHECK(!IsGenericTypeName("PlayerController"));
-
-        int fDef = 1, fInflated = 2, fOther = 3, imgA = 10, imgB = 20;
-        MonoFieldIdentity target{&fDef, &imgA, 0x04000007u, "Game", "Singleton`1", "instance"};
-
-        // Direct pointer match
-        CHECK(MatchesMonoFieldIdentity(target, target));
-
-        // Inflated generic field sharing FieldDef token in same image -> MATCH
-        MonoFieldIdentity inflatedByTok{&fInflated, &imgA, 0x04000007u, "Game", "Singleton`1", "instance"};
-        CHECK(MatchesMonoFieldIdentity(inflatedByTok, target));
-
-        // Inflated generic field with token==0 matched by (image, ns, defName, fieldName) -> MATCH
-        MonoFieldIdentity inflatedByName{&fInflated, &imgA, 0u, "Game", "Singleton`1", "instance"};
-        CHECK(MatchesMonoFieldIdentity(inflatedByName, target));
-
-        // Same token / name in a DIFFERENT image -> REJECTED
-        MonoFieldIdentity wrongImg{&fOther, &imgB, 0x04000007u, "Game", "Singleton`1", "instance"};
-        CHECK(!MatchesMonoFieldIdentity(wrongImg, target));
-
-        // Different field name in same generic class -> REJECTED
-        MonoFieldIdentity wrongField{&fOther, &imgA, 0x04000008u, "Game", "Singleton`1", "other"};
-        CHECK(!MatchesMonoFieldIdentity(wrongField, target));
-
-        // Null field pointer -> REJECTED
-        MonoFieldIdentity nullCand{nullptr, &imgA, 0x04000007u, "Game", "Singleton`1", "instance"};
-        CHECK(!MatchesMonoFieldIdentity(nullCand, target));
     }
 
     // 2. B-L11: Overflow-safe IL switch advance (critical on 32-bit x86!)
@@ -2329,10 +2301,10 @@ void Test_BM8_BM9_BL7_FieldXrefMemberRefPdataAndStructOffset() {
             {0x3000u, "TargetB"},
             {0x4000u, "TargetLeaf"},
         };
-        auto fakePdata = [](std::uintptr_t ip, std::uintptr_t& b, std::uintptr_t& e) -> bool {
-            if (ip >= 0x1000u && ip < 0x1080u) { b = 0x1000u; e = 0x1080u; return true; }
-            if (ip >= 0x2000u && ip < 0x2200u) { b = 0x2000u; e = 0x2200u; return true; }
-            if (ip >= 0x3000u && ip < 0x3100u) { b = 0x3000u; e = 0x3100u; return true; }
+        auto fakePdata = [](std::uintptr_t ip, FunctionFragment& f) -> bool {
+            if (ip >= 0x1000u && ip < 0x1080u) { f = {0x1000u, 0x1080u, 0x1000u}; return true; }
+            if (ip >= 0x2000u && ip < 0x2200u) { f = {0x2000u, 0x2200u, 0x2000u}; return true; }
+            if (ip >= 0x3000u && ip < 0x3100u) { f = {0x3000u, 0x3100u, 0x3000u}; return true; }
             return false;  // no .pdata (e.g. leaf function or gap)
         };
 
@@ -3265,6 +3237,7 @@ int main(int argc, char** argv) {
     Test_DR1_AobAddressOperands();
     Test_DR5_MetadataLoadGate();
     RunPipeServerTests();
+    RunRuntimeCoreTests(g_checks, g_failures);
 
     const char* arch = (sizeof(void*) == 4) ? "x86" : "x64";
     if (g_failures == 0) {
