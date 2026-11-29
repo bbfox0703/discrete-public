@@ -2005,9 +2005,12 @@ impl Parser {
 
     // --- field defaults -----------------------------------------------------------
 
-    /// C++ `TryDecodeStringDefault`: decodes the FieldDefault blob at
-    /// `data_index` as an ECMA-335 compressed-length string, sanitised to
-    /// valid UTF-8 the same way (malformed sequences become U+FFFD).
+    /// Decodes the FieldDefault blob at `data_index` as a length-prefixed
+    /// string when it looks like one, sanitised to valid UTF-8 (malformed
+    /// sequences become U+FFFD). The caller does not know the constant's type,
+    /// so a blob that is not string-shaped yields `None`, and so does a null
+    /// string. The length is libil2cpp's compressed int32 from v28 on and a raw
+    /// little-endian int32 before.
     /// `Cow::Borrowed` points into the file buffer whenever sanitising left
     /// the bytes unchanged; `Cow::Owned` only when a replacement happened.
     pub fn try_decode_string_default(&self, data_index: i32) -> Option<Cow<'_, [u8]>> {
@@ -2024,38 +2027,12 @@ impl Parser {
         }
         let base = &self.data[base_off..base_off + avail as usize];
 
-        // ECMA-335 §II.23.2 compressed *signed* integer — the unsigned bits
-        // give 2*length (low bit is the sign), so right-shift by 1.
-        let b0 = base[0];
-        if b0 == 0xFF {
-            return Some(Cow::Borrowed(&[])); // null-string sentinel
-        }
-        let (encoded, header_len): (u32, i32) = if (b0 & 0x80) == 0 {
-            (u32::from(b0), 1)
-        } else if (b0 & 0xC0) == 0x80 {
-            if avail < 2 {
-                return None;
-            }
-            ((u32::from(b0 & 0x3F) << 8) | u32::from(base[1]), 2)
-        } else if (b0 & 0xE0) == 0xC0 {
-            if avail < 4 {
-                return None;
-            }
-            (
-                (u32::from(b0 & 0x1F) << 24)
-                    | (u32::from(base[1]) << 16)
-                    | (u32::from(base[2]) << 8)
-                    | u32::from(base[3]),
-                4,
-            )
+        let (length, header_len) = if self.version >= 28 {
+            read_compressed_length(base)?
         } else {
-            return None;
+            let raw: [u8; 4] = base.get(..4)?.try_into().ok()?;
+            (u32::try_from(i32::from_le_bytes(raw)).ok()?, 4)
         };
-        // bit 0 == 1 means negative — invalid for a string length.
-        if (encoded & 1) != 0 {
-            return None;
-        }
-        let length = encoded >> 1;
         if length == 0 {
             return Some(Cow::Borrowed(&[]));
         }
@@ -2066,6 +2043,12 @@ impl Parser {
             return None;
         }
         let p = &base[header_len as usize..header_len as usize + length as usize];
+
+        // Before v28 every small int constant is also a plausible length, so the
+        // bytes must be clean text to count as a string.
+        if self.version < 28 && (p.contains(&0) || std::str::from_utf8(p).is_err()) {
+            return None;
+        }
 
         // Heuristic on the first 32 bytes only.
         let sample = length.min(32);
@@ -2185,6 +2168,35 @@ impl Parser {
     pub fn v24_variant(&self) -> V24Variant {
         self.v24_variant
     }
+}
+
+/// libil2cpp's `ReadCompressedInt32` for a string length: the value and the
+/// bytes it took, or `None` for a negative length (an odd encoding, which
+/// includes the -1 of a null string and the 0xFF lead), a lead byte of no
+/// string this decoder accepts (0xF0 and 0xFE lengths are beyond its cap), or a
+/// truncated blob.
+fn read_compressed_length(base: &[u8]) -> Option<(u32, i32)> {
+    let b0 = *base.first()?;
+    let (encoded, header_len) = if (b0 & 0x80) == 0 {
+        (u32::from(b0), 1)
+    } else if (b0 & 0xC0) == 0x80 {
+        ((u32::from(b0 & 0x3F) << 8) | u32::from(*base.get(1)?), 2)
+    } else if (b0 & 0xE0) == 0xC0 {
+        let rest = base.get(1..4)?;
+        (
+            (u32::from(b0 & 0x1F) << 24)
+                | (u32::from(rest[0]) << 16)
+                | (u32::from(rest[1]) << 8)
+                | u32::from(rest[2]),
+            4,
+        )
+    } else {
+        return None;
+    };
+    if (encoded & 1) != 0 {
+        return None;
+    }
+    Some((encoded >> 1, header_len))
 }
 
 /// The UTF-8 sanitiser from C++ `TryDecodeStringDefault`, byte for byte:

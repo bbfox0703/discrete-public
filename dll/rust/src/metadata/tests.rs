@@ -1035,11 +1035,10 @@ fn compressed_string_default_edge_cases() {
             ],
         ))
     };
-    // Null-string sentinel and zero length -> "".
-    assert_eq!(
-        mk(&[0xFF]).try_decode_string_default(0).as_deref(),
-        Some(&b""[..])
-    );
+    // 0xFF is INT32_MIN and 0x01 is -1 (a null string): neither is a length.
+    assert_eq!(mk(&[0xFF]).try_decode_string_default(0), None);
+    assert_eq!(mk(&[0x01, b'a']).try_decode_string_default(0), None);
+    // Zero length -> "".
     assert_eq!(
         mk(&[0x00]).try_decode_string_default(0).as_deref(),
         Some(&b""[..])
@@ -1077,6 +1076,47 @@ fn compressed_string_default_edge_cases() {
         p.try_decode_string_default(0),
         Some(Cow::Borrowed(b"a\xC3\xA9"))
     ));
+
+    // Before v28 the length is a raw little-endian int32.
+    let mk27 = |blob: &[u8]| {
+        let mut heap = Heap::new();
+        let module = heap.add(b"<Module>");
+        Parser::load_from_bytes(flat_file(
+            27,
+            &[
+                (header_v29::STRING_OFFSET, heap.0),
+                (
+                    header_v29::TYPE_DEFINITIONS_OFFSET,
+                    typedef_row(
+                        &layout::TYPE_DEFINITION_V29,
+                        &Td {
+                            name: module,
+                            token: MODULE,
+                            ..Td::default()
+                        },
+                    ),
+                ),
+                (
+                    header_v29::FIELD_AND_PARAMETER_DEFAULT_VALUE_DATA_OFFSET,
+                    blob.to_vec(),
+                ),
+            ],
+        ))
+    };
+    assert_eq!(
+        mk27(b"\x05\0\0\0hello").try_decode_string_default(0).as_deref(),
+        Some(&b"hello"[..])
+    );
+    assert_eq!(
+        mk27(&[0, 0, 0, 0]).try_decode_string_default(0).as_deref(),
+        Some(&b""[..])
+    );
+    assert_eq!(mk27(&[0xFF; 4]).try_decode_string_default(0), None);
+    // An int constant 4 followed by the next blob.
+    assert_eq!(mk27(b"\x04\0\0\0RCC\xE0").try_decode_string_default(0), None);
+    assert_eq!(mk27(b"\x04\0\0\0abc\0").try_decode_string_default(0), None);
+    assert_eq!(mk27(&[5, 0, 0]).try_decode_string_default(0), None);
+    assert_eq!(mk27(b"\x06\0\0\0hello").try_decode_string_default(0), None);
 }
 
 // ---------------------------------------------------------------------------
