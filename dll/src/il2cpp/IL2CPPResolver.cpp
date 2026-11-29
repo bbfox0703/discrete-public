@@ -107,6 +107,9 @@ void DoResolve(Resolver& out) {
     bindOpt("il2cpp_object_get_size",           out.object_get_size);
     bindOpt("il2cpp_class_is_valuetype",        out.class_is_valuetype);
     bindOpt("il2cpp_class_is_enum",             out.class_is_enum);
+    bindOpt("il2cpp_class_get_type",            out.class_get_type);
+    bindOpt("il2cpp_class_is_generic",          out.class_is_generic);
+    bindOpt("il2cpp_method_is_generic",         out.method_is_generic);
     bindOpt("il2cpp_class_enum_basetype",       out.class_enum_basetype);
     bindOpt("il2cpp_field_get_flags",           out.field_get_flags);
     bindOpt("il2cpp_method_get_token",          out.method_get_token);
@@ -128,8 +131,6 @@ void DoResolve(Resolver& out) {
     bindOpt("il2cpp_object_unbox",              out.object_unbox);
     bindOpt("il2cpp_object_get_class",          out.object_get_class);
     bindOpt("il2cpp_string_new",                out.string_new);
-    bindOpt("il2cpp_string_chars",              out.string_chars);
-    bindOpt("il2cpp_string_length",             out.string_length);
     bindOpt("il2cpp_gchandle_new",              out.gchandle_new);
     bindOpt("il2cpp_gchandle_free",             out.gchandle_free);
 

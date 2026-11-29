@@ -62,10 +62,14 @@ using fn_free                   = void           (*)(void*);
 using fn_class_vtable           = MonoVTable*    (*)(MonoDomain*, MonoClass*);
 using fn_vtable_get_static_data = void*          (*)(MonoVTable*);
 using fn_compile_method         = void*          (*)(MonoMethod*);
-// B-L9: Open-generic guards before calling mono_compile_method. Optional:
-// older builds that lack either export fall back to name-based arity check.
+// Open-generic guards, see MonoGenericGuard.h. `class_is_inflated` and
+// `class_get_type` / `type_get_type` only serve the fallbacks for runtimes that
+// lack the direct export.
 using fn_class_is_generic       = int            (*)(MonoClass*);
+using fn_class_is_inflated      = int            (*)(MonoClass*);
 using fn_method_is_generic      = int            (*)(MonoMethod*);
+using fn_class_get_type         = MonoType*      (*)(MonoClass*);
+using fn_type_get_type          = int            (*)(MonoType*);
 
 // --- Mono enum decode (Phase 5 follow-up) -----------------------------------
 using fn_field_get_data         = const char*    (*)(MonoClassField*);
@@ -83,20 +87,16 @@ using fn_class_value_size       = int            (*)(MonoClass*, std::uint32_t* 
 using fn_class_instance_size    = std::int32_t   (*)(MonoClass*);
 using fn_class_is_valuetype     = int            (*)(MonoClass*);
 
-// --- Phase 19 managed-method invocation -------------------------------------
+// --- managed-method invocation -------------------------------------
 // `mono_runtime_invoke` boxes the return value (or returns NULL for void) and
 // captures any managed exception in `*exc`. `mono_object_unbox` returns a
 // pointer to the unboxed bytes for value-type returns. `mono_object_get_class`
 // is the bridge from a boxed object to its class — used to resolve the
-// exception's type name. String-related entries are bound now even though
-// 19b doesn't use them (19c needs them for string args / string return
-// UTF-16 → UTF-8 decode).
+// exception's type name.
 using fn_runtime_invoke         = MonoObject*    (*)(MonoMethod*, void* /*obj*/, void** /*params*/, MonoObject** /*exc*/);
 using fn_object_unbox           = void*          (*)(MonoObject*);
 using fn_object_get_class       = MonoClass*     (*)(MonoObject*);
 using fn_string_new             = MonoString*    (*)(MonoDomain*, const char* /*utf8*/);
-using fn_string_chars           = std::uint16_t* (*)(MonoString*);
-using fn_string_length          = std::int32_t   (*)(MonoString*);
 // B-M2 — GC handle pinning for managed objects allocated during callMethod
 // argument marshaling (e.g. mono_string_new). Optional: falls back to stack
 // rooting when unbound.
@@ -116,11 +116,12 @@ using fn_method_get_header      = MonoMethodHeader* (*)(MonoMethod*);
 using fn_method_header_get_code = const unsigned char* (*)(MonoMethodHeader*, std::uint32_t* /*code_size*/, std::uint32_t* /*max_stack*/);
 using fn_metadata_free_mh       = void           (*)(MonoMethodHeader*);
 using fn_class_get_field_token  = std::uint32_t  (*)(MonoClassField*);
-// B-M8 — MemberRef (0x0Axxxxxx) resolution for generic / cross-assembly field
-// references in Mono IL bodies. Optional: missing on minimal builds just falls
-// back to FieldDef-only matching with an advisory note on generic classes.
-using fn_field_from_token       = MonoClassField* (*)(MonoImage*, std::uint32_t /*token*/, MonoClass** /*retklass*/, void* /*generic_context*/);
-using fn_field_get_parent       = MonoClass*     (*)(MonoClassField*);
+// Raw metadata rows, used to decide MemberRef (0x0Axxxxxx) operands without
+// loading the referenced type. `row` is 0-based. `metadata_heap` is the shape of
+// both the string-heap and the blob-heap accessor.
+using fn_metadata_decode_row_col = std::uint32_t (*)(const MonoTableInfo*, int /*row*/, std::uint32_t /*col*/);
+using fn_metadata_heap          = const char*    (*)(MonoImage*, std::uint32_t /*index*/);
+using fn_class_get_type_token   = std::uint32_t  (*)(MonoClass*);
 
 // --- Disconnect-time GC drain (build #547 follow-up) ----------------------
 // `mono_gc_collect(int generation)` triggers a Mono / BDWGC collection
@@ -205,7 +206,10 @@ struct Resolver {
     fn_vtable_get_static_data vtable_get_static_data = nullptr;
     fn_compile_method         compile_method         = nullptr;
     fn_class_is_generic       class_is_generic       = nullptr;
+    fn_class_is_inflated      class_is_inflated      = nullptr;
     fn_method_is_generic      method_is_generic      = nullptr;
+    fn_class_get_type         class_get_type         = nullptr;
+    fn_type_get_type          type_get_type          = nullptr;
 
     // Enum decode — Phase 5 follow-up.
     fn_field_get_data         field_get_data         = nullptr;
@@ -223,8 +227,6 @@ struct Resolver {
     fn_object_unbox           object_unbox           = nullptr;
     fn_object_get_class       object_get_class       = nullptr;
     fn_string_new             string_new             = nullptr;
-    fn_string_chars           string_chars           = nullptr;
-    fn_string_length          string_length          = nullptr;
     fn_gchandle_new           gchandle_new           = nullptr;
     fn_gchandle_free          gchandle_free          = nullptr;
 
@@ -233,8 +235,10 @@ struct Resolver {
     fn_method_header_get_code method_header_get_code = nullptr;
     fn_metadata_free_mh       metadata_free_mh       = nullptr;
     fn_class_get_field_token  class_get_field_token  = nullptr;
-    fn_field_from_token       field_from_token       = nullptr;
-    fn_field_get_parent       field_get_parent       = nullptr;
+    fn_metadata_decode_row_col metadata_decode_row_col = nullptr;
+    fn_metadata_heap          metadata_string_heap   = nullptr;
+    fn_metadata_heap          metadata_blob_heap     = nullptr;
+    fn_class_get_type_token   class_get_type_token   = nullptr;
 
     // Disconnect-time GC drain — see header comment on fn_gc_collect.
     fn_gc_collect             gc_collect             = nullptr;

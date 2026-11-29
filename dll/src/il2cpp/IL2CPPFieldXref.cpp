@@ -1,23 +1,5 @@
-// IL2CPPFieldXref.cpp — Phase 28b implementation.
-//
-// RIP scanner: walks the .text section of `GameAssembly.dll` for x64
-// RIP-relative `mov / lea` instructions whose absolute target equals the
-// resolved static-storage address of the requested field. Each hit gets
-// attributed to its enclosing method via binary search against a sorted
-// method-pointer index built from the same `class_get_methods` walk the
-// rest of the IL2CPP backend uses.
-//
-// Limitations (v1):
-//   * Static fields only — instance fields require heuristic
-//     `mov reg, [rcx+offset]` AOB scans with high false-positive cost.
-//   * Same-image attribution — methods in OTHER assemblies that reference
-//     the static field are detected by the scan but get filtered out
-//     because their methodPointer doesn't appear in the method index.
-//     Cross-image attribution is a v2 enhancement.
-//   * Opcode coverage: MOV r/m32, r (0x89), MOV r, r/m32 (0x8B), LEA
-//     (0x8D). MOV r/m32, imm32 (0xC7) and SIMD movss / movsd (0xF3 0x0F 0x10)
-//     are out — most static-field reads in Unity AOT IL2CPP are scalar
-//     MOV / LEA so this catches the vast majority.
+// IL2CPPFieldXref.cpp — findFieldReferences for IL2CPP. The paths and their
+// limits are described in IL2CPPFieldXref.h.
 
 #include "IL2CPPFieldXref.h"
 
@@ -30,6 +12,7 @@
 #include "IL2CPPResolver.h"
 #include "IL2CPPStaticFieldsOffset.h"
 #include "IL2CPPThreadAttach.h"
+#include "IL2CPPTypeParser.h"
 #include "../shared/FieldXrefHelpers.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
@@ -69,7 +52,7 @@ const char* OpcodeKind(std::uint8_t op) noexcept {
 // `std::upper_bound` recovers the enclosing method for any IP.
 struct MethodIndexEntry {
     std::uintptr_t address;
-    Il2CppClass*   klass = nullptr;  // B-L7: pointer identity for nested-class match
+    Il2CppClass*   klass = nullptr;  // pointer identity for nested-class match
     std::string    ns;
     std::string    className;
     std::string    methodName;
@@ -81,7 +64,10 @@ struct MethodIndexEntry {
 #pragma warning(push)
 #pragma warning(disable: 4509)
 const MethodInfo* SehNextMethod(fn_class_get_methods fn, Il2CppClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     unsigned long code = 0;
@@ -127,6 +113,22 @@ const char* SehClassNs(fn_class_get_namespace fn, Il2CppClass* k) {
     __try { return fn(k); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
+const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
+    __try { return fn(f); }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+bool SehFieldOffset(fn_field_get_offset fn, FieldInfo* f, std::size_t* out) {
+    __try { *out = fn(f); return true; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+bool SehFieldFlags(fn_field_get_flags fn, FieldInfo* f, std::uint32_t* out) {
+    __try { *out = static_cast<std::uint32_t>(fn(f)); return true; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+const Il2CppType* SehFieldType(fn_field_get_type fn, FieldInfo* f) {
+    __try { return fn(f); }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
 #pragma warning(pop)
 
 bool IsValueTypeClass(Il2CppClass* k) {
@@ -149,21 +151,38 @@ bool IsValueTypeClass(Il2CppClass* k) {
     return false;
 }
 
-// B-M9: query Win64 PE .pdata unwind table for the exact [begin, end) bounds
-// of the AOT function containing `ip`.
-bool LookupRuntimeFunctionBounds(std::uintptr_t ip,
-                                 std::uintptr_t& outBegin,
-                                 std::uintptr_t& outEnd) noexcept {
-#if defined(_M_AMD64) || defined(_M_ARM64)
+// The unwind entry covering `ip`, with the primary entry of its function as
+// the owner (see FieldXref::FunctionFragment).
+bool LookupFunctionFragment(std::uintptr_t ip, FieldXref::FunctionFragment& out) noexcept {
+#if defined(_M_AMD64)
     DWORD64 imageBase = 0;
     PRUNTIME_FUNCTION rf = ::RtlLookupFunctionEntry(
         static_cast<DWORD64>(ip), &imageBase, nullptr);
     if (rf == nullptr || imageBase == 0) return false;
-    outBegin = static_cast<std::uintptr_t>(imageBase + rf->BeginAddress);
-    outEnd   = static_cast<std::uintptr_t>(imageBase + rf->EndAddress);
-    return outEnd > outBegin;
+
+    FieldXref::RuntimeFunctionEntry entry;
+    if (!Memory::SafeReadBytes(rf, &entry, sizeof(entry))) return false;
+    const auto base = static_cast<std::uintptr_t>(imageBase);
+    out.begin = base + entry.beginRva;
+    out.end   = base + entry.endRva;
+    if (ip < out.begin || ip >= out.end) {
+        // The OS already followed an indirect table entry: it returns the
+        // function that owns `ip`, whose own range lies elsewhere.
+        out.begin = ip;
+        out.end   = ip + 1u;
+    }
+
+    auto read = [base](std::uint32_t rva, void* dst, std::size_t size) {
+        return Memory::SafeReadBytes(reinterpret_cast<const void*>(base + rva), dst, size);
+    };
+    FieldXref::RuntimeFunctionEntry primary;
+    // An unreadable chain leaves the fragment itself as owner, so the hit is
+    // rejected unless it really opens a method.
+    if (!FieldXref::ResolvePrimaryFunction(entry, read, primary)) primary = entry;
+    out.owner = base + primary.beginRva;
+    return true;
 #else
-    (void)ip; (void)outBegin; (void)outEnd;
+    (void)ip; (void)out;
     return false;
 #endif
 }
@@ -229,13 +248,9 @@ std::vector<MethodIndexEntry> BuildMethodIndex(const Il2CppImage* image,
     return idx;
 }
 
-// B-M9 — exact enclosing-method attribution using Win64 .pdata bounds
-// (RtlLookupFunctionEntry). Any hit inside another assembly's AOT method
-// interleaved in GameAssembly.dll .text has a funcBegin that is NOT in this
-// image's method index and is cleanly rejected instead of misattributed.
 const MethodIndexEntry* FindEnclosing(const std::vector<MethodIndexEntry>& idx,
-                                       std::uintptr_t ip) noexcept {
-    return FieldXref::FindEnclosingMethodExact(idx, ip, LookupRuntimeFunctionBounds);
+                                       std::uintptr_t ip) {
+    return FieldXref::FindEnclosingMethodExact(idx, ip, LookupFunctionFragment);
 }
 
 struct ResolvedStaticField {
@@ -248,6 +263,24 @@ struct ResolvedStaticField {
     bool           isValueType = false;
     std::string    error;
 };
+
+// Storage facts of the matched field. A failed read becomes `out.error`: a
+// defaulted offset or flag word would silently point the scan at another field.
+void ReadTargetField(FieldInfo* f, ResolvedStaticField& out) {
+    const auto& r = GetResolver();
+    if (r.field_get_offset != nullptr && !SehFieldOffset(r.field_get_offset, f, &out.offset)) {
+        out.error = "il2cpp_field_get_offset faulted on the target field";
+        return;
+    }
+    if (r.field_get_flags != nullptr && !SehFieldFlags(r.field_get_flags, f, &out.flags)) {
+        out.error = "il2cpp_field_get_flags faulted on the target field";
+        return;
+    }
+    out.isStatic = (out.flags & 0x10u) != 0;  // FieldAttributes::Static
+    if (r.field_get_type != nullptr) {
+        if (const Il2CppType* ft = SehFieldType(r.field_get_type, f)) out.typeName = TypeName(ft);
+    }
+}
 
 ResolvedStaticField ResolveStaticField(const Il2CppImage* image,
                                        const std::string& ns,
@@ -276,21 +309,11 @@ ResolvedStaticField ResolveStaticField(const Il2CppImage* image,
     for (;;) {
         FieldInfo* f = SehNextField(r.class_get_fields, out.klass, &iter);
         if (f == nullptr) break;
-        const char* name = r.field_get_name(f);
+        const char* name = SehFieldName(r.field_get_name, f);
         if (name == nullptr) continue;
         if (fieldName == name) {
             targetField = f;
-            if (r.field_get_offset != nullptr) out.offset = r.field_get_offset(f);
-            if (r.field_get_flags  != nullptr) out.flags  = r.field_get_flags(f);
-            out.isStatic = (out.flags & 0x10u) != 0;  // FieldAttributes::Static
-            if (r.field_get_type != nullptr && r.type_get_name != nullptr) {
-                if (const Il2CppType* ft = r.field_get_type(f)) {
-                    if (char* tn = r.type_get_name(ft)) {
-                        out.typeName = tn;
-                        if (r.free != nullptr) r.free(tn);
-                    }
-                }
-            }
+            ReadTargetField(f, out);
             break;
         }
     }
@@ -298,6 +321,7 @@ ResolvedStaticField ResolveStaticField(const Il2CppImage* image,
         out.error = "field not found: " + fieldName;
         return out;
     }
+    if (!out.error.empty()) return out;
     if (!out.isStatic) {
         out.error = "field references for instance fields not supported on IL2CPP backend in v1";
         return out;
@@ -382,21 +406,11 @@ ResolvedStaticField ResolveInstanceField(const Il2CppImage* image,
     for (;;) {
         FieldInfo* f = SehNextField(r.class_get_fields, out.klass, &iter);
         if (f == nullptr) break;
-        const char* name = r.field_get_name(f);
+        const char* name = SehFieldName(r.field_get_name, f);
         if (name == nullptr) continue;
         if (fieldName == name) {
             targetField = f;
-            if (r.field_get_offset != nullptr) out.offset = r.field_get_offset(f);
-            if (r.field_get_flags  != nullptr) out.flags  = r.field_get_flags(f);
-            out.isStatic = (out.flags & 0x10u) != 0;  // FieldAttributes::Static
-            if (r.field_get_type != nullptr && r.type_get_name != nullptr) {
-                if (const Il2CppType* ft = r.field_get_type(f)) {
-                    if (char* tn = r.type_get_name(ft)) {
-                        out.typeName = tn;
-                        if (r.free != nullptr) r.free(tn);
-                    }
-                }
-            }
+            ReadTargetField(f, out);
             break;
         }
     }
@@ -404,6 +418,7 @@ ResolvedStaticField ResolveInstanceField(const Il2CppImage* image,
         out.error = "field not found: " + fieldName;
         return out;
     }
+    if (!out.error.empty()) return out;
     if (out.isStatic) {
         // Caller should have routed this to ResolveStaticField. Defensive.
         out.error = "internal: static field routed to instance resolver";
@@ -634,32 +649,14 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                 auto slots = EnumerateClassPointerSlots(target.klass);
                 const std::size_t v2SlotCount = slots.size();
 
-                // ---- v3 lazy-init slots (Phase 28b-v3 + v3.1) ---------------
+                // ---- lazy-init slots ----------------------------------------
                 //
-                // For each per-method lazy-init slot discovered in `.text`,
-                // try TWO complementary methods to determine if the slot is
-                // associated with our target class:
-                //
-                //   v3.0 — runtime value match: read the slot's current
-                //   value with `SafeRead`. If equals target class pointer,
-                //   slot is associated. Works only when the AOT method
-                //   that uses the slot has executed at least once in this
-                //   session (so the slot has been populated by IL2CPP's
-                //   `il2cpp_codegen_initialize_runtime_metadata`).
-                //
-                //   v3.1 — static token decode: at scan time the scanner
-                //   captured each slot's initial value. If it was a
-                //   metadata-usage token of kind=TypeInfo, decode the
-                //   embedded type index, look up `Il2CppType*` in the
-                //   runtime types[] array, bridge to `Il2CppClass*` via
-                //   `il2cpp_class_from_il2cpp_type`. Compare to target.
-                //   This works EVEN WHEN THE LAMBDA / METHOD HAS NEVER
-                //   EXECUTED — the slot is still token-shaped but we
-                //   can resolve what it WOULD become.
-                //
-                // Both paths union into the chain detector's input set.
+                // A per-method lazy-init slot discovered in `.text` belongs to
+                // the target when its current value is the class pointer, i.e.
+                // once the AOT method using it has executed in this session.
+                // Matching slots join the chain detector's input set.
                 std::size_t v3CandidateSlots   = 0;
-                std::size_t v3MatchingRuntime  = 0;  // v3.0 hits
+                std::size_t v3MatchingRuntime  = 0;
                 {
                     const std::uintptr_t targetClassVal =
                         reinterpret_cast<std::uintptr_t>(target.klass);
@@ -684,9 +681,6 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                         }
                         if (slotAlreadyKnown(ls.slotAddress)) continue;
 
-                        // v3.0 — runtime value match (B-L3: removed dead v3.1
-                        // ResolveTypeInfoSlotClass fallback which only re-read
-                        // the same slot after v3.0 had already checked it).
                         std::uintptr_t slotValue = 0;
                         if (!Memory::SafeReadBytes(
                                 reinterpret_cast<const void*>(ls.slotAddress),
@@ -762,13 +756,8 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                     // chain shape, but the user-requested filter is enforced
                     // here for parity with the v1 path).
                     //
-                    // Note: ChainMatch doesn't currently carry which slot
-                    // the hop-1 referenced — we'd need to extend the chain
-                    // detector to do per-hit slot attribution. v3.0 makes
-                    // the simplifying assumption that if ANY v3-only slot
-                    // exists, mark the hit as "chain-lazy" only when v2
-                    // direct slots were zero. Otherwise it's "chain-exact"
-                    // (v2 would've found it without us).
+                    // ChainMatch does not carry which slot hop-1 referenced, so a
+                    // hit is tagged "chain-lazy" only when no direct slot existed.
                     const std::string confidenceTag =
                         (v2SlotCount == 0 && v3MatchingSlots > 0)
                             ? "chain-lazy"
@@ -813,75 +802,19 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
         }
     }
 
-    // Build #555 follow-up — IL2CPP structural-limit advisory.
-    // Diagnosis from 活俠傳/SaGa F2R smoke 2026-05-25: every IL2CPP static field
-    // we tried returned 0 matches (`SteamManager` static, `<>9__0_0` /
-    // `<>9__0_1` lambda caches). Lambda caches MUST have ≥1 read+write in IL
-    // (the closure-cache pattern), so 0 matches is structurally impossible
-    // unless the RIP scanner physically cannot see the references.
-    //
-    // Root cause: IL2CPP allocates `static_fields` blocks on the runtime
-    // heap during class init (`il2cpp_class_get_static_data` returns a
-    // pointer into a high-VA heap region like 0x18BD5735630). No machine
-    // instruction in the AOT-compiled .text can RIP-relative-address a
-    // runtime-allocated address — the displacement isn't known at compile
-    // time. So compiled code reaches the field via class-pointer indirection:
-    //     mov rax, [rip+CLASS_PTR]            ; load Il2CppClass* (in .data)
-    //     mov rax, [rax + offsetof(static_fields)]
-    //     mov rax, [rax + 0x10]               ; field at offset 16
-    // The RIP scan would have to be redesigned to chase this 2-hop chain
-    // (Phase 28b-v2, see plan.md) which needs a proper x64 disassembler.
-    //
-    // Heuristic for surfacing the note: address sits outside the
-    // GameAssembly.dll module image. If it's inside (rare — only happens
-    // when IL2CPP baked the static into .data, which AFAICT modern Unity
-    // never does for user code), the scan IS authoritative and 0 matches
-    // means the field really is unused; no note needed.
+    // Structural-limit advisory. IL2CPP allocates `static_fields` on the runtime
+    // heap during class init, so compiled code cannot RIP-address the field; it
+    // loads the Il2CppClass* from a slot and dereferences it. When the storage is
+    // outside the GameAssembly.dll image and nothing matched, the usual reason is
+    // that the slot is still empty, not that the field is unused. Storage inside
+    // the image makes the scan authoritative, so no note is needed there.
     if (result.matches.empty() && !result.truncated) {
         std::size_t gaSize = ModuleHelper::GetModuleSize(MagicStrings::ModuleIL2CPP);
         std::uintptr_t gaLo = reinterpret_cast<std::uintptr_t>(gaBase);
         std::uintptr_t gaHi = gaLo + gaSize;
         bool outsideModule = (targetAddr < gaLo) || (targetAddr >= gaHi);
         if (outsideModule && candidateHits == 0) {
-            // ----------------------------------------------------------
-            // User-facing note: kept short + jargon-free per user
-            // feedback (the prior 6-sentence technical wall-of-text was
-            // unhelpful for the UI banner — most users hitting this case
-            // aren't IL2CPP internals experts).
-            //
-            // The full technical reasoning lives below in this comment
-            // block and in the DLL log line above. Future maintainers:
-            // do NOT inline the technical detail back into the user-
-            // facing string — keep it here.
-            //
-            // What's actually going on:
-            //   * v1 RIP scan checks for `mov reg, [rip+disp]` where
-            //     disp points directly at the field's storage. Fails on
-            //     modern IL2CPP because `static_fields` is heap-allocated
-            //     by the runtime — no compile-time disp can address it.
-            //   * v2 chain detector looks for the 2-hop pattern
-            //     `mov reg, [rip+CLASS_PTR]; mov reg2, [reg+0xB8]; ...`.
-            //     Works when AOT code has cached the `Il2CppClass*` in
-            //     `.data` (singletons, user-statics initialised early).
-            //   * v3.0 lazy-init slot scanner finds per-method init-call
-            //     cache slots in `.text` (`lea reg, [SLOT]; call init`).
-            //     Resolves slot→class via runtime value comparison —
-            //     works when the AOT method that uses the slot has
-            //     executed at least once.
-            //   * The remaining case is "AOT method has never run in
-            //     this session" (e.g. compiler-generated `<>c` lambda
-            //     caches whose lambda body hasn't been called). v3.1
-            //     attempted static slot→class mapping but hit a v29
-            //     `metadataUsages=NULL` layout dead-end. v3.2 plan in
-            //     STATUS.md but deferred indefinitely (niche use case).
-            //
-            // For end users:
-            //   * Singletons / regular game state: v2/v3.0 usually work.
-            //     If hitting this banner on those, the class hasn't been
-            //     initialised yet — exercise the code path first.
-            //   * Compiler-generated `<>c` lambda caches: not supported
-            //     on IL2CPP. Use Mono backend if available.
-            // ----------------------------------------------------------
+            // Kept short and jargon-free: this is the UI banner text.
             result.note =
                 "No matches found. The IL2CPP scanner can't detect "
                 "references to this field type yet. This usually means "
@@ -944,20 +877,22 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
     if (!target.error.empty()) { result.error = std::move(target.error); return result; }
     result.staticAddress = nullptr;  // instance fields have no single storage addr
 
-    // B-L7: for value-type declaring classes (structs), AOT instance methods
+    // For value-type declaring classes (structs), AOT instance methods
     // receive an UNBOXED `this` pointer, so the machine-code displacement is
     // `metadataOffset - kObjectHeader` rather than the boxed field offset.
     const std::size_t fieldOffset = FieldXref::ComputeIl2CppInstanceScanOffset(
         target.offset, target.isValueType, ManagedLayout::kObjectHeader);
-    if (fieldOffset == 0 || fieldOffset > 0x10000u) {
-        // Offset 0 (no real instance slot) / implausibly large (generic /
-        // thread-static sentinel). Proceed but log — a disp==0 match would be
-        // dominated by `[reg]`-with-no-disp noise (we require disp.size!=0 so
-        // disp==0 can't actually fire, but the log helps diagnose 0-match).
+    if (!FieldXref::InstanceOffsetIsScannable(fieldOffset)) {
         Log::Write(MagicStrings::LogCategoryWalk,
-                   "FieldXref(instance): suspicious fieldOffset=" +
+                   "FieldXref(instance): unscannable fieldOffset=" +
                    std::to_string(fieldOffset) + " for " +
                    (ns.empty() ? className : ns + "." + className) + "." + fieldName);
+        result.note = (fieldOffset == 0)
+            ? "The field sits at offset 0 of its struct. Compiled code reaches it as "
+              "`[reg]` with no displacement, which the scanner cannot tell apart from "
+              "any other pointer access, so references to it are not reported."
+            : "The runtime reports an implausible offset for this field, so no "
+              "references can be matched.";
     }
 
     void* gaBase = ModuleHelper::GetModuleBase(MagicStrings::ModuleIL2CPP);
@@ -1017,21 +952,19 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
     std::vector<std::size_t> rangeOrdinal;
     for (std::size_t mi = 0; mi < methodIndex.size(); ++mi) {
         const MethodIndexEntry& m = methodIndex[mi];
-        // B-L7: compare by Il2CppClass* pointer identity rather than (ns, name)
-        // strings so nested classes resolved via dot-fallback (`Ns.Outer` +
-        // `Inner` vs `Ns` + `Outer/Inner`) never silently produce 0 methods.
+        // Compare by Il2CppClass* identity rather than (ns, name) strings so
+        // nested classes resolved via dot-fallback (`Ns.Outer` + `Inner` vs `Ns`
+        // + `Outer/Inner`) never silently produce 0 methods.
         if (m.klass != target.klass) continue;
         ++scannedDeclMethods;
 
         const std::uintptr_t methodStart = m.address;
         std::uintptr_t methodEnd = methodStart + kMaxMethodBytes;
-        // B-M9: clamp to exact .pdata function end when available so we never
-        // bleed into an interleaved method from another assembly.
-        std::uintptr_t pdataBegin = 0, pdataEnd = 0;
-        if (LookupRuntimeFunctionBounds(methodStart, pdataBegin, pdataEnd) &&
-            pdataBegin == methodStart && pdataEnd > methodStart && pdataEnd < methodEnd) {
-            methodEnd = pdataEnd;
-        }
+        // Clamp to the function's own code so the decode never bleeds into an
+        // interleaved method from another assembly.
+        const std::uintptr_t unwindEnd = FieldXref::ContiguousFunctionEnd(
+            methodStart, methodEnd, LookupFunctionFragment);
+        if (unwindEnd != 0u && unwindEnd < methodEnd) methodEnd = unwindEnd;
         if (mi + 1 < methodIndex.size()) {
             const std::uintptr_t next = methodIndex[mi + 1].address;
             if (next > methodStart && next < methodEnd) methodEnd = next;

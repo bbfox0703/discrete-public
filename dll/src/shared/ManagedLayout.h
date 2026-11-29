@@ -82,8 +82,8 @@ enum class StaticFieldStorageKind : int {
     ThreadStatic,
 };
 
-// Classify whether a field has addressable per-domain/per-class static storage
-// (B-M4). Rejects non-static fields, ECMA-335 Literal (const) fields which have
+// Classify whether a field has addressable per-domain/per-class static storage.
+// Rejects non-static fields, ECMA-335 Literal (const) fields which have
 // no static storage (offset 0 or -1 would alias slot 0 or underflow base-1),
 // and [ThreadStatic] fields whose offset sentinel is -1 / (size_t)-1.
 inline constexpr StaticFieldStorageKind ClassifyStaticFieldStorage(
@@ -102,6 +102,36 @@ inline constexpr const char* StaticFieldStorageReason(StaticFieldStorageKind kin
         case StaticFieldStorageKind::ThreadStatic: return "thread_static";
     }
     return "unknown";
+}
+
+struct StaticFieldFacts {
+    std::uint32_t flags  = 0;
+    std::int32_t  offset = -1;  // normalised, see NormalizeFieldOffset32
+};
+
+struct StaticStorageResult {
+    StaticFieldStorageKind kind = StaticFieldStorageKind::NotStatic;
+    StaticFieldFacts       facts;
+    bool                   prepared = false;  // `prepare` ran and succeeded
+};
+
+// Where a static field lives, on a runtime that only knows once `prepare()` has
+// created the class's static storage: Mono replaces the offset of a special
+// static ([ThreadStatic], [ContextStatic]) with -1 while it creates the runtime
+// vtable, and until then the field carries an ordinary layout offset. So the
+// facts are read again afterwards. `prepare` is skipped when the first read
+// already rules the field out.
+template <typename ReadFn, typename PrepareFn>
+inline StaticStorageResult ResolveStaticStorage(ReadFn&& read, PrepareFn&& prepare) {
+    StaticStorageResult r;
+    r.facts = read();
+    r.kind  = ClassifyStaticFieldStorage(r.facts.flags, r.facts.offset);
+    if (r.kind != StaticFieldStorageKind::Regular) return r;
+    r.prepared = prepare();
+    if (!r.prepared) return r;
+    r.facts = read();
+    r.kind  = ClassifyStaticFieldStorage(r.facts.flags, r.facts.offset);
+    return r;
 }
 
 }  // namespace Discrete::ManagedLayout

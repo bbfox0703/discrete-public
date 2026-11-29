@@ -37,6 +37,9 @@ using fn_object_get_size        = std::uint32_t   (*)(Il2CppObject*);
 using fn_class_is_valuetype     = int             (*)(Il2CppClass*);
 using fn_class_is_enum          = bool            (*)(const Il2CppClass*);
 using fn_class_enum_basetype    = const Il2CppType* (*)(Il2CppClass*);
+using fn_class_get_type         = const Il2CppType* (*)(Il2CppClass*);
+using fn_class_is_generic       = bool            (*)(const Il2CppClass*);
+using fn_method_is_generic      = bool            (*)(const MethodInfo*);
 using fn_field_get_name         = const char*     (*)(FieldInfo*);
 using fn_field_get_type         = const Il2CppType* (*)(FieldInfo*);
 using fn_field_get_offset       = std::size_t     (*)(FieldInfo*);
@@ -59,19 +62,15 @@ using fn_free                   = void            (*)(void*);
 // Optional — falls back to the catch-all decode when unbound.
 using fn_class_from_il2cpp_type = Il2CppClass*    (*)(const Il2CppType*);
 
-// Phase 19 — managed-method invocation. `il2cpp_runtime_invoke` boxes the
+// Managed-method invocation. `il2cpp_runtime_invoke` boxes the
 // return value (or returns NULL for void), captures any managed exception
 // in `*exc`. `il2cpp_object_unbox` returns a pointer to the unboxed bytes
 // for value-type returns. `il2cpp_object_get_class` is the bridge from a
 // boxed object to its class — used to resolve the exception's type name.
-// String-related entries are bound now even though 19a doesn't use them
-// (19c needs them for string args / string return UTF-16 → UTF-8 decode).
 using fn_runtime_invoke         = Il2CppObject*  (*)(const MethodInfo*, void* /*obj*/, void** /*params*/, Il2CppException** /*exc*/);
 using fn_object_unbox           = void*          (*)(Il2CppObject*);
 using fn_object_get_class       = Il2CppClass*   (*)(Il2CppObject*);
 using fn_string_new             = Il2CppString*  (*)(const char* /*utf8*/);
-using fn_string_chars           = std::uint16_t* (*)(Il2CppString*);
-using fn_string_length          = std::int32_t   (*)(Il2CppString*);
 // B-M2 — GC handle pinning for managed objects allocated during callMethod
 // argument marshaling (e.g. il2cpp_string_new). Using std::uintptr_t is ABI-
 // compatible with both legacy uint32_t handles (zero-extended in RAX / low 32
@@ -117,6 +116,9 @@ struct Resolver {
     fn_object_get_size        object_get_size        = nullptr;
     fn_class_is_valuetype     class_is_valuetype     = nullptr;
     fn_class_is_enum          class_is_enum          = nullptr;
+    fn_class_get_type         class_get_type         = nullptr;
+    fn_class_is_generic       class_is_generic       = nullptr;
+    fn_method_is_generic      method_is_generic      = nullptr;
     fn_class_enum_basetype    class_enum_basetype    = nullptr;
     fn_field_get_name         field_get_name         = nullptr;
     fn_field_get_type         field_get_type         = nullptr;
@@ -139,8 +141,6 @@ struct Resolver {
     fn_object_unbox           object_unbox           = nullptr;
     fn_object_get_class       object_get_class       = nullptr;
     fn_string_new             string_new             = nullptr;
-    fn_string_chars           string_chars           = nullptr;
-    fn_string_length          string_length          = nullptr;
     fn_gchandle_new           gchandle_new           = nullptr;
     fn_gchandle_free          gchandle_free          = nullptr;
 

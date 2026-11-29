@@ -34,7 +34,10 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 #pragma warning(disable: 4509)
 const MethodInfo* SehNextMethod(fn_class_get_methods fn, Il2CppClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehMethodName(fn_method_get_name fn, const MethodInfo* m) {
     __try { return fn(m); }
@@ -78,7 +81,10 @@ Il2CppClass* SehClassGetParent(fn_class_get_parent fn, Il2CppClass* k) {
 }
 Il2CppClass* SehClassFromType(fn_class_from_il2cpp_type fn, const Il2CppType* t) {
     __try { return fn(t); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_from_il2cpp_type", GetExceptionCode());
+        return nullptr;
+    }
 }
 bool SehClassIsValueType(fn_class_is_valuetype fn, Il2CppClass* k) {
     // il2cpp_class_is_valuetype returns C++ bool (low byte in AL); mask to
@@ -96,7 +102,10 @@ const Il2CppType* SehClassEnumBasetype(fn_class_enum_basetype fn, Il2CppClass* k
 }
 FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_fields", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
     __try { return fn(f); }
@@ -122,17 +131,33 @@ int SehClassValueSize(fn_class_value_size fn, Il2CppClass* k, std::uint32_t* ali
     __try { return fn(k, align); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
+bool SehIsGenericClass(fn_class_is_generic fn, const Il2CppClass* k) {
+    __try { return fn(k); }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+bool SehIsGenericMethod(fn_method_is_generic fn, const MethodInfo* m) {
+    __try { return fn(m); }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
 Il2CppString* SehStringNew(fn_string_new fn, const char* utf8) {
     __try { return fn(utf8); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_string_new", GetExceptionCode());
+        return nullptr;
+    }
 }
 std::uintptr_t SehGcHandleNew(fn_gchandle_new fn, Il2CppObject* obj, bool pinned) {
     __try { return fn(obj, pinned); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_gchandle_new", GetExceptionCode());
+        return 0u;
+    }
 }
 void SehGcHandleFree(fn_gchandle_free fn, std::uintptr_t handle) {
     __try { fn(handle); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {}
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_gchandle_free", GetExceptionCode());
+    }
 }
 // runtime_invoke is the throwing call — we wrap the whole call in SEH so a
 // native crash inside the JIT/AOT entry point becomes "exception captured"
@@ -256,6 +281,15 @@ std::string ResolveEnumBaseType(Il2CppClass* k) {
     return {};
 }
 
+bool IsNullableClass(Il2CppClass* k) {
+    const auto& r = GetResolver();
+    if (r.class_get_name == nullptr || r.class_get_namespace == nullptr) return false;
+    const char* name = SehClassName(r.class_get_name, k);
+    const char* ns   = SehClassNs(r.class_get_namespace, k);
+    return name != nullptr && ns != nullptr &&
+           std::strcmp(name, "Nullable`1") == 0 && std::strcmp(ns, "System") == 0;
+}
+
 Shared::FormalParamDescriptor BuildParamDescriptor(const Il2CppType* pt) {
     Shared::FormalParamDescriptor desc;
     if (pt == nullptr) return desc;
@@ -271,6 +305,10 @@ Shared::FormalParamDescriptor BuildParamDescriptor(const Il2CppType* pt) {
             desc.isValueType = desc.isEnum || IsValueTypeClass(pk);
             if (desc.isEnum) {
                 desc.enumBaseType = ResolveEnumBaseType(pk);
+            }
+            if (desc.isValueType && IsNullableClass(pk)) {
+                // il2cpp invokers copy the Nullable<T> struct from params[i].
+                desc.nullable = Shared::NullablePassing::RawStorage;
             }
             if (desc.isValueType && r.class_value_size != nullptr) {
                 std::uint32_t align = 0;
@@ -392,6 +430,14 @@ bool ResolveOverload(Il2CppClass* klass,
 
     if (matchCount == 0) { outErr = "method_not_found"; return false; }
     if (matchCount  > 1) { outErr = "ambiguous_method";  return false; }
+
+    // An open generic definition has no native code; invoking it would jump
+    // through a null pointer. Without the exports the runtime is trusted.
+    if ((r.class_is_generic != nullptr && SehIsGenericClass(r.class_is_generic, klass)) ||
+        (r.method_is_generic != nullptr && SehIsGenericMethod(r.method_is_generic, first.method))) {
+        outErr = "open_generic_method";
+        return false;
+    }
 
     first.address = first.isAbstract ? nullptr : ReadMethodPointer(first.method);
 
@@ -729,8 +775,8 @@ bool WriteValueSlotArg(const CallArg& arg,
         return true;
     }
     case CallArgKind::Address: {
-        // System.IntPtr / System.UIntPtr / unmanaged pointer — value type, so
-        // store pointer-sized value in slot and pass &slot.
+        // System.IntPtr / System.UIntPtr — value type, so store the
+        // pointer-sized value in the slot and pass &slot.
         std::uintptr_t v = static_cast<std::uintptr_t>(arg.u64);
         write(&v, sizeof(v));
         paramPtr = slot;

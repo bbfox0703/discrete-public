@@ -18,6 +18,7 @@
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "MonoDomain.h"
+#include "MonoGenericGuard.h"
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
@@ -39,7 +40,10 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 #pragma warning(disable: 4509)
 MonoMethod* SehNextMethod(fn_class_get_methods fn, MonoClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehMethodName(fn_method_get_name fn, MonoMethod* m) {
     __try { return fn(m); }
@@ -51,7 +55,10 @@ std::uint32_t SehMethodFlags(fn_method_get_flags fn, MonoMethod* m, std::uint32_
 }
 MonoMethodSignature* SehMethodSig(fn_method_signature fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_method_signature", GetExceptionCode());
+        return nullptr;
+    }
 }
 std::uint32_t SehSigParamCount(fn_signature_get_param_count fn, MonoMethodSignature* s) {
     __try { return fn(s); }
@@ -67,15 +74,10 @@ MonoType* SehSigReturnType(fn_signature_get_return_type fn, MonoMethodSignature*
 }
 void* SehCompile(fn_compile_method fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
-}
-int SehClassIsGeneric(fn_class_is_generic fn, MonoClass* k) {
-    __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
-}
-int SehMethodIsGeneric(fn_method_is_generic fn, MonoMethod* m) {
-    __try { return fn(m); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_compile_method", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehClassName(fn_class_get_name fn, MonoClass* k) {
     __try { return fn(k); }
@@ -91,7 +93,10 @@ MonoClass* SehClassGetParent(fn_class_get_parent fn, MonoClass* k) {
 }
 MonoClass* SehClassFromType(fn_class_from_mono_type fn, MonoType* t) {
     __try { return fn(t); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_from_mono_type", GetExceptionCode());
+        return nullptr;
+    }
 }
 int SehClassIsValueType(fn_class_is_valuetype fn, MonoClass* k) {
     __try { return fn(k); }
@@ -107,7 +112,10 @@ MonoType* SehClassEnumBasetype(fn_class_enum_basetype fn, MonoClass* k) {
 }
 MonoClassField* SehNextField(fn_class_get_fields fn, MonoClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_fields", GetExceptionCode());
+        return nullptr;
+    }
 }
 const char* SehFieldName(fn_field_get_name fn, MonoClassField* f) {
     __try { return fn(f); }
@@ -135,15 +143,23 @@ int SehClassValueSize(fn_class_value_size fn, MonoClass* k, std::uint32_t* align
 }
 MonoString* SehStringNew(fn_string_new fn, MonoDomain* d, const char* utf8) {
     __try { return fn(d, utf8); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_string_new", GetExceptionCode());
+        return nullptr;
+    }
 }
 std::uint32_t SehGcHandleNew(fn_gchandle_new fn, MonoObject* obj, int pinned) {
     __try { return fn(obj, pinned); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_gchandle_new", GetExceptionCode());
+        return 0u;
+    }
 }
 void SehGcHandleFree(fn_gchandle_free fn, std::uint32_t handle) {
     __try { fn(handle); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {}
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_gchandle_free", GetExceptionCode());
+    }
 }
 // runtime_invoke is the throwing call — wrap the whole call in SEH so a
 // native crash inside the JIT trampoline becomes "exception captured"
@@ -256,6 +272,15 @@ std::string ResolveEnumBaseType(MonoClass* k) {
     return {};
 }
 
+bool IsNullableClass(MonoClass* k) {
+    const auto& r = GetResolver();
+    if (r.class_get_name == nullptr || r.class_get_namespace == nullptr) return false;
+    const char* name = SehClassName(r.class_get_name, k);
+    const char* ns   = SehClassNs(r.class_get_namespace, k);
+    return name != nullptr && ns != nullptr &&
+           std::strcmp(name, "Nullable`1") == 0 && std::strcmp(ns, "System") == 0;
+}
+
 Shared::FormalParamDescriptor BuildParamDescriptor(MonoType* pt) {
     Shared::FormalParamDescriptor desc;
     if (pt == nullptr) return desc;
@@ -271,6 +296,11 @@ Shared::FormalParamDescriptor BuildParamDescriptor(MonoType* pt) {
             desc.isValueType = desc.isEnum || IsValueTypeClass(pk);
             if (desc.isEnum) {
                 desc.enumBaseType = ResolveEnumBaseType(pk);
+            }
+            if (desc.isValueType && IsNullableClass(pk)) {
+                // mono_runtime_invoke unboxes a Nullable<T> argument itself, so
+                // the slot holds a boxed T (or null), never the struct bytes.
+                desc.nullable = Shared::NullablePassing::BoxedObject;
             }
             if (desc.isValueType && r.class_value_size != nullptr) {
                 std::uint32_t align = 0;
@@ -400,38 +430,19 @@ bool ResolveOverload(MonoClass* klass,
 
         if (matchCount == 0) first = std::move(cand);
         ++matchCount;
-        if (matchCount >= 2) break;  // ambiguity bail-out (before JIT — B-L9)
+        if (matchCount >= 2) break;  // ambiguity bail-out, before any JIT
     }
 
     if (matchCount == 0) { outErr = "method_not_found"; return false; }
     if (matchCount  > 1) { outErr = "ambiguous_method";  return false; }
 
-    // B-L9: Reject open generic class/method definitions before calling
-    // mono_compile_method (cannot be invoked without concrete type arguments).
-    bool isOpenGeneric = false;
-    if (r.class_is_generic != nullptr && SehClassIsGeneric(r.class_is_generic, klass) != 0) {
-        isOpenGeneric = true;
-    } else if (r.class_is_generic == nullptr && r.class_get_name != nullptr) {
-        if (const char* cn = SehClassName(r.class_get_name, klass)) {
-            std::string cname(cn);
-            if (cname.find('`') != std::string::npos &&
-                cname.find('<') == std::string::npos &&
-                cname.find('[') == std::string::npos) {
-                isOpenGeneric = true;
-            }
-        }
-    }
-    if (!isOpenGeneric && r.method_is_generic != nullptr &&
-        SehMethodIsGeneric(r.method_is_generic, first.method) != 0) {
-        isOpenGeneric = true;
-    }
-    if (isOpenGeneric) {
+    if (IsOpenGenericClass(klass) || IsOpenGenericMethod(first.method)) {
         outErr = "open_generic_method";
         return false;
     }
 
     // JIT-compile only AFTER confirming a unique non-generic match so ambiguous
-    // or open-generic lookups never trigger side-effectful JIT compilation (B-L9).
+    // or open-generic lookups never trigger side-effectful JIT compilation.
     if (r.compile_method != nullptr && !first.isAbstract) {
         first.address = SehCompile(r.compile_method, first.method);
     }
@@ -773,8 +784,8 @@ bool WriteValueSlotArg(const CallArg& arg,
         return true;
     }
     case CallArgKind::Address: {
-        // System.IntPtr / System.UIntPtr / unmanaged pointer — value type, so
-        // store pointer-sized value in slot and pass &slot.
+        // System.IntPtr / System.UIntPtr — value type, so store the
+        // pointer-sized value in the slot and pass &slot.
         std::uintptr_t v = static_cast<std::uintptr_t>(arg.u64);
         write(&v, sizeof(v));
         paramPtr = slot;

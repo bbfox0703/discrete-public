@@ -73,8 +73,8 @@ void DoResolve(Resolver& out) {
     };
 
     tryBind("mono_get_root_domain",        out.get_root_domain);
-    // B-L3: mono_domain_get is unused by the Mono backend (root domain is used
-    // everywhere); demote to optBind so missing it never disables the backend.
+    // The root domain is used everywhere, so a missing mono_domain_get must not
+    // disable the backend.
     optBind("mono_domain_get",             out.domain_get);
     tryBind("mono_thread_attach",          out.thread_attach);
     tryBind("mono_thread_detach",          out.thread_detach);
@@ -123,7 +123,15 @@ void DoResolve(Resolver& out) {
     tryBind("mono_vtable_get_static_field_data", out.vtable_get_static_data);
     tryBind("mono_compile_method",              out.compile_method);
     optBind("mono_class_is_generic",            out.class_is_generic);
-    optBind("mono_method_is_generic",           out.method_is_generic);
+    optBind("mono_class_is_inflated",           out.class_is_inflated);
+    // Unity exports this under its own name; upstream mono has no public
+    // equivalent, so the plain name only covers third-party builds.
+    optBind("unity_mono_method_is_generic",     out.method_is_generic);
+    if (out.method_is_generic == nullptr) {
+        optBind("mono_method_is_generic",       out.method_is_generic);
+    }
+    optBind("mono_class_get_type",              out.class_get_type);
+    optBind("mono_type_get_type",               out.type_get_type);
 
     // Phase 5 follow-up: enum decode (true-optional — missing exports just
     // disable getEnumValues, don't take the whole resolver offline).
@@ -160,8 +168,6 @@ void DoResolve(Resolver& out) {
     optBind("mono_object_unbox",                out.object_unbox);
     optBind("mono_object_get_class",            out.object_get_class);
     optBind("mono_string_new",                  out.string_new);
-    optBind("mono_string_chars",                out.string_chars);
-    optBind("mono_string_length",               out.string_length);
     optBind("mono_gchandle_new",                out.gchandle_new);
     optBind("mono_gchandle_free",               out.gchandle_free);
 
@@ -173,8 +179,10 @@ void DoResolve(Resolver& out) {
     optBind("mono_method_header_get_code",      out.method_header_get_code);
     optBind("mono_metadata_free_mh",            out.metadata_free_mh);
     optBind("mono_class_get_field_token",       out.class_get_field_token);
-    optBind("mono_field_from_token",            out.field_from_token);
-    optBind("mono_field_get_parent",            out.field_get_parent);
+    optBind("mono_metadata_decode_row_col",     out.metadata_decode_row_col);
+    optBind("mono_metadata_string_heap",        out.metadata_string_heap);
+    optBind("mono_metadata_blob_heap",          out.metadata_blob_heap);
+    optBind("mono_class_get_type_token",        out.class_get_type_token);
 
     // Disconnect-time GC drain — closes the "game shutdown is slow after
     // a Phase 28 IL walker run" complaint. Exported by every BDWGC-based

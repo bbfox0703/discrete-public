@@ -36,6 +36,14 @@ FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
         return nullptr;
     }
 }
+const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
+    __try { return fn(f); }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+bool SehFieldOffset(fn_field_get_offset fn, FieldInfo* f, std::size_t* out) {
+    __try { *out = fn(f); return true; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
 #pragma warning(pop)
 
 // Walk the PE header + section table. We capture every readable section
@@ -228,12 +236,12 @@ DiagnosticResult DiagnoseClassReferences(Il2CppClass*       klass,
         for (;;) {
             FieldInfo* f = SehNextField(r.class_get_fields, klass, &iter);
             if (f == nullptr) break;
-            const char* n = r.field_get_name(f);
+            const char* n = SehFieldName(r.field_get_name, f);
             if (n == nullptr) continue;
             if (fieldName == n) {
                 out.targetFieldInfoPtr = reinterpret_cast<std::uintptr_t>(f);
                 if (r.field_get_offset != nullptr) {
-                    out.targetFieldOffset = r.field_get_offset(f);
+                    SehFieldOffset(r.field_get_offset, f, &out.targetFieldOffset);
                 }
                 break;
             }

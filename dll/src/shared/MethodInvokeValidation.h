@@ -1,5 +1,5 @@
-// MethodInvokeValidation.h — shared B-M1 / B-M2 / B-M3 helpers for Mono &
-// IL2CPP MethodInvoker backends.
+// MethodInvokeValidation.h — shared helpers for the Mono & IL2CPP
+// MethodInvoker backends.
 //
 // Header-only and runtime-independent so both Discrete-Mono.dll and
 // Discrete-IL2CPP.dll enforce identical argument validation, GC-root pinning,
@@ -34,6 +34,13 @@ enum class InvokeArgKind {
     ValueStruct,
 };
 
+// How runtime_invoke wants a Nullable<T> argument.
+enum class NullablePassing {
+    NotNullable,
+    RawStorage,   // params[i] points at the Nullable<T> struct bytes
+    BoxedObject,  // params[i] is a boxed T, or null
+};
+
 // Runtime-resolved metadata for one formal method parameter.
 struct FormalParamDescriptor {
     std::string   typeName;          // e.g. "System.Int32", "UnityEngine.Vector3", "MyNs.MyEnum"
@@ -42,6 +49,7 @@ struct FormalParamDescriptor {
     std::string   enumBaseType;      // e.g. "System.Int32", "System.Byte" (empty if unknown)
     std::uint32_t valueSize   = 0;   // unboxed byte size from class_value_size (0 if unknown)
     bool          metaKnown   = false;  // true when runtime resolved class metadata
+    NullablePassing nullable  = NullablePassing::NotNullable;
 };
 
 // How the invoker must pass a validated argument into runtime_invoke's
@@ -50,7 +58,7 @@ enum class MarshalRoute {
     Reject,
     ValueSlot,       // 8-byte slot holds value bytes; params[i] = &slot
     ValueStructBuf,  // padded byte buffer holds struct image; params[i] = buf.data()
-    DirectPointer,   // reference type (Null / Address); params[i] = reinterpret_cast<void*>(u64)
+    DirectPointer,   // reference type / T* (Null / Address); params[i] = reinterpret_cast<void*>(u64)
     ManagedString,   // allocate managed string + pin GC root; params[i] = strPtr
 };
 
@@ -103,7 +111,7 @@ inline bool IsArrayTypeName(const std::string& typeName) {
     return typeName.size() >= 2 && typeName.back() == ']';
 }
 
-// B-M1 — strict allowlist matching between a caller-supplied argument kind
+// Strict allowlist matching between a caller-supplied argument kind
 // (and optional struct byte length) and the resolved formal parameter type.
 // Prevents passing a native stack/heap slot pointer where a managed reference
 // is expected, passing a raw pointer where a value-type struct is expected,
@@ -129,11 +137,12 @@ inline ArgValidationResult ValidateCallArg(InvokeArgKind kind,
         return reject("arg_type_mismatch");
     }
 
-    // Unsafe unmanaged pointer (e.g. System.Byte*, System.Void*): value-slot
-    // pointer marshaled via &slot.
+    // Unsafe unmanaged pointer (System.Byte*, System.Void*): both runtimes read
+    // params[i] as the pointer itself. Passing &slot would hand the callee our
+    // 8-byte slot to write through.
     if (ft.back() == '*') {
         if (kind == InvokeArgKind::Address || kind == InvokeArgKind::Null) {
-            return accept(MarshalRoute::ValueSlot);
+            return accept(MarshalRoute::DirectPointer);
         }
         return reject("arg_type_mismatch");
     }
@@ -219,9 +228,18 @@ inline ArgValidationResult ValidateCallArg(InvokeArgKind kind,
         return reject("arg_type_mismatch");
     }
 
+    // Nullable<T> on a runtime that unboxes it: struct bytes would be read as
+    // an object header.
+    if (param.nullable == NullablePassing::BoxedObject) {
+        if (kind == InvokeArgKind::Address || kind == InvokeArgKind::Null) {
+            return accept(MarshalRoute::DirectPointer);
+        }
+        return reject("arg_type_mismatch");
+    }
+
     // Non-enum, non-primitive value type (Vector3, Quaternion, Color,
-    // DateTime, Nullable<T>, user struct): accepts ValueStruct ONLY, and the
-    // byte count must match class_value_size when known.
+    // DateTime, user struct): accepts ValueStruct ONLY, and the byte count must
+    // match class_value_size when known.
     if (param.isValueType) {
         if (kind != InvokeArgKind::ValueStruct) {
             return reject("arg_type_mismatch");
@@ -249,7 +267,7 @@ inline ArgValidationResult ValidateCallArg(InvokeArgKind kind,
     return reject("arg_type_mismatch");
 }
 
-// B-M2 — RAII GC-root pin list for managed objects allocated during argument
+// RAII GC-root pin list for managed objects allocated during argument
 // marshaling (e.g. mono_string_new / il2cpp_string_new).
 //
 // Keeps BOTH:
@@ -329,7 +347,7 @@ private:
     std::vector<HandleT>  handles_;
 };
 
-// B-M3 — classification of a runtime_invoke return object so both backends
+// Classification of a runtime_invoke return object so both backends
 // handle Void, primitives (including Bool), String, Enum, opted-in
 // ValueStruct, non-opted-in ValueType (-> Unsupported, never ephemeral boxed
 // Address), and genuine ReferenceType identically.

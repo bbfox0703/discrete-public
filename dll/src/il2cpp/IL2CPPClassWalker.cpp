@@ -48,7 +48,10 @@ Il2CppClass* SehDeclaring(fn_class_get_declaring fn, Il2CppClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 Il2CppClass* SehNextNested(fn_class_get_nested_types fn, Il2CppClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_nested_types", GetExceptionCode());
+        return nullptr;
+    }
 }
 #pragma warning(pop)
 
@@ -103,11 +106,17 @@ std::size_t SehClassCount(fn_image_get_class_count fn, const Il2CppImage* img) {
     __try { return fn(img); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 Il2CppClass* SehClassByIdx(fn_image_get_class fn, const Il2CppImage* img, std::size_t i) {
-    __try { return fn(img, i); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, i); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_image_get_class", GetExceptionCode());
+        return nullptr;
+    }
 }
 Il2CppClass* SehClassFromName(fn_class_from_name fn, const Il2CppImage* img,
                               const char* ns, const char* nm) {
-    __try { return fn(img, ns, nm); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, ns, nm); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_from_name", GetExceptionCode());
+        return nullptr;
+    }
 }
 Il2CppClass* SehParent(fn_class_get_parent fn, Il2CppClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -122,7 +131,10 @@ FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     }
 }
 const MethodInfo* SehNextMethod(fn_class_get_methods fn, Il2CppClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 void* SehStaticData(fn_class_get_static_data fn, Il2CppClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }

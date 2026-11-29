@@ -9,6 +9,7 @@
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "MonoDomain.h"
+#include "MonoGenericGuard.h"
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
@@ -32,7 +33,10 @@ MonoClass* SehNesting(fn_class_get_nesting_type fn, MonoClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClass* SehNextNested(fn_class_get_nested_types fn, MonoClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_nested_types", GetExceptionCode());
+        return nullptr;
+    }
 }
 std::uint32_t SehMethodFlags(fn_method_get_flags fn, MonoMethod* m, std::uint32_t* iflags) {
     __try { return fn(m, iflags); }
@@ -95,10 +99,16 @@ int SehGetRows(fn_table_info_get_rows fn, const MonoTableInfo* t) {
     __try { return fn(t); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return -1; }
 }
 MonoClass* SehClassGet(fn_class_get fn, MonoImage* img, std::uint32_t tok) {
-    __try { return fn(img, tok); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, tok); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoClass* SehClassFromName(fn_class_from_name fn, MonoImage* img, const char* ns, const char* nm) {
-    __try { return fn(img, ns, nm); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(img, ns, nm); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_from_name", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoClass* SehParent(fn_class_get_parent fn, MonoClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -113,10 +123,16 @@ MonoClassField* SehNextField(fn_class_get_fields fn, MonoClass* k, void** iter) 
     }
 }
 MonoMethod* SehNextMethod(fn_class_get_methods fn, MonoClass* k, void** iter) {
-    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k, iter); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_get_methods", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoClass* SehClassFromMonoType(fn_class_from_mono_type fn, MonoType* t) {
-    __try { return fn(t); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(t); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_class_from_mono_type", GetExceptionCode());
+        return nullptr;
+    }
 }
 int SehClassIsEnum(fn_class_is_enum fn, MonoClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
@@ -153,7 +169,10 @@ void* SehStaticData(fn_vtable_get_static_data fn, MonoVTable* v) {
     __try { return fn(v); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 void* SehCompile(fn_compile_method fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_compile_method", GetExceptionCode());
+        return nullptr;
+    }
 }
 MonoImage* SehClassImageProbe(fn_class_get_image fn, MonoClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -505,28 +524,32 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
     }
     if (match == nullptr) return out;
 
-    std::uint32_t flags = (r.field_get_flags != nullptr) ? SehCall(r.field_get_flags, match) : 0u;
-    std::int32_t offset = (r.field_get_offset != nullptr)
-        ? Discrete::ManagedLayout::NormalizeFieldOffset32(SehCall(r.field_get_offset, match))
-        : -1;
     MonoType* matchType = (r.field_get_type != nullptr) ? SehCall(r.field_get_type, match) : nullptr;
-    std::string typeName = (matchType != nullptr) ? TypeName(matchType) : std::string{};
-    out.offset   = offset;
-    out.flags    = flags;
-    out.typeName = typeName;
+    out.typeName = (matchType != nullptr) ? TypeName(matchType) : std::string{};
 
-    // B-M4: reject non-static, const/literal (0x40), and [ThreadStatic] (-1)
-    // fields before touching vtable/static_data so we never return base-1 or
-    // alias offset 0 of static storage.
-    const auto kind = Discrete::ManagedLayout::ClassifyStaticFieldStorage(flags, offset);
-    if (kind != Discrete::ManagedLayout::StaticFieldStorageKind::Regular) {
-        out.reason = Discrete::ManagedLayout::StaticFieldStorageReason(kind);
+    MonoVTable* vt = nullptr;
+    const auto storage = Discrete::ManagedLayout::ResolveStaticStorage(
+        [&]() {
+            Discrete::ManagedLayout::StaticFieldFacts facts;
+            if (r.field_get_flags != nullptr) facts.flags = SehCall(r.field_get_flags, match);
+            if (r.field_get_offset != nullptr) {
+                facts.offset = Discrete::ManagedLayout::NormalizeFieldOffset32(
+                    SehCall(r.field_get_offset, match));
+            }
+            return facts;
+        },
+        [&]() {
+            vt = SehVTable(r.class_vtable, domain, klass);
+            return vt != nullptr;
+        });
+    out.flags  = storage.facts.flags;
+    out.offset = storage.facts.offset;
+    if (storage.kind != Discrete::ManagedLayout::StaticFieldStorageKind::Regular) {
+        out.reason = Discrete::ManagedLayout::StaticFieldStorageReason(storage.kind);
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
             std::string("ResolveStaticFieldAddress: rejected (") + out.reason + ")");
         return out;
     }
-
-    MonoVTable* vt = SehVTable(r.class_vtable, domain, klass);
     if (vt == nullptr) {
         out.reason = "vtable_null";
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
@@ -542,7 +565,7 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
     }
 
     out.ok       = true;
-    out.address  = static_cast<std::uint8_t*>(base) + static_cast<std::size_t>(offset);
+    out.address  = static_cast<std::uint8_t*>(base) + static_cast<std::size_t>(out.offset);
     return out;
 }
 
@@ -582,8 +605,8 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) return out;
 
-    // B-L9: scan all overloads first so ambiguity is detected BEFORE calling
-    // mono_compile_method (avoiding side-effectful JIT on ambiguous lookups).
+    // Scan all overloads first so an ambiguous lookup is detected BEFORE
+    // mono_compile_method, which has side effects.
     MonoMethod* match = nullptr;
     std::size_t matchCount = 0;
     void* iter = nullptr;
@@ -609,26 +632,7 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
         return out;
     }
 
-    // B-L9: never JIT-compile an open generic class or open generic method
-    // (older Mono runtimes may raise a managed exception inside compile_method).
-    bool isOpenGeneric = false;
-    if (r.class_is_generic != nullptr && SehCall(r.class_is_generic, klass) != 0) {
-        isOpenGeneric = true;
-    } else if (r.class_is_generic == nullptr && r.class_get_name != nullptr) {
-        if (const char* cn = SehCall(r.class_get_name, klass)) {
-            std::string cname(cn);
-            if (cname.find('`') != std::string::npos &&
-                cname.find('<') == std::string::npos &&
-                cname.find('[') == std::string::npos) {
-                isOpenGeneric = true;
-            }
-        }
-    }
-    if (!isOpenGeneric && r.method_is_generic != nullptr &&
-        SehCall(r.method_is_generic, match) != 0) {
-        isOpenGeneric = true;
-    }
-    if (isOpenGeneric) {
+    if (IsOpenGenericClass(klass) || IsOpenGenericMethod(match)) {
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
             "CompileMethodByName: skipped open generic method '" + methodName + "'");
         return out;
