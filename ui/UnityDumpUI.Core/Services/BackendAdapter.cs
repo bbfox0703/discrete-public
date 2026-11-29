@@ -137,9 +137,25 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         }
     }
 
-    public async Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
+    /// <summary>Counts connections: another value is another connection, even to the same game.</summary>
+    public int ConnectionId => Volatile.Read(ref _connectionId);
+
+    /// <summary>The connection this adapter talks over ended or was replaced. Raised on the
+    /// thread that did it.</summary>
+    public event Action? ConnectionChanged;
+
+    private int _connectionId;
+
+    private void OnConnectionChanged()
     {
         _handshake = null;
+        Interlocked.Increment(ref _connectionId);
+        ConnectionChanged?.Invoke();
+    }
+
+    public async Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
+    {
+        OnConnectionChanged();
         await _pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
         if (!ReferenceEquals(_bulk, _pipe))
             await _bulk.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
@@ -149,6 +165,7 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     /// all when one of them fails.</summary>
     public async Task ConnectAsync(string pipeName, int timeoutMs, CancellationToken ct = default)
     {
+        OnConnectionChanged();
         try
         {
             await _pipe.ConnectAsync(pipeName, timeoutMs, ct).ConfigureAwait(false);
@@ -167,6 +184,7 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     {
         await _pipe.DisconnectAsync().ConfigureAwait(false);
         if (!ReferenceEquals(_bulk, _pipe)) await _bulk.DisconnectAsync().ConfigureAwait(false);
+        OnConnectionChanged();
     }
 
     /// <summary>The process every connection leads to. Null when Windows does not say, and
@@ -192,9 +210,9 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     /// </summary>
     public void ReplacePipe(PipeClient newPipe, PipeClient? bulkPipe = null)
     {
-        _handshake = null;
         _pipe = newPipe;
         _bulk = bulkPipe ?? newPipe;
+        OnConnectionChanged();
     }
 
     /// <summary>

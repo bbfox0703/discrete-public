@@ -172,7 +172,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _aobMakerApp.AvailabilityChanged += OnAobMakerAppAvailabilityChanged;
 
         _aobMaker.PushFolder = _settings.EffectivePushFolder;
-        PushGuard = new CePushGuard(() => _aobMaker, () => _backend.ConnectedGamePid);
+        PushGuard = new CePushGuard(() => _aobMaker, _backend);
         CeSender  = new CeXmlSender(_aobMakerApp, _aobMaker, PushGuard);
         AddressLookup.PushGuard = PushGuard;
         Browser.CeSender        = CeSender;

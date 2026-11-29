@@ -133,10 +133,47 @@ public sealed class CeTableImportPlan
     /// <summary>String records whose lock against typing a value does not survive.</summary>
     public required int UnlockedStrings { get; init; }
 
+    /// <summary>Enum records whose drop-down list is not sent.</summary>
+    public required int EnumLists { get; init; }
+
+    /// <summary>The table without its enum drop-downs: the import carries none, so the rows
+    /// that hold the shared lists would be empty rows, and an older plugin may refuse a
+    /// table for them. Returns how many records had one.</summary>
+    private static int RemoveEnumLists(XDocument doc)
+    {
+        var links = doc.Descendants("DropDownListLink").ToList();
+        var lists = doc.Descendants("DropDownList")
+            .Where(l => l.Attribute("DisplayValueAsItem")?.Value == "1" && l.Attribute("ReadOnly") is null).ToList();
+        // A row that only holds a list, and the folder that only holds such rows.
+        var owners = lists.Select(l => l.Parent!).Where(e => e.Element("Address") is null
+            && e.Element("GroupHeader")?.Value == "1" && e.Element("CheatEntries") is null).ToList();
+        int records = links.Count + lists.Count - owners.Count;
+        foreach (XElement l in links.Concat(lists))
+        {
+            if (l.PreviousNode is XText gap && string.IsNullOrWhiteSpace(gap.Value)) gap.Remove();
+            l.Remove();
+        }
+        foreach (XElement owner in owners)
+        {
+            XElement? children = owner.Parent, folder = children?.Parent;
+            owner.Remove();
+            if (children is not null && !children.Elements().Any() && folder?.Name.LocalName == "CheatEntry"
+                && folder.Element("Address") is null)
+                folder.Remove();
+        }
+        return records;
+    }
+
+    /// <summary>Characters the enum drop-downs of a table may take, which are not sent; a table
+    /// larger than that plus <see cref="MaxBytes"/> is too large whatever they are.</summary>
+    public static int MaxEnumListChars(string xml)
+        => xml.Contains("<DropDownList", StringComparison.Ordinal) ? MaxBytes : 0;
+
     /// <exception cref="XmlException">Not a table.</exception>
     public static CeTableImportPlan Build(string xml)
     {
         XDocument doc = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
+        int enumLists = RemoveEnumLists(doc);
         int records = 0, unlocked = 0;
         var lost = new Dictionary<string, (int Records, string First)>(StringComparer.Ordinal);
         var order = new List<string>();
@@ -178,7 +215,8 @@ public sealed class CeTableImportPlan
 
         return new CeTableImportPlan
         {
-            Xml             = unlocked == 0 ? xml : doc.ToString(SaveOptions.DisableFormatting),
+            Xml             = unlocked == 0 && enumLists == 0 ? xml : doc.ToString(SaveOptions.DisableFormatting),
+            EnumLists       = enumLists,
             Records         = records,
             NotCarried      = order.Select(n => new CeTableDropped(n, lost[n].Records, lost[n].First)).ToList(),
             UnlockedStrings = unlocked,
@@ -204,6 +242,9 @@ public sealed class CeTableImportPlan
             sb.Append(' ').Append(UnlockedStrings.ToString("N0"))
               .Append(" string record(s) are not locked in CE: a longer text typed there overwrites what follows the "
                       + "string in the game. Their descriptions say so; a pasted copy keeps the lock.");
+        if (EnumLists > 0)
+            sb.Append(' ').Append(EnumLists.ToString("N0"))
+              .Append(" enum record(s) show plain numbers: an import carries no drop-down lists. A pasted copy has them.");
         if (result.Message?.Contains("warning(s)", StringComparison.Ordinal) == true)
             sb.Append(" AOBMaker noted warnings; its log has them.");
         return sb.ToString();

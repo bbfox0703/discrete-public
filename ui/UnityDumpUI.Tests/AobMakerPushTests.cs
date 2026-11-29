@@ -225,10 +225,10 @@ public class AobMakerPushTests : IDisposable
             await server.WriteAsync(reply, Ct);
             server.WaitForPipeDrain();
         }, Ct);
-        using var bridge = new AobMakerBridge(null, name);
+        using var bridge = new AobMakerBridge(null, name, new AobMakerBridge.Timeouts { Attach = 30_000 }, connectTimeoutMs: 30_000);
 
         CeAttachedProcess? got = await bridge.GetAttachedProcessAsync(Ct);
-        await serve;
+        await serve.WaitAsync(TimeSpan.FromSeconds(30), Ct);   // a loaded machine fails here, and does not hang
 
         Assert.Equal(7u, got!.Value.ProcessId);
     }
@@ -329,6 +329,136 @@ public class AobMakerPushTests : IDisposable
         Assert.Null(guard.Warning);
         await guard.PushAnywayCommand.ExecuteAsync(null);
         Assert.Equal(1, pushed);
+    }
+
+    [Fact]
+    public async Task AHeldPush_DoesNotOutliveItsGame()
+    {
+        var bridge = new FakeAobMakerBridge { Attached = new CeAttachedProcess(11, "") };
+        uint? game = 10;
+        int connection = 1, pushed = 0;
+        var guard = new CePushGuard(() => bridge, () => game, pid => $"P{pid}", () => connection);
+        Task Push() { ++pushed; return Task.CompletedTask; }
+
+        foreach (Action change in new Action[]
+                 {
+                     () => game = 12,         // another game
+                     () => game = null,       // none
+                     () => connection++,      // the same one, connected to again
+                 })
+        {
+            game = 10;
+            Assert.False(await guard.AllowsAsync(Push, ct: Ct));
+            Assert.True(guard.PushAnywayCommand.CanExecute(null));
+            change();
+            await guard.PushAnywayCommand.ExecuteAsync(null);
+            Assert.Equal(0, pushed);
+            Assert.Equal(CePushGuard.DroppedText, guard.Warning);
+            Assert.False(guard.PushAnywayCommand.CanExecute(null));
+            await guard.PushAnywayCommand.ExecuteAsync(null);
+            Assert.Equal(0, pushed);
+            guard.DismissCommand.Execute(null);
+            Assert.Null(guard.Warning);
+        }
+    }
+
+    [Fact]
+    public async Task AGameThatChangesDuringTheQuestion_GetsNothing()
+    {
+        uint? game = 10;
+        var bridge = new FakeAobMakerBridge { Attached = new CeAttachedProcess(12, ""), OnAttachQuestion = () => game = 12 };
+        var guard = new CePushGuard(() => bridge, () => game, pid => $"P{pid}");
+        int pushed = 0;
+        Assert.False(await guard.AllowsAsync(() => { ++pushed; return Task.CompletedTask; }, ct: Ct));
+        Assert.Equal(CePushGuard.GameChangedText, guard.Warning);
+        await guard.PushAnywayCommand.ExecuteAsync(null);
+        Assert.Equal(0, pushed);
+    }
+
+    [Fact]
+    public async Task TheEndOfAConnection_DropsTheHeldPush_OfAWindowToo()
+    {
+        await using var pipe = await TeleportFakePipe.StartAsync(Array.Empty<string>(), Ct);
+        var bridge = new FakeAobMakerBridge { Attached = new CeAttachedProcess(0, "") };
+        var call = new MethodCallViewModel(pipe.Adapter, _logger, "A", "N", "C", "M", "()", "()",
+            Array.Empty<string>(), Array.Empty<string>(), "System.Void", isStatic: true) { AobMaker = bridge };
+        await call.SendToCeTableCommand.ExecuteAsync(null);
+        Assert.NotNull(call.PushGuard.Warning);
+
+        int before = pipe.Adapter.ConnectionId;
+        await pipe.Adapter.DisconnectAsync();
+        Assert.NotEqual(before, pipe.Adapter.ConnectionId);
+        Assert.Equal(CePushGuard.DroppedText, call.PushGuard.Warning);
+        await call.PushGuard.PushAnywayCommand.ExecuteAsync(null);
+        Assert.Empty(bridge.Scripts);
+        Assert.Empty(bridge.Files);
+    }
+
+    [Fact]
+    public async Task ANewConnection_StartsWithoutTheLastOnesHandshake()
+    {
+        await using var pipe = await TeleportFakePipe.StartAsync(
+            new[] { """{"backend":"mono","commands":["walkInstances"]}""" }, Ct);
+        await pipe.Adapter.HandshakeAsync(Ct);
+        Assert.True(pipe.Adapter.CanWalkInstances);
+        await Assert.ThrowsAnyAsync<Exception>(() => pipe.Adapter.ConnectAsync("DiscreteUITest_nobody", 50, Ct));
+        Assert.False(pipe.Adapter.CanWalkInstances);
+    }
+
+    // ---------- enum drop-downs do not travel ---------------------------
+
+    private const string EnumTable =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<CheatTable>\n  <CheatEntries>\n"
+        + "    <CheatEntry><ID>0</ID><Description>\"root\"</Description><GroupHeader>1</GroupHeader><Address>1000</Address><CheatEntries>\n"
+        + "      <CheatEntry><ID>1</ID><Description>\"a\"</Description>\n        <DropDownListLink>enum list: A!S (4 bytes, signed)</DropDownListLink>\n"
+        + "        <VariableType>4 Bytes</VariableType><Address>+10</Address></CheatEntry>\n"
+        + "      <CheatEntry><ID>2</ID><Description>\"b\"</Description><DropDownListLink>enum list: A!S (4 bytes, signed)</DropDownListLink>"
+        + "<VariableType>4 Bytes</VariableType><Address>+14</Address></CheatEntry>\n"
+        + "      <CheatEntry><ID>3</ID><Description>\"c\"</Description><DropDownList DisplayValueAsItem=\"1\">1:X</DropDownList>"
+        + "<VariableType>4 Bytes</VariableType><Address>+18</Address></CheatEntry>\n"
+        + "      <CheatEntry><ID>4</ID><Description>\"enum lists (1)\"</Description><Options moHideChildren=\"1\"/><GroupHeader>1</GroupHeader><CheatEntries>\n"
+        + "        <CheatEntry><ID>5</ID><Description>\"enum list: A!S (4 bytes, signed)\"</Description>"
+        + "<DropDownList DisplayValueAsItem=\"1\">0:Idle\n1:Run</DropDownList><GroupHeader>1</GroupHeader></CheatEntry>\n"
+        + "      </CheatEntries></CheatEntry>\n    </CheatEntries></CheatEntry>\n  </CheatEntries>\n</CheatTable>\n";
+
+    [Fact]
+    public void AnImport_IsSentWithoutEnumLists_AndTheRowsThatOnlyHoldThem()
+    {
+        CeTableImportPlan plan = CeTableImportPlan.Build(EnumTable);
+        Assert.Equal(4, plan.Records);
+        Assert.Equal(3, plan.EnumLists);
+        Assert.DoesNotContain("DropDown", plan.Xml);
+        Assert.DoesNotContain("enum list", plan.Xml);
+        Assert.Empty(plan.NotCarried);
+        Assert.Equal(new[] { "root", "a", "b", "c" },
+            XDocument.Parse(plan.Xml).Descendants("Description").Select(d => d.Value.Trim('"')));
+        string said = plan.DescribeImported(new CeTableImportResult { Created = 4 });
+        Assert.Contains("3 enum record(s) show plain numbers", said);
+        Assert.DoesNotContain("left out", said);
+    }
+
+    [Fact]
+    public void ALockedString_IsNotAnEnumList()
+    {
+        CeTableImportPlan plan = CeTableImportPlan.Build(LockedString);
+        Assert.Equal(0, plan.EnumLists);
+        Assert.Equal(1, plan.UnlockedStrings);
+    }
+
+    [Fact]
+    public async Task ATableOnlyTooLargeForItsEnumLists_IsSent_AndAPasteKeepsThem()
+    {
+        string big = EnumTable.Replace("1:Run", "1:" + new string('r', CeTableImportPlan.MaxBytes), StringComparison.Ordinal);
+        var app = new FakeAobMakerApp { ImportResult = new CeTableImportResult { Created = 4 } };
+        CeXmlSender sender = Sender(app, new FakeAobMakerBridge());
+        await sender.SendAsync(big, "what", _ => throw new InvalidOperationException("must not copy"), Ct);
+        Assert.DoesNotContain("DropDown", Assert.Single(app.Imports));
+
+        app = new FakeAobMakerApp { ImportResult = CeTableImportResult.Nothing(CeTableImportFailure.NotRunning) };
+        sender = Sender(app, new FakeAobMakerBridge());
+        string? copied = null;
+        await sender.SendAsync(EnumTable, "what", t => { copied = t; return Task.FromResult(true); }, Ct);
+        Assert.Equal(EnumTable, copied);
     }
 
     [Fact]

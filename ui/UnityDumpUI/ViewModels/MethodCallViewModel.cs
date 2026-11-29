@@ -82,7 +82,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     {
         _backend         = backend;
         _logger          = logger;
-        PushGuard        = new CePushGuard(() => _aobMaker, () => backend.ConnectedGamePid);
+        PushGuard        = new CePushGuard(() => _aobMaker, backend);
         Assembly         = assembly;
         Namespace        = @namespace;
         ClassName        = className;

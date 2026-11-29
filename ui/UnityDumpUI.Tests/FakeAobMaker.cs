@@ -34,6 +34,7 @@ internal sealed class FakeAobMakerBridge : IAobMakerBridge
     /// <summary>What CE has open; null = the plugin cannot say.</summary>
     public CeAttachedProcess? Attached { get; set; }
     public int AttachQuestions { get; private set; }
+    public Action? OnAttachQuestion { get; set; }
     public int Exclusive { get; private set; }
     public List<(string Description, IReadOnlyList<AaScriptChildRecord> Records)> ScriptsWithRecords { get; } = new();
     public List<(string Description, IReadOnlyList<CeRecordNode> Nodes)> Trees { get; } = new();
@@ -56,7 +57,7 @@ internal sealed class FakeAobMakerBridge : IAobMakerBridge
 
     public Task<CeAttachedProcess?> GetAttachedProcessAsync(CancellationToken ct = default)
     {
-        ++AttachQuestions;
+        ++AttachQuestions; OnAttachQuestion?.Invoke();
         return Task.FromResult(Attached);
     }
 

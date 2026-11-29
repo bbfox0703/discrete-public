@@ -83,6 +83,10 @@ its handshake give it.
 - No process open, or another one: nothing is sent, and a strip names both
   processes and offers **Push anyway** and **Don't push**. *Push anyway* sends
   what was held, whatever is selected by then.
+- A held push belongs to the game it was made for. A disconnect, a new connection
+  or another process at the other end drops it, and the strip says so; *Push
+  anyway* checks once more before it sends. A game that changes while the plugin
+  is being asked gets nothing.
 
 **Inject Discrete Bridge** is not checked: its entry does nothing until it is
 ticked, and it then works on what CE has open at that moment. Neither is HEX /
@@ -593,7 +597,7 @@ through its plugin. The copy commands stay.
   DiscreteUI's own requests to the plugin wait, because the plugin serves one
   client at a time.
 - **What is not carried**: drop-down lists (the lock of a string record among
-  them), colors, hotkeys and code pages. The status line names each with its
+  them; enum drop-downs are taken out before sending), colors, hotkeys and code pages. The status line names each with its
   record count. A string record that loses its lock gets *view only* in its
   description: a longer text typed in CE overwrites what follows the string.
 - **Nothing is rolled back.** A status that counts records already in CE, or says

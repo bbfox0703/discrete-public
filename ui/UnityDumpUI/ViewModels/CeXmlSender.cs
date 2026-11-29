@@ -47,10 +47,11 @@ public sealed partial class CeXmlSender : ObservableObject
         Status = null;
         CeTableImportPlan? plan = null;
         CeTableImportResult result;
-        if (xml.Length > CeTableImportPlan.MaxBytes)
+        static CeTableImportResult TooLarge(int chars) => CeTableImportResult.Nothing(CeTableImportFailure.TooLarge,
+            $"{chars:N0} characters, and AOBMaker takes at most {CeTableImportPlan.MaxBytes:N0} bytes");
+        if (xml.Length > CeTableImportPlan.MaxBytes + CeTableImportPlan.MaxEnumListChars(xml))
         {
-            result = CeTableImportResult.Nothing(CeTableImportFailure.TooLarge,
-                $"{xml.Length:N0} characters, and AOBMaker takes at most {CeTableImportPlan.MaxBytes:N0} bytes");
+            result = TooLarge(xml.Length);
         }
         else
         {
@@ -58,8 +59,10 @@ public sealed partial class CeXmlSender : ObservableObject
             {
                 plan = await Task.Run(() => CeTableImportPlan.Build(xml), ct).ConfigureAwait(true);
                 // The app drives the CE plugin while it imports, and the plugin serves one client at a time.
-                result = await _bridge.RunExclusiveAsync(
-                    () => _app.ImportCheatTableXmlAsync(plan.Xml, description, ct), ct).ConfigureAwait(true);
+                result = plan.Xml.Length > CeTableImportPlan.MaxBytes
+                    ? TooLarge(plan.Xml.Length)
+                    : await _bridge.RunExclusiveAsync(
+                        () => _app.ImportCheatTableXmlAsync(plan.Xml, description, ct), ct).ConfigureAwait(true);
             }
             catch (XmlException ex)
             {

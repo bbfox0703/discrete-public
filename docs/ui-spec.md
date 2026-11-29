@@ -605,7 +605,8 @@ Around a push:
 - `CePushGuard` asks which process CE has open and holds the push on a mismatch;
   `CePushWarningBar` shows the warning with *Push anyway* / *Don't push*. The main
   window shares one guard; the Method Overloads and Method Call windows have
-  their own. A check that cannot tell is silent. Never modal.
+  their own. A check that cannot tell is silent. Never modal. A held push is dropped when
+  its connection ends (`BackendAdapter.ConnectionChanged`).
 - `CeXmlSender` sends a CE XML table through the app and owns the status strip;
   it copies only what CE certainly did not get.
 - `AobMakerUpdateHint` shows one line, once, for an AOBMaker that is too old.

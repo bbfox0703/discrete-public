@@ -67,7 +67,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
             ? $"{className}.{methodName}"
             : $"{@namespace}.{className}.{methodName}";
 
-        PushGuard = new CePushGuard(() => aobMaker, () => backend.ConnectedGamePid);
+        PushGuard = new CePushGuard(() => aobMaker, backend);
 
         // Surface "Push aobscan to CE" only when the AOBMaker bridge is
         // wired. When AOBMaker / CE aren't running the call is fail-soft,
