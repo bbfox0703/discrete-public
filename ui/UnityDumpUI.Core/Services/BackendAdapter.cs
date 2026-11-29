@@ -4,6 +4,7 @@
 // never touch raw JSON or pipe semantics. Per Archiutecture.md "Platform
 // Abstraction" rule.
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text.Json;
@@ -16,7 +17,7 @@ namespace UnityDumpUI.Core.Services;
 /// <summary>
 /// Adapter that exposes <see cref="GetClassInfoAsync(string,string?,string,CancellationToken)"/>
 /// to exporters via the <see cref="IClassInfoLookup"/> contract — soft-fails
-/// to null on either pipe error or handler-level <c>result.error</c> so
+/// to null on an RPC error or handler-level <c>result.error</c> so
 /// drilldown can fall through to opaque pointers gracefully. Also exposes
 /// the live-process surfaces (<see cref="ILiveExportSource"/>) for the CE
 /// XML live-data render mode.
@@ -71,16 +72,34 @@ public sealed class BackendAdapter : ILiveExportSource
         => BulkCommands.Contains(cmd) ? _bulk : _pipe;
 
     /// <summary>
-    /// Route + send. Drop-in for the old <c>_pipe.SendAsync(cmd, …)</c>:
-    /// the cmd (first arg) selects the bulk vs interactive connection.
+    /// Route + send: the cmd selects the bulk vs interactive connection. Every
+    /// failure that leaves that connection unusable surfaces as
+    /// <see cref="PipeDisconnectedException"/>, so a caller that tolerates one
+    /// failed RPC can tell it from the game having gone away.
     /// </summary>
-    private Task<RpcEnvelope<TResult>> Send<TResult>(
+    private async Task<RpcEnvelope<TResult>> Send<TResult>(
         string cmd,
         Dictionary<string, JsonElement>? args,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<RpcEnvelope<TResult>> envelopeType,
         CancellationToken ct = default)
         where TResult : class
-        => PipeFor(cmd).SendAsync(cmd, args, envelopeType, ct);
+    {
+        PipeClient pipe = PipeFor(cmd);
+        try
+        {
+            return await pipe.SendAsync(cmd, args, envelopeType, ct).ConfigureAwait(false);
+        }
+        // Not connected, or the client was disposed under the call.
+        catch (InvalidOperationException ex)
+        {
+            throw new PipeDisconnectedException(ex.Message, ex);
+        }
+        // A desynchronised stream is torn down by the client before it throws.
+        catch (PipeProtocolException ex) when (!pipe.IsConnected)
+        {
+            throw new PipeDisconnectedException(ex.Message, ex);
+        }
+    }
 
     /// <summary>Connected only when BOTH connections are up (a half-open
     /// state can't serve the full command surface).</summary>
@@ -235,8 +254,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// <see cref="IClassInfoLookup"/> implementation: soft-fails to null on
-    /// pipe error so exporter recursion doesn't tear the whole render down.
+    /// <see cref="IClassInfoLookup"/> implementation: soft-fails to null when this
+    /// one class cannot be read, so exporter recursion doesn't tear the whole render
+    /// down. A cancellation or a lost pipe propagates: it fails every class.
     /// </summary>
     async Task<GetClassInfoResult?> IClassInfoLookup.GetClassInfoAsync(
         string assembly, string @namespace, string name, CancellationToken ct)
@@ -246,7 +266,7 @@ public sealed class BackendAdapter : ILiveExportSource
             GetClassInfoResult info = await GetClassInfoAsync(assembly, @namespace, name, ct).ConfigureAwait(false);
             return string.IsNullOrEmpty(info.Error) ? info : null;
         }
-        catch
+        catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex))
         {
             return null;
         }

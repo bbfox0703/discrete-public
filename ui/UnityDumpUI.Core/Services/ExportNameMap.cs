@@ -12,6 +12,7 @@
 
 using System.Collections.Generic;
 using System.Text;
+using UnityDumpUI.Core.Services.Export;
 
 namespace UnityDumpUI.Core.Services;
 
@@ -56,22 +57,22 @@ public sealed class ExportNameMap
         var keys = new List<string>(_map.Keys);
         keys.Sort(System.StringComparer.Ordinal);
         int pad = 0;
-        foreach (string k in keys) if (k.Length > pad) pad = k.Length;
+        foreach (string k in keys) pad = System.Math.Max(pad, TemplateExportHelpers.XmlCommentText(k).Length);
         // Cap padding so a freakishly long entry doesn't push the right
         // column off-screen in the user's editor.
         if (pad > 60) pad = 60;
         foreach (string k in keys)
         {
+            // Obfuscated names can hold characters XML forbids, and "--" ends a
+            // comment early: either one makes CE reject the whole table.
+            string friendly = TemplateExportHelpers.XmlCommentText(k);
             sb.Append("     ");
-            sb.Append(k);
-            int gap = pad - k.Length + 2;
+            sb.Append(friendly);
+            int gap = pad - friendly.Length + 2;
             if (gap < 2) gap = 2;
             sb.Append(' ', gap);
             sb.Append("←  ");
-            // Raw runtime names contain no '-' or '--', so they're safe
-            // inside an XML comment without escaping. (XML forbids '--'
-            // inside comments — none of our patterns produce it.)
-            sb.Append(_map[k]);
+            sb.Append(TemplateExportHelpers.XmlCommentText(_map[k]));
             sb.Append('\n');
         }
         sb.Append("-->\n");

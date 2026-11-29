@@ -2,7 +2,7 @@
 // memory layout of a Unity managed class. Mirror of docs/Archiutecture.md
 // §"SDK Header (.h)".
 //
-// Layout guarantees (E-M7):
+// Layout guarantees:
 //   * Instance fields across ancestors + self are sorted by runtime offset
 //     and padded from offset 0 (`uint8_t _pad_XXXX[0xNN]`), covering both the
 //     managed object header (0x10 on x64 / 0x08 on x86) and inter-field gaps.
@@ -102,6 +102,7 @@ public static class SdkHeaderExporter
         ct.ThrowIfCancellationRequested();
 
         int ptr = TemplateExportHelpers.NormalizePointerSize(pointerSize);
+        lookup = TemplateExportHelpers.Memoize(lookup);
 
         string ns   = self.Namespace ?? string.Empty;
         string nm   = self.Name      ?? "Unknown";
@@ -125,7 +126,6 @@ public static class SdkHeaderExporter
         // Pre-resolve every field so we know before writing the struct header
         // whether Unity math POD definitions are needed.
         var resolved = new ResolvedField[sorted.Count];
-        var visited  = new HashSet<string>(StringComparer.Ordinal);
         bool usesUnityMath = false;
 
         for (int i = 0; i < sorted.Count; ++i)
@@ -133,7 +133,7 @@ public static class SdkHeaderExporter
             ct.ThrowIfCancellationRequested();
             int nextDistinctOffset = FindNextDistinctOffset(sorted, i);
             resolved[i] = await ResolveFieldLayoutAsync(
-                sorted[i].Field, nextDistinctOffset, assemblyName, ptr, lookup, visited, ct)
+                sorted[i].Field, nextDistinctOffset, assemblyName, ptr, lookup, ct)
                 .ConfigureAwait(false);
             if (resolved[i].UsesUnityMath)
                 usesUnityMath = true;
@@ -322,7 +322,6 @@ public static class SdkHeaderExporter
         string? assemblyName,
         int ptr,
         IClassInfoLookup? lookup,
-        HashSet<string> visited,
         CancellationToken ct)
     {
         string typeText = f.Type ?? string.Empty;
@@ -352,51 +351,47 @@ public static class SdkHeaderExporter
             return new ResolvedField(ptrType, ptr, IsByteArray: false, UsesUnityMath: false, note);
         }
 
-        // 3. Unknown type — resolve via metadata lookup when available so enums
-        //    and custom ValueType structs get their true C type / byte width.
-        if (lookup is not null
-            && InstanceFieldClassifier.TryParseClassName(typeText, out string cns, out string cname))
+        // 3. Unknown type — classify via metadata lookup when available so enums
+        //    and value types get their true C type / byte width.
+        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
+            typeText, assemblyName, ptr,
+            TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
+        switch (tc.Category)
         {
-            GetClassInfoResult? sub = await TemplateExportHelpers.TryLookupClassAsync(
-                lookup, assemblyName, cns, cname, ct).ConfigureAwait(false);
-
-            if (sub is not null)
+        case TemplateExportHelpers.TypeCategory.Enum:
+        {
+            ManagedTypeShape us = UnityTypeMap.Resolve(tc.ScalarType, ptr);
+            return new ResolvedField(
+                us.CHeaderType, us.SizeBytes,
+                IsByteArray: false, UsesUnityMath: false,
+                $"{typeText} (enum : {tc.ScalarType})");
+        }
+        case TemplateExportHelpers.TypeCategory.KnownValue:
+        case TemplateExportHelpers.TypeCategory.ValueStruct:
+        {
+            int sz = tc.Size;
+            if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct && tc.LayoutKnown)
+                (sz, _) = await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+                    tc.Info!, assemblyName, ptr,
+                    TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
+            int avail = nextDistinctOffset > f.Offset ? nextDistinctOffset - f.Offset : -1;
+            if (sz > 0 && (avail < 0 || sz <= avail))
             {
-                if (TemplateExportHelpers.IsEnumClass(sub))
-                {
-                    string underlying = TemplateExportHelpers.ResolveEnumUnderlyingType(sub);
-                    ManagedTypeShape us = UnityTypeMap.Resolve(underlying, ptr);
-                    return new ResolvedField(
-                        us.CHeaderType, us.SizeBytes,
-                        IsByteArray: false, UsesUnityMath: false,
-                        $"{typeText} (enum : {underlying})");
-                }
-
-                if (TemplateExportHelpers.IsValueTypeClass(sub))
-                {
-                    visited.Clear();
-                    int sz = await TemplateExportHelpers.ComputeInlineStructSizeAsync(
-                        sub, assemblyName, ptr, lookup, visited, ct).ConfigureAwait(false);
-                    int avail = nextDistinctOffset > f.Offset ? nextDistinctOffset - f.Offset : -1;
-                    if (sz > 0 && (avail < 0 || sz <= avail))
-                    {
-                        return new ResolvedField(
-                            "uint8_t", sz,
-                            IsByteArray: true, UsesUnityMath: false,
-                            $"{typeText} (value type, {sz}B)");
-                    }
-
-                    // Size could not be determined cleanly (or conflicts with next offset) —
-                    // emit a comment and let padding bridge to the next known offset.
-                    return new ResolvedField(
-                        CType: null, ByteSize: 0,
-                        IsByteArray: false, UsesUnityMath: false,
-                        $"{typeText}, value type — unknown size; omitted");
-                }
-
-                // Confirmed reference class.
-                return new ResolvedField(ptrType, ptr, IsByteArray: false, UsesUnityMath: false, typeText + ptrSuffix);
+                return new ResolvedField(
+                    "uint8_t", sz,
+                    IsByteArray: true, UsesUnityMath: false,
+                    $"{typeText} (value type, {sz}B)");
             }
+
+            // Size could not be determined cleanly (or conflicts with next offset) —
+            // emit a comment and let padding bridge to the next known offset.
+            return new ResolvedField(
+                CType: null, ByteSize: 0,
+                IsByteArray: false, UsesUnityMath: false,
+                $"{typeText}, value type — unknown size; omitted");
+        }
+        case TemplateExportHelpers.TypeCategory.Reference:
+            return new ResolvedField(ptrType, ptr, IsByteArray: false, UsesUnityMath: false, typeText + ptrSuffix);
         }
 
         // 4. Offline / unresolved fallback: if the next field starts sooner than

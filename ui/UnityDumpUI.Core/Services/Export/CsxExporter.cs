@@ -82,6 +82,7 @@ public static class CsxExporter
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        lookup = TemplateExportHelpers.Memoize(lookup);
         var sb = new StringBuilder(4096);
         sb.Append("<Structures>\n");
         var visited = new HashSet<string>();
@@ -240,7 +241,7 @@ public static class CsxExporter
 
             ManagedTypeShape shape = UnityTypeMap.Resolve(f.Type);
 
-            // 1. Known primitive / non-pointer scalar (and E-L5 math struct expansion).
+            // 1. Known primitive / non-pointer scalar (math structs expand to components).
             if (!shape.IsPointer)
             {
                 if (UnityTypeMap.TryGetKnownMathComponents(f.Type) is { } comps)
@@ -294,79 +295,70 @@ public static class CsxExporter
                 continue;
             }
 
-            // 4. Ambiguous game type: resolve via lookup even at depth cap so
-            //    enums and ValueType structs never emit Vartype="Pointer".
-            GetClassInfoResult? child = null;
-            string? cycleKey = null;
-            if (lookup is not null
-                && !string.IsNullOrEmpty(f.Type)
-                && !TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type)
-                && InstanceFieldClassifier.TryParseClassName(f.Type, out string cns, out string cname))
-            {
-                string key = $"{assemblyName ?? "?"}!{cns}.{cname}";
-                if (!visited.Contains(key))
-                {
-                    child = await TemplateExportHelpers.TryLookupClassAsync(
-                        lookup, assemblyName, cns, cname, ct).ConfigureAwait(false);
-                    if (child is not null) cycleKey = key;
-                }
-            }
+            // 4. Ambiguous type: classify via lookup even at the depth cap and whatever
+            //    the namespace, so an enum or ValueType struct never emits
+            //    Vartype="Pointer".
+            TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
+                f.Type, assemblyName, ptr,
+                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
 
-            if (child is not null && TemplateExportHelpers.IsEnumClass(child))
+            if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
+                            or TemplateExportHelpers.TypeCategory.KnownValue)
             {
-                string underlying = TemplateExportHelpers.ResolveEnumUnderlyingType(child);
-                ManagedTypeShape es = UnityTypeMap.Resolve(underlying);
-                EmitFlat(sb, indent, fieldOffset, es.CeTypeKeyword, es.SizeBytes, desc,
-                         DisplayMethodForType(underlying, es.CeTypeKeyword));
-                if (fieldOffset + es.SizeBytes > maxEnd) maxEnd = fieldOffset + es.SizeBytes;
+                EmitInlineValue(sb, indent, fieldOffset, tc.ScalarType, tc.Size, desc);
+                if (fieldOffset + tc.Size > maxEnd) maxEnd = fieldOffset + tc.Size;
                 continue;
             }
 
-            if (child is not null && TemplateExportHelpers.IsValueTypeClass(child))
+            if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct)
             {
-                int headerAdj = TemplateExportHelpers.ComputeValueTypeHeaderAdjust(child, ptr);
-                if (currentDepth < options.DrilldownDepth && cycleKey is not null && visited.Add(cycleKey))
+                int sz = await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
+                if (currentDepth < options.DrilldownDepth && tc.LayoutKnown
+                    && !TemplateExportHelpers.IsOpaqueFrameworkValueStruct(f.Type)
+                    && visited.Add(tc.CycleKey!))
                 {
+                    int headerAdj = TemplateExportHelpers.ComputeValueTypeHeaderAdjust(tc.Info!, ptr);
                     int inlineEnd;
                     try
                     {
                         inlineEnd = await EmitClassFieldsAsync(
-                            sb, indent, child, isInherited: false,
+                            sb, indent, tc.Info!, isInherited: false,
                             baseOffset: fieldOffset, offsetAdjust: headerAdj,
                             namePrefix: fieldName + ".",
                             assemblyName, options, lookup, visited,
                             currentDepth + 1, ptr, ct).ConfigureAwait(false);
                     }
-                    finally { visited.Remove(cycleKey); }
+                    finally { visited.Remove(tc.CycleKey!); }
 
                     if (inlineEnd > fieldOffset)
                     {
                         if (inlineEnd > maxEnd) maxEnd = inlineEnd;
+                        continue;
                     }
-                    else
-                    {
-                        // Empty value struct: emit 1-byte inline placeholder (never Pointer).
-                        EmitFlat(sb, indent, fieldOffset, "Array of byte", 1, desc, "hexadecimal");
-                        if (fieldOffset + 1 > maxEnd) maxEnd = fieldOffset + 1;
-                    }
+                    sz = 1;   // empty value struct: a 1-byte inline placeholder
                 }
-                else
-                {
-                    int sz = await TemplateExportHelpers.ComputeInlineStructSizeAsync(
-                        child, assemblyName, ptr, lookup, visited, ct).ConfigureAwait(false);
-                    if (sz <= 0) sz = ptr;
-                    EmitFlat(sb, indent, fieldOffset, "Array of byte", sz, desc, "hexadecimal");
-                    if (fieldOffset + sz > maxEnd) maxEnd = fieldOffset + sz;
-                }
+                if (sz <= 0) sz = ptr;
+                EmitFlat(sb, indent, fieldOffset, "Array of byte", sz, desc, "hexadecimal");
+                if (fieldOffset + sz > maxEnd) maxEnd = fieldOffset + sz;
                 continue;
             }
 
-            // 5. Reference class (resolved or unresolved).
+            // 5. A framework type nothing is known about may be a value: CE would
+            //    dereference Vartype="Pointer", so it is an opaque pointer-sized slot.
             if (fieldOffset + ptr > maxEnd) maxEnd = fieldOffset + ptr;
-            if (child is not null
+            if (tc.Category == TemplateExportHelpers.TypeCategory.Unresolved
+                && TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type))
+            {
+                EmitFlat(sb, indent, fieldOffset, TemplateExportHelpers.PointerVartype(ptr), ptr, desc, "hexadecimal");
+                continue;
+            }
+
+            // 6. Reference class (resolved or unresolved).
+            if (tc.Category == TemplateExportHelpers.TypeCategory.Reference
+                && tc.LayoutKnown
                 && currentDepth < options.DrilldownDepth
-                && cycleKey is not null
-                && visited.Add(cycleKey))
+                && !TemplateExportHelpers.IsFrameworkOrEngineNamespace(f.Type)
+                && visited.Add(tc.CycleKey!))
             {
                 try
                 {
@@ -378,17 +370,17 @@ public static class CsxExporter
                     string childElemsIndent  = indent + "      ";
                     var childBody = new StringBuilder(512);
                     int childTotal = await EmitClassFieldsAsync(
-                        childBody, childElemsIndent, child, isInherited: false,
+                        childBody, childElemsIndent, tc.Info!, isInherited: false,
                         baseOffset: 0, offsetAdjust: 0, namePrefix: null,
                         assemblyName, options, lookup, visited,
                         currentDepth + 1, ptr, ct).ConfigureAwait(false);
 
-                    OpenStructure(sb, childStructIndent, StructName(child, assemblyName), childTotal);
+                    OpenStructure(sb, childStructIndent, StructName(tc.Info!, assemblyName), childTotal);
                     sb.Append(childBody);
                     CloseStructure(sb, childStructIndent);
                     sb.Append(indent).Append("</Element>\n");
                 }
-                finally { visited.Remove(cycleKey); }
+                finally { visited.Remove(tc.CycleKey!); }
             }
             else
             {
@@ -397,6 +389,25 @@ public static class CsxExporter
         }
 
         return maxEnd;
+    }
+
+    /// <summary>Inline size of a classified value struct, 0 when it is not known.</summary>
+    private static async Task<int> MeasureStructAsync(
+        TemplateExportHelpers.TypeClass tc, string? assemblyName, int ptr,
+        IClassInfoLookup? lookup, CancellationToken ct)
+        => tc.LayoutKnown
+            ? (await TemplateExportHelpers.ComputeInlineStructLayoutAsync(
+                tc.Info!, assemblyName, ptr,
+                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false)).Size
+            : 0;
+
+    /// <summary>One flat element for an inline value: typed when
+    /// <paramref name="scalarType"/> names a CLR primitive, else opaque bytes.</summary>
+    private static void EmitInlineValue(
+        StringBuilder sb, string indent, int offset, string? scalarType, int size, string desc)
+    {
+        string vt = scalarType is null ? "Array of byte" : UnityTypeMap.Resolve(scalarType).CeTypeKeyword;
+        EmitFlat(sb, indent, offset, vt, size, desc, DisplayMethodForType(scalarType, vt));
     }
 
     private static async Task EmitCollectionElementAsync(
@@ -493,51 +504,39 @@ public static class CsxExporter
         }
         else
         {
-            GetClassInfoResult? elemClass = null;
-            string? cycleKey = null;
-            if (lookup is not null
-                && !TemplateExportHelpers.IsFrameworkOrEngineNamespace(elementType)
-                && InstanceFieldClassifier.TryParseClassName(elementType, out string ens, out string ename))
-            {
-                string key = $"{assemblyName ?? "?"}!{ens}.{ename}";
-                if (!visited.Contains(key))
-                {
-                    elemClass = await TemplateExportHelpers.TryLookupClassAsync(
-                        lookup, assemblyName, ens, ename, ct).ConfigureAwait(false);
-                    if (elemClass is not null) cycleKey = key;
-                }
-            }
+            TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
+                elementType, assemblyName, ptr,
+                TemplateExportHelpers.ResolverFor(lookup, assemblyName), ct).ConfigureAwait(false);
+            string elemName = tc.Info is null ? elementType : StructName(tc.Info, assemblyName);
 
-            if (elemClass is not null && TemplateExportHelpers.IsEnumClass(elemClass))
+            if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
+                            or TemplateExportHelpers.TypeCategory.KnownValue)
             {
-                arrLabel = $"{StructName(elemClass, assemblyName)}[{options.ArrayLimit}]";
-                string underlying = TemplateExportHelpers.ResolveEnumUnderlyingType(elemClass);
-                ManagedTypeShape es = UnityTypeMap.Resolve(underlying);
-                string dm = DisplayMethodForType(underlying, es.CeTypeKeyword);
+                arrLabel = $"{elemName}[{options.ArrayLimit}]";
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
-                    int off = dataOff + i * es.SizeBytes;
-                    EmitFlat(body, elemsIndent, off, es.CeTypeKeyword, es.SizeBytes,
-                             $"[{i}] {StructName(elemClass, assemblyName)}", dm);
-                    totalSize = off + es.SizeBytes;
+                    int off = dataOff + i * tc.Size;
+                    EmitInlineValue(body, elemsIndent, off, tc.ScalarType, tc.Size, $"[{i}] {elemName}");
+                    totalSize = off + tc.Size;
                 }
             }
-            else if (elemClass is not null && TemplateExportHelpers.IsValueTypeClass(elemClass))
+            else if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct)
             {
-                string elemName = StructName(elemClass, assemblyName);
                 arrLabel = $"{elemName}[{options.ArrayLimit}]";
-                int headerAdj = TemplateExportHelpers.ComputeValueTypeHeaderAdjust(elemClass, ptr);
-                int elemSize  = await TemplateExportHelpers.ComputeInlineStructSizeAsync(
-                    elemClass, assemblyName, ptr, lookup, visited, ct).ConfigureAwait(false);
-                if (elemSize > 0 && cycleKey is not null && visited.Add(cycleKey))
+                // Without a size there is no stride, so no slot can be addressed.
+                int elemSize = await MeasureStructAsync(tc, assemblyName, ptr, lookup, ct).ConfigureAwait(false);
+                if (elemSize > 0
+                    && !TemplateExportHelpers.IsOpaqueFrameworkValueStruct(elementType)
+                    && visited.Add(tc.CycleKey!))
                 {
+                    int headerAdj = TemplateExportHelpers.ComputeValueTypeHeaderAdjust(tc.Info!, ptr);
                     try
                     {
                         for (int i = 0; i < options.ArrayLimit; ++i)
                         {
                             int slotOff = dataOff + i * elemSize;
                             int slotEnd = await EmitClassFieldsAsync(
-                                body, elemsIndent, elemClass, isInherited: false,
+                                body, elemsIndent, tc.Info!, isInherited: false,
                                 baseOffset: slotOff, offsetAdjust: headerAdj,
                                 namePrefix: $"[{i}].",
                                 assemblyName, options, lookup, visited,
@@ -545,46 +544,61 @@ public static class CsxExporter
                             totalSize = Math.Max(totalSize, Math.Max(slotOff + elemSize, slotEnd));
                         }
                     }
-                    finally { visited.Remove(cycleKey); }
+                    finally { visited.Remove(tc.CycleKey!); }
+                }
+                else if (elemSize > 0)
+                {
+                    for (int i = 0; i < options.ArrayLimit; ++i)
+                    {
+                        int off = dataOff + i * elemSize;
+                        EmitInlineValue(body, elemsIndent, off, null, elemSize, $"[{i}] {elemName}");
+                        totalSize = off + elemSize;
+                    }
                 }
             }
-            else if (elemClass is not null && cycleKey is not null && visited.Add(cycleKey))
+            else if (tc.Category == TemplateExportHelpers.TypeCategory.Reference
+                     && tc.LayoutKnown
+                     && !TemplateExportHelpers.IsFrameworkOrEngineNamespace(elementType)
+                     && visited.Add(tc.CycleKey!))
             {
                 // Reference-type element slots: pointer stride at dataOff + i*ptr,
                 // each Pointer element dereferences into the element's <Structure>.
-                string childName = StructName(elemClass, assemblyName);
-                arrLabel = $"{childName}[{options.ArrayLimit}]";
+                arrLabel = $"{elemName}[{options.ArrayLimit}]";
                 try
                 {
                     for (int i = 0; i < options.ArrayLimit; ++i)
                     {
                         int slotOff = dataOff + i * ptr;
-                        var slot = new EmittedElement(slotOff, "Pointer", ptr, $"[{i}] {childName}", "hexadecimal");
+                        var slot = new EmittedElement(slotOff, "Pointer", ptr, $"[{i}] {elemName}", "hexadecimal");
                         EmitElementOpen(body, elemsIndent, slot);
                         body.Append(">\n");
 
                         var childBody = new StringBuilder(512);
                         int childTotal = await EmitClassFieldsAsync(
-                            childBody, elemsIndent + "      ", elemClass, isInherited: false,
+                            childBody, elemsIndent + "      ", tc.Info!, isInherited: false,
                             baseOffset: 0, offsetAdjust: 0, namePrefix: null,
                             assemblyName, options, lookup, visited,
                             currentDepth + 1, ptr, ct).ConfigureAwait(false);
 
-                        OpenStructure(body, elemsIndent + "  ", childName, childTotal);
+                        OpenStructure(body, elemsIndent + "  ", elemName, childTotal);
                         body.Append(childBody);
                         CloseStructure(body, elemsIndent + "  ");
                         body.Append(elemsIndent).Append("</Element>\n");
                         totalSize = slotOff + ptr;
                     }
                 }
-                finally { visited.Remove(cycleKey); }
+                finally { visited.Remove(tc.CycleKey!); }
             }
             else
             {
+                string vt = tc.Category == TemplateExportHelpers.TypeCategory.Unresolved
+                            && TemplateExportHelpers.IsFrameworkOrEngineNamespace(elementType)
+                    ? TemplateExportHelpers.PointerVartype(ptr)
+                    : "Pointer";
                 for (int i = 0; i < options.ArrayLimit; ++i)
                 {
                     int off = dataOff + i * ptr;
-                    EmitFlat(body, elemsIndent, off, "Pointer", ptr, $"[{i}] {elementType}", "hexadecimal");
+                    EmitFlat(body, elemsIndent, off, vt, ptr, $"[{i}] {elementType}", "hexadecimal");
                     totalSize = off + ptr;
                 }
             }

@@ -185,11 +185,7 @@ public static class Il2cppHeaderBatchExporter
             {
                 classesResult = await getClasses(assemblyName, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
+            catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex))
             {
                 sb.Append("// ============================================================\n");
                 sb.Append("// Assembly: ").Append(assemblyName).Append("\n");
@@ -226,11 +222,7 @@ public static class Il2cppHeaderBatchExporter
                 {
                     info = await getClassInfo(assemblyName, ns, name, ct).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch
+                catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex))
                 {
                     info = null;
                 }

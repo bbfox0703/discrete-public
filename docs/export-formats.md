@@ -90,8 +90,8 @@ Each field is classified by `WalkedFieldKind` and rendered:
 
 - **Scalar** (`int`, `float`, `bool`, `enum`): `<VariableType>`
   matching CE's primitive types (`4 Bytes`, `Float`, `Byte`, etc.).
-  Enum fields use the underlying integer type with `<Description>`
-  carrying the enum-symbol annotation.
+  Enum fields use the underlying integer type, engine and BCL enums
+  (`UnityEngine.KeyCode`, `System.DayOfWeek`) included.
 - **Pointer** (managed reference type): wrapped in a `GroupHeader`
   entry with `<Offsets><Offset>0</Offset></Offsets>` for the deref.
   If `Drilldown depth > 0`, a child `<CheatEntries>` block walks the
@@ -100,7 +100,14 @@ Each field is classified by `WalkedFieldKind` and rendered:
   varies — array header, List<T>'s `_items` array). `Array element
   limit` caps the number of slots emitted (default 16).
 - **Value struct**: inline child fields with offsets relative to the
-  parent (no pointer indirection).
+  parent (no pointer indirection). Game structs and the engine's math /
+  geometry / color structs expand; any other engine / BCL value
+  (`LayerMask`, `System.Decimal`, `Nullable<T>`, …) is one inline leaf of its
+  own size — `Array of byte` with a `<ByteLength>` when no CE integer type fits.
+- **Unknown type**: every type that is not a built-in is looked up by name,
+  whatever its namespace, only to tell a value from a reference. An engine /
+  BCL type that cannot be resolved stays a pointer-sized leaf: it may be a
+  value, and CE would dereference it.
 - **String** (`System.String`): UTF-16 char buffer at `+0x14` after
   the standard string header.
 
@@ -154,7 +161,8 @@ Metadata-filled bodies walk the base-class chain (inherited fields first, like
 the live walk). Because a metadata `FieldEntry` carries no per-field
 enum/value-type flag, an ambiguous game-type member is classified from the
 member class's **base type** (`getClassInfo`'s `parent`): `System.Enum` → inline
-4-byte signed leaf, `System.ValueType` → inline group (no deref), otherwise a
+leaf of its underlying type, `System.ValueType` → inline group (no deref, boxed
+header stripped from the member offsets), otherwise a
 reference → pointer-deref group; each recurses within `Drilldown depth`. Nested
 collections inside a metadata body are emitted as watchable leaves (a metadata
 layout lacks the live SZARRAY data offset, so a nested-array chain is never
@@ -163,6 +171,15 @@ unallocated-collection case (exact pointer stride); a value-struct element array
 whose handle is null falls back to a single leaf rather than risk a mis-strided
 inline fill. Filled slots are emitted collapsed when `Collapse pointer/array
 nodes` is on, so slots that stay null don't visually dominate the table.
+
+---
+
+### When an export fails
+
+One class that cannot be resolved degrades to a leaf and the export goes on. A
+cancelled export, a lost pipe (the game exited) and a failed root walk in live
+mode end it with an error: the clipboard and the file are left alone rather than
+overwritten with a truncated table.
 
 ---
 

@@ -7,6 +7,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -132,18 +133,244 @@ internal static class TemplateExportHelpers
         return (minOff != int.MaxValue && minOff >= objHeader) ? objHeader : 0;
     }
 
-    /// <summary>Compute the inline byte stride of a <c>System.ValueType</c> struct
-    /// (header stripped, padded to natural field alignment capped at <paramref name="ptr"/>)
-    /// for contiguous <c>T[]</c> / <c>List&lt;T&gt;</c> element addressing.</summary>
-    public static async Task<int> ComputeInlineStructSizeAsync(
-        GetClassInfoResult info,
-        string? assemblyName,
-        int ptr,
-        IClassInfoLookup? lookup,
-        HashSet<string> visited,
-        CancellationToken ct)
+    // ---------- Type classification --------------------------------------
+
+    /// <summary>Framework value structs worth expanding: small math / geometry /
+    /// color data. Every other framework value struct is engine bookkeeping and
+    /// stays one opaque leaf.</summary>
+    private static readonly HashSet<string> s_expandableFrameworkValueStructs = new(StringComparer.Ordinal)
     {
-        if (info.Fields is not { Count: > 0 } fields) return 0;
+        "UnityEngine.Vector2", "UnityEngine.Vector3", "UnityEngine.Vector4",
+        "UnityEngine.Vector2Int", "UnityEngine.Vector3Int",
+        "UnityEngine.Quaternion", "UnityEngine.Color", "UnityEngine.Color32",
+        "UnityEngine.Rect", "UnityEngine.RectInt", "UnityEngine.Bounds", "UnityEngine.BoundsInt",
+        "UnityEngine.Matrix4x4", "UnityEngine.Ray", "UnityEngine.Ray2D", "UnityEngine.Plane",
+        "Unity.Mathematics.float2", "Unity.Mathematics.float3", "Unity.Mathematics.float4",
+        "Unity.Mathematics.int2", "Unity.Mathematics.int3", "Unity.Mathematics.int4",
+        "Unity.Mathematics.quaternion",
+        "Unity.Mathematics.float2x2", "Unity.Mathematics.float3x3", "Unity.Mathematics.float4x4",
+    };
+
+    /// <summary>True for a framework value struct that must not be expanded.
+    /// Game value structs (no framework prefix) always expand.</summary>
+    public static bool IsOpaqueFrameworkValueStruct(string? type)
+        => IsFrameworkOrEngineNamespace(type) && !s_expandableFrameworkValueStructs.Contains(type!);
+
+    /// <summary>What a field / element type that <see cref="UnityTypeMap"/> maps to
+    /// "pointer" really is.</summary>
+    public enum TypeCategory
+    {
+        /// <summary>The class could not be resolved: it may be a value or a reference.</summary>
+        Unresolved,
+        Enum,
+        /// <summary>A BCL value type of fixed layout (<c>DateTime</c>, <c>Nullable&lt;T&gt;</c>, …).</summary>
+        KnownValue,
+        ValueStruct,
+        Reference,
+    }
+
+    /// <param name="Category">See <see cref="TypeCategory"/>.</param>
+    /// <param name="Info">The resolved class; null for Unresolved and KnownValue.</param>
+    /// <param name="CycleKey">Identity of the resolved class for recursion guards.</param>
+    /// <param name="ScalarType">CLR primitive an Enum / KnownValue reads as; null when
+    /// the value is an opaque blob.</param>
+    /// <param name="Size">Inline byte size of an Enum / KnownValue.</param>
+    /// <param name="Align">Inline alignment of an Enum / KnownValue.</param>
+    /// <param name="LayoutKnown">False when <paramref name="Info"/> is an open generic
+    /// definition standing in for an instantiation: good enough to tell a value from
+    /// a reference, but its field offsets say nothing about the instantiation.</param>
+    public readonly record struct TypeClass(
+        TypeCategory Category, GetClassInfoResult? Info, string? CycleKey,
+        string? ScalarType, int Size, int Align, bool LayoutKnown);
+
+    /// <summary>Resolves a class by (namespace, name); null when it does not exist.</summary>
+    public delegate Task<GetClassInfoResult?> ClassResolver(string ns, string name, CancellationToken ct);
+
+    /// <summary>A <see cref="ClassResolver"/> over <paramref name="lookup"/> for types
+    /// referenced from <paramref name="assemblyName"/>; null when there is no lookup.</summary>
+    public static ClassResolver? ResolverFor(IClassInfoLookup? lookup, string? assemblyName)
+        => lookup is null
+            ? null
+            : (ns, name, ct) => TryLookupClassAsync(lookup, assemblyName, ns, name, ct);
+
+    /// <summary>Classify a type by looking its class up, whatever its namespace and
+    /// whether or not it is already being expanded: an enum or struct that is read as
+    /// a pointer makes Cheat Engine dereference an integer. Whether to RECURSE into
+    /// the result is the caller's decision. Collections are references to the caller
+    /// already and are not expected here.</summary>
+    public static async Task<TypeClass> ClassifyAsync(
+        string? type, string? assemblyName, int ptr, ClassResolver? resolve, CancellationToken ct)
+    {
+        var unresolved = new TypeClass(TypeCategory.Unresolved, null, null, null, 0, 0, false);
+        if (string.IsNullOrWhiteSpace(type) || type.EndsWith("*", StringComparison.Ordinal))
+            return unresolved;
+
+        if (IsKnownFrameworkReference(type))
+            return new TypeClass(TypeCategory.Reference, null, null, null, 0, 0, false);
+
+        if (await TryKnownValueAsync(type, assemblyName, ptr, resolve, ct).ConfigureAwait(false)
+            is { } known)
+            return known;
+
+        if (resolve is null || !TrySplitClassName(type, out string ns, out string name, out int arity))
+            return unresolved;
+
+        bool layoutKnown = true;
+        GetClassInfoResult? info = await resolve(ns, name, ct).ConfigureAwait(false);
+        if (info is null && arity > 0)
+        {
+            layoutKnown = false;
+            info = await resolve(ns, name + "`" + arity.ToString(CultureInfo.InvariantCulture), ct)
+                .ConfigureAwait(false);
+        }
+        if (info is null) return unresolved;
+
+        string key = $"{assemblyName ?? "?"}!{ns}.{name}";
+        if (IsEnumClass(info))
+        {
+            string underlying = ResolveEnumUnderlyingType(info);
+            int size = UnityTypeMap.Resolve(underlying).SizeBytes;
+            return new TypeClass(TypeCategory.Enum, info, key, underlying, size, Math.Min(size, ptr), layoutKnown);
+        }
+        return IsValueTypeClass(info)
+            ? new TypeClass(TypeCategory.ValueStruct, info, key, null, 0, 0, layoutKnown)
+            : new TypeClass(TypeCategory.Reference, info, key, null, 0, 0, layoutKnown);
+    }
+
+    // Looking up a class that has no instance field makes the Mono backend set its
+    // vtable up from the pipe thread, which is not free of risk when done in bulk.
+    // Delegates, interfaces and engine components are exactly that kind, are what
+    // engine-typed fields mostly are, and are references without asking.
+    private static readonly HashSet<string> s_frameworkReferences = new(StringComparer.Ordinal)
+    {
+        // System.Enum is a reference type, although its base is System.ValueType.
+        "System.String", "System.Object", "System.Enum", "System.ValueType", "System.Array",
+        "System.Type", "System.Exception", "System.Delegate", "System.MulticastDelegate",
+        "System.Action", "System.Func", "System.Predicate", "System.Comparison",
+        "System.EventHandler", "System.Random", "System.WeakReference", "System.Lazy",
+        "System.Threading.Tasks.Task", "System.Threading.Thread", "System.Text.StringBuilder",
+        "UnityEngine.Object", "UnityEngine.GameObject", "UnityEngine.Component",
+        "UnityEngine.Behaviour", "UnityEngine.MonoBehaviour", "UnityEngine.ScriptableObject",
+        "UnityEngine.Transform", "UnityEngine.RectTransform", "UnityEngine.Coroutine",
+        "UnityEngine.AnimationCurve", "UnityEngine.AnimationClip", "UnityEngine.Animation",
+        "UnityEngine.Animator", "UnityEngine.RuntimeAnimatorController",
+        "UnityEngine.AudioClip", "UnityEngine.AudioSource", "UnityEngine.Camera", "UnityEngine.Light",
+        "UnityEngine.Canvas", "UnityEngine.CanvasGroup", "UnityEngine.Material", "UnityEngine.Shader",
+        "UnityEngine.Mesh", "UnityEngine.MeshFilter", "UnityEngine.MeshRenderer",
+        "UnityEngine.SkinnedMeshRenderer", "UnityEngine.SpriteRenderer", "UnityEngine.LineRenderer",
+        "UnityEngine.TrailRenderer", "UnityEngine.Renderer", "UnityEngine.ParticleSystem",
+        "UnityEngine.Sprite", "UnityEngine.Texture", "UnityEngine.Texture2D", "UnityEngine.RenderTexture",
+        "UnityEngine.TextAsset", "UnityEngine.Rigidbody", "UnityEngine.Rigidbody2D",
+        "UnityEngine.Collider", "UnityEngine.Collider2D", "UnityEngine.CharacterController",
+        "UnityEngine.Events.UnityEvent", "UnityEngine.Events.UnityAction",
+        "UnityEngine.UI.Text", "UnityEngine.UI.Image", "UnityEngine.UI.RawImage",
+        "UnityEngine.UI.Button", "UnityEngine.UI.Slider", "UnityEngine.UI.Toggle",
+        "TMPro.TMP_Text", "TMPro.TextMeshPro", "TMPro.TextMeshProUGUI",
+    };
+
+    private static bool IsKnownFrameworkReference(string type)
+    {
+        int lt = type.IndexOf('<');
+        string root = UnityTypeMap.StripArity(lt > 0 ? type.Substring(0, lt) : type);
+        if (s_frameworkReferences.Contains(root)) return true;
+        // BCL interfaces, by their naming rule (IDisposable; not Index or Int128).
+        if (!root.StartsWith("System.", StringComparison.Ordinal)) return false;
+        string name = root.Substring(root.LastIndexOf('.') + 1);
+        return name.Length > 2 && name[0] == 'I' && char.IsUpper(name[1]);
+    }
+
+    /// <summary>BCL value types whose layout is fixed by the runtime's own code, so
+    /// they need no lookup. <c>Nullable&lt;T&gt;</c> is T plus a flag; the flag's
+    /// position differs between corlibs but the size does not.</summary>
+    private static async Task<TypeClass?> TryKnownValueAsync(
+        string type, string? assemblyName, int ptr, ClassResolver? resolve, CancellationToken ct)
+    {
+        static TypeClass Known(string? scalar, int size, int align)
+            => new(TypeCategory.KnownValue, null, null, scalar, size, align, true);
+
+        int a8 = Math.Min(8, ptr);
+        switch (type)
+        {
+        case "System.DateTime":       return Known("System.UInt64", 8, a8);
+        case "System.TimeSpan":       return Known("System.Int64", 8, a8);
+        case "System.DateTimeOffset": return Known(null, 8 + a8, a8);   // DateTime + Int16
+        case "System.Decimal":        return Known(null, 16, 4);
+        case "System.Guid":           return Known(null, 16, 4);
+        }
+
+        int lt = type.IndexOf('<');
+        if (lt <= 0 || !type.EndsWith(">", StringComparison.Ordinal)
+            || UnityTypeMap.StripArity(type.Substring(0, lt)) != "System.Nullable")
+            return null;
+        string inner = type.Substring(lt + 1, type.Length - lt - 2).Trim();
+        (int size, int align) = await MeasureFieldAsync(
+            inner, assemblyName, ptr, resolve, new HashSet<string>(StringComparer.Ordinal), ct).ConfigureAwait(false);
+        return Known(null, size + align, align);
+    }
+
+    /// <summary>Split a type name for a class lookup, System.* included
+    /// (<see cref="InstanceFieldClassifier.TryParseClassName"/> refuses those because
+    /// it decides what to WALK). <paramref name="arity"/> is the number of generic
+    /// arguments, 0 for a non-generic type.</summary>
+    private static bool TrySplitClassName(string type, out string ns, out string name, out int arity)
+    {
+        ns = string.Empty;
+        arity = 0;
+        string outer = type;
+        int lt = type.IndexOf('<');
+        if (lt > 0 && type.EndsWith(">", StringComparison.Ordinal))
+        {
+            outer = type.Substring(0, lt);
+            arity = 1;
+            int depth = 0;
+            for (int i = lt + 1; i < type.Length - 1; ++i)
+            {
+                char c = type[i];
+                if (c is '<' or '[') ++depth;
+                else if (c is '>' or ']') --depth;
+                else if (c == ',' && depth == 0) ++arity;
+            }
+        }
+        name = outer;
+        if (outer.Length == 0 || outer.EndsWith("]", StringComparison.Ordinal)) return false;
+        int dot = outer.LastIndexOf('.');
+        if (dot >= 0)
+        {
+            ns   = outer.Substring(0, dot);
+            name = outer.Substring(dot + 1);
+        }
+        return name.Length > 0;
+    }
+
+    /// <summary>CE VariableType for an opaque inline value of <paramref name="size"/>
+    /// bytes: an integer keyword where one fits, else an Array of byte.</summary>
+    public static string OpaqueVartype(int size) => size switch
+    {
+        1 => "Byte",
+        2 => "2 Bytes",
+        4 => "4 Bytes",
+        8 => "8 Bytes",
+        _ => "Array of byte",
+    };
+
+    /// <summary>Inline size and alignment of a <c>System.ValueType</c> struct (boxed
+    /// header stripped, size padded to the largest member alignment, which is capped
+    /// at <paramref name="ptr"/>): the stride of a contiguous <c>T[]</c> /
+    /// <c>List&lt;T&gt;</c>. (0, 1) when the class reports no instance field.</summary>
+    public static Task<(int Size, int Align)> ComputeInlineStructLayoutAsync(
+        GetClassInfoResult info, string? assemblyName, int ptr,
+        ClassResolver? resolve, CancellationToken ct)
+        => ComputeLayoutAsync(info, assemblyName, ptr, resolve,
+                              new HashSet<string>(StringComparer.Ordinal), ct);
+
+    // `measuring` holds the structs on the current nesting path only. It is never
+    // the caller's expansion set: a struct re-entered through a reference is being
+    // expanded further up, but its inline size is still needed here.
+    private static async Task<(int Size, int Align)> ComputeLayoutAsync(
+        GetClassInfoResult info, string? assemblyName, int ptr,
+        ClassResolver? resolve, HashSet<string> measuring, CancellationToken ct)
+    {
+        if (info.Fields is not { Count: > 0 } fields) return (0, 1);
         int headerAdj = ComputeValueTypeHeaderAdjust(info, ptr);
         int maxEnd = 0;
         int maxAlign = 1;
@@ -153,26 +380,22 @@ internal static class TemplateExportHelpers
             if (f.Static || f.Offset < 0) continue;
             int relOff = Math.Max(0, f.Offset - headerAdj);
             (int fSize, int fAlign) = await MeasureFieldAsync(
-                f.Type, assemblyName, ptr, lookup, visited, ct).ConfigureAwait(false);
+                f.Type, assemblyName, ptr, resolve, measuring, ct).ConfigureAwait(false);
             if (fAlign > maxAlign) maxAlign = fAlign;
             int end = relOff + fSize;
             if (end > maxEnd) maxEnd = end;
         }
 
-        if (maxEnd <= 0) return 0;
-        int align = Math.Min(Math.Max(maxAlign, 1), ptr);
-        return (maxEnd + align - 1) / align * align;
+        if (maxEnd <= 0) return (0, 1);
+        int align = Math.Min(maxAlign, ptr);
+        return ((maxEnd + align - 1) / align * align, align);
     }
 
     private static async Task<(int Size, int Align)> MeasureFieldAsync(
-        string? fieldType,
-        string? assemblyName,
-        int ptr,
-        IClassInfoLookup? lookup,
-        HashSet<string> visited,
-        CancellationToken ct)
+        string? fieldType, string? assemblyName, int ptr,
+        ClassResolver? resolve, HashSet<string> measuring, CancellationToken ct)
     {
-        ManagedTypeShape shape = UnityTypeMap.Resolve(fieldType);
+        ManagedTypeShape shape = UnityTypeMap.Resolve(fieldType, ptr);
         if (!shape.IsPointer)
         {
             if (IsNativeIntType(fieldType))
@@ -183,63 +406,44 @@ internal static class TemplateExportHelpers
                 <= 1 => 1,
                 2    => 2,
                 4    => 4,
-                8    => Math.Min(8, ptr),
-                _    => 4, // Vector3 (12), Vector4/Quaternion/Color/Rect (16), Bounds (24) are float-aligned
+                8    => UnityTypeMap.TryGetKnownMathComponents(fieldType) is null ? Math.Min(8, ptr) : 4,
+                _    => 4, // the math structs are float-aligned
             };
             return (sz, al);
         }
 
-        if (lookup is not null
-            && !string.IsNullOrEmpty(fieldType)
-            && !InstanceFieldClassifier.TryParseCollectionType(fieldType, out _, out _)
-            && !IsNonArrayCollectionType(fieldType)
-            && !IsFrameworkOrEngineNamespace(fieldType)
-            && InstanceFieldClassifier.TryParseClassName(fieldType, out string cns, out string cname))
+        if (string.IsNullOrEmpty(fieldType)
+            || InstanceFieldClassifier.TryParseCollectionType(fieldType, out _, out _)
+            || IsNonArrayCollectionType(fieldType))
+            return (ptr, ptr);
+
+        TypeClass tc = await ClassifyAsync(fieldType, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+        switch (tc.Category)
         {
-            string key = $"{assemblyName ?? "?"}!{cns}.{cname}";
-            if (visited.Add(key))
+        case TypeCategory.Enum:
+        case TypeCategory.KnownValue:
+            return (tc.Size, tc.Align);
+        case TypeCategory.ValueStruct when tc.LayoutKnown && measuring.Add(tc.CycleKey!):
+            try
             {
-                try
-                {
-                    GetClassInfoResult? sub = null;
-                    try
-                    {
-                        sub = await lookup.GetClassInfoAsync(
-                            assemblyName ?? string.Empty, cns, cname, ct).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        sub = null;
-                    }
-
-                    if (sub is not null && string.IsNullOrEmpty(sub.Error))
-                    {
-                        if (IsEnumClass(sub))
-                        {
-                            string u = ResolveEnumUnderlyingType(sub);
-                            int esz = UnityTypeMap.Resolve(u).SizeBytes;
-                            return (esz, Math.Min(esz, ptr));
-                        }
-                        if (IsValueTypeClass(sub))
-                        {
-                            int ssz = await ComputeInlineStructSizeAsync(
-                                sub, assemblyName, ptr, lookup, visited, ct).ConfigureAwait(false);
-                            if (ssz > 0) return (ssz, Math.Min(ssz, ptr));
-                        }
-                    }
-                }
-                finally
-                {
-                    visited.Remove(key);
-                }
+                (int ssz, int sal) = await ComputeLayoutAsync(
+                    tc.Info!, assemblyName, ptr, resolve, measuring, ct).ConfigureAwait(false);
+                return (Math.Max(ssz, 1), sal);   // an empty struct still takes one byte
             }
+            finally { measuring.Remove(tc.CycleKey!); }
+        default:
+            return (ptr, ptr);
         }
-
-        return (ptr, ptr);
     }
 
+    /// <summary>True for a failure that concerns one lookup only, so the export may go
+    /// on without it. A cancellation or a lost pipe is not: every later lookup would
+    /// fail too, and the truncated result would look complete.</summary>
+    public static bool IsTolerable(Exception ex)
+        => ex is not (OperationCanceledException or PipeDisconnectedException);
+
     /// <summary>Safe <see cref="IClassInfoLookup.GetClassInfoAsync"/> wrapper that
-    /// tolerates non-cancellation failures and error payloads.</summary>
+    /// tolerates failures of this one lookup and error payloads.</summary>
     public static async Task<GetClassInfoResult?> TryLookupClassAsync(
         IClassInfoLookup lookup,
         string? assemblyName,
@@ -253,20 +457,73 @@ internal static class TemplateExportHelpers
             result = await lookup.GetClassInfoAsync(
                 assemblyName ?? string.Empty, ns, name, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (IsTolerable(ex))
         {
             return null;
         }
         return (result is not null && string.IsNullOrEmpty(result.Error)) ? result : null;
     }
 
+    /// <summary>Wrap <paramref name="lookup"/> so one render asks for each class once:
+    /// the same field types recur in every array slot.</summary>
+    public static IClassInfoLookup? Memoize(IClassInfoLookup? lookup)
+        => lookup is null or MemoizingLookup ? lookup : new MemoizingLookup(lookup);
+
+    /// <summary>The live-source twin of <see cref="Memoize(IClassInfoLookup?)"/>: class
+    /// layouts are cached, reads of live memory are not.</summary>
+    public static ILiveExportSource Memoize(ILiveExportSource live)
+        => live is MemoizingLive ? live : new MemoizingLive(live);
+
+    private sealed class MemoizingLive : MemoizingLookup, ILiveExportSource
+    {
+        private readonly ILiveExportSource _live;
+
+        public MemoizingLive(ILiveExportSource live) : base(live) => _live = live;
+
+        public Task<ReadMemoryResult> ReadMemoryAsync(string address, int size, CancellationToken ct = default)
+            => _live.ReadMemoryAsync(address, size, ct);
+
+        public Task<WalkArrayResult> WalkArrayAsync(
+            string address, string? elementType, int? limit, int? elementSize,
+            string? elementAssembly, string? elementNamespace, string? elementName,
+            CancellationToken ct = default)
+            => _live.WalkArrayAsync(address, elementType, limit, elementSize,
+                                    elementAssembly, elementNamespace, elementName, ct);
+
+        public Task<WalkInstanceResult> WalkInstanceAsync(
+            string address, string assembly, string? @namespace, string name, CancellationToken ct = default)
+            => _live.WalkInstanceAsync(address, assembly, @namespace, name, ct);
+
+        public Task<WalkInstanceResult> WalkInstanceFromHeaderAsync(string address, CancellationToken ct = default)
+            => _live.WalkInstanceFromHeaderAsync(address, ct);
+    }
+
+    private class MemoizingLookup : IClassInfoLookup
+    {
+        private readonly IClassInfoLookup _inner;
+        private readonly Dictionary<(string, string, string), GetClassInfoResult?> _seen = new();
+
+        public MemoizingLookup(IClassInfoLookup inner) => _inner = inner;
+
+        public async Task<GetClassInfoResult?> GetClassInfoAsync(
+            string assembly, string @namespace, string name, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            var key = (assembly, @namespace, name);
+            if (_seen.TryGetValue(key, out GetClassInfoResult? cached)) return cached;
+            GetClassInfoResult? info = await _inner
+                .GetClassInfoAsync(assembly, @namespace, name, ct).ConfigureAwait(false);
+            _seen[key] = info;
+            return info;
+        }
+    }
+
     /// <summary>
-    /// E-L6: XML 1.0-safe escaping shared by <see cref="CeXmlExporter"/> and
-    /// <see cref="CsxExporter"/>. Escapes XML syntax characters and replaces
-    /// characters forbidden by XML 1.0 (control characters &lt; 0x20 except
-    /// TAB/LF/CR, unpaired UTF-16 surrogates, and non-characters 0xFFFE/0xFFFF)
-    /// with printable <c>\uXXXX</c> sequences so CE's XML parser never rejects
-    /// a table containing obfuscated type names or live game strings.
+    /// XML 1.0-safe escaping shared by the XML exporters. Escapes XML syntax
+    /// characters and replaces characters forbidden by XML 1.0 (control characters
+    /// &lt; 0x20 except TAB/LF/CR, unpaired UTF-16 surrogates, and the
+    /// non-characters 0xFFFE/0xFFFF) with printable <c>\uXXXX</c> sequences, so CE's
+    /// XML parser never rejects a table over an obfuscated name or a live string.
     /// </summary>
     public static string XmlEscape(string s)
     {
@@ -282,35 +539,46 @@ internal static class TemplateExportHelpers
             case '&':  sb.Append("&amp;");  break;
             case '"':  sb.Append("&quot;"); break;
             case '\'': sb.Append("&apos;"); break;
-            case '\t':
-            case '\n':
-            case '\r':
-                sb.Append(c);
-                break;
-            default:
-                if (char.IsHighSurrogate(c))
-                {
-                    if (i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
-                    {
-                        sb.Append(c);
-                        sb.Append(s[++i]);
-                    }
-                    else
-                    {
-                        sb.Append("\\u").Append(((int)c).ToString("X4"));
-                    }
-                }
-                else if (char.IsLowSurrogate(c) || c < 0x20 || c == 0xFFFE || c == 0xFFFF)
-                {
-                    sb.Append("\\u").Append(((int)c).ToString("X4"));
-                }
-                else
-                {
-                    sb.Append(c);
-                }
-                break;
+            default:   AppendXmlChar(sb, s, ref i); break;
             }
         }
         return sb.ToString();
     }
+
+    /// <summary>
+    /// Text safe inside an XML comment, where entities are not expanded: the same
+    /// forbidden characters as <see cref="XmlEscape"/> become <c>\uXXXX</c>, and so
+    /// does every hyphen that follows another one (<c>--</c> is not allowed in a
+    /// comment) or ends the text (it could meet the closing <c>--&gt;</c>).
+    /// </summary>
+    public static string XmlCommentText(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return string.Empty;
+        var sb = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; ++i)
+        {
+            if (s[i] == '-' && ((i > 0 && s[i - 1] == '-') || i == s.Length - 1))
+                AppendEscapedUnit(sb, s[i]);
+            else
+                AppendXmlChar(sb, s, ref i);
+        }
+        return sb.ToString();
+    }
+
+    // Append s[i] (with its low surrogate when it starts a pair, advancing i) or,
+    // when XML 1.0 forbids it, its \uXXXX form.
+    private static void AppendXmlChar(StringBuilder sb, string s, ref int i)
+    {
+        char c = s[i];
+        if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+            sb.Append(c).Append(s[++i]);
+        else if (char.IsSurrogate(c) || c == 0xFFFE || c == 0xFFFF
+                 || (c < 0x20 && c is not ('\t' or '\n' or '\r')))
+            AppendEscapedUnit(sb, c);
+        else
+            sb.Append(c);
+    }
+
+    private static void AppendEscapedUnit(StringBuilder sb, char c)
+        => sb.Append("\\u").Append(((int)c).ToString("X4", CultureInfo.InvariantCulture));
 }

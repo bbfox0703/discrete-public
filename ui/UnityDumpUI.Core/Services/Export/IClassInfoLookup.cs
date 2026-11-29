@@ -4,7 +4,8 @@
 // Exporters cannot reach into BackendAdapter directly (it lives in the same
 // project but exporters should stay testable + injectable). Implementations
 // should swallow soft errors (return null) so exporter recursion can fall
-// through to "opaque pointer" gracefully.
+// through to "opaque pointer" gracefully, but let a cancellation and
+// PipeDisconnectedException propagate: those end the export.
 
 using System.Threading;
 using System.Threading.Tasks;
