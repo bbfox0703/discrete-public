@@ -13,7 +13,9 @@ is in docs/rust-core.md ("Fallback / removal").
 
 Fixtures: DISCRETE_METADATA_FIXTURES (';'-separated global-metadata.dat paths)
 or, when that is unset, the git-ignored tools/verify/fixtures.local.txt (one
-path per line; template fixtures.example.txt). Build metadata-cli first with
+path per line; template fixtures.example.txt) and the golden samples of the
+private repository (golden_samples.py), which keep an entry testable after the
+game itself has updated. Build metadata-cli first with
 `build.cmd cli` (build/cli-release/bin/); `build.cmd test` builds it itself.
 
 Entries are keyed by the SHA-256 of the global-metadata.dat file plus the
@@ -65,6 +67,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))   # `python -I` leaves the script's own folder out
+from golden_samples import load_fixtures  # noqa: E402
+
 REPO = HERE.parents[1]
 GOLDEN = HERE / "metadata_golden.json"
 EXE = "metadata-cli.exe"
@@ -243,25 +248,6 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
     return res
 
 
-def load_fixtures() -> list[str]:
-    """$DISCRETE_METADATA_FIXTURES (';'-separated) if set, else the git-ignored
-    tools/verify/fixtures.local.txt (one path per line, '#' comments; template:
-    fixtures.example.txt). Inlined in each harness because `py -I` does not put
-    the script's directory on sys.path."""
-    env = os.environ.get("DISCRETE_METADATA_FIXTURES", "")
-    if env:
-        return [p for p in env.split(";") if p]
-    local = Path(__file__).resolve().parent / "fixtures.local.txt"
-    if not local.is_file():
-        return []
-    out = []
-    for line in local.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            out.append(line)
-    return out
-
-
 def judge(res: Result, golden: dict) -> None:
     if res.errors:
         res.status = "FAIL"
@@ -318,7 +304,7 @@ def main() -> int:
     fixtures = args.fixtures or load_fixtures()
     if not fixtures:
         print("no fixtures: pass global-metadata.dat paths, set DISCRETE_METADATA_FIXTURES, "
-              "or list them in tools/verify/fixtures.local.txt", file=sys.stderr)
+              "list them in tools/verify/fixtures.local.txt, or check out the private repository (golden_samples.py)", file=sys.stderr)
         return 2
     missing = [f for f in fixtures if not Path(f).is_file()]
     if missing:

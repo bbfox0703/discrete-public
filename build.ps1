@@ -394,12 +394,19 @@ function Get-RepoPython {
 }
 
 function Resolve-MetadataFixtures {
-    $localFixtures = Join-Path $RepoRoot 'tools\verify\fixtures.local.txt'
-    if (-not $env:DISCRETE_METADATA_FIXTURES -and (Test-Path $localFixtures)) {
-        $list = @(Get-Content $localFixtures | ForEach-Object { ($_ -split '#', 2)[0].Trim() } | Where-Object { $_ })
-        if ($list.Count -gt 0) {
-            $env:DISCRETE_METADATA_FIXTURES = ($list -join ';')
-        }
+    # fixtures.local.txt plus the private repository's golden samples, which the
+    # first run unpacks into out\golden-samples.
+    if (-not $env:DISCRETE_METADATA_FIXTURES) {
+        $py = Get-RepoPython
+        if ($py.Count -eq 0) { return @() }
+        $pyArgs = @($py | Select-Object -Skip 1) + @('-I', (Join-Path $RepoRoot 'tools\verify\golden_samples.py'), 'fixtures')
+        $prevEnc = [Console]::OutputEncoding
+        try {
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+            $list = @(& $py[0] @pyArgs | Where-Object { $_ })
+        } finally { [Console]::OutputEncoding = $prevEnc }
+        if ($LASTEXITCODE -ne 0) { throw 'golden_samples.py fixtures failed (above)' }
+        if ($list.Count -gt 0) { $env:DISCRETE_METADATA_FIXTURES = ($list -join ';') }
     }
     if (-not $env:DISCRETE_METADATA_FIXTURES) { return @() }
     return @($env:DISCRETE_METADATA_FIXTURES -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -822,8 +829,8 @@ function Run-RustTests {
         Write-Info "Metadata fixtures configured: $($fixtures.Count)"
         $script:FixturesSummary = "$($fixtures.Count) configured"
     } else {
-        Write-Info 'real_metadata_fixtures: SKIPPED (no DISCRETE_METADATA_FIXTURES or tools\verify\fixtures.local.txt)'
-        $script:FixturesSummary = 'SKIPPED (no DISCRETE_METADATA_FIXTURES or fixtures.local.txt)'
+        Write-Info 'real_metadata_fixtures: SKIPPED (no DISCRETE_METADATA_FIXTURES, fixtures.local.txt or golden samples)'
+        $script:FixturesSummary = 'SKIPPED (no DISCRETE_METADATA_FIXTURES, fixtures.local.txt or golden samples)'
     }
     foreach ($triple in @('x86_64-pc-windows-msvc', 'i686-pc-windows-msvc')) {
         Write-Step "cargo test --target $triple"
@@ -943,7 +950,7 @@ function Run-GoldenTests {
         if (-not (& $runOne 'metadata_golden' 'tools\verify\metadata_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
         if (-not (& $runOne 'r2_golden' 'tools\verify\r2_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
     } else {
-        Write-Warning 'metadata_golden: SKIPPED (no DISCRETE_METADATA_FIXTURES or tools\verify\fixtures.local.txt)'
+        Write-Warning 'metadata_golden: SKIPPED (no DISCRETE_METADATA_FIXTURES, fixtures.local.txt or golden samples)'
         $notes.Add('metadata_golden: SKIPPED (no fixtures)')
         if (-not (& $runOne 'r2_golden (synthetic)' 'tools\verify\r2_golden.py' @('--no-images', '--cli-dir', $cliBinDir))) { $allOk = $false }
     }

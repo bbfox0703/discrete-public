@@ -26,6 +26,7 @@ GATES = [
     (["tools/check_comment_history.py"], "a comment gained history, a plan phase or a caller claim (docs/comment-rules.md)"),
     (["tools/verify/comment_impact.py", "--selftest"], "the comment-impact aid's own controls fail"),
     (["tools/check_seh_filters.py"], "an SEH shim that calls the game's runtime lets CPU traps through (SehFilter.h)"),
+    (["tools/verify/golden_samples.py", "check"], "a golden entry has no sample in the private repository, or the reverse"),
     (["tools/check_audit_control.py"], "the audit control table disagrees with the findings, the dev-log or its own summary"),
     (["tools/verify/test_check_no_local_paths.py"], "the identity guard's regression tests fail"),
 ]

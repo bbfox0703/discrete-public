@@ -57,6 +57,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))   # `python -I` leaves the script's own folder out
+from golden_samples import load_fixtures  # noqa: E402
+
 REPO = HERE.parents[1]
 GOLDEN = HERE / "r2_golden.json"
 
@@ -165,25 +168,6 @@ def run_task(task: Task, cli_dir: Path, work: Path, golden: dict, record: bool) 
         res.notes.append(f"sha256 {res.digest[:16]}.. != golden {want['sha256'][:16]}.. "
                          f"(size {res.size} vs {want.get('size')}, lines {res.lines} vs {want.get('lines')})")
     return res
-
-
-def load_fixtures() -> list[str]:
-    """$DISCRETE_METADATA_FIXTURES (';'-separated) if set, else the git-ignored
-    tools/verify/fixtures.local.txt (one path per line, '#' comments; template:
-    fixtures.example.txt). Inlined in each harness because `py -I` does not put
-    the script's directory on sys.path."""
-    env = os.environ.get("DISCRETE_METADATA_FIXTURES", "")
-    if env:
-        return [p for p in env.split(";") if p]
-    local = Path(__file__).resolve().parent / "fixtures.local.txt"
-    if not local.is_file():
-        return []
-    out = []
-    for line in local.read_text(encoding="utf-8").splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            out.append(line)
-    return out
 
 
 def derive_images(fixtures: list[str]) -> tuple[list[Path], list[str]]:

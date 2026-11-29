@@ -24,6 +24,26 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — Golden samples live in the private repository `[GOLDEN-SAMPLES-2026-11-29]`
+
+- **Why:** a golden entry is keyed by the hashes of the game's files, so an update of the game, or a move, left it with
+  nothing to be compared with. Two of seven entries were in that state.
+- **What changes:** `tools/verify/golden_samples.py` packs the two files an entry needs into the private repository
+  (`golden-samples/`, 7 games, 134 MB of `.tar.xz`) and unpacks them, verified, into `out/golden-samples/`.
+  `metadata_golden.py`, `r2_golden.py`, the Rust real-file test and `build.cmd` use them unless `DISCRETE_METADATA_FIXTURES`
+  is set. A `check` gate ties entries and samples to each other, and reports SKIPPED without the private repository.
+- **Entries:** Heroes of Might and Magic Olden Era is the recorded build; its 161 unrecorded checks are filled in and its `r2`
+  entries, `rip` included, match. Utawarerumono had updated; its entry is replaced by the installed build. No entry has a
+  `not_recorded` check any more.
+- **Proof:** the legacy parser rebuilt from `5748299` matches both games in every check except `dump-parser` and
+  `type[046]`, which differ in string defaults alone (19 records each in `dump-parser`); the `rip` outputs differ by three
+  hits at the start of 1 MiB scan chunks, the duplicates a later fix removed.
+- **Tests:** `build.cmd test` with the samples as the only fixtures: metadata golden 1589 checks over 7 games and `r2` 33 runs,
+  none skipped or failed; C# 1357, Rust 121 / 122, C++ 1940 / 1941, Lua 127 + 56. A damaged archive, a missing sample and a
+  missing private repository were each tried: refused, refused, SKIPPED.
+
+-----
+
 ## 2026-11-29 (build 1594) — Review of the UI, exporters, scripts and tools `[AUDIT-REVIEW-UI-2026-11-29]`
 
 - **E-R15** Template exports align 8-byte scalars to 8 on x86 too. Mono takes the alignment of its own compiler

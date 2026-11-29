@@ -103,8 +103,18 @@ onto cargo so the two halves can never disagree:
   `tools/verify/`) takes its games from `DISCRETE_METADATA_FIXTURES`
   (semicolon-separated `global-metadata.dat` paths) or, when that is unset,
   from the git-ignored `tools/verify/fixtures.local.txt` (one path per line;
-  template `fixtures.example.txt`). Game files are never copied into the
-  repo — they stay in the game's install folder.
+  template `fixtures.example.txt`) and the **golden samples** of the private
+  companion repository. Game files are never copied into this repo.
+- **Golden samples** (`tools/verify/golden_samples.py`): a game updates, and its
+  entry then has nothing to be compared with. So the two files an entry is keyed
+  by are packed into the private repository's `golden-samples/` (`add`), and
+  unpacked and verified into the git-ignored `out/golden-samples/` on first use.
+  The private repository is `DISCRETE_PRIVATE_DIR`, else `discrete-private`
+  beside this checkout. The `check` gate requires a sample for every golden entry
+  and the reverse; without the private repository it reports SKIPPED. To add a
+  game: `metadata_golden.py --record` and `r2_golden.py --record` on it, prove
+  the output as below, `golden_samples.py add <global-metadata.dat>`, then commit
+  both repositories.
 - `build.cmd test` builds the golden harness (`metadata-cli`, `r2-dump`,
   `xref-dump`) from the current sources before it runs `metadata_golden.py` and
   `r2_golden.py`, so neither can pass or fail on an older binary. The harness
@@ -493,10 +503,14 @@ Worth a look if a live instance xref on a big game is slow.
     stubs; by position 1583 abstract methods of one v24 fixture and 111 of
     another point at some other method's code. RID and position differ on v24
     and on one of four v31 games tried, and agree on the v29 / v39 fixtures,
-    whose hashes are unchanged. Two v31 entries have no installed copy, so their
-    `symbols*` hashes are gone rather than trusted: `not_recorded` lists them,
-    the gate reports them as not compared, and `--record` fills them in from a
-    build whose output has been proven.
+    whose hashes are unchanged.
+  - **The two v31 entries** (2026-11-29): one was filled in from the very build it
+    was recorded from; the other game had updated, so its entry was replaced by the
+    installed build. Both were compared with the legacy parser rebuilt from
+    `5748299`: every check matches except `dump-parser` and one `type[...]`, which
+    differ in string defaults alone (19 `fdef.str` records each). The new `rip`
+    entry differs from that build by three hits, each at the start of a 1 MiB scan
+    chunk: the boundary duplicates a later fix removed.
 - **R2 legacy removed (2026-11-14, after the live A/B).** `AobPattern.cpp`,
   `ValueRefine.cpp`, the inline half of `GroupMatch.h`,
   `IL2CPPChainDetector.cpp`, the `DISCRETE_RUST_R2` option, `r2-dump-legacy`
