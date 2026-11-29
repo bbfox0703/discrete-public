@@ -16,23 +16,23 @@
 
 | ID | 來源 | 我們的位置 | 影響 | 大小 | Checked | Status |
 |---|---|---|---|---|---|---|
-| SYNC-01 | AOBMaker `54d47a51`（G2-MED-05，v20260910）：`GenerateAob` 要求呼叫端權限不低於 AOBMaker | `AobMakerAppClient`、`MethodOverloadsViewModel` | AOBMaker 以系統管理員執行、DiscreteUI 一般權限時，每次都被 `Rejected:`，靜默退回不唯一的 prologue pattern；燈號仍是綠色 | S | ✔ | OPEN |
-| SYNC-02 | AOBMaker `c2ec0da3`／`567c4e0e`（EXT-4，v20260930）：`activated` 與原因 | `AobMakerBridge`（沒有這個欄位） | CE 沒有啟用腳本時仍顯示「已建立」 | S–M | ✔ | OPEN |
-| SYNC-03 | AOBMaker `5777566`（K7-14）；UE `440fd459`、`55704aea` | `AobMakerBridge.ResponseTimeoutMs`（5 s）、各 ViewModel | 逾時、拒絕、忙碌都顯示「pipe unavailable」，使用者重試後 CE 出現重複項目；自動勾選的 mono 腳本可能超過 5 s | S–M | r | OPEN |
+| SYNC-01 | AOBMaker `54d47a51`（G2-MED-05，v20260910）：`GenerateAob` 要求呼叫端權限不低於 AOBMaker | `AobMakerAppClient`、`MethodOverloadsViewModel` | AOBMaker 以系統管理員執行、DiscreteUI 一般權限時，每次都被 `Rejected:`，靜默退回不唯一的 prologue pattern；燈號仍是綠色 | S | ✔ | FIXED |
+| SYNC-02 | AOBMaker `c2ec0da3`／`567c4e0e`（EXT-4，v20260930）：`activated` 與原因 | `AobMakerBridge`（沒有這個欄位） | CE 沒有啟用腳本時仍顯示「已建立」 | S–M | ✔ | FIXED |
+| SYNC-03 | AOBMaker `5777566`（K7-14）；UE `440fd459`、`55704aea` | `AobMakerBridge.ResponseTimeoutMs`（5 s）、各 ViewModel | 逾時、拒絕、忙碌都顯示「pipe unavailable」，使用者重試後 CE 出現重複項目；自動勾選的 mono 腳本可能超過 5 s | S–M | r | FIXED |
 | SYNC-04 | AOBMaker `a5887962`；UE `2911801b`（R7-X5）：CE 的 Lua state 比重新嵌入活得久 | `AaLuaLoader`、`AobAaScriptGenerator`、`BootstrapAaScriptGenerator`（`package.loaded['utils']`） | 更新 DiscreteUI 後，CE 內仍跑舊 helper，直到 CE 重開；`docs/ce-bridge-integration.md` 的說法不成立 | S–M | r | OPEN |
 | SYNC-05 | AOBMaker `fd5c1119`：`registerSymbol(…, true)` | `mono_registersymbol_helpers.lua` 5 處、`AobAaScriptGenerator`、`MethodOverloadsViewModel` | 勾選中存檔的 `.CT` 會把舊的絕對位址存進去，下次開啟先用到錯誤位址 | S | ✔ | OPEN |
-| SYNC-06 | 查證時發現（非外部變動） | `AobMakerBridge.InjectTableFileAsync` 沒有取 `_pipeGate` | 注入途中按重新整理會切斷注入 | S | ✔ | OPEN |
+| SYNC-06 | 查證時發現（非外部變動） | `AobMakerBridge.InjectTableFileAsync` 沒有取 `_pipeGate` | 注入途中按重新整理會切斷注入 | S | ✔ | FIXED |
 | SYNC-07 | UE `de805132`、`691a797e`（A3-B30）：CE 換行程時不執行 [DISABLE] 就取消勾選 | `BootstrapAaScriptGenerator`（`discrete_bridgeLoaded`）、`unity_symbols.lua`（`cachedBackend`） | 遊戲重開後再勾選 bridge 會靜默 return：打勾了但沒有 DLL | S | ✔ | OPEN |
 | SYNC-08 | UE `4adf4883`、`8731381a`、`c9828947`、`04d40803` | 同上；`unity_dump.lua` 的 `U.guard` 吞掉結果 | 沒有行程、注入失敗、pipe 衝突都會留下打勾狀態並設旗標；衝突時甚至對到**另一個遊戲** | S | ✔ | OPEN |
 | SYNC-09 | UE `33f5950d`（CEXML-STRING-CAPACITY）：CE 會寫入整個字串再加 NUL | `CeXmlExporter.Live` `EmitStringDerefGroup` | 在 CE 輸入較長的字串會覆寫相鄰的 managed object | S | ✔ | OPEN |
 | SYNC-10 | UE `d8b855fb`（R7-C-02）：`<Length>` 的單位是字元 | 同上（寫成 bytes，測試也鎖住） | CE 讀兩倍長度，靠近 region 尾端時可能顯示 `??` | S | ✔ | OPEN |
 | SYNC-11 | UE 的輸出不會用 `Pointer` 這個 VariableType | `CeXmlExporter.Live` `EmitWalkedFieldLiveAsync`（leaf） | live 表格裡每個 null reference 都是 `Pointer`，依 CE 7.5 原始碼會顯示空白 | S | ✔ | OPEN |
 | SYNC-12 | UE `5da7e0a3`、`e8dc38ea`、`186fee9a`、`48283ee0` | `CeXmlExporter.Live` ValueStruct（深度上限／opaque） | 1–4 byte 的 struct（例如 Color32）輸出成可編輯的 8 byte 紀錄，編輯會覆寫後面的欄位 | S | ✔ | OPEN |
-| SYNC-13 | UE `00adb131`：剪貼簿真的收下才說 Copied | `MainWindow.axaml.cs`、`FieldAcrossInstancesWindow` | 剪貼簿被鎖時顯示「已複製」，使用者貼上舊 XML | S | ✔ | OPEN |
+| SYNC-13 | UE `00adb131`：剪貼簿真的收下才說 Copied | `MainWindow.axaml.cs`、`FieldAcrossInstancesWindow` | 剪貼簿被鎖時顯示「已複製」，使用者貼上舊 XML | S | ✔ | FIXED |
 | SYNC-14 | UE `2b38f110`、`b45bcbb5`：`injectDLL` 走 LoadLibraryA | `utils.lua`、`unity_dump.lua` | `.CT`／DLL 放在中文路徑或中文帳號時注入失敗 | M | r | OPEN |
 | SYNC-15 | UE `953f2c3b`（A2-METHODE-MANUALMAP） | `unity_dump.lua`、`ce_table_bootstrap.lua` | 注入較慢時誤報找不到 DLL；manual map 後下次會注入第二份 | S | r | OPEN |
 | SYNC-16 | UE `aa92dae9`、`37d5b985` | `utils.lua` `_dllCandidateDirs` | 從最近檔案開啟 `.CT` 時找不到 DLL，或用到別處的舊 DLL | S–M | r | OPEN |
-| SYNC-17 | UE `78d355ec`：CreateMemoryRecord 無法表達字串 | `AddressLookupAaScriptGenerator` | 把 System.String 欄位送到 CE 會得到空白紀錄 | M | r | OPEN |
+| SYNC-17 | UE `78d355ec`：CreateMemoryRecord 無法表達字串 | `AddressLookupAaScriptGenerator` | 把 System.String 欄位送到 CE 會得到空白紀錄 | M | r | FIXED |
 | SYNC-18 | UE `904b25b9`、`828a5f3c`、`8b2824c8`、`eca2b5d9`、`57251ef7` | `Il2cppHeaderBatchExporter` | 整份 `il2cpp.h` 遇到重名、關鍵字或混淆名稱就無法編譯，struct offset 也不對 | M–L | r | OPEN |
 | SYNC-19 | 同上 | `SdkHeaderExporter.AllocateMemberName` | `Color Color; Color tint;` 編譯錯誤 | S | r | OPEN |
 | SYNC-20 | UE CeInjectScriptGenerator §0.5 | `ce_table_bootstrap.lua` | 同一遊戲第二次啟用會因檔案鎖定而失敗 | S | r | OPEN |
@@ -45,7 +45,7 @@
 | ID | 項目 | 兩種做法 | Status |
 |---|---|---|---|
 | SYNC-24 | 取消勾選 bridge（UE `22a95b91`） | 現況：一律停掉 pipe（等於總開關）。UE：只關掉這一列自己啟動的東西 | OPEN |
-| SYNC-25 | 推送 mono／AOB 腳本時是否自動勾選（UE `1f9cf2ef`） | 現況：自動勾選。UE：預設不勾選 | OPEN |
+| SYNC-25 | 推送 mono／AOB 腳本時是否自動勾選（UE `1f9cf2ef`） | 現況：自動勾選。UE：預設不勾選 | FIXED：預設不勾選 |
 
 ## 值得做的改進（不是缺陷）
 

@@ -24,6 +24,23 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — AOBMaker answers are read, and "Copied" means copied `[SIBLING-SYNC-2026-11-29]`
+
+- **SYNC-01** A refused `GenerateAob` is shown: `Rejected:` with the same-elevation advice, `Not code:` and the rest named, in the
+  status line and as a warning above `[ENABLE]`. It used to fall back to the prologue pattern with a green chip.
+- **SYNC-02**, **SYNC-03** Every AOBMaker call returns a typed result: unreachable, busy, refused with the plugin's text, timed
+  out with "the record may exist", and whether CE really enabled the record. Deadlines are 5 s for navigation, 15 s for a
+  create and 60 s with activation; nothing is retried. Everything used to read "pipe unavailable".
+- **SYNC-06** All exchanges go through one gate and each owns its stream, so a refresh cannot cut an inject.
+- **SYNC-13** A failed clipboard write says so; the copy is tried three times.
+- **SYNC-17** A `System.String` field reaches CE as a working record through the record tree (plugin v20260813 or newer); an older
+  plugin gets CE XML on the clipboard and is told so. The record tree has no read-only form, so that row warns in its text.
+- **SYNC-25** Pushed scripts are created unticked; the checkbox is remembered.
+- **Tests:** `build.cmd test`: C# 1412, the rest unchanged (golden over seven samples included). The red run was seen for
+  SYNC-06 only. Nothing was run in CE or AOBMaker; the pipe tests use fake servers.
+
+-----
+
 ## 2026-11-29 (no build change) — Golden samples live in the private repository `[GOLDEN-SAMPLES-2026-11-29]`
 
 - **Why:** a golden entry is keyed by the hashes of the game's files, so an update of the game, or a move, left it with
