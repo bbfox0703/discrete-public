@@ -1,5 +1,5 @@
 // runtime_core_test.cpp — offline tests of the runtime-independent logic behind
-// field xrefs, method invocation, the address finders and the poisoned-runtime
+// field xrefs, method invocation, the address finders and the runtime-fault
 // gate. Linked into discrete_dll_test; see runtime_core_test.h.
 
 #include "runtime_core_test.h"
@@ -350,7 +350,7 @@ void Test_BR5_OpenGenericGuard() {
     CHECK(!IsOpenGenericMethod(ExportAnswer::Unbound, false));
 }
 
-// ------------------------------------------------------- poisoned-runtime gate
+// ------------------------------------------------------- runtime-fault gate
 
 // Every command constant of MagicStrings.h, read from the header itself so that
 // a command added later is covered without touching this test.
@@ -373,7 +373,7 @@ std::vector<std::string> AllCommands() {
     return out;
 }
 
-void Test_BR6_PoisonedGateOverHandlerTable() {
+void Test_BR6_RuntimeFaultGateOverHandlerTable() {
     using namespace Discrete;
     using Handler = std::function<nlohmann::json(const nlohmann::json&)>;
     const std::vector<std::string> cmds = AllCommands();
@@ -683,7 +683,7 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR3_ThreadStaticReread();
     Test_BR4_BR7_DynamicKlassMemo();
     Test_BR5_OpenGenericGuard();
-    Test_BR6_PoisonedGateOverHandlerTable();
+    Test_BR6_RuntimeFaultGateOverHandlerTable();
     Test_BR8_NullableAndPointerRoutes();
     Test_BR10_PagedSweep();
     Test_BR12_LongKlassNames();

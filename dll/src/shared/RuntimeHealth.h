@@ -16,14 +16,14 @@
 namespace Discrete::RuntimeHealth {
 
 namespace detail {
-inline std::atomic<bool>          g_poisoned{false};
+inline std::atomic<bool>          g_faulted{false};
 inline std::atomic<const char*>   g_operation{nullptr};
 inline std::atomic<unsigned long> g_exceptionCode{0ul};
 inline std::atomic<unsigned long> g_faultCount{0ul};
 }  // namespace detail
 
 struct Snapshot {
-    bool          poisoned      = false;
+    bool          faulted       = false;
     const char*   operation     = "";
     unsigned long exceptionCode = 0ul;
     unsigned long faultCount    = 0ul;
@@ -43,16 +43,16 @@ inline void MarkRuntimeFault(const char* operation, unsigned long exceptionCode)
             expected, op, std::memory_order_acq_rel, std::memory_order_acquire)) {
         detail::g_exceptionCode.store(exceptionCode, std::memory_order_release);
     }
-    detail::g_poisoned.store(true, std::memory_order_release);
+    detail::g_faulted.store(true, std::memory_order_release);
 }
 
-inline bool IsPoisoned() noexcept {
-    return detail::g_poisoned.load(std::memory_order_acquire);
+inline bool HasFaulted() noexcept {
+    return detail::g_faulted.load(std::memory_order_acquire);
 }
 
 inline Snapshot GetSnapshot() noexcept {
     Snapshot s{};
-    s.poisoned      = detail::g_poisoned.load(std::memory_order_acquire);
+    s.faulted      = detail::g_faulted.load(std::memory_order_acquire);
     const char* op  = detail::g_operation.load(std::memory_order_acquire);
     s.operation     = (op != nullptr) ? op : "";
     s.exceptionCode = detail::g_exceptionCode.load(std::memory_order_acquire);
@@ -62,7 +62,7 @@ inline Snapshot GetSnapshot() noexcept {
 
 inline std::string FormatReason() {
     const Snapshot s = GetSnapshot();
-    if (!s.poisoned) return {};
+    if (!s.faulted) return {};
     char buf[256];
     ::_snprintf_s(buf, sizeof(buf), _TRUNCATE,
                   "SEH fault 0x%08lX inside %s (count=%lu); runtime locks may be leaked — restart the game",
@@ -74,7 +74,7 @@ inline std::string FormatReason() {
 
 // Offline unit-test hook only.
 inline void ResetForTests() noexcept {
-    detail::g_poisoned.store(false, std::memory_order_release);
+    detail::g_faulted.store(false, std::memory_order_release);
     detail::g_operation.store(nullptr, std::memory_order_release);
     detail::g_exceptionCode.store(0ul, std::memory_order_release);
     detail::g_faultCount.store(0ul, std::memory_order_release);

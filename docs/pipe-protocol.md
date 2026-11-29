@@ -69,7 +69,7 @@ Error codes raised by the dispatcher itself:
 
 **Handler-level errors (`result.error`):** Once a command dispatches to its
 handler, business/runtime failures (e.g. runtime not resolved, class not found,
-bad arg value, runtime poisoned) are returned inside `result` with an
+bad arg value, runtime faulted) are returned inside `result` with an
 `"error": "<message>"` string field rather than an envelope `error`. Every
 typed result DTO in `ProtocolModels.cs` exposes `Error` so callers can always
 inspect handler-level failures alongside envelope errors:
@@ -81,7 +81,7 @@ inspect handler-level failures alongside envelope errors:
 When you get `result.error`, the rest of the result object may carry partial
 context (e.g. `step`, `address`, `trace` for `resolvePointer`).
 
-**Poisoned runtime:** when a memory fault unwound out of a Mono / IL2CPP call that
+**Runtime fault:** when a memory fault unwound out of a Mono / IL2CPP call that
 may have held a runtime lock, every command that could enter the runtime again is
 refused before its handler runs, so that no pipe slot blocks on a lock nobody
 releases:
@@ -95,8 +95,8 @@ Still answered: raw memory access, sessions that only re-read memory
 (`refineValueScan`, `refineGroupScan`, `end*`, `snapshotEnd`), `cancelScan`, the
 symbol map, the dispatcher and keep-foreground commands, the offline
 `il2cppGetMetadata*` family, `ping`, and `handshake` — which then carries
-`runtime_poisoned: true`, `runtime_fault_reason`, and the last known
-`assemblies_count`. The list is `kCommandsSafeWhenPoisoned` in
+`runtime_faulted: true`, `runtime_fault_reason`, and the last known
+`assemblies_count`. The list is `kCommandsSafeAfterFault` in
 `dll/src/shared/RuntimeGate.h`; a command that is not on it is gated. Only
 restarting the game clears the state.
 

@@ -24,6 +24,20 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — The runtime-fault latch loses the word "poisoned" `[RUNTIME-FAULT-NAMING-2026-11-29]`
+
+- **Why:** the repo is public, and "poison" is the word the removed anti-tamper used (the hash self-check and the offset
+  poison left with it on 2026-11-14). The maintainer asked that no poisoned code remain.
+- **Checked:** no self-check, hash slot, decoy, perturbation or anti-debug code is left in `dll`, `ui`, `scripts`, `tools` or the
+  build files; the only checksum is the SHA-256 of the release zip in `release.yml`.
+- **What changes:** names only. The safety latch that answers "restart the game" after a runtime call faulted is
+  `RuntimeHealth::HasFaulted`, `kCommandsSafeAfterFault` and, on the wire, `handshake.runtime_faulted` (was
+  `runtime_poisoned`; no reader of the old key exists outside this repo's own UI). UI comments that used the word for a
+  clobbered window size say so.
+- `AobPatternStats` reads `absAddr`.
+
+-----
+
 ## 2026-11-29 (no build change) — Mono / IL2CPP backends: the block B residuals `[AUDIT-RESIDUAL-B-2026-11-29]`
 
 - **B-R1** IL2CPP field xref follows chained `.pdata` entries to the primary function and scans every fragment; hits behind a

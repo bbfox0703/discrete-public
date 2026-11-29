@@ -153,7 +153,7 @@
   "ui/UnityDumpUI.Core/Services/InstanceFieldClassifier.cs": 2,
   "ui/UnityDumpUI.Core/Services/PipeClient.cs": 9,
   "ui/UnityDumpUI.Core/Services/PlayerLocator.cs": 5,
-  "ui/UnityDumpUI.Core/Services/ProtocolModels.cs": 51,
+  "ui/UnityDumpUI.Core/Services/ProtocolModels.cs": 50,
   "ui/UnityDumpUI.Core/Services/RawJsonStringConverter.cs": 2,
   "ui/UnityDumpUI.Core/Services/SceneEnumerator.cs": 12,
   "ui/UnityDumpUI.Core/Services/SetFieldValueFactory.cs": 2,

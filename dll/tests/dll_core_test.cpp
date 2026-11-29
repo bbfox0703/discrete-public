@@ -2134,27 +2134,27 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
 }
 
 // ============================================================================
-// B-M6 + B-M7 + B-M11 — RuntimeHealth poison latch, SEH-safe PE / stripped-page
+// B-M6 + B-M7 + B-M11 — RuntimeHealth fault latch, SEH-safe PE / stripped-page
 // chunked scanning, and unified MonoVTable domain header validation
 // ============================================================================
 void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
-    // 1. B-M6: RuntimeHealth poison latch preserves first root-cause op, counts
+    // 1. B-M6: RuntimeHealth fault latch preserves first root-cause op, counts
     //    subsequent faults, formats actionable restart message, and resets cleanly.
     {
         using namespace Discrete::RuntimeHealth;
         ResetForTests();
-        CHECK(!IsPoisoned());
+        CHECK(!HasFaulted());
         CHECK(FormatReason().empty());
 
         // A C++ exception unwinds properly, so it never latches.
         MarkRuntimeFault("il2cpp_class_from_il2cpp_type", Discrete::Seh::kCppExceptionCode);
-        CHECK(!IsPoisoned());
+        CHECK(!HasFaulted());
         CHECK(GetSnapshot().faultCount == 0ul);
 
         MarkRuntimeFault("mono_class_vtable", EXCEPTION_ACCESS_VIOLATION);
-        CHECK(IsPoisoned());
+        CHECK(HasFaulted());
         auto s1 = GetSnapshot();
-        CHECK(s1.poisoned);
+        CHECK(s1.faulted);
         CHECK(std::strcmp(s1.operation, "mono_class_vtable") == 0);
         CHECK(s1.exceptionCode == EXCEPTION_ACCESS_VIOLATION);
         CHECK(s1.faultCount == 1ul);
@@ -2170,7 +2170,7 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         CHECK(s2.faultCount == 2ul);
 
         ResetForTests();
-        CHECK(!IsPoisoned());
+        CHECK(!HasFaulted());
     }
 
     // 2. B-M7: SafePeScan reads current process PE header safely, rejects

@@ -81,7 +81,7 @@ public class WindowRestoreStateTests
         var s = new WindowRestoreState();
         s.Seed(new PixelPoint(120, 80), 860, 520);   // opened, Normal
 
-        // --- maximize: poisoned stash gets abandoned at commit ---
+        // --- maximize: clobbered stash gets abandoned at commit ---
         s.NoteSize(2560, 1380);
         s.NotePosition(new PixelPoint(0, 0));
         s.Commit(isNormalNow: false);
@@ -115,7 +115,7 @@ public class WindowRestoreStateTests
     public void NotePosition_OffScreen_IsRejected()
     {
         // Direct BUG 1 regression: a transition transient at a far-off top-left must not
-        // poison the stash. Without the guard, Commit would promote it into the snapshot.
+        // clobber the stash. Without the guard, Commit would promote it into the snapshot.
         var s = new WindowRestoreState();
         s.SetScreens(SinglePrimary);
         s.Seed(new PixelPoint(100, 200), 1400, 900);
@@ -165,14 +165,14 @@ public class WindowRestoreStateTests
     public void OnRestoreReapplied_ResetsPendingToCommittedNormal()
     {
         // The core BUG 1 regression at the state-machine level. A maximize leaves the
-        // maximized dims + origin poisoning the pending stash. The caller defers the
+        // maximized dims + origin clobbering the pending stash. The caller defers the
         // restore re-apply and then calls OnRestoreReapplied so a LATER commit (the
         // Background-deferred commit firing while genuinely Normal) can't promote the
-        // poisoned stash into the snapshot.
+        // clobbered stash into the snapshot.
         var s = new WindowRestoreState();
         s.Seed(new PixelPoint(100, 200), 860, 520);
 
-        // maximize: pending poisoned, commit abandoned because not Normal at commit time.
+        // maximize: pending clobbered, commit abandoned because not Normal at commit time.
         s.NoteSize(2560, 1380);
         s.NotePosition(new PixelPoint(0, 0));
         s.Commit(isNormalNow: false);
@@ -181,7 +181,7 @@ public class WindowRestoreStateTests
         s.OnRestoreReapplied();
 
         // A stray commit that NOW reads Normal must keep the original normal rect, not the
-        // maximized poison.
+        // maximized size.
         s.Commit(isNormalNow: true);
 
         Assert.Equal(new PixelPoint(100, 200), s.NormalPosition);

@@ -399,7 +399,7 @@ public sealed class TeleportService
     {
         if (_ccTypeResolved) return _ccTypeAddress;
         // Latch the cache ONLY on a clean (non-throwing) finish. Setting the flag
-        // up-front would poison the cache on a transient failure (pipe
+        // up-front would leave a wrong entry in the cache on a transient failure (pipe
         // disconnect / cancellation mid-probe): the flag would stay latched with
         // a null address, permanently disabling CharacterController detection for
         // the life of this service. On a throw we leave it unresolved so the next

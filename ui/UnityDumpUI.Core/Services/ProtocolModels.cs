@@ -69,8 +69,8 @@ public sealed class HandshakeResult
     /// snapshotBegin pre-check (>3 GB on x86 refuses the snapshot).</summary>
     [JsonPropertyName("game_private_usage")] public ulong? GamePrivateUsage { get; set; }
 
-    /// <summary>B-M6 / C-M7 — non-null when a runtime lock fault poisoned the DLL.</summary>
-    [JsonPropertyName("runtime_poisoned")]     public bool    RuntimePoisoned     { get; set; }
+    /// <summary>True when a runtime call faulted.</summary>
+    [JsonPropertyName("runtime_faulted")]     public bool    RuntimeFaulted     { get; set; }
     [JsonPropertyName("runtime_fault_reason")] public string? RuntimeFaultReason  { get; set; }
     /// <summary>E-L10 — backend-agnostic capability flag: true when managed
     /// methods have stable module-relative RVAs (supports symbol export).</summary>
@@ -1040,6 +1040,7 @@ public sealed class AobPatternStats
     [JsonPropertyName("wildcards")]    public int Wildcards    { get; set; }
     [JsonPropertyName("relBranches")]  public int RelBranches  { get; set; }
     [JsonPropertyName("ripRel")]       public int RipRel       { get; set; }
+    [JsonPropertyName("absAddr")]      public int AbsAddr      { get; set; }
 }
 
 // ---------------------------------------------------------------------------

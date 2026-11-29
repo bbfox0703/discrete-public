@@ -96,7 +96,7 @@ public partial class MainWindow : Window
         // snapshot continuously fresh while the window is Normal, via the
         // Width/Height/Position change handlers, with a deferred commit
         // (see ScheduleSnapshotCommit) that re-checks WindowState so a
-        // concurrent maximize in the same Win32 message doesn't poison it.
+        // concurrent maximize in the same Win32 message doesn't clobber it.
         PositionChanged += OnWindowPositionChanged;
         PropertyChanged += OnWindowPropertyChanged;
         // Close the IME whenever focus enters a text field, app-wide. Every input
@@ -144,7 +144,7 @@ public partial class MainWindow : Window
     // property-change order during a maximize is (Width/Height first,
     // WindowState second), so reading WindowState inside the Width/Height
     // handler still sees Normal when the values are already the maximized
-    // dimensions. Committing synchronously at that point poisons the
+    // dimensions. Committing synchronously at that point clobbers the
     // snapshot — the next restore then lands at near-maximized size. We
     // stash into _pending* and commit one dispatcher tick later at
     // Background priority; the commit re-checks WindowState and abandons
@@ -380,7 +380,7 @@ public partial class MainWindow : Window
     private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)
     {
         // Reject an off-screen / maximized-origin top-left so a transition transient can't
-        // poison the snapshot (the position twin of the size >0 guard in CommitSnapshot).
+        // clobber the snapshot (the position twin of the size >0 guard in CommitSnapshot).
         if (WindowState == WindowState.Normal && IsSnapshotPositionAcceptable(Position))
         {
             _pendingPosition = Position;
@@ -495,7 +495,7 @@ public partial class MainWindow : Window
         if (_normalHeight > 0) Height = _normalHeight;
         if (_normalPosition is { } pos) Position = pos;
         // Re-seed the stash so the Position/Size events this re-apply triggers aren't
-        // mis-read as a user move (which would thrash, or re-poison, the snapshot).
+        // mis-read as a user move (which would thrash, or re-clobber, the snapshot).
         _pendingPosition = _normalPosition ?? _pendingPosition;
         _pendingWidth    = _normalWidth;
         _pendingHeight   = _normalHeight;

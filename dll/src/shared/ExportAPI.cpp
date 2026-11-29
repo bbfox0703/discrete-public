@@ -1970,10 +1970,10 @@ json BuildHandshakeJson() {
     j["unity_version"]    = d.unityVersion ? json(*d.unityVersion) : json(nullptr);
     j["metadata_version"] = d.metadataVersion ? json(*d.metadataVersion) : json(nullptr);
 
-    // A poisoned runtime may hold the assemblies lock for ever, and handshake is
+    // A runtime that faulted may hold the assemblies lock for ever, and handshake is
     // the one answer a client needs then: report the last known count.
     static std::atomic<std::uint32_t> assembliesCount{0};
-    if (!RuntimeHealth::IsPoisoned()) {
+    if (!RuntimeHealth::HasFaulted()) {
 #if defined(DISCRETE_BACKEND_MONO)
         if (d.backend == BackendDetector::Backend::Mono && Mono::IsResolved()) {
             assembliesCount = static_cast<std::uint32_t>(Mono::EnumerateAssemblies().size());
@@ -2037,13 +2037,13 @@ void TryInstallMainThreadHookAndReport(json& j) {
         (void)Init();
     }
 #if defined(DISCRETE_BACKEND_MONO)
-    if (IsInitialized() && !RuntimeHealth::IsPoisoned() &&
+    if (IsInitialized() && !RuntimeHealth::HasFaulted() &&
         Mono::IsResolved() && !Mono::MainThreadHook::IsInstalled()) {
         (void)Mono::MainThreadHook::Install();
     }
     const bool hookInstalled = Mono::MainThreadHook::IsInstalled();
 #elif defined(DISCRETE_BACKEND_IL2CPP)
-    if (IsInitialized() && !RuntimeHealth::IsPoisoned() &&
+    if (IsInitialized() && !RuntimeHealth::HasFaulted() &&
         IL2CPP::IsResolved() && !IL2CPP::MainThreadHook::IsInstalled()) {
         (void)IL2CPP::MainThreadHook::Install();
     }
@@ -2072,8 +2072,8 @@ void RegisterCoreHandlers() {
     });
     PipeServer::RegisterHandler(MagicStrings::CmdHandshake, [](const json&) -> json {
         json j = BuildHandshakeJson();
-        if (RuntimeHealth::IsPoisoned()) {
-            j["runtime_poisoned"]     = true;
+        if (RuntimeHealth::HasFaulted()) {
+            j["runtime_faulted"]     = true;
             j["runtime_fault_reason"] = RuntimeHealth::FormatReason();
         }
         // Phase 20-MT: piggyback hook install on handshake so the dispatcher
@@ -10652,7 +10652,7 @@ int Discrete_Init() {
 #if defined(DISCRETE_BACKEND_MONO)
     Discrete::PipeServer::RegisterDisconnectHook("gc-drain", []() {
         if (!Discrete::PipeServer::CurrentClientRanHeavyRpc()) return;
-        if (Discrete::RuntimeHealth::IsPoisoned()) return;   // the GC lock may be leaked
+        if (Discrete::RuntimeHealth::HasFaulted()) return;   // the GC lock may be leaked
         const auto& r = Discrete::Mono::GetResolver();
         if (!r.resolved || r.gc_collect == nullptr) return;
         Discrete::Mono::MonoDomain* domain =
@@ -10678,7 +10678,7 @@ int Discrete_Init() {
 #elif defined(DISCRETE_BACKEND_IL2CPP)
     Discrete::PipeServer::RegisterDisconnectHook("gc-drain", []() {
         if (!Discrete::PipeServer::CurrentClientRanHeavyRpc()) return;
-        if (Discrete::RuntimeHealth::IsPoisoned()) return;   // the GC lock may be leaked
+        if (Discrete::RuntimeHealth::HasFaulted()) return;   // the GC lock may be leaked
         const auto& r = Discrete::IL2CPP::GetResolver();
         if (!r.resolved || r.gc_collect == nullptr) return;
         Discrete::IL2CPP::Il2CppDomain* domain =
