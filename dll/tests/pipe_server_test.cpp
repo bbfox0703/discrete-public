@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 using nlohmann::json;
 namespace PS = Discrete::PipeServer;
@@ -132,6 +133,9 @@ bool WaitFor(const std::atomic<int>& counter, int atLeast, DWORD timeoutMs = 100
 // "block" holds its worker until released and does not react to a cancel.
 std::atomic<int>  g_blockEntered{0};
 std::atomic<bool> g_blockRelease{false};
+// "gauge" answers like "echo" and keeps the most that ran at once.
+std::atomic<int>  g_gauge{0};
+std::atomic<int>  g_gaugeMost{0};
 // "scan" runs until it is cancelled or released.
 std::atomic<int>  g_scanEntered{0};
 std::atomic<int>  g_scanCancelled{0};
@@ -143,6 +147,14 @@ const char* g_who = "parent";
 void RegisterTestHandlers() {
     PS::RegisterHandler("who", [](const json&) -> json { return g_who; });
     PS::RegisterHandler("echo", [](const json&) -> json { return "echo"; });
+    PS::RegisterHandler("gauge", [](const json&) -> json {
+        const int now = g_gauge.fetch_add(1) + 1;
+        int most = g_gaugeMost.load();
+        while (now > most && !g_gaugeMost.compare_exchange_weak(most, now)) {}
+        ::Sleep(5);
+        g_gauge.fetch_sub(1);
+        return "echo";
+    });
     PS::RegisterHandler("throwStd", [](const json&) -> json { throw std::bad_alloc(); });
     PS::RegisterHandler("throwOther", [](const json&) -> json { throw 42; });
     PS::RegisterHandler("block", [](const json&) -> json {
@@ -409,6 +421,75 @@ void Test_OwnPipeName() {
     CHECK(child.WaitExitCode(20000) == static_cast<DWORD>(kChildExitCode));
 }
 
+// What an open of the name fails with; ERROR_SUCCESS when it succeeds.
+DWORD OpenError(const std::wstring& name) {
+    const HANDLE h = ::CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return ::GetLastError();
+    ::CloseHandle(h);
+    return ERROR_SUCCESS;
+}
+
+// The acceptor takes the last slot a moment after the client has its connection.
+bool WaitUntilRefused(const std::wstring& name) {
+    const ULONGLONG deadline = ::GetTickCount64() + 5000;
+    while (OpenError(name) == ERROR_SUCCESS) {
+        if (::GetTickCount64() >= deadline) return false;
+        ::Sleep(20);
+    }
+    return true;
+}
+
+// A client that finds no slot learns it at once: from its open, or from a connection
+// that is dropped.
+bool RefusedOrDropped(const std::wstring& name) {
+    TestClient c;
+    if (!c.Connect(name, 0)) return true;
+    const ULONGLONG t0 = ::GetTickCount64();
+    return !IsEcho(c.Call("echo", 2500)) && ::GetTickCount64() - t0 < 1000;
+}
+
+// Clients crowd both names. One that gets a connection is answered or dropped, but
+// never left waiting, and no more than the limit are served at once.
+void Test_NoClientIsLeftUnanswered(const std::wstring& name, const std::wstring& legacy) {
+    CHECK(PS::Start());
+    std::atomic<int> answered{0};
+    std::atomic<int> unanswered{0};
+    g_gaugeMost.store(0);
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> crowd;
+    for (int i = 0; i < 12; ++i) {
+        crowd.emplace_back([&, i] {
+            while (!stop.load()) {
+                TestClient c;
+                if (!c.Connect(i % 2 == 0 ? name : legacy, 0)) {
+                    ::Sleep(1);
+                    continue;
+                }
+                const ULONGLONG t0 = ::GetTickCount64();
+                if (IsEcho(c.Call("gauge", 3000))) {
+                    answered.fetch_add(1);
+                } else if (::GetTickCount64() - t0 > 2000) {
+                    unanswered.fetch_add(1);
+                }
+            }
+        });
+    }
+    ::Sleep(3000);
+    stop.store(true);
+    for (std::thread& t : crowd) t.join();
+    CHECK(answered.load() > 50);
+    CHECK(unanswered.load() == 0);
+    CHECK(g_gaugeMost.load() >= 2 && g_gaugeMost.load() <= 4);
+    CHECK(WaitUntil([] { return PS::ActiveClientCount() == 0; }, 5000));
+    for (const std::wstring& n : {name, legacy}) {
+        TestClient c;
+        CHECK(c.Connect(n, 5000));
+        CHECK(IsEcho(c.Call("echo")));
+    }
+    PS::Stop();
+}
+
 // Both names lead to the same handlers, the same client limit and the same owners.
 void Test_TwoNames(const std::wstring& name, const std::wstring& legacy) {
     PS::Testing::SetPipeNames(name.c_str(), legacy.c_str());
@@ -429,40 +510,55 @@ void Test_TwoNames(const std::wstring& name, const std::wstring& legacy) {
         CHECK(PS::ActiveClientCount() == 0);
     }
 
-    // Four clients of one name use every slot: a client of the other name is served
-    // when one of them leaves.
-    CHECK(PS::Start());
-    TestClient held[4];
-    for (TestClient& c : held) {
-        CHECK(c.Connect(name, 5000));
-        CHECK(IsEcho(c.Call("echo")));
+    // Four clients of one name use every slot: both names then refuse an open, and
+    // both stay this process's.
+    for (const auto& [taken, other] : {std::pair(name, legacy), std::pair(legacy, name)}) {
+        CHECK(PS::Start());
+        TestClient held[4];
+        for (TestClient& c : held) {
+            CHECK(c.Connect(taken, 5000));
+            CHECK(IsEcho(c.Call("echo")));
+        }
+        // The first client to come after that, with nobody before it on either name.
+        CHECK(RefusedOrDropped(other));
+        CHECK(RefusedOrDropped(taken));
+        ::Sleep(300);
+        CHECK(OpenError(other) == ERROR_PIPE_BUSY);
+        CHECK(OpenError(taken) == ERROR_PIPE_BUSY);
+        CHECK(PS::ActiveClientCount() == 4);
+        CHECK(PS::OwnsPipeName());
+        CHECK(PS::OwnsLegacyPipeName());
+        CHECK(CreateForeignInstance(other) == INVALID_HANDLE_VALUE);
+        CHECK(CreateForeignInstance(taken) == INVALID_HANDLE_VALUE);
+
+        // A freed slot is offered on either name, and taken once.
+        held[0].Close();
+        TestClient late;
+        CHECK(late.Connect(other, 5000));
+        CHECK(IsEcho(late.Call("echo")));
+        CHECK(WaitUntilRefused(taken));
+        CHECK(WaitUntilRefused(other));
+        late.Close();
+        CHECK(held[0].Connect(taken, 5000));
+        CHECK(IsEcho(held[0].Call("echo")));
+        CHECK(RefusedOrDropped(other));
+
+        const ULONGLONG t0 = ::GetTickCount64();
+        PS::Stop();   // prompt with a parked instance
+        CHECK(::GetTickCount64() - t0 < 1500);
+        CHECK(PS::ActiveClientCount() == 0);
+        for (TestClient& c : held) c.Close();
+        CHECK(OpenError(name) == ERROR_FILE_NOT_FOUND);
+        CHECK(OpenError(legacy) == ERROR_FILE_NOT_FOUND);
+        // Every slot came back.
+        CHECK(PS::Start());
+        for (TestClient& c : held) {
+            CHECK(c.Connect(other, 5000));
+            CHECK(IsEcho(c.Call("echo")));
+        }
+        PS::Stop();
     }
-    TestClient waiting;
-    CHECK(waiting.Connect(legacy, 5000));
-    CHECK(waiting.Send(json{{"id", 1}, {"cmd", "echo"}}.dump()));
-    CHECK(waiting.ReadLine(500).empty());
-    CHECK(PS::ActiveClientCount() == 4);
-    held[0].Close();
-    CHECK(IsEcho(TestClient::Parse(waiting.ReadLine(5000))));
-    CHECK(WaitUntil([] { return PS::ActiveClientCount() == 4; }, 5000));
-    // A stop does not wait for a client that is still queued.
-    TestClient queued;
-    CHECK(queued.Connect(legacy, 5000));
-    const ULONGLONG t0 = ::GetTickCount64();
-    PS::Stop();
-    CHECK(::GetTickCount64() - t0 < 1500);
-    CHECK(PS::ActiveClientCount() == 0);
-    for (TestClient& c : held) c.Close();
-    waiting.Close();
-    queued.Close();
-    // Every slot came back.
-    CHECK(PS::Start());
-    for (TestClient& c : held) {
-        CHECK(c.Connect(legacy, 5000));
-        CHECK(IsEcho(c.Call("echo")));
-    }
-    PS::Stop();
-    for (TestClient& c : held) c.Close();
+    Test_NoClientIsLeftUnanswered(name, legacy);
 
     // cancelScan through one name reaches the caller's scan on the other.
     g_scanEntered.store(0);

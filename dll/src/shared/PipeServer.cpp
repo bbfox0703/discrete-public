@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cwchar>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -44,9 +45,52 @@ std::atomic<bool> g_running{false};
 // never closed: client workers wait on it without synchronization and can
 // outlive the drain in Stop().
 HANDLE g_stopEvent = nullptr;
-// Semaphore over the clients served at a time, whichever name they came in by.
-// Same lifetime as g_stopEvent.
-HANDLE g_clientSlots = nullptr;
+// The clients served at a time, whichever name they came in by.
+//
+// The limit is on all names together, and an instance is offered only while a slot is
+// free: a client that cannot be served is refused at its open, as a full pipe refuses
+// it. Connected and left unanswered, a client without a read timeout would hang.
+constexpr int kMaxClients = 4;
+
+// Counts the slots and shows the count to waiting acceptors: exactly one of the two
+// manual-reset events is signalled. They have the lifetime of g_stopEvent.
+class ClientSlots {
+public:
+    // Creates the events on the first call.
+    bool Init() noexcept {
+        if (freeEvent_ == nullptr) freeEvent_ = ::CreateEventW(nullptr, TRUE, TRUE, nullptr);
+        if (fullEvent_ == nullptr) fullEvent_ = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        return freeEvent_ != nullptr && fullEvent_ != nullptr;
+    }
+    HANDLE FreeEvent() const noexcept { return freeEvent_; }
+    HANDLE FullEvent() const noexcept { return fullEvent_; }
+
+    bool TryAcquire() noexcept {
+        ::AcquireSRWLockExclusive(&lock_);
+        const bool got = used_ < kMaxClients;
+        if (got && ++used_ == kMaxClients) {
+            ::ResetEvent(freeEvent_);
+            ::SetEvent(fullEvent_);
+        }
+        ::ReleaseSRWLockExclusive(&lock_);
+        return got;
+    }
+    void Release() noexcept {
+        ::AcquireSRWLockExclusive(&lock_);
+        --used_;
+        ::ResetEvent(fullEvent_);
+        ::SetEvent(freeEvent_);
+        ::ReleaseSRWLockExclusive(&lock_);
+    }
+
+private:
+    SRWLOCK lock_ = SRWLOCK_INIT;
+    int     used_ = 0;
+    HANDLE  freeEvent_ = nullptr;
+    HANDLE  fullEvent_ = nullptr;
+};
+
+ClientSlots g_slots;
 // In-flight per-client workers. Incremented on the acceptor thread before the
 // worker is detached and decremented as the worker's last act, so once the
 // acceptors are gone the count covers every live worker.
@@ -130,7 +174,7 @@ private:
     Endpoint* endpoint_;
 };
 
-// One slot of g_clientSlots, given back on destruction.
+// One slot of g_slots, given back on destruction.
 class ClientSlot {
 public:
     ClientSlot() noexcept = default;
@@ -138,14 +182,12 @@ public:
     ClientSlot& operator=(ClientSlot&&) = delete;
     ~ClientSlot() noexcept { Release(); }
 
-    // Waits for a free slot. False when the server was stopped first.
-    bool Acquire() noexcept {
-        HANDLE waits[2] = { g_stopEvent, g_clientSlots };
-        held_ = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1;
+    bool TryAcquire() noexcept {
+        held_ = g_slots.TryAcquire();
         return held_;
     }
     void Release() noexcept {
-        if (std::exchange(held_, false)) ::ReleaseSemaphore(g_clientSlots, 1, nullptr);
+        if (std::exchange(held_, false)) g_slots.Release();
     }
 
 private:
@@ -483,11 +525,6 @@ void ClientWorker(PipeInstance pipe, ClientSlot slot, std::uint64_t clientId) no
 // each accepted client gets its own worker thread and the acceptor goes straight
 // back to offering the next instance. Handlers are read-mostly; the worst race
 // between two of them is a duplicate cache fill.
-//
-// The limit is on the clients of all names together. A client that gets an instance
-// of one name while those of another use every slot is connected, and served as soon
-// as a slot is free.
-constexpr DWORD kMaxClients = 4;
 constexpr DWORD kMaxPipeInstances = kMaxClients;   // per name
 
 constexpr DWORD kRetryMinMs = 250;
@@ -519,39 +556,49 @@ private:
     std::size_t   suppressed_ = 0;
 };
 
-// Waits for a client on `pipe`. False when none came: stop, or a failed wait.
-bool WaitForClient(HANDLE pipe) {
+enum class Offer {
+    Client,      // a client is connected
+    Withdrawn,   // none came before the server was stopped or the slots ran out
+    Gone,        // one came and left again
+    Failed,
+};
+
+// Offers `pipe` to clients until one connects, the slots run out or the server is
+// stopped.
+Offer OfferInstance(HANDLE pipe) {
     OVERLAPPED ov{};
     ov.hEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (ov.hEvent == nullptr) {
         LogPipe("CreateEventW failed in the acceptor");
         WaitOrStop(100);
-        return false;
+        return Offer::Failed;
     }
 
-    bool ready = false;
+    Offer result = Offer::Failed;
     if (::ConnectNamedPipe(pipe, &ov)) {
-        ready = true;
+        result = Offer::Client;
     } else {
         const DWORD err = ::GetLastError();
         if (err == ERROR_PIPE_CONNECTED) {
-            ready = true;
+            result = Offer::Client;
+        } else if (err == ERROR_NO_DATA) {
+            result = Offer::Gone;
         } else if (err == ERROR_IO_PENDING) {
-            HANDLE waits[2] = { ov.hEvent, g_stopEvent };
-            const DWORD which = ::WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+            HANDLE waits[3] = { ov.hEvent, g_stopEvent, g_slots.FullEvent() };
+            const DWORD which = ::WaitForMultipleObjects(3, waits, FALSE, INFINITE);
+            // CancelIoEx is asynchronous: wait until the kernel is done with the
+            // stack-resident OVERLAPPED. A client may have won against the cancel.
+            if (which != WAIT_OBJECT_0) ::CancelIoEx(pipe, &ov);
             DWORD bytes = 0;
-            if (which == WAIT_OBJECT_0) {
-                ready = ::GetOverlappedResult(pipe, &ov, &bytes, FALSE) != FALSE;
-            } else {
-                // CancelIoEx is asynchronous: wait until the kernel is done with
-                // the stack-resident OVERLAPPED.
-                ::CancelIoEx(pipe, &ov);
-                ::GetOverlappedResult(pipe, &ov, &bytes, TRUE);
+            if (::GetOverlappedResult(pipe, &ov, &bytes, TRUE)) {
+                result = Offer::Client;
+            } else if (which != WAIT_OBJECT_0) {
+                result = Offer::Withdrawn;
             }
         }
     }
     ::CloseHandle(ov.hEvent);
-    return ready;
+    return result;
 }
 
 void SpawnClientWorker(PipeInstance pipe, ClientSlot slot) {
@@ -577,23 +624,54 @@ void AcceptLoop(Endpoint& endpoint) {
     ThrottledFailureLog failures;
     bool refusalLogged = false;
     DWORD retryMs = kRetryMinMs;
+    // The instance for the next client. While no slot is free it is kept parked:
+    // disconnected, so that nobody can open it, and the name stays this process's.
+    std::optional<PipeInstance> next;
 
     while (g_running.load()) {
+        HANDLE freeOrStop[2] = { g_stopEvent, g_slots.FreeEvent() };
+        const bool full = ::WaitForSingleObject(g_slots.FreeEvent(), 0) != WAIT_OBJECT_0;
+        if (full) {
+            if (next) ::DisconnectNamedPipe(next->Get());
+            // Without any instance one has to be made all the same, for the name.
+            if (next || endpoint.openInstances.load(std::memory_order_acquire) > 0) {
+                ::WaitForMultipleObjects(2, freeOrStop, FALSE, INFINITE);
+                continue;
+            }
+        }
+        if (next) {
+            const Offer offer = OfferInstance(next->Get());
+            ClientSlot slot;
+            if (offer == Offer::Client && g_running.load() && slot.TryAcquire()) {
+                PipeInstance pipe = std::move(*next);
+                next.reset();
+                SpawnClientWorker(std::move(pipe), std::move(slot));
+            } else if (offer == Offer::Failed) {
+                next.reset();
+            } else {
+                // Also a client that took the other name's last slot's place: it is
+                // refused here, and not connected and left waiting.
+                ::DisconnectNamedPipe(next->Get());
+            }
+            continue;
+        }
+
         // FILE_FLAG_FIRST_PIPE_INSTANCE while this process owns no instance: the
         // name is then either free or someone else's, and it must not be shared
         // with another process. The legacy name belongs to whichever game came
         // first, and nothing restarts this server, so a refusal is retried for as
         // long as the server is meant to run.
         const bool firstInstance = endpoint.openInstances.load(std::memory_order_acquire) == 0;
-        PipeInstance pipe(::CreateNamedPipeW(
+        const HANDLE created = ::CreateNamedPipeW(
             endpoint.name.load(),
             Discrete::PipeSecurity::MakePipeOpenMode(firstInstance),
             Discrete::PipeSecurity::MakePipeMode(),
             kMaxPipeInstances,
-            kPipeBufferSize, kPipeBufferSize, 0, pipeSec.Get()), endpoint);
-        const DWORD err = pipe.Valid() ? ERROR_SUCCESS : ::GetLastError();
+            kPipeBufferSize, kPipeBufferSize, 0, pipeSec.Get());
+        const DWORD err = created != INVALID_HANDLE_VALUE ? ERROR_SUCCESS : ::GetLastError();
+        if (err == ERROR_SUCCESS) next.emplace(created, endpoint);
         ::SetEvent(endpoint.firstInstanceEvent);
-        if (!pipe.Valid()) {
+        if (!next) {
             std::string msg = std::string(endpoint.label) + " pipe: CreateNamedPipeW failed: " +
                               std::to_string(err);
             const bool refused = firstInstance && err == ERROR_ACCESS_DENIED;
@@ -606,20 +684,15 @@ void AcceptLoop(Endpoint& endpoint) {
             if (!refused || !refusalLogged) failures.Report(msg);
             refusalLogged = refused;
             // A full pipe frees up whenever a client leaves, so it is not backed off.
-            const bool full = err == ERROR_PIPE_BUSY;
-            WaitOrStop(full ? kRetryMinMs : retryMs);
-            retryMs = full ? kRetryMinMs : (std::min)(retryMs * 2, kRetryMaxMs);
+            const bool busy = err == ERROR_PIPE_BUSY;
+            WaitOrStop(busy ? kRetryMinMs : retryMs);
+            retryMs = busy ? kRetryMinMs : (std::min)(retryMs * 2, kRetryMaxMs);
             continue;
         }
         if (refusalLogged) LogPipe(endpoint.label, " pipe: the name is ours now");
         failures.Reset();
         refusalLogged = false;
         retryMs = kRetryMinMs;
-
-        if (!WaitForClient(pipe.Get())) continue;
-        ClientSlot slot;
-        if (!slot.Acquire() || !g_running.load()) break;
-        SpawnClientWorker(std::move(pipe), std::move(slot));
     }
 }
 
@@ -748,10 +821,7 @@ bool Start() {
         !EnsureEvent(g_legacy.firstInstanceEvent)) {
         return false;
     }
-    if (g_clientSlots == nullptr) {
-        g_clientSlots = ::CreateSemaphoreW(nullptr, kMaxClients, kMaxClients, nullptr);
-        if (g_clientSlots == nullptr) return false;
-    }
+    if (!g_slots.Init()) return false;
     ChooseNames();
     ::ResetEvent(g_stopEvent);
     ::ResetEvent(g_own.firstInstanceEvent);

@@ -37,8 +37,11 @@ this. `Discrete_IsPipeListening` answers for the own name,
 `Discrete_IsLegacyPipeListening` for the legacy one; a DLL without the latter export
 has the legacy name only.
 
-The client limit is shared: when the clients of one name hold every slot, a client of
-the other name is connected and its first request is answered when a slot frees up.
+The client limit is shared, and an instance is offered only while a slot is free: with
+every slot taken, an open of either name fails with `ERROR_PIPE_BUSY`, as a full pipe's
+does. Two clients that go for the last slot through the two names at the same moment
+may both get a connection; one of them is dropped at once. No client is connected and
+left waiting.
 
 Open from PowerShell:
 

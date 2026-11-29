@@ -154,7 +154,9 @@ conditionally compiles the Mono or IL2CPP arm based on the
   instance of each is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, under the same
   user + SYSTEM security descriptor. See
   [pipe-protocol.md](pipe-protocol.md#pipe-names).
-- **Clients**: `kMaxClients` at a time, counted over both names (`ClientSlot`).
+- **Clients**: `kMaxClients` at a time, counted over both names (`ClientSlots`). While
+  none is free, each acceptor parks its spare instance with `DisconnectNamedPipe`: it
+  cannot be opened, and the name stays this process's.
 - **IO model**: overlapped IO, one worker thread per client. Each connection
   is single-threaded — pipe handlers run sequentially per connection.
 - **Wire format**: newline-delimited JSON. Request:
