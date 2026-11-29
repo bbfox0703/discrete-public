@@ -12,6 +12,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.ViewModels;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.Views;
 
@@ -763,27 +764,10 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Write text to the system clipboard via the top-level's Clipboard.
-    /// Wired into AssemblyBrowserViewModel for the "Copy CE XML"
-    /// / "Copy CE field" commands.
+    /// False = the clipboard kept its previous content.
     /// </summary>
-    private async Task CopyToClipboardAsync(string text)
-    {
-        // Avalonia 12: the legacy DataObject / DataFormats / SetDataObjectAsync
-        // surface is gone. The single supported writer is
-        // IClipboard.SetDataAsync(IAsyncDataTransfer) — wrap a single text
-        // DataTransferItem in a DataTransfer and hand it over.
-        var clipboard = Clipboard;
-        if (clipboard is null) return;
-        var item = new DataTransferItem();
-        item.Set(DataFormat.Text, text);
-        var transfer = new DataTransfer();
-        transfer.Add(item);
-        // SetDataAsync can throw when the clipboard is locked by another process
-        // (clipboard managers, RDP). Swallow — a failed copy is non-destructive
-        // and retryable; letting it escape an async void handler crashes the app.
-        try { await clipboard.SetDataAsync(transfer); }
-        catch { /* clipboard busy/locked — ignore */ }
-    }
+    private Task<bool> CopyToClipboardAsync(string text) =>
+        ClipboardWriter.TrySetTextAsync(Clipboard, text);
 
     /// <summary>Double-clicking a SPC result row pushes
     /// the instance address into the Inspector cross-tab handoff
@@ -1240,11 +1224,6 @@ public partial class MainWindow : Window
         if (row is null) return;
 
         var bridge = vm.AobMaker;
-        if (bridge is null || !bridge.IsAvailable)
-        {
-            browser.ErrorMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded, then retry.";
-            return;
-        }
 
         string asm = browser.SelectedAssembly.Name;
         string ns  = browser.SelectedClass.Namespace;
@@ -1298,10 +1277,9 @@ public partial class MainWindow : Window
             }
         }
 
-        bool ok = await bridge
-            .NavigateDisassemblerAsync(addr, System.Threading.CancellationToken.None)
-            .ConfigureAwait(true);
-        if (ok)
+        UnityDumpUI.Core.Services.AobMakerResult went =
+            await bridge.NavigateDisassemblerAsync(addr).ConfigureAwait(true);
+        if (went.Ok)
         {
             browser.ErrorMessage = null;
             vm.Logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
@@ -1309,8 +1287,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            browser.ErrorMessage =
-                "Couldn't reach CE's disassembler — open CE with the AOBMaker plugin loaded, then retry.";
+            browser.ErrorMessage = $"CE disassembler: {went.DescribeFailure()}";
         }
     }
 
@@ -1371,7 +1348,11 @@ public partial class MainWindow : Window
             // / "Push aobscan to CE" route through GenerateAob for a unique AOB.
             aobMakerApp: vm.AobMakerApp,
             // "Copy: register (sig-match)" is gated on the experimental opt-in.
-            experimentalEnabled: vm.ExperimentalEnabled);
+            experimentalEnabled: vm.ExperimentalEnabled,
+            autoActivateInCe: vm.PushAutoActivate)
+        {
+            AutoActivateChanged = value => vm.PushAutoActivate = value,
+        };
     }
 
     /// <summary>
@@ -1466,10 +1447,7 @@ public partial class MainWindow : Window
         target ??= browser.SelectedClass;
         if (target is null) return;
 
-        if (browser.CopyToClipboardAsync is { } copy)
-        {
-            await copy(target.DisplayName).ConfigureAwait(true);
-        }
+        await CopyBrowserTextAsync(target.DisplayName).ConfigureAwait(true);
     }
 
     // Class Pivot overhaul Wave D — "Pivot this class…" from the Browser class
@@ -1516,10 +1494,8 @@ public partial class MainWindow : Window
     {
         if (DataContext is not MainWindowViewModel vm) return;
         if (text is null) return;
-        if (vm.Browser.CopyToClipboardAsync is { } copy)
-        {
-            await copy(text).ConfigureAwait(true);
-        }
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
+            () => vm.Browser.ErrorMessage, e => vm.Browser.ErrorMessage = e).ConfigureAwait(true);
     }
 
     // Browser Fields tab per-cell copy. Single-select only; multi-select
@@ -1591,10 +1567,8 @@ public partial class MainWindow : Window
         targetInstance ??= inspector.SelectedInstance;
         if (targetInstance is null) return;
 
-        if (inspector.CopyToClipboardAsync is { } copy)
-        {
-            await copy(targetInstance.Address).ConfigureAwait(true);
-        }
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, targetInstance.Address,
+            () => inspector.ErrorMessage, e => inspector.ErrorMessage = e).ConfigureAwait(true);
     }
 
     /// <summary>
@@ -1955,25 +1929,39 @@ public partial class MainWindow : Window
         if (row is not null) vm.ValueSearch.Activate(row);
     }
 
+    private async Task CopyValueSearchTextAsync(string text)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
+            () => vm.ValueSearch.ErrorMessage, e => vm.ValueSearch.ErrorMessage = e).ConfigureAwait(true);
+    }
+
+    private async Task CopySnapshotTextAsync(string text)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
+            () => vm.Snapshot.ErrorMessage, e => vm.Snapshot.ErrorMessage = e).ConfigureAwait(true);
+    }
+
     private async void OnValueSearchCopyInstanceAddr(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<ValueSearchRow>(sender, this.FindControl<DataGrid>("ValueSearchGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.InstanceAddr);
+        await CopyValueSearchTextAsync(row.InstanceAddr);
     }
 
     private async void OnValueSearchCopyFieldAddr(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<ValueSearchRow>(sender, this.FindControl<DataGrid>("ValueSearchGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.Address);
+        await CopyValueSearchTextAsync(row.Address);
     }
 
     private async void OnValueSearchCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<ValueSearchRow>(sender, this.FindControl<DataGrid>("ValueSearchGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.ClassDisplay);
+        await CopyValueSearchTextAsync(row.ClassDisplay);
     }
 
     // -----------------------------------------------------------------------
@@ -1998,14 +1986,14 @@ public partial class MainWindow : Window
     {
         var row = ResolveDataGridRow<GroupCandidateRow>(sender, this.FindControl<DataGrid>("GroupResultsGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.InstanceAddr);
+        await CopyValueSearchTextAsync(row.InstanceAddr);
     }
 
     private async void OnGroupCandidateCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<GroupCandidateRow>(sender, this.FindControl<DataGrid>("GroupResultsGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.ClassDisplay);
+        await CopyValueSearchTextAsync(row.ClassDisplay);
     }
 
     // -----------------------------------------------------------------------
@@ -2047,21 +2035,21 @@ public partial class MainWindow : Window
     {
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.InstanceAddress);
+        await CopySnapshotTextAsync(row.InstanceAddress);
     }
 
     private async void OnSnapshotCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.ClassDisplay);
+        await CopySnapshotTextAsync(row.ClassDisplay);
     }
 
     private async void OnSnapshotCopyField(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
         if (row is null) return;
-        await CopyToClipboardAsync(row.Field);
+        await CopySnapshotTextAsync(row.Field);
     }
 
     private void OnSnapshotExcludeFieldName(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

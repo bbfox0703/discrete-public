@@ -19,6 +19,7 @@ using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -57,6 +58,10 @@ public sealed partial class AddressLookupViewModel : ObservableObject
 
     [ObservableProperty]
     private string? _errorMessage;
+
+    /// <summary>What the last "Send to CE Table" did. Null until one succeeds.</summary>
+    [ObservableProperty]
+    private string? _sendStatus;
 
     /// <summary>Most recent <see cref="WhatIsAtResult"/>. Null until first lookup.</summary>
     [ObservableProperty]
@@ -177,6 +182,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
 
         IsBusy       = true;
         ErrorMessage = null;
+        SendStatus   = null;
         try
         {
             int? scan = MaxBackwardScan > 0 ? MaxBackwardScan : null;
@@ -211,6 +217,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
         AddressInput = string.Empty;
         Result       = null;
         ErrorMessage = null;
+        SendStatus   = null;
     }
 
     /// <summary>
@@ -241,12 +248,12 @@ public sealed partial class AddressLookupViewModel : ObservableObject
     /// View-supplied clipboard write — wired by MainWindow code-behind, same
     /// pattern as <see cref="LiveInspectionViewModel.CopyToClipboardAsync"/>.
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand(CanExecute = nameof(CanCopyInstanceAddr))]
     private Task CopyInstanceAddrAsync() =>
         (CopyToClipboardAsync is { } f && Result?.Instance is { Length: > 0 } addr)
-            ? f(addr)
+            ? ClipboardCopy.ReportAsync(f, addr, () => ErrorMessage, e => ErrorMessage = e)
             : Task.CompletedTask;
 
     private bool CanCopyInstanceAddr() => !string.IsNullOrEmpty(Result?.Instance);
@@ -299,6 +306,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
 
         IsBusy = true;
         ErrorMessage = null;
+        SendStatus = null;
         try
         {
             var req = new AddressLookupRequest
@@ -313,19 +321,27 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             };
 
             AddressLookupAaPayload payload = AddressLookupAaScriptGenerator.Build(req);
-            bool ok = await _aobMaker.CreateAAScriptWithRecordsAsync(
-                description:  payload.ParentDescription,
-                script:       payload.ParentScript,
-                records:      payload.ChildRecords,
-                autoActivate: false,
-                hideChildren: true).ConfigureAwait(true);
+            AobMakerResult sent = payload.NeedsRecordTree
+                ? await _aobMaker.CreateRecordTreeAsync(
+                    payload.ParentDescription, payload.ToRecordTree()).ConfigureAwait(true)
+                : await _aobMaker.CreateAAScriptWithRecordsAsync(
+                    description:  payload.ParentDescription,
+                    script:       payload.ParentScript,
+                    records:      payload.ChildRecords,
+                    autoActivate: false,
+                    hideChildren: true).ConfigureAwait(true);
 
-            if (!ok)
+            if (sent.Outcome == AobMakerOutcome.NotSupported && payload.NeedsRecordTree)
             {
-                ErrorMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded, then retry.";
+                await CopyStringRecordXmlAsync(payload).ConfigureAwait(true);
+            }
+            else if (!sent.Ok)
+            {
+                ErrorMessage = $"Send to CE: {sent.DescribeFailure()}";
             }
             else
             {
+                SendStatus = sent.DescribeCreated(payload.ParentDescription, autoActivate: false);
                 _logger.Write(Constants.LogCategoryView,
                     $"AddressLookupViewModel: sent '{payload.ParentDescription}' to CE ({payload.ChildRecords.Count} child record(s))");
             }
@@ -340,6 +356,19 @@ public sealed partial class AddressLookupViewModel : ObservableObject
         {
             IsBusy = false;
         }
+    }
+
+    /// <summary>The plugin cannot build a string record: hand the same table over as
+    /// CE XML, and say that nothing is in CE yet.</summary>
+    private async Task CopyStringRecordXmlAsync(AddressLookupAaPayload payload)
+    {
+        const string why = "Send to CE: nothing was created — this AOBMaker CE plugin cannot build a string record "
+                         + "(" + AobMakerResult.RecordTreeMinimumVersion + " or later can). ";
+        bool copied = CopyToClipboardAsync is { } copy
+            && await copy(payload.ToCeXml()).ConfigureAwait(true);
+        ErrorMessage = why + (copied
+            ? "The table is on the clipboard as CE XML instead: paste it into CE's address list."
+            : CopyToClipboardAsync is null ? "Update AOBMaker." : ClipboardCopy.FailedText);
     }
 
     private bool CanSendToCeTable() =>

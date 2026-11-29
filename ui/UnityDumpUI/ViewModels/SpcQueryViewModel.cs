@@ -24,6 +24,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -179,15 +180,16 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 
     /// <summary>Clipboard hook installed by MainWindow so
     /// Core stays platform-free. Receives a single string to copy.</summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand]
     public async Task CopyClassFieldAsync(SpcMatch match)
     {
         if (match is null || CopyToClipboardAsync is null) return;
         string text = $"{match.ClassFqn}.{match.FieldName}";
-        await CopyToClipboardAsync(text).ConfigureAwait(true);
-        StatusMessage = $"Copied: {text}";
+        StatusMessage = await CopyToClipboardAsync(text).ConfigureAwait(true)
+            ? $"Copied: {text}"
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -195,8 +197,9 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     {
         if (match is null || CopyToClipboardAsync is null) return;
         if (string.IsNullOrEmpty(match.InstanceAddress)) return;
-        await CopyToClipboardAsync(match.InstanceAddress).ConfigureAwait(true);
-        StatusMessage = $"Copied instance address: {match.InstanceAddress}";
+        StatusMessage = await CopyToClipboardAsync(match.InstanceAddress).ConfigureAwait(true)
+            ? $"Copied instance address: {match.InstanceAddress}"
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -204,8 +207,9 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     {
         if (match is null || CopyToClipboardAsync is null) return;
         string text = string.Join(" → ", match.ValueDisplays);
-        await CopyToClipboardAsync(text).ConfigureAwait(true);
-        StatusMessage = $"Copied value sequence: {text}";
+        StatusMessage = await CopyToClipboardAsync(text).ConfigureAwait(true)
+            ? $"Copied value sequence: {text}"
+            : ClipboardCopy.FailedText;
     }
 
     /// <summary>Sync SelectionRows to mirror the underlying snapshots

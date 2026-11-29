@@ -23,6 +23,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -123,7 +124,7 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
     /// View-supplied clipboard write — same pattern as the other VMs (wired
     /// by the View code-behind so this stays Avalonia-agnostic).
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand(CanExecute = nameof(CanRefresh))]
     private async Task RefreshAsync()
@@ -191,20 +192,23 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
 
     private bool CanRefresh() => !IsBusy && !BulkBusyElsewhere;
 
+    private Task CopyAsync(Func<string, Task<bool>> copy, string text) =>
+        ClipboardCopy.ReportAsync(copy, text, () => ErrorMessage, e => ErrorMessage = e);
+
     [RelayCommand]
     private Task CopyInstanceAsync(FieldAcrossInstanceRow? row) =>
         (CopyToClipboardAsync is { } f && row is not null && !string.IsNullOrEmpty(row.Instance))
-            ? f(row.Instance) : Task.CompletedTask;
+            ? CopyAsync(f, row.Instance) : Task.CompletedTask;
 
     [RelayCommand]
     private Task CopyFieldAddressAsync(FieldAcrossInstanceRow? row) =>
         (CopyToClipboardAsync is { } f && row is not null && !string.IsNullOrEmpty(row.FieldAddress))
-            ? f(row.FieldAddress) : Task.CompletedTask;
+            ? CopyAsync(f, row.FieldAddress) : Task.CompletedTask;
 
     [RelayCommand]
     private Task CopyValueAsync(FieldAcrossInstanceRow? row) =>
         (CopyToClipboardAsync is { } f && row is not null && !string.IsNullOrEmpty(row.Value))
-            ? f(row.Value) : Task.CompletedTask;
+            ? CopyAsync(f, row.Value) : Task.CompletedTask;
 
     /// <summary>
     /// Raised when the user double-clicks a row (or picks "Inspect this

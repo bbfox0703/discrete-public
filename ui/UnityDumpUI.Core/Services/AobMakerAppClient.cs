@@ -1,36 +1,45 @@
-// AobMakerAppClient.cs — named-pipe client for the AOBMaker *standalone app*.
+// AobMakerAppClient.cs — client for the AOBMaker *standalone app*.
 //
-// Distinct from AobMakerBridge (which talks to the AOBMaker *CE plugin* on
-// \\.\pipe\AOBMakerCEBridge for pushing AA scripts into CE). The standalone
-// AOBMaker.exe listens on \\.\pipe\AOBMaker and exposes a single command we
-// use here:
+// Distinct from AobMakerBridge (the AOBMaker *CE plugin* on
+// \\.\pipe\AOBMakerCEBridge). The standalone app listens on \\.\pipe\AOBMaker;
+// this client uses one command of it:
 //
 //   GenerateAob — module + address → a UNIQUE AOB (Mode D). The app attaches
 //                 to the target game (usermode ReadProcessMemory), seeds Iced
 //                 on the requested instruction, and expands the pattern until
 //                 it matches exactly once in the module. Takes a few seconds.
 //
-// Spec: AOBMaker/docs/GenerateAob-Pipe-Command.md. Wire format is IDENTICAL to
-// AobMakerBridge:
-//   * 4-byte little-endian uint32 length prefix
-//   * UTF-8 JSON payload, camelCase keys
-//   * single request/response per connection (server is single-instance, so
-//     a Mode-D scan in flight makes concurrent callers queue — expected)
+// The app answers GenerateAob only for the same Windows user at the same or a
+// higher integrity level than its own; otherwise the reply's message starts with
+// "Rejected:". The pipe itself is open to everyone, so a successful probe does
+// not mean a request will be served.
 //
-// IsAvailable lifecycle / AOT requirements mirror AobMakerBridge: System.IO.Pipes
-// is AOT-safe and serialization rides the [JsonSerializable] source-gen context
-// below — no reflection.
+// Transport and overlap rules: AobMakerPipe.cs.
 
 using System;
-using System.IO;
-using System.IO.Pipes;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace UnityDumpUI.Core.Services;
+
+/// <summary>Why the app gave no unique AOB.</summary>
+public enum GenerateAobFailure
+{
+    None,
+    NotRunning,
+    Busy,
+    /// <summary>The app's caller check failed: lower integrity level, or another user.</summary>
+    Rejected,
+    /// <summary>The address is not in executable memory.</summary>
+    NotCode,
+    TimedOut,
+    NoReply,
+    Cancelled,
+    /// <summary>The app tried and said no; <see cref="GenerateAobResult.Message"/> is its text.</summary>
+    Failed,
+}
 
 /// <summary>
 /// Result of a <see cref="IAobMakerAppClient.GenerateAobAsync"/> call. Mirrors
@@ -40,6 +49,8 @@ public sealed class GenerateAobResult
 {
     /// <summary>True when the app found a unique AOB.</summary>
     public bool    Success { get; init; }
+
+    public GenerateAobFailure Failure { get; init; }
 
     /// <summary>The AOB pattern (space-separated hex bytes / <c>??</c> wildcards). Null on failure.</summary>
     public string? Aob { get; init; }
@@ -61,29 +72,46 @@ public sealed class GenerateAobResult
     /// <summary>Human-readable message / error reason.</summary>
     public string? Message { get; init; }
 
-    /// <summary>
-    /// Convenience factory for a UI-side failure (pipe down / timeout) where
-    /// the app never replied — keeps the call sites tidy.
-    /// </summary>
-    public static GenerateAobResult Fail(string message) =>
-        new() { Success = false, Message = message };
+    public static GenerateAobResult Fail(GenerateAobFailure failure, string? message = null) =>
+        new() { Success = false, Failure = failure, Message = message };
+
+    /// <summary>True when the next address would fail the same way, so asking again
+    /// for it only costs time.</summary>
+    public bool FailureIsAboutTheApp =>
+        Failure is not (GenerateAobFailure.None or GenerateAobFailure.NotCode or GenerateAobFailure.Failed);
+
+    /// <summary>Why there is no unique AOB, and what to do about it. One sentence or
+    /// two, without line breaks of its own.</summary>
+    public string DescribeFailure() => Failure switch
+    {
+        GenerateAobFailure.NotRunning => "the AOBMaker app is not running.",
+        GenerateAobFailure.Busy       => "the AOBMaker app is busy with another request; try again when it is done.",
+        GenerateAobFailure.Rejected   =>
+            $"the AOBMaker app refused this caller ({Message}). Run DiscreteUI and AOBMaker at the same elevation "
+            + "(both as administrator, or neither), under the same Windows user.",
+        GenerateAobFailure.TimedOut   => "the AOBMaker app did not answer in time.",
+        GenerateAobFailure.NoReply    => "the AOBMaker app closed the connection without a usable reply.",
+        GenerateAobFailure.Cancelled  => "the request was cancelled.",
+        _                             => $"AOBMaker app: {Message ?? "it gave no reason"}",
+    };
 }
 
 /// <summary>
 /// Client for the AOBMaker standalone app's <c>GenerateAob</c> pipe command.
-/// Fail-soft: probe / generate return availability=false / a failure result on
-/// connect / IO / timeout rather than throwing — the app is an OPTIONAL
+/// Never throws on a connect / IO / timeout failure — the app is an OPTIONAL
 /// enhancement (the DLL method-prologue pattern is the fallback).
 /// </summary>
 public interface IAobMakerAppClient
 {
-    /// <summary>Cached availability — true if the most recent pipe op succeeded.</summary>
+    /// <summary>Cached availability from the most recent pipe operation. Says the app
+    /// is running, not that it will serve a request.</summary>
     bool IsAvailable { get; }
 
     /// <summary>Fires once per <see cref="IsAvailable"/> transition; arg is the new value.</summary>
     event EventHandler<bool>? AvailabilityChanged;
 
-    /// <summary>Connect / immediately disconnect to refresh <see cref="IsAvailable"/>.</summary>
+    /// <summary>Connect / immediately disconnect to refresh <see cref="IsAvailable"/>.
+    /// Waits for a request of this process that is in flight.</summary>
     Task<bool> CheckAvailabilityAsync(CancellationToken ct = default);
 
     /// <summary>
@@ -100,49 +128,44 @@ public interface IAobMakerAppClient
 
 public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
 {
-    private const string PipeName          = "AOBMaker";
-    private const int    ConnectTimeoutMs  = 1500;
-    // Mode D expands ± around the seed instruction scanning the whole module
-    // each step — comfortably multi-second on a large GameAssembly.dll. Give
-    // the response a roomy deadline so a real scan isn't read as a timeout.
-    private const int    GenerateTimeoutMs = 30000;
-    private const uint   MaxMessageSize    = 10u * 1024u * 1024u;
+    private const string PipeName = "AOBMaker";
+
+    /// <summary>Mode D scans the whole module at each expansion step, which takes
+    /// seconds on a large GameAssembly.dll.</summary>
+    private const int GenerateTimeoutMs = 30_000;
 
     private const string TypeGenerateAob = "GenerateAob";
+    private const string RejectedPrefix  = "Rejected:";
+    private const string NotCodePrefix   = "Not code:";
 
-    private readonly FileLogger? _logger;
-    private readonly string _pipeNameOverride;
-    private NamedPipeClientStream? _pipe;
-    private bool _disposed;
-    private bool _isAvailable;
+    private readonly FileLogger?  _logger;
+    private readonly AobMakerPipe _pipe;
+    private readonly int          _generateTimeoutMs;
 
-    public bool IsAvailable => _isAvailable;
+    public bool IsAvailable => _pipe.IsAvailable;
     public event EventHandler<bool>? AvailabilityChanged;
 
     public AobMakerAppClient(FileLogger? logger = null) : this(logger, PipeName) { }
 
-    /// <summary>Test-only ctor — per-test pipe name (matches AobMakerBridge's pattern).</summary>
-    internal AobMakerAppClient(FileLogger? logger, string pipeNameOverride)
+    /// <summary>Test seam, as on <see cref="AobMakerBridge"/>.</summary>
+    internal AobMakerAppClient(FileLogger? logger, string pipeNameOverride,
+                               int generateTimeoutMs = GenerateTimeoutMs,
+                               int connectTimeoutMs = AobMakerPipe.DefaultConnectTimeoutMs,
+                               Func<string, bool>? pipeExists = null)
     {
-        _logger = logger;
-        _pipeNameOverride = pipeNameOverride;
+        _logger            = logger;
+        _generateTimeoutMs = generateTimeoutMs;
+        _pipe              = new AobMakerPipe(pipeNameOverride, connectTimeoutMs, pipeExists);
+        _pipe.AvailabilityChanged += v => AvailabilityChanged?.Invoke(this, v);
     }
 
     // ---------- Public API ----------------------------------------------
 
     public async Task<bool> CheckAvailabilityAsync(CancellationToken ct = default)
     {
-        bool ok = await ReconnectAsync(ct).ConfigureAwait(false);
-        if (ok)
-        {
-            CleanupPipe(); // probe only — release immediately
-            SetAvailable(true);
-            Log("AobMakerApp CheckAvailability: ok");
-            return true;
-        }
-        SetAvailable(false);
-        Log("AobMakerApp CheckAvailability: pipe unavailable");
-        return false;
+        AobMakerPipeFailure failure = await _pipe.ProbeAsync(ct).ConfigureAwait(false);
+        Log($"AobMakerApp CheckAvailability: {(failure == AobMakerPipeFailure.None ? "ok" : failure.ToString())}");
+        return failure is AobMakerPipeFailure.None or AobMakerPipeFailure.Busy;
     }
 
     public async Task<GenerateAobResult> GenerateAobAsync(string module, string address,
@@ -151,165 +174,69 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
                                                           CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(address))
-            return GenerateAobResult.Fail("address must not be empty");
+            return GenerateAobResult.Fail(GenerateAobFailure.Failed, "address must not be empty");
 
-        string logTag = $"{TypeGenerateAob} → {module}!{address} pid={processId?.ToString() ?? "-"}";
-
-        if (!await ReconnectAsync(ct).ConfigureAwait(false))
+        byte[] request = JsonSerializer.SerializeToUtf8Bytes(new AobMakerAppMessage
         {
-            SetAvailable(false);
-            Log($"AobMakerApp {logTag}: pipe unavailable");
-            return GenerateAobResult.Fail("AOBMaker app not running (\\\\.\\pipe\\AOBMaker)");
-        }
+            Type        = TypeGenerateAob,
+            Module      = string.IsNullOrEmpty(module) ? null : module,
+            Address     = address,
+            ProcessId   = processId,
+            ProcessName = string.IsNullOrEmpty(processName) ? null : processName,
+        }, AobMakerAppJsonContext.Default.AobMakerAppMessage);
 
-        try
-        {
-            var request = new AobMakerAppMessage
+        AobMakerPipeReply raw = await _pipe.ExchangeAsync(request, _generateTimeoutMs, ct).ConfigureAwait(false);
+        GenerateAobResult result = raw.Payload is null
+            ? GenerateAobResult.Fail(raw.Failure switch
             {
-                Type        = TypeGenerateAob,
-                Module      = string.IsNullOrEmpty(module) ? null : module,
-                Address     = address,
-                ProcessId   = processId,
-                ProcessName = string.IsNullOrEmpty(processName) ? null : processName,
-            };
-            await WriteMessageAsync(_pipe!, request, ct).ConfigureAwait(false);
+                AobMakerPipeFailure.Absent       => GenerateAobFailure.NotRunning,
+                AobMakerPipeFailure.Busy         => GenerateAobFailure.Busy,
+                AobMakerPipeFailure.AccessDenied => GenerateAobFailure.Rejected,
+                AobMakerPipeFailure.TimedOut     => GenerateAobFailure.TimedOut,
+                AobMakerPipeFailure.Cancelled    => GenerateAobFailure.Cancelled,
+                _                                => GenerateAobFailure.NoReply,
+            }, raw.Detail)
+            : Interpret(raw.Payload, module);
 
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(GenerateTimeoutMs);
-            AobMakerAppMessage? response = await ReadMessageAsync(_pipe!, timeoutCts.Token).ConfigureAwait(false);
-            CleanupPipe();
-
-            if (response == null)
-            {
-                Log($"AobMakerApp {logTag}: no response");
-                SetAvailable(false);
-                return GenerateAobResult.Fail("no response from AOBMaker app");
-            }
-
-            // App replied — pipe is alive even if the command failed.
-            SetAvailable(true);
-            if (!response.Success)
-            {
-                Log($"AobMakerApp {logTag}: failure ({response.Message ?? "unknown"})");
-                return new GenerateAobResult
-                {
-                    Success = false,
-                    Module  = response.Module ?? module,
-                    Message = response.Message ?? "AOBMaker app could not generate a unique AOB",
-                };
-            }
-
-            Log($"AobMakerApp {logTag}: ok (matchCount={response.MatchCount}, injectionOffset={response.InjectionOffset})");
-            return new GenerateAobResult
-            {
-                Success         = true,
-                Aob             = response.Aob,
-                InjectionOffset = response.InjectionOffset,
-                MatchCount      = response.MatchCount,
-                Module          = response.Module ?? module,
-                Message         = response.Message,
-            };
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            Log($"AobMakerApp {logTag}: cancelled by caller");
-            CleanupPipe();
-            return GenerateAobResult.Fail("cancelled");
-        }
-        catch (OperationCanceledException)
-        {
-            Log($"AobMakerApp {logTag}: timed out");
-            CleanupPipe();
-            return GenerateAobResult.Fail("timed out waiting for AOBMaker app (Mode D scan)");
-        }
-        catch (Exception ex)
-        {
-            Log($"AobMakerApp {logTag}: {ex.GetType().Name}: {ex.Message}");
-            SetAvailable(false);
-            CleanupPipe();
-            return GenerateAobResult.Fail(ex.Message);
-        }
+        Log($"AobMakerApp {TypeGenerateAob} → {module}!{address} pid={processId?.ToString() ?? "-"}: "
+            + (result.Success
+                ? $"ok (matchCount={result.MatchCount}, injectionOffset={result.InjectionOffset})"
+                : $"{result.Failure} ({result.Message ?? "no message"})"));
+        return result;
     }
 
     // ---------- Internals -----------------------------------------------
 
-    private async Task<bool> ReconnectAsync(CancellationToken ct)
+    /// <summary>Builds before v20260930 leave <c>success</c> out when it is false.</summary>
+    private static GenerateAobResult Interpret(byte[] payload, string module)
     {
-        try
-        {
-            CleanupPipe();
-            _pipe = new NamedPipeClientStream(".", _pipeNameOverride,
-                                              PipeDirection.InOut,
-                                              PipeOptions.Asynchronous);
-            await _pipe.ConnectAsync(ConnectTimeoutMs, ct).ConfigureAwait(false);
-            return true;
-        }
-        catch
-        {
-            CleanupPipe();
-            return false;
-        }
-    }
+        AobMakerAppMessage? reply = null;
+        try { reply = JsonSerializer.Deserialize(payload, AobMakerAppJsonContext.Default.AobMakerAppMessage); }
+        catch (JsonException) { /* reported as no reply */ }
+        if (reply is null) return GenerateAobResult.Fail(GenerateAobFailure.NoReply);
 
-    private static async Task WriteMessageAsync(Stream stream, AobMakerAppMessage msg, CancellationToken ct)
-    {
-        string json = JsonSerializer.Serialize(msg, AobMakerAppJsonContext.Default.AobMakerAppMessage);
-        byte[] payload = Encoding.UTF8.GetBytes(json);
-        byte[] lengthBuf = BitConverter.GetBytes((uint)payload.Length);
-        await stream.WriteAsync(lengthBuf, ct).ConfigureAwait(false);
-        await stream.WriteAsync(payload, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
-    }
-
-    private static async Task<AobMakerAppMessage?> ReadMessageAsync(Stream stream, CancellationToken ct)
-    {
-        byte[] lengthBuf = new byte[4];
-        if (await ReadExactAsync(stream, lengthBuf, 4, ct).ConfigureAwait(false) < 4) return null;
-        uint length = BitConverter.ToUInt32(lengthBuf, 0);
-        if (length == 0 || length > MaxMessageSize) return null;
-        byte[] payload = new byte[length];
-        if (await ReadExactAsync(stream, payload, (int)length, ct).ConfigureAwait(false) < (int)length)
-            return null;
-        string json = Encoding.UTF8.GetString(payload);
-        return JsonSerializer.Deserialize(json, AobMakerAppJsonContext.Default.AobMakerAppMessage);
-    }
-
-    private static async Task<int> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct)
-    {
-        int total = 0;
-        while (total < count)
+        if (!reply.Success || string.IsNullOrEmpty(reply.Aob))
         {
-            int read = await stream
-                .ReadAsync(buffer.AsMemory(total, count - total), ct)
-                .ConfigureAwait(false);
-            if (read == 0) break;
-            total += read;
+            string message = reply.Message ?? "it could not generate a unique AOB";
+            return GenerateAobResult.Fail(
+                message.StartsWith(RejectedPrefix, StringComparison.Ordinal) ? GenerateAobFailure.Rejected
+                : message.StartsWith(NotCodePrefix, StringComparison.Ordinal) ? GenerateAobFailure.NotCode
+                : GenerateAobFailure.Failed, message);
         }
-        return total;
+        return new GenerateAobResult
+        {
+            Success         = true,
+            Aob             = reply.Aob,
+            InjectionOffset = reply.InjectionOffset,
+            MatchCount      = reply.MatchCount,
+            Module          = reply.Module ?? module,
+            Message         = reply.Message,
+        };
     }
 
     private void Log(string line) => _logger?.Write(Constants.LogCategoryView, line);
 
-    private void SetAvailable(bool value)
-    {
-        if (_isAvailable == value) return;
-        _isAvailable = value;
-        AvailabilityChanged?.Invoke(this, value);
-    }
-
-    private void CleanupPipe()
-    {
-        if (_pipe is null) return;
-        try { _pipe.Dispose(); } catch { /* best effort */ }
-        _pipe = null;
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        CleanupPipe();
-    }
+    public void Dispose() => _pipe.Dispose();
 }
 
 /// <summary>

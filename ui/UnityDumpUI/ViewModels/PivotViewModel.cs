@@ -30,6 +30,7 @@ using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -888,14 +889,15 @@ public sealed partial class PivotViewModel : ObservableObject
 
     /// <summary>Clipboard hook installed by MainWindow — same pattern
     /// as SpcQuery. Receives a single string to copy.</summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     [RelayCommand]
     public async Task CopyKeyTupleAsync(PivotResultRow? row)
     {
         if (row is null || CopyToClipboardAsync is null) return;
-        await CopyToClipboardAsync(row.KeyTupleDisplay).ConfigureAwait(true);
-        StatusMessage = $"Copied key tuple: {row.KeyTupleDisplay}";
+        StatusMessage = await CopyToClipboardAsync(row.KeyTupleDisplay).ConfigureAwait(true)
+            ? $"Copied key tuple: {row.KeyTupleDisplay}"
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -913,8 +915,9 @@ public sealed partial class PivotViewModel : ObservableObject
             sb.Append(row.PerValueFieldSequences[v].FieldName).Append(": ");
             sb.Append(string.Join(" → ", row.PerValueFieldSequences[v].Values.Select(s => s ?? "—")));
         }
-        await CopyToClipboardAsync(sb.ToString()).ConfigureAwait(true);
-        StatusMessage = "Copied value sequence.";
+        StatusMessage = await CopyToClipboardAsync(sb.ToString()).ConfigureAwait(true)
+            ? "Copied value sequence."
+            : ClipboardCopy.FailedText;
     }
 
     [RelayCommand]
@@ -926,8 +929,9 @@ public sealed partial class PivotViewModel : ObservableObject
             var addr = row.AddressPerSnap[i];
             if (!string.IsNullOrEmpty(addr))
             {
-                await CopyToClipboardAsync(addr!).ConfigureAwait(true);
-                StatusMessage = $"Copied instance address: {addr}";
+                StatusMessage = await CopyToClipboardAsync(addr!).ConfigureAwait(true)
+                    ? $"Copied instance address: {addr}"
+                    : ClipboardCopy.FailedText;
                 return;
             }
         }

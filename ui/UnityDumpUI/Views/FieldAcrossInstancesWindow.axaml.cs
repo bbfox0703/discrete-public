@@ -100,20 +100,8 @@ public partial class FieldAcrossInstancesWindow : Window
             ["Value"]        = DataGridSortComparers.NumericOrString<FieldAcrossInstanceRow>(r => r.Value),
         };
 
-    private async Task CopyToClipboardAsync(string text)
-    {
-        var clipboard = Clipboard;
-        if (clipboard is null) return;
-        var item = new DataTransferItem();
-        item.Set(DataFormat.Text, text);
-        var transfer = new DataTransfer();
-        transfer.Add(item);
-        // SetDataAsync can throw when the clipboard is locked by another process
-        // (clipboard managers, RDP). Swallow — a failed copy is non-destructive
-        // and retryable; letting it escape an async void handler crashes the app.
-        try { await clipboard.SetDataAsync(transfer); }
-        catch { /* clipboard busy/locked — ignore */ }
-    }
+    private Task<bool> CopyToClipboardAsync(string text) =>
+        ClipboardWriter.TrySetTextAsync(Clipboard, text);
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e) => Close();
 }

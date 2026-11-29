@@ -44,15 +44,13 @@ public sealed record BridgeInjectProgress(string Description, int Index, int Tot
 /// <param name="Ok">True iff every step succeeded.</param>
 /// <param name="FilesInjected">How many of the N bridge files actually
 /// landed in the CT before any failure (or all of them on success).</param>
-/// <param name="AaScriptCreated">True iff the bootstrap AA-script entry
-/// was created. Implies <see cref="FilesInjected"/> == file count.</param>
+/// <param name="AaScriptCreated">True iff CE confirmed the bootstrap AA-script
+/// entry. Implies <see cref="FilesInjected"/> == file count.</param>
 /// <param name="FailedStepDescription">When <c>!Ok</c>, the
 /// <see cref="BridgeInjectProgress.Description"/> of the step that
 /// failed (so callers can build "Step 3/8 'Injecting unity_dump.lua' failed: …" without re-deriving labels).</param>
-/// <param name="ErrorMessage">When <c>!Ok</c>, the underlying reason —
-/// the AOBMaker plugin's <c>message</c> field on a plugin-side failure,
-/// or a UI-side description (e.g. "AOBMaker pipe unavailable") on a
-/// connect-class failure.</param>
+/// <param name="ErrorMessage">When <c>!Ok</c>, the sentence for the failed
+/// step (<see cref="AobMakerResult.DescribeFailure"/> for a pipe call).</param>
 public sealed record BridgeInjectResult(
     bool    Ok,
     int     FilesInjected,
@@ -121,14 +119,14 @@ public static class BridgeInjector
             progress?.Report(new BridgeInjectProgress(desc, 2 + i, totalSteps));
             ct.ThrowIfCancellationRequested();
 
-            (bool ok, string? errorMessage) = await bridge
+            AobMakerResult file = await bridge
                 .InjectTableFileAsync(fileName, content, ct).ConfigureAwait(false);
-            if (!ok)
+            if (!file.Ok)
             {
                 return new BridgeInjectResult(
                     Ok: false, FilesInjected: injected, AaScriptCreated: false,
                     FailedStepDescription: desc,
-                    ErrorMessage: errorMessage ?? "AOBMaker pipe disconnected mid-inject");
+                    ErrorMessage: file.DescribeFailure());
             }
             ++injected;
         }
@@ -142,7 +140,7 @@ public static class BridgeInjector
         progress?.Report(new BridgeInjectProgress(finalDesc, totalSteps, totalSteps));
         ct.ThrowIfCancellationRequested();
 
-        bool aaOk = await bridge.CreateAAScriptAsync(
+        AobMakerResult aa = await bridge.CreateAAScriptAsync(
             description: BootstrapAaScriptGenerator.EntryDescription,
             // Build the bootstrap over the SAME subset we just injected, so
             // its findTableFile() load list never references a file the CT
@@ -150,12 +148,12 @@ public static class BridgeInjector
             script:      BootstrapAaScriptGenerator.Build(selected),
             autoActivate: false,
             ct:          ct).ConfigureAwait(false);
-        if (!aaOk)
+        if (!aa.Ok)
         {
             return new BridgeInjectResult(
                 Ok: false, FilesInjected: injected, AaScriptCreated: false,
                 FailedStepDescription: finalDesc,
-                ErrorMessage: "AOBMaker CreateAAScript failed (see %LOCALAPPDATA%\\discrete\\Logs\\ui\\ for plugin-side detail)");
+                ErrorMessage: aa.DescribeFailure());
         }
 
         return new BridgeInjectResult(

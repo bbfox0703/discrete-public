@@ -38,6 +38,8 @@ public partial class MethodOverloadsWindow : Window
         DataContext = vm;
         vm.CopyToClipboardAsync       = CopyToClipboardAsync;
         vm.OpenCallMethodDialogAsync  = OpenCallMethodDialogAsync;
+        // Nobody is left to read the outcome of a push that is still waiting for CE.
+        Closed += (_, _) => vm.CancelPush();
         // Kick off the search as soon as the window is shown so the grid
         // populates without an extra click. Errors land in vm.ErrorMessage.
         Opened += async (_, _) =>
@@ -112,22 +114,8 @@ public partial class MethodOverloadsWindow : Window
         await win.ShowDialog(this);
     }
 
-    private async Task CopyToClipboardAsync(string text)
-    {
-        // Avalonia 12: same clipboard pattern MainWindow uses — see the
-        // detailed comment there. IClipboard.SetDataAsync(IAsyncDataTransfer).
-        var clipboard = Clipboard;
-        if (clipboard is null) return;
-        var item = new DataTransferItem();
-        item.Set(DataFormat.Text, text);
-        var transfer = new DataTransfer();
-        transfer.Add(item);
-        // SetDataAsync can throw when the clipboard is locked by another process
-        // (clipboard managers, RDP). Swallow — a failed copy is non-destructive
-        // and retryable; letting it escape an async void handler crashes the app.
-        try { await clipboard.SetDataAsync(transfer); }
-        catch { /* clipboard busy/locked — ignore */ }
-    }
+    private Task<bool> CopyToClipboardAsync(string text) =>
+        ClipboardWriter.TrySetTextAsync(Clipboard, text);
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e) => Close();
 }

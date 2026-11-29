@@ -445,7 +445,7 @@ public class PivotViewModelTests : IDisposable
     {
         var (_, pivot) = BuildVms();
         string captured = string.Empty;
-        pivot.CopyToClipboardAsync = s => { captured = s; return Task.CompletedTask; };
+        pivot.CopyToClipboardAsync = s => { captured = s; return Task.FromResult(true); };
 
         var row = new PivotResultRow
         {
@@ -462,6 +462,14 @@ public class PivotViewModelTests : IDisposable
 
         await pivot.CopyKeyTupleAsync(row);
         Assert.Equal("Currency, 101", captured);
+
+        pivot.CopyToClipboardAsync = _ => Task.FromResult(false);
+        await pivot.CopyKeyTupleAsync(row);
+        Assert.Contains("previous content", pivot.StatusMessage);
+        await pivot.CopyValueSequenceAsync(row);
+        Assert.Contains("previous content", pivot.StatusMessage);
+        await pivot.CopyAddressLatestAsync(row);
+        Assert.Contains("previous content", pivot.StatusMessage);
     }
 
     [Fact]
@@ -469,7 +477,7 @@ public class PivotViewModelTests : IDisposable
     {
         var (_, pivot) = BuildVms();
         string captured = string.Empty;
-        pivot.CopyToClipboardAsync = s => { captured = s; return Task.CompletedTask; };
+        pivot.CopyToClipboardAsync = s => { captured = s; return Task.FromResult(true); };
 
         var row = new PivotResultRow
         {
@@ -497,7 +505,7 @@ public class PivotViewModelTests : IDisposable
     {
         var (_, pivot) = BuildVms();
         string captured = string.Empty;
-        pivot.CopyToClipboardAsync = s => { captured = s; return Task.CompletedTask; };
+        pivot.CopyToClipboardAsync = s => { captured = s; return Task.FromResult(true); };
 
         var row = new PivotResultRow
         {

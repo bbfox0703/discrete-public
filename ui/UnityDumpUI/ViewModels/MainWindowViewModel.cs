@@ -425,7 +425,22 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// settings (NumericUpDown fires per increment / keystroke, so coalesce a
     /// burst into one atomic write ~400 ms after the last change). Fire-and-forget;
     /// a save failure only logs.</summary>
-    private void OnBrowserExportOptionsChanged()
+    private void OnBrowserExportOptionsChanged() => ScheduleSettingsSave();
+
+    /// <summary>The Auto-activate choice for scripts pushed into CE, kept across
+    /// windows and launches.</summary>
+    public bool PushAutoActivate
+    {
+        get => Snapshot.Settings.PushAutoActivate;
+        set
+        {
+            if (Snapshot.Settings.PushAutoActivate == value) return;
+            Snapshot.Settings.PushAutoActivate = value;
+            ScheduleSettingsSave();
+        }
+    }
+
+    private void ScheduleSettingsSave()
     {
         if (!_exportSettingsLoaded) return;
         _exportSaveDebounce?.Cancel();
@@ -2021,6 +2036,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _ = Inspector.DisposeAsync();
         _ = _pipe.DisposeAsync();
         _ = _bulkPipe.DisposeAsync();
+        _aobMaker.AvailabilityChanged -= OnAobMakerAvailabilityChanged;
+        _aobMaker.Dispose();
         _aobMakerApp.AvailabilityChanged -= OnAobMakerAppAvailabilityChanged;
         _aobMakerApp.Dispose();
         _logger.Dispose();

@@ -22,34 +22,13 @@ public class MethodCallArgumentTests : IDisposable
         try { Directory.Delete(_tempDir, recursive: true); } catch { }
     }
 
-    private sealed class CapturingBridge : IAobMakerBridge
-    {
-        public string? Script { get; private set; }
-        public bool IsAvailable => true;
-#pragma warning disable CS0067 // required by the interface
-        public event EventHandler<bool>? AvailabilityChanged;
-#pragma warning restore CS0067
-        public Task<bool> CheckAvailabilityAsync(CancellationToken ct = default) => Task.FromResult(true);
-        public Task<(bool Ok, string? ErrorMessage)> InjectTableFileAsync(string f, string c, CancellationToken ct = default)
-            => Task.FromResult((true, (string?)null));
-        public Task<bool> CreateAAScriptAsync(string d, string script, bool a = false, CancellationToken ct = default)
-        {
-            Script = script;
-            return Task.FromResult(true);
-        }
-        public Task<bool> NavigateHexViewAsync(string a, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> NavigateDisassemblerAsync(string a, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> CreateMemoryRecordAsync(string d, string a, CeValueType v, bool s = false, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> CreateAAScriptWithRecordsAsync(string d, string s, IReadOnlyList<AaScriptChildRecord> r, bool aa = false, bool hc = true, CancellationToken ct = default) => Task.FromResult(true);
-    }
-
     [Theory]
     [InlineData("System.Int32", "10", "argInt32(10)")]
     [InlineData("System.Byte",  "10", "argByte(10)")]
     [InlineData("System.UInt64", "18446744073709551615", "argUInt64(0xFFFFFFFFFFFFFFFF)")]
     public async Task SendToCe_EnumParameter_IsSentAsItsUnderlyingType(string underlying, string wire, string expected)
     {
-        var bridge = new CapturingBridge();
+        var bridge = new FakeAobMakerBridge();
         var vm = new MethodCallViewModel(
             new BackendAdapter(new PipeClient(pipeName: "tests-never-connect")),
             new FileLogger(Path.Combine(_tempDir, "logs")),
@@ -63,9 +42,9 @@ public class MethodCallArgumentTests : IDisposable
 
         await vm.SendToCeTableCommand.ExecuteAsync(null);
 
-        Assert.NotNull(bridge.Script);
-        Assert.Contains(expected, bridge.Script);
-        Assert.DoesNotContain("argAddress", bridge.Script);
+        string script = Assert.Single(bridge.Scripts).Script;
+        Assert.Contains(expected, script);
+        Assert.DoesNotContain("argAddress", script);
     }
 
     [Theory]

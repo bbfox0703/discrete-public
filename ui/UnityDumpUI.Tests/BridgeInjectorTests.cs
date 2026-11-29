@@ -1,6 +1,6 @@
 // BridgeInjectorTests.cs — bridge-inject orchestration.
 //
-// Drives BridgeInjector with a hand-rolled fake IAobMakerBridge that
+// Drives BridgeInjector with FakeAobMakerBridge, which
 // records every method call + lets the test scenario script the
 // success/failure outcome of each step. Avoids spinning up
 // NamedPipeServerStream because what we're testing is the orchestration
@@ -24,7 +24,7 @@ public class BridgeInjectorTests
     public async Task InjectAsync_HappyPath_FiresCheckThenAllFilesThenAaScript()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        var bridge = new FakeBridge();
+        var bridge = new FakeAobMakerBridge();
 
         // SyncProgress runs Report synchronously on the calling thread,
         // unlike Progress<T> which posts to the captured SyncContext —
@@ -46,20 +46,20 @@ public class BridgeInjectorTests
         // Call sequence: 1× CheckAvailability, 2× InjectTableFile (core),
         // 1× CreateAAScript (bootstrap). Nothing else.
         Assert.Equal(1, bridge.CheckAvailabilityCount);
-        Assert.Equal(BridgeLuaResources.CoreFiles.Count, bridge.InjectTableFileCalls.Count);
-        Assert.Single(bridge.CreateAAScriptCalls);
+        Assert.Equal(BridgeLuaResources.CoreFiles.Count, bridge.Files.Count);
+        Assert.Single(bridge.Scripts);
 
         // File order matches CoreFiles.
         for (int i = 0; i < BridgeLuaResources.CoreFiles.Count; ++i)
         {
             Assert.Equal(BridgeLuaResources.CoreFiles[i],
-                         bridge.InjectTableFileCalls[i].FileName);
-            Assert.StartsWith("-- =", bridge.InjectTableFileCalls[i].Content);
+                         bridge.Files[i].FileName);
+            Assert.StartsWith("-- =", bridge.Files[i].Content);
         }
 
         // Bootstrap AA: description + ENABLE/DISABLE blocks. Its [DISABLE]
         // performs the dormant teardown via discreteShutdown().
-        var (aaDesc, aaScript, aaAuto) = bridge.CreateAAScriptCalls[0];
+        var (aaDesc, aaScript, aaAuto) = bridge.Scripts[0];
         Assert.Equal(BootstrapAaScriptGenerator.EntryDescription, aaDesc);
         Assert.Contains("[ENABLE]", aaScript);
         Assert.Contains("[DISABLE]", aaScript);
@@ -71,7 +71,7 @@ public class BridgeInjectorTests
     public async Task InjectAsync_ProgressReporting_OneStepPerCall()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        var bridge = new FakeBridge();
+        var bridge = new FakeAobMakerBridge();
         var report = new SyncProgress<BridgeInjectProgress>();
         await BridgeInjector.InjectAsync(bridge, report, ct);
 
@@ -98,15 +98,15 @@ public class BridgeInjectorTests
     public async Task InjectAsync_AbortsWhenAvailabilityCheckFails()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        var bridge = new FakeBridge { CheckAvailabilityResult = false };
+        var bridge = new FakeAobMakerBridge { Available = false };
         var result = await BridgeInjector.InjectAsync(bridge, progress: null, ct: ct);
 
         Assert.False(result.Ok);
         Assert.Equal(0, result.FilesInjected);
         Assert.False(result.AaScriptCreated);
         Assert.Equal(1, bridge.CheckAvailabilityCount);
-        Assert.Empty(bridge.InjectTableFileCalls);
-        Assert.Empty(bridge.CreateAAScriptCalls);
+        Assert.Empty(bridge.Files);
+        Assert.Empty(bridge.Scripts);
         Assert.Contains("AOBMaker", result.ErrorMessage!);
     }
 
@@ -114,47 +114,61 @@ public class BridgeInjectorTests
     public async Task InjectAsync_AbortsOnFirstFileInjectFailure()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        var bridge = new FakeBridge();
+        var bridge = new FakeAobMakerBridge();
         // Fail on the second core file (index 1 = unity_dump.lua).
         // Surfaces a plugin-side message so we can also pin that we forward it.
-        bridge.InjectTableFileFailureFor[BridgeLuaResources.CoreFiles[1]] =
-            "Stream size mismatch: wrote 9456, stream has 0";
+        bridge.FileResultFor[BridgeLuaResources.CoreFiles[1]] =
+            new AobMakerResult(AobMakerOutcome.Refused, "Stream size mismatch: wrote 9456, stream has 0");
 
         var result = await BridgeInjector.InjectAsync(bridge, progress: null, ct: ct);
 
         Assert.False(result.Ok);
         Assert.Equal(1, result.FilesInjected);    // first 1 succeeded
         Assert.False(result.AaScriptCreated);
-        Assert.Equal("Stream size mismatch: wrote 9456, stream has 0",
-                     result.ErrorMessage);
+        Assert.Contains("Stream size mismatch: wrote 9456, stream has 0",
+                        result.ErrorMessage);
         Assert.Contains(BridgeLuaResources.CoreFiles[1],
                         result.FailedStepDescription!);
 
         // Confirm we stopped IMMEDIATELY at the failed file — no
         // subsequent injects, no AA script attempt.
-        Assert.Equal(2, bridge.InjectTableFileCalls.Count);
-        Assert.Empty(bridge.CreateAAScriptCalls);
+        Assert.Equal(2, bridge.Files.Count);
+        Assert.Empty(bridge.Scripts);
     }
 
     [Fact]
     public async Task InjectAsync_AbortsWhenAaScriptCreationFails()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
-        var bridge = new FakeBridge { CreateAAScriptResult = false };
+        var bridge = new FakeAobMakerBridge { CreateResult = new AobMakerResult(AobMakerOutcome.Refused, "AA script record created but verification failed") };
         var result = await BridgeInjector.InjectAsync(bridge, progress: null, ct: ct);
 
         Assert.False(result.Ok);
         Assert.Equal(BridgeLuaResources.CoreFiles.Count, result.FilesInjected);
         Assert.False(result.AaScriptCreated);
-        Assert.Contains("CreateAAScript", result.ErrorMessage!);
+        Assert.Contains("verification failed", result.ErrorMessage!);
         Assert.Contains(BootstrapAaScriptGenerator.EntryDescription,
                         result.FailedStepDescription!);
     }
 
     [Fact]
+    public async Task InjectAsync_Sync03_ATimedOutBootstrapSaysCheckCeFirst_AndIsNotSentAgain()
+    {
+        var bridge = new FakeAobMakerBridge
+        {
+            CreateResult = new AobMakerResult(AobMakerOutcome.TimedOut, MayHaveTakenEffect: true),
+        };
+        var result = await BridgeInjector.InjectAsync(bridge, ct: TestContext.Current.CancellationToken);
+
+        Assert.False(result.Ok);
+        Assert.Contains("check CE before retrying", result.ErrorMessage);
+        Assert.Single(bridge.Scripts);
+    }
+
+    [Fact]
     public async Task InjectAsync_PropagatesCancellationBetweenSteps()
     {
-        var bridge = new FakeBridge();
+        var bridge = new FakeAobMakerBridge();
         var cts    = new CancellationTokenSource();
         cts.Cancel();
 
@@ -165,8 +179,8 @@ public class BridgeInjectorTests
         // availability check IS allowed to fire (it's reported via
         // progress before the throw point) but the bridge methods that
         // mutate CE state must not run.
-        Assert.Empty(bridge.InjectTableFileCalls);
-        Assert.Empty(bridge.CreateAAScriptCalls);
+        Assert.Empty(bridge.Files);
+        Assert.Empty(bridge.Scripts);
     }
 
     [Fact]
@@ -189,55 +203,5 @@ public class BridgeInjectorTests
     {
         public List<T> Reports { get; } = new();
         public void Report(T value) { lock (Reports) Reports.Add(value); }
-    }
-
-    // ---------- Fake bridge ---------------------------------------------
-
-    private sealed class FakeBridge : IAobMakerBridge
-    {
-        public bool   IsAvailable { get; private set; }
-        public event EventHandler<bool>? AvailabilityChanged;
-
-        public bool   CheckAvailabilityResult { get; set; } = true;
-        public bool   CreateAAScriptResult    { get; set; } = true;
-        /// <summary>fileName → plugin-side error message. Files not in this
-        /// dict succeed.</summary>
-        public Dictionary<string, string> InjectTableFileFailureFor { get; }
-            = new(StringComparer.Ordinal);
-
-        public int CheckAvailabilityCount { get; private set; }
-        public List<(string FileName, string Content)> InjectTableFileCalls { get; } = new();
-        public List<(string Description, string Script, bool AutoActivate)> CreateAAScriptCalls { get; } = new();
-
-        public Task<bool> CheckAvailabilityAsync(CancellationToken ct = default)
-        {
-            ++CheckAvailabilityCount;
-            IsAvailable = CheckAvailabilityResult;
-            AvailabilityChanged?.Invoke(this, IsAvailable);
-            return Task.FromResult(CheckAvailabilityResult);
-        }
-
-        public Task<(bool Ok, string? ErrorMessage)> InjectTableFileAsync(
-            string fileName, string content, CancellationToken ct = default)
-        {
-            InjectTableFileCalls.Add((fileName, content));
-            if (InjectTableFileFailureFor.TryGetValue(fileName, out string? msg))
-                return Task.FromResult((false, (string?)msg));
-            return Task.FromResult((true, (string?)null));
-        }
-
-        public Task<bool> CreateAAScriptAsync(string description, string script,
-                                              bool autoActivate = false,
-                                              CancellationToken ct = default)
-        {
-            CreateAAScriptCalls.Add((description, script, autoActivate));
-            return Task.FromResult(CreateAAScriptResult);
-        }
-
-        // Unused by BridgeInjector but required by the interface.
-        public Task<bool> NavigateHexViewAsync(string a, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> NavigateDisassemblerAsync(string a, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> CreateMemoryRecordAsync(string d, string a, CeValueType v, bool s = false, CancellationToken ct = default) => Task.FromResult(true);
-        public Task<bool> CreateAAScriptWithRecordsAsync(string d, string s, IReadOnlyList<AaScriptChildRecord> r, bool aa = false, bool hc = true, CancellationToken ct = default) => Task.FromResult(true);
     }
 }

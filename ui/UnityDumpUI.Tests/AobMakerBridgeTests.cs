@@ -8,8 +8,7 @@
 //     and the AOBMaker plugin would receive a parseable payload.
 //   * IsAvailable lifecycle — flips false→true on first success, fires
 //     AvailabilityChanged exactly once per transition.
-//   * InjectTableFileAsync tuple return — surfaces plugin Message field
-//     on failure; null Message on connect failure.
+//   * InjectTableFileAsync — surfaces the plugin's message on a refusal.
 //   * CreateAAScriptWithRecords — nested records[] array carries
 //     description/address/valueType/isSigned/offsets/color through
 //     System.Text.Json source-gen unchanged.
@@ -31,8 +30,6 @@ namespace UnityDumpUI.Tests;
 
 public class AobMakerBridgeTests
 {
-    private const int    TestTimeoutMs = 5000;
-
     [Fact]
     public async Task CheckAvailability_FlipsIsAvailable_AndFiresEvent_OnFirstSuccess()
     {
@@ -123,14 +120,14 @@ public class AobMakerBridgeTests
         Task<TestPipeMessage> serverTask = RunServerOnceAsync(server,
             replyType: "InjectTableFileResult", success: true, message: null, ct);
 
-        var (ok, error) = await bridge.InjectTableFileAsync(
+        AobMakerResult result = await bridge.InjectTableFileAsync(
             "unity_invoke.lua",
             "-- Phase 19 bridge\nfunction callUnityMethod(...) end\n", ct);
 
         TestPipeMessage received = await serverTask;
 
-        Assert.True(ok);
-        Assert.Null(error);
+        Assert.True(result.Ok);
+        Assert.Null(result.Message);
         Assert.Equal("InjectTableFile", received.Type);
         Assert.Equal("unity_invoke.lua", received.FileName);
         Assert.Contains("callUnityMethod", received.Content!);
@@ -151,26 +148,26 @@ public class AobMakerBridgeTests
             replyType: "InjectTableFileResult", success: false,
             message: "Stream size mismatch: wrote 42, stream has 0", ct);
 
-        var (ok, error) = await bridge.InjectTableFileAsync("foo.lua", "bar", ct);
+        AobMakerResult result = await bridge.InjectTableFileAsync("foo.lua", "bar", ct);
         await serverTask;
 
-        Assert.False(ok);
-        Assert.Equal("Stream size mismatch: wrote 42, stream has 0", error);
+        Assert.Equal(AobMakerOutcome.Refused, result.Outcome);
+        Assert.Equal("Stream size mismatch: wrote 42, stream has 0", result.Message);
         // Plugin replied → bridge stayed reachable.
         Assert.True(bridge.IsAvailable);
     }
 
     [Fact]
-    public async Task InjectTableFile_OnPipeMissing_ReturnsFalseAndNullMessage()
+    public async Task InjectTableFile_OnPipeMissing_IsUnreachable()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         string pipeName = $"AobMakerTest_NeverExists_{Guid.NewGuid():N}";
         using var bridge = new AobMakerBridge(logger: null, pipeNameOverride: pipeName);
 
-        var (ok, error) = await bridge.InjectTableFileAsync("foo.lua", "bar", ct);
+        AobMakerResult result = await bridge.InjectTableFileAsync("foo.lua", "bar", ct);
 
-        Assert.False(ok);
-        Assert.Null(error);              // null = UI-side connect failure (vs. plugin-side reason)
+        Assert.Equal(AobMakerOutcome.Unreachable, result.Outcome);
+        Assert.False(result.MayHaveTakenEffect);
         Assert.False(bridge.IsAvailable);
     }
 
@@ -199,7 +196,7 @@ public class AobMakerBridgeTests
         Task<TestPipeMessage> serverTask = RunServerOnceAsync(server,
             replyType: "CreateMemoryRecordResult", success: true, message: null, ct);
 
-        bool ok = await bridge.CreateMemoryRecordAsync(
+        AobMakerResult ok = await bridge.CreateMemoryRecordAsync(
             description: "Player HP",
             address:     "PlayerBase+0x10",
             valueType:   CeValueType.Dword,
@@ -207,7 +204,7 @@ public class AobMakerBridgeTests
             ct: ct);
         TestPipeMessage received = await serverTask;
 
-        Assert.True(ok);
+        Assert.True(ok.Ok);
         Assert.Equal("CreateMemoryRecord", received.Type);
         Assert.Equal("Player HP",          received.Description);
         Assert.Equal("PlayerBase+0x10",    received.Address);
@@ -238,7 +235,7 @@ public class AobMakerBridgeTests
                     Offsets     = new[] { 0x40 } },
         };
 
-        bool ok = await bridge.CreateAAScriptWithRecordsAsync(
+        AobMakerResult ok = await bridge.CreateAAScriptWithRecordsAsync(
             description: "Player",
             script:      "[ENABLE]\nalloc(x,4)\n[DISABLE]\ndealloc(x)",
             records:     records,
@@ -247,7 +244,7 @@ public class AobMakerBridgeTests
             ct: ct);
         TestPipeMessage received = await serverTask;
 
-        Assert.True(ok);
+        Assert.True(ok.Ok);
         Assert.Equal("CreateAAScriptWithRecords", received.Type);
         Assert.True(received.HideChildren);
         Assert.NotNull(received.Records);
@@ -279,13 +276,13 @@ public class AobMakerBridgeTests
         Task<TestPipeMessage> serverTask = RunServerOnceAsync(server,
             replyType: "CreateAAScriptResult", success: true, message: null, ct);
 
-        bool ok = await bridge.CreateAAScriptAsync(
+        AobMakerResult ok = await bridge.CreateAAScriptAsync(
             description: "Test AA",
             script:      "[ENABLE]\nnop\n[DISABLE]\nnop",
             autoActivate: true, ct: ct);
         TestPipeMessage received = await serverTask;
 
-        Assert.True(ok);
+        Assert.True(ok.Ok);
         Assert.Equal("CreateAAScript", received.Type);
         Assert.Equal("Test AA",        received.Description);
         Assert.True(received.AutoActivate);
@@ -305,10 +302,10 @@ public class AobMakerBridgeTests
         Task<TestPipeMessage> serverTask = RunServerOnceAsync(server,
             replyType: "NavigateHexViewResult", success: true, message: null, ct);
 
-        bool ok = await bridge.NavigateHexViewAsync("0xDEADBEEF", ct);
+        AobMakerResult ok = await bridge.NavigateHexViewAsync("0xDEADBEEF", ct);
         TestPipeMessage received = await serverTask;
 
-        Assert.True(ok);
+        Assert.True(ok.Ok);
         Assert.Equal("NavigateHexView", received.Type);
         Assert.Equal("DEADBEEF",         received.Address); // 0x prefix stripped
     }

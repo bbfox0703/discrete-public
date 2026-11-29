@@ -373,7 +373,7 @@ public class SpcQueryViewModelTests : IDisposable
     {
         var (_, spc) = BuildVms();
         string? captured = null;
-        spc.CopyToClipboardAsync = text => { captured = text; return Task.CompletedTask; };
+        spc.CopyToClipboardAsync = text => { captured = text; return Task.FromResult(true); };
 
         var match = new SpcMatch
         {
@@ -391,6 +391,14 @@ public class SpcQueryViewModelTests : IDisposable
         await spc.CopyClassFieldAsync(match);
         Assert.Equal("Mortal.Core.GameStat._value", captured);
         Assert.Contains("Copied:", spc.StatusMessage);
+
+        spc.CopyToClipboardAsync = _ => Task.FromResult(false);
+        await spc.CopyClassFieldAsync(match);
+        Assert.Contains("previous content", spc.StatusMessage);
+        await spc.CopyInstanceAddressAsync(match);
+        Assert.Contains("previous content", spc.StatusMessage);
+        await spc.CopyValueSequenceAsync(match);
+        Assert.Contains("previous content", spc.StatusMessage);
     }
 
     [Fact]
@@ -398,7 +406,7 @@ public class SpcQueryViewModelTests : IDisposable
     {
         var (_, spc) = BuildVms();
         string? captured = null;
-        spc.CopyToClipboardAsync = text => { captured = text; return Task.CompletedTask; };
+        spc.CopyToClipboardAsync = text => { captured = text; return Task.FromResult(true); };
 
         var match = new SpcMatch
         {
@@ -422,7 +430,7 @@ public class SpcQueryViewModelTests : IDisposable
     {
         var (_, spc) = BuildVms();
         bool fired = false;
-        spc.CopyToClipboardAsync = _ => { fired = true; return Task.CompletedTask; };
+        spc.CopyToClipboardAsync = _ => { fired = true; return Task.FromResult(true); };
 
         var match = new SpcMatch
         {

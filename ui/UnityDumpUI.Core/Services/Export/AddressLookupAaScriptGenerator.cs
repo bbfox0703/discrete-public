@@ -1,11 +1,13 @@
 // AddressLookupAaScriptGenerator.cs — Address Lookup result → CE table.
 //
-// Wraps a WhatIsAtResult into payloads for the AOBMaker plugin's
-// CreateAAScriptWithRecords command. Pushed via
-// IAobMakerBridge.CreateAAScriptWithRecordsAsync — the user clicks
-// "Send to CE Table" on a successful Address-Lookup result, the parent
+// Wraps a WhatIsAtResult into a parent AA script plus child records. The user
+// clicks "Send to CE Table" on a successful Address-Lookup result, the parent
 // AA script registers the instance pointer as a CE symbol, and child
 // memory records expose the resolved field at its offset.
+//
+// A System.String child needs a length, which CreateAAScriptWithRecords cannot
+// carry: the record would be created and show nothing. Such a payload goes
+// through the plugin's record tree, or to the clipboard as CE XML.
 //
 // What lands in CE's address list:
 //
@@ -42,6 +44,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 
 namespace UnityDumpUI.Core.Services.Export;
@@ -82,20 +85,120 @@ public sealed class AddressLookupField
 }
 
 /// <summary>
-/// What <see cref="AddressLookupAaScriptGenerator.Build"/> returns. Hand
-/// the <see cref="ParentDescription"/> + <see cref="ParentScript"/> +
-/// <see cref="ChildRecords"/> straight into
-/// <c>IAobMakerBridge.CreateAAScriptWithRecordsAsync</c>.
+/// What <see cref="AddressLookupAaScriptGenerator.Build"/> returns.
 /// </summary>
 public sealed class AddressLookupAaPayload
 {
     public required string                            ParentDescription { get; init; }
     public required string                            ParentScript      { get; init; }
     public required IReadOnlyList<AaScriptChildRecord> ChildRecords      { get; init; }
+
+    /// <summary>True when a child needs a string length, so
+    /// <c>CreateAAScriptWithRecords</c> cannot build it.</summary>
+    public bool NeedsRecordTree => ChildRecords.Any(c => c.StringLength is not null);
+
+    /// <summary>The same table as a record tree: the script, then its children.</summary>
+    public IReadOnlyList<CeRecordNode> ToRecordTree()
+    {
+        var nodes = new List<CeRecordNode>(ChildRecords.Count + 1)
+        {
+            new() { Description = ParentDescription, Script = ParentScript, Collapsed = true },
+        };
+        foreach (AaScriptChildRecord c in ChildRecords)
+        {
+            nodes.Add(new CeRecordNode
+            {
+                Parent      = 0,
+                Description = c.Description,
+                Address     = c.Address,
+                Offsets     = c.Offsets,
+                IsSigned    = c.IsSigned,
+                Type        = c.StringLength is null ? CeTypeName(c.ValueType) : "String",
+                Length      = c.StringLength,
+                Unicode     = c.StringLength is not null,
+            });
+        }
+        return nodes;
+    }
+
+    /// <summary>The same table as CE XML, for pasting into CE's address list.</summary>
+    public string ToCeXml()
+    {
+        var sb = new StringBuilder(1024);
+        sb.Append("<CheatTable>\n  <CheatEntries>\n    <CheatEntry>\n");
+        Element(sb, "      ", "ID", "0");
+        Element(sb, "      ", "Description", "\"" + ParentDescription + "\"");
+        sb.Append("      <Options moHideChildren=\"1\" moDeactivateChildrenAsWell=\"1\"/>\n");
+        Element(sb, "      ", "VariableType", "Auto Assembler Script");
+        Element(sb, "      ", "AssemblerScript", ParentScript);
+        sb.Append("      <CheatEntries>\n");
+        for (int i = 0; i < ChildRecords.Count; ++i) AppendChild(sb, ChildRecords[i], i + 1);
+        sb.Append("      </CheatEntries>\n    </CheatEntry>\n  </CheatEntries>\n</CheatTable>\n");
+        return sb.ToString();
+    }
+
+    private static void AppendChild(StringBuilder sb, AaScriptChildRecord c, int id)
+    {
+        const string pad = "          ";
+        sb.Append("        <CheatEntry>\n");
+        Element(sb, pad, "ID", id.ToString(CultureInfo.InvariantCulture));
+        Element(sb, pad, "Description", "\"" + c.Description + "\"");
+        Element(sb, pad, "ShowAsSigned", c.IsSigned ? "1" : "0");
+        if (c.StringLength is { } chars)
+        {
+            Element(sb, pad, "VariableType", "String");
+            Element(sb, pad, "Length", chars.ToString(CultureInfo.InvariantCulture));
+            Element(sb, pad, "Unicode", "1");
+            Element(sb, pad, "CodePage", "0");
+            Element(sb, pad, "ZeroTerminate", "1");
+            // CE writes a typed value whole, plus its terminator, whatever Length
+            // says, and a managed string has no spare room behind it. A locked list
+            // whose one entry is CE's "*" leaves the value editor nothing to write.
+            sb.Append(pad).Append("<DropDownList ReadOnly=\"1\">")
+              .Append("*:read-only -- CE would write past the end of the string")
+              .Append("</DropDownList>\n");
+        }
+        else
+        {
+            Element(sb, pad, "VariableType", CeTypeName(c.ValueType));
+        }
+        Element(sb, pad, "Address", c.Address);
+        if (c.Offsets is { Count: > 0 })
+        {
+            sb.Append(pad).Append("<Offsets>\n");
+            foreach (int o in c.Offsets)
+                Element(sb, pad + "  ", "Offset", o.ToString("X", CultureInfo.InvariantCulture));
+            sb.Append(pad).Append("</Offsets>\n");
+        }
+        sb.Append("        </CheatEntry>\n");
+    }
+
+    private static string CeTypeName(CeValueType t) => t switch
+    {
+        CeValueType.Byte   => "Byte",
+        CeValueType.Word   => "2 Bytes",
+        CeValueType.Qword  => "8 Bytes",
+        CeValueType.Single => "Float",
+        CeValueType.Double => "Double",
+        _                  => "4 Bytes",
+    };
+
+    private static void Element(StringBuilder sb, string pad, string name, string text) =>
+        sb.Append(pad).Append('<').Append(name).Append('>')
+          .Append(System.Security.SecurityElement.Escape(text))
+          .Append("</").Append(name).Append(">\n");
 }
 
 public static class AddressLookupAaScriptGenerator
 {
+    /// <summary>Characters a string record reads. The lookup does not read the
+    /// string, so its own length is not known; CE stops at the terminator.</summary>
+    internal const int StringRecordLength = 64;
+
+    /// <summary>The record tree has no read-only form, so the row says it.</summary>
+    private const string StringWriteWarning =
+        "  [view only: CE writes a longer text past the end of the string]";
+
     public static AddressLookupAaPayload Build(AddressLookupRequest req)
     {
         if (req is null)                            throw new ArgumentNullException(nameof(req));
@@ -184,11 +287,12 @@ public static class AddressLookupAaScriptGenerator
 
         return new AaScriptChildRecord
         {
-            Description = desc,
-            Address     = parentSymbol,
-            ValueType   = ce,
-            IsSigned    = signed,
-            Offsets     = offsets,
+            Description  = isManagedString ? desc + StringWriteWarning : desc,
+            Address      = parentSymbol,
+            ValueType    = ce,
+            IsSigned     = signed,
+            Offsets      = offsets,
+            StringLength = isManagedString ? StringRecordLength : null,
         };
     }
 

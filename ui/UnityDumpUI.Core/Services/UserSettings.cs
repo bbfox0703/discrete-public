@@ -73,6 +73,10 @@ public sealed class UserSettings
     [JsonPropertyName("export_min_string_length")]         public int?  ExportMinStringLength        { get; set; }
     [JsonPropertyName("export_fill_empty_array_slots")]    public bool  ExportFillEmptyArraySlots    { get; set; }
 
+    /// <summary>"Auto-activate" for scripts pushed into CE. Off by default: CE runs a
+    /// ticked script before it answers, and an unticked one is the user's to start.</summary>
+    [JsonPropertyName("push_auto_activate")] public bool PushAutoActivate { get; set; }
+
     /// <summary>Deep clone for safe mutation in the Settings dialog
     /// without affecting the active in-memory copy until the user hits
     /// Apply / OK.</summary>
@@ -98,6 +102,7 @@ public sealed class UserSettings
         ExportEnforceMinStringLength = ExportEnforceMinStringLength,
         ExportMinStringLength        = ExportMinStringLength,
         ExportFillEmptyArraySlots    = ExportFillEmptyArraySlots,
+        PushAutoActivate             = PushAutoActivate,
     };
 }
 

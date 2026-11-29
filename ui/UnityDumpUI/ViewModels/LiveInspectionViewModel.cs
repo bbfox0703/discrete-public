@@ -34,6 +34,7 @@ using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -103,8 +104,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         _actions = new WalkedFieldActions
         {
             Toggle      = ToggleExpandAsync,
-            CopyText    = s => CopyToClipboardAsync?.Invoke(s ?? string.Empty)
-                                    ?? Task.CompletedTask,
+            CopyText    = s => CopyReportedAsync(s ?? string.Empty),
             // Surface a message when CE / the AOBMaker plugin isn't there,
             // instead of a silent no-op. Covers both the row HEX buttons and
             // the inspector's HEX command (which calls this same Func).
@@ -115,10 +115,10 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                     ErrorMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded.";
                     return false;
                 }
-                bool ok = await AobMaker.NavigateHexViewAsync(addr, ct).ConfigureAwait(true);
-                if (!ok)
-                    ErrorMessage = "Couldn't reach CE's Memory View — open CE with the AOBMaker plugin loaded, then retry.";
-                return ok;
+                AobMakerResult went = await AobMaker.NavigateHexViewAsync(addr, ct).ConfigureAwait(true);
+                if (!went.Ok)
+                    ErrorMessage = $"CE Memory View: {went.DescribeFailure()}";
+                return went.Ok;
             },
         };
         // Keep FilteredFields in lockstep with Fields. Every singleton
@@ -131,6 +131,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     private readonly WalkedFieldActions _actions;
+
+    private Task<bool> CopyReportedAsync(string text) =>
+        ClipboardCopy.ReportAsync(CopyToClipboardAsync, text, () => ErrorMessage, e => ErrorMessage = e);
 
     /// <summary>
     /// Bulk-mutation re-entry guard. >0 means a caller is in the middle
@@ -145,7 +148,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// View-supplied clipboard write — wired by MainWindow code-behind.
     /// Mirrors the AssemblyBrowser pattern so both VMs stay UI-agnostic.
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     /// <summary>
     /// View-supplied accessor for the inspector DataGrid's current multi-row
@@ -937,14 +940,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         string text = string.IsNullOrEmpty(TargetNamespace)
             ? TargetName!
             : $"{TargetNamespace}.{TargetName}";
-        await CopyToClipboardAsync(text).ConfigureAwait(true);
+        await CopyReportedAsync(text).ConfigureAwait(true);
     }
 
     [RelayCommand]
     private async Task CopyClassAddressAsync()
     {
         if (CopyToClipboardAsync is null || string.IsNullOrEmpty(ClassPointer)) return;
-        await CopyToClipboardAsync(ClassPointer!).ConfigureAwait(true);
+        await CopyReportedAsync(ClassPointer!).ConfigureAwait(true);
     }
 
     /// <summary>
@@ -1803,8 +1806,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
             CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
             _logger.Write(Constants.LogCategoryView,
                 $"copy CE XML instance {TargetLabel} @ {SelectedInstance.Address} ({xml.Length} bytes)");
@@ -1893,8 +1902,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
             CopyCeXmlProgress = $"copied {CountLines(xml):N0} lines";
             string summary = built.Count == 1
                 ? $"{nodes[0].Name} @ {(rootAsOffset ? "+" + nodes[0].Offset.ToString("X") : built[0].absoluteAddress)}"
@@ -2233,8 +2248,8 @@ public sealed class WalkedFieldActions
 
     /// <summary>
     /// Navigate Cheat Engine's open Memory View hex pane to the given
-    /// address via the AOBMaker bridge (named pipe). Returns false when
-    /// AOBMaker isn't running. Null when the bridge isn't wired at all.
+    /// address via the AOBMaker bridge (named pipe). Returns false when CE did
+    /// not go there. Null when the bridge isn't wired at all.
     /// </summary>
     public Func<string, CancellationToken, Task<bool>>? NavigateHex { get; init; }
 }

@@ -33,6 +33,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -62,7 +63,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// View-supplied clipboard write. Wired by MainWindow code-behind to
     /// the Avalonia top-level Clipboard so the VM stays UI-agnostic.
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     /// <summary>Live status for the Copy CE XML button — "exporting… N entries"
     /// during a (potentially large/slow) live export, then "copied N lines".
@@ -607,8 +608,14 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 CurrentExportOptions, _backend, ct, progress).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
             int lines = CountLines(xml);
             CopyCeXmlProgress = $"copied {lines:N0} lines";
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
@@ -722,8 +729,14 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 CurrentExportOptions, _backend, ct).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await CopyToClipboardAsync(xml).ConfigureAwait(true);
+            bool copied = await ClipboardCopy.ReportAsync(
+                CopyToClipboardAsync, xml, () => ErrorMessage, e => ErrorMessage = e).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
+            if (!copied)
+            {
+                CopyCeXmlProgress = "copy failed";
+                return;
+            }
             string nameSummary = entries.Count == 1
                 ? entries[0].Name
                 : $"{entries.Count} fields ({entries[0].Name}, …)";

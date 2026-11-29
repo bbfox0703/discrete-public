@@ -1,41 +1,18 @@
-// AobMakerBridge.cs — named-pipe client for AOBMaker's CE plugin.
+// AobMakerBridge.cs — client for AOBMaker's CE plugin.
 //
-// AOBMaker (https://github.com/.../AOBMaker) ships a Cheat Engine plugin
-// that listens on \\.\pipe\AOBMakerCEBridge and forwards JSON-RPC requests
-// into CE's runtime. Commands:
+// AOBMaker ships a Cheat Engine plugin that listens on
+// \\.\pipe\AOBMakerCEBridge and forwards JSON requests into CE's runtime.
+// Transport and overlap rules: AobMakerPipe.cs. Outcomes and user-facing
+// sentences: AobMakerResult.cs. Contract: docs/ce-bridge-integration.md.
 //
-//   * NavigateHexView / NavigateDisassembler — open Memory View on an addr
-//   * CreateAAScript                          — append vtAutoAssembler record
-//   * CreateMemoryRecord                      — append primitive record
-//   * CreateAAScriptWithRecords               — parent AA + offset children
-//   * InjectTableFile                         — embed raw UTF-8 file in CT
-//   * CheckAvailability                       — probe the pipe + flip IsAvailable
+// A request that got no reply is never sent again: the plugin may have carried
+// it out, and a second send would leave two records in the user's table.
 //
-// Wire format (verbatim from AOBMaker spec):
-//   * 4-byte little-endian uint32 length prefix
-//   * UTF-8 JSON payload, camelCase keys
-//   * CE plugin disconnects after every request → reconnect per call
-//   * Max payload 10 MiB (we send ≤ ~150 KB for full bridge lua injects)
-//
-// IsAvailable lifecycle:
-//   * False on construction.
-//   * Each successful request flips it true.
-//   * Each connect / IO / timeout failure flips it false.
-//   * AvailabilityChanged fires only on transitions, not every call.
-//   * CheckAvailabilityAsync is the canonical "is CE+plugin running?" probe;
-//     UI bind menu IsEnabled to IsAvailable + subscribe to the event for
-//     live updates.
-//
-// Native AOT requirements:
-//   * System.IO.Pipes is AOT-safe.
-//   * Serialization is via the [JsonSerializable] source-gen context below
-//     — no reflection-based fallback path.
+// Native AOT: System.IO.Pipes is AOT-safe, and serialization goes through the
+// [JsonSerializable] source-gen context below.
 
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.IO.Pipes;
-using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -99,25 +76,61 @@ public sealed class AaScriptChildRecord
     public IReadOnlyList<int>? Offsets { get; init; }
 
     /// <summary>
-    /// CE display color as 6-hex-digit RGB without the leading "#" or
-    /// "0x" (e.g. "FF0000"). Null → CE default.
+    /// CE <c>TColor</c> as at most 6 hex digits in BGR order, without a "#" or
+    /// "0x" ("0000FF" is red). Null → CE default.
     /// </summary>
     public string? Color { get; init; }
+
+    /// <summary>
+    /// Length in CHARACTERS of a UTF-16 string record. The
+    /// <c>CreateAAScriptWithRecords</c> command has no field for it, so a record
+    /// that sets it goes through the record tree.
+    /// </summary>
+    public int? StringLength { get; init; }
 }
 
 /// <summary>
-/// Bridge to AOBMaker CE Plugin. All methods return <c>false</c> /
-/// <c>(false, …)</c> on connect / IO / timeout failure rather than
-/// throwing — the per-row buttons are nice-to-haves and the rest of
-/// the UI must keep working when CE / AOBMaker aren't present.
+/// One record of <see cref="IAobMakerBridge.CreateRecordTreeAsync"/>: either an
+/// Auto Assembler script (<see cref="Script"/> set) or a value record.
+/// </summary>
+public sealed class CeRecordNode
+{
+    public required string Description { get; init; }
+
+    /// <summary>Address expression of a value record; empty on a script.</summary>
+    public string Address { get; init; } = string.Empty;
+
+    /// <summary>Index of the parent in the same list; it must come earlier. Null = root.</summary>
+    public int? Parent { get; init; }
+
+    public string? Script { get; init; }
+
+    /// <summary>CE value type keyword ("String", "4 Bytes", …); ignored on a script.</summary>
+    public string? Type { get; init; }
+
+    /// <summary>Pointer chain, same order as <see cref="AaScriptChildRecord.Offsets"/>.</summary>
+    public IReadOnlyList<int>? Offsets { get; init; }
+
+    /// <summary>String length in characters.</summary>
+    public int? Length { get; init; }
+
+    public bool Unicode   { get; init; }
+    public bool IsSigned  { get; init; }
+
+    /// <summary>Hide the children, and deactivate them with the record.</summary>
+    public bool Collapsed { get; init; }
+}
+
+/// <summary>
+/// Bridge to AOBMaker's CE plugin. No method throws on a connect / IO / timeout
+/// failure: the outcome says what happened, so the rest of the UI keeps working
+/// when CE or AOBMaker is not there.
 /// </summary>
 public interface IAobMakerBridge
 {
     /// <summary>
-    /// Cached availability — true if the most recent pipe operation
-    /// (request or <see cref="CheckAvailabilityAsync"/>) succeeded.
-    /// Bind menu IsEnabled to this property, subscribe to
-    /// <see cref="AvailabilityChanged"/> for live updates.
+    /// Cached availability from the most recent pipe operation. A busy plugin is
+    /// available.
     /// </summary>
     bool IsAvailable { get; }
 
@@ -130,7 +143,7 @@ public interface IAobMakerBridge
 
     /// <summary>
     /// Connect / immediately disconnect to update <see cref="IsAvailable"/>.
-    /// Cheap — no payload exchange, just the pipe handshake.
+    /// Waits for a request of this process that is in flight.
     /// </summary>
     Task<bool> CheckAvailabilityAsync(CancellationToken ct = default);
 
@@ -139,211 +152,177 @@ public interface IAobMakerBridge
     /// Pass the address as bare hex (no <c>0x</c> prefix); the bridge
     /// trims a leading <c>0x</c> defensively.
     /// </summary>
-    Task<bool> NavigateHexViewAsync(string hexAddress, CancellationToken ct = default);
+    Task<AobMakerResult> NavigateHexViewAsync(string hexAddress, CancellationToken ct = default);
 
     /// <summary>Open / move CE's Disassembler pane to the given address.</summary>
-    Task<bool> NavigateDisassemblerAsync(string hexAddress, CancellationToken ct = default);
+    Task<AobMakerResult> NavigateDisassemblerAsync(string hexAddress, CancellationToken ct = default);
 
     /// <summary>
     /// Push a complete AA script (ENABLE/DISABLE pair) into
     /// CE's address list as a new memory record of type vtAutoAssembler.
-    /// CE plugin runs <c>al.createMemoryRecord()</c> + sets
-    /// <c>mr.Script = [==[…]==]</c> on a synchronize callback.
     /// </summary>
     /// <param name="description">CE entry description (column 1 of the address list).</param>
     /// <param name="script">Full AA script text — both <c>[ENABLE]</c> and <c>[DISABLE]</c> blocks.</param>
-    /// <param name="autoActivate">When true, CE flips the entry's checkbox on after creation.</param>
-    Task<bool> CreateAAScriptAsync(string description, string script,
-                                   bool autoActivate = false,
-                                   CancellationToken ct = default);
+    /// <param name="autoActivate">When true, CE runs the script before it replies; the
+    /// result's <see cref="AobMakerResult.Activated"/> says whether it worked.</param>
+    Task<AobMakerResult> CreateAAScriptAsync(string description, string script,
+                                             bool autoActivate = false,
+                                             CancellationToken ct = default);
 
     /// <summary>
-    /// Push a primitive memory record (byte/word/dword/qword/
-    /// single/double/string/byteArray/binary) into CE's address list.
-    /// Exposes a field for write-back in CE.
+    /// Push a primitive memory record into CE's address list. The command carries
+    /// no string length, so a string record shows nothing: use
+    /// <see cref="CreateRecordTreeAsync"/> for one.
     /// </summary>
     /// <param name="description">CE entry description.</param>
     /// <param name="address">Address as hex literal or registered symbol name.</param>
     /// <param name="valueType">CE TVariableType.</param>
     /// <param name="isSigned">Signed integer rendering toggle (ignored on non-int types).</param>
-    Task<bool> CreateMemoryRecordAsync(string description, string address,
-                                       CeValueType valueType, bool isSigned = false,
-                                       CancellationToken ct = default);
+    Task<AobMakerResult> CreateMemoryRecordAsync(string description, string address,
+                                                 CeValueType valueType, bool isSigned = false,
+                                                 CancellationToken ct = default);
 
     /// <summary>
-    /// Push one parent AA script with N pointer-chain child
-    /// memory records under it. Address Lookup hands off this way
-    /// ("register the instance pointer + expose each field as a child
-    /// dereference").
+    /// Push one parent AA script with N pointer-chain child memory records under it.
+    /// Same string limit as <see cref="CreateMemoryRecordAsync"/>.
     /// </summary>
     /// <param name="description">Parent AA script description.</param>
     /// <param name="script">Full parent AA script text (ENABLE/DISABLE).</param>
-    /// <param name="records">Child records to append under the parent. Each carries its own description / address / value type / pointer offsets / color.</param>
-    /// <param name="autoActivate">When true, CE flips the parent entry's checkbox on after creation.</param>
+    /// <param name="records">Child records to append under the parent.</param>
+    /// <param name="autoActivate">When true, CE runs the parent before it replies.</param>
     /// <param name="hideChildren">When true, parent gets <c>[moHideChildren,moDeactivateChildrenAsWell]</c> options — child records collapse under the parent in CE's tree.</param>
-    Task<bool> CreateAAScriptWithRecordsAsync(string description, string script,
-                                              IReadOnlyList<AaScriptChildRecord> records,
-                                              bool autoActivate = false,
-                                              bool hideChildren = true,
-                                              CancellationToken ct = default);
+    Task<AobMakerResult> CreateAAScriptWithRecordsAsync(string description, string script,
+                                                        IReadOnlyList<AaScriptChildRecord> records,
+                                                        bool autoActivate = false,
+                                                        bool hideChildren = true,
+                                                        CancellationToken ct = default);
+
+    /// <summary>
+    /// Build a tree of records, strings with a length among them. Needs a plugin of
+    /// <see cref="AobMakerResult.RecordTreeMinimumVersion"/> or later;
+    /// <see cref="AobMakerOutcome.NotSupported"/> from an older one, with nothing
+    /// created. A tree CE built only in part is
+    /// <see cref="AobMakerOutcome.Refused"/> and stays in CE.
+    /// </summary>
+    Task<AobMakerResult> CreateRecordTreeAsync(string description, IReadOnlyList<CeRecordNode> nodes,
+                                               CancellationToken ct = default);
 
     /// <summary>
     /// Embed a UTF-8 file into the currently-open CE table's
-    /// <c>&lt;Files&gt;</c> section. The CE plugin internally runs
-    /// <c>findTableFile</c> (delete-if-exists) → <c>createTableFile</c> →
-    /// <c>Stream.copyFrom(createStringStream(content))</c> → <c>Stream.Size</c>
-    /// verification. No Ascii85 — content is raw UTF-8 over the pipe.
+    /// <c>&lt;Files&gt;</c> section, replacing one of the same name.
     /// </summary>
     /// <param name="fileName">Filename inside the .CT (case-sensitive — used by <c>findTableFile</c> from AA scripts).</param>
-    /// <param name="content">Raw UTF-8 file content. Long-bracket level chosen automatically by the CE plugin so any payload is safe.</param>
-    /// <returns>Tuple of (Ok, ErrorMessage). On success Ok=true and ErrorMessage=null. On failure Ok=false and ErrorMessage carries the plugin-side reason (e.g. "Stream size mismatch: …") or null on a UI-side connect/timeout — surface the message in status text so users can tell "wrong CE state" apart from "real plugin bug".</returns>
-    Task<(bool Ok, string? ErrorMessage)> InjectTableFileAsync(string fileName, string content,
-                                                               CancellationToken ct = default);
+    /// <param name="content">Raw UTF-8 file content.</param>
+    Task<AobMakerResult> InjectTableFileAsync(string fileName, string content,
+                                              CancellationToken ct = default);
 }
 
 public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
 {
-    private const string PipeName             = "AOBMakerCEBridge";
-    private const int    ConnectTimeoutMs     = 1500;
-    private const int    ResponseTimeoutMs    = 5000;
-    // InjectTableFile ships up to ~150 KB and runs CE Lua via synchronize()
-    // + a Stream.Size verification on the way out. The 5 s navigation
-    // deadline is too tight for that — give it a roomier window so a
-    // momentary CE pause doesn't read as a spurious failure.
-    private const int    InjectResponseTimeoutMs = 15000;
-    private const uint   MaxMessageSize       = 10u * 1024u * 1024u;
+    private const string PipeName = "AOBMakerCEBridge";
+
+    internal const string FeatureScriptVerbatim = "bulk.scriptVerbatim";
 
     private const string TypeNavigateHexView           = "NavigateHexView";
     private const string TypeNavigateDisassembler      = "NavigateDisassembler";
     private const string TypeCreateAAScript            = "CreateAAScript";
     private const string TypeCreateMemoryRecord        = "CreateMemoryRecord";
     private const string TypeCreateAAScriptWithRecords = "CreateAAScriptWithRecords";
+    private const string TypeCreateRecordTreeBegin     = "CreateRecordTreeBegin";
+    private const string TypeCreateRecordTreeChunk     = "CreateRecordTreeChunk";
+    private const string TypeCreateRecordTreeEnd       = "CreateRecordTreeEnd";
     private const string TypeInjectTableFile           = "InjectTableFile";
+    private const string TypeError                     = "Error";
+    private const string UnknownTypeMessage            = "Unknown type";
 
-    private readonly FileLogger? _logger;
-    /// <summary>Serialises every connect → write → read → cleanup cycle.
-    /// <see cref="_pipe"/> is a single shared field, so two overlapping calls
-    /// would have the second ReconnectAsync overwrite the first's live stream
-    /// (leaking it) and then both would read/write the SAME pipe — interleaved
-    /// frames, or an ObjectDisposedException when one call's CleanupPipe fires
-    /// under the other. Reachable from the UI: Copy/Push aobscan, the two
-    /// Navigate commands and the availability probe are independent commands
-    /// with no mutual exclusion of their own. Mirrors PipeClient's semaphore.
-    /// Non-reentrant, so it is taken at exactly two places — ExchangeAsync and
-    /// CheckAvailabilityAsync — which every public entry point funnels through
-    /// without nesting.</summary>
-    private readonly SemaphoreSlim _pipeGate = new(1, 1);
-    private NamedPipeClientStream? _pipe;
-    private bool _disposed;
-    private bool _isAvailable;
-    private readonly string _pipeNameOverride;
+    /// <summary>Reply deadlines in milliseconds. Every request runs on CE's main thread.</summary>
+    internal sealed record Timeouts
+    {
+        /// <summary>Navigation and record-tree bookkeeping.</summary>
+        public int Short    { get; init; } = 5_000;
+        /// <summary>A create that runs no script, and a table-file embed.</summary>
+        public int Create   { get; init; } = 15_000;
+        /// <summary>A create that enables the script: CE runs the whole script (an AOB
+        /// scan, a Mono attach) before it replies.</summary>
+        public int Activate { get; init; } = 60_000;
+    }
 
-    public bool IsAvailable => _isAvailable;
+    private readonly FileLogger?  _logger;
+    private readonly AobMakerPipe _pipe;
+    private readonly Timeouts     _timeouts;
+
+    public bool IsAvailable => _pipe.IsAvailable;
     public event EventHandler<bool>? AvailabilityChanged;
 
     public AobMakerBridge(FileLogger? logger = null) : this(logger, PipeName) { }
 
-    /// <summary>
-    /// Test-only ctor that lets the test rig spin up a fake server on a
-    /// per-test pipe name (matches <c>PipeClientLifecycleTests</c>'s
-    /// pattern of one-server-per-test on a unique GUID-suffixed pipe).
-    /// </summary>
-    internal AobMakerBridge(FileLogger? logger, string pipeNameOverride)
+    /// <summary>Test seam: the pipe to reach, the deadlines, and how to tell a busy
+    /// pipe from an absent one.</summary>
+    internal AobMakerBridge(FileLogger? logger, string pipeNameOverride,
+                            Timeouts? timeouts = null,
+                            int connectTimeoutMs = AobMakerPipe.DefaultConnectTimeoutMs,
+                            Func<string, bool>? pipeExists = null)
     {
-        _logger = logger;
-        _pipeNameOverride = pipeNameOverride;
+        _logger   = logger;
+        _timeouts = timeouts ?? new Timeouts();
+        _pipe     = new AobMakerPipe(pipeNameOverride, connectTimeoutMs, pipeExists);
+        _pipe.AvailabilityChanged += v => AvailabilityChanged?.Invoke(this, v);
     }
 
     // ---------- Public API ----------------------------------------------
 
     public async Task<bool> CheckAvailabilityAsync(CancellationToken ct = default)
     {
-        // Under the same gate as ExchangeAsync: this probe both REPLACES _pipe
-        // (ReconnectAsync) and DISPOSES it (CleanupPipe), so running it beside a
-        // real exchange would pull the stream out from under it. The ↻ button
-        // and the automatic availability refresh are exactly that scenario.
-        await _pipeGate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            bool ok = await ReconnectAsync(ct).ConfigureAwait(false);
-            if (ok)
-            {
-                CleanupPipe(); // probe only — release immediately
-                SetAvailable(true);
-                Log("AobMaker CheckAvailability: ok");
-                return true;
-            }
-            SetAvailable(false);
-            Log("AobMaker CheckAvailability: pipe unavailable");
-            return false;
-        }
-        finally
-        {
-            _pipeGate.Release();
-        }
+        AobMakerPipeFailure failure = await _pipe.ProbeAsync(ct).ConfigureAwait(false);
+        Log($"AobMaker CheckAvailability: {(failure == AobMakerPipeFailure.None ? "ok" : failure.ToString())}");
+        return failure is AobMakerPipeFailure.None or AobMakerPipeFailure.Busy;
     }
 
-    public Task<bool> NavigateHexViewAsync(string hexAddress, CancellationToken ct = default)
-        => SendAddressOnlyAsync(TypeNavigateHexView, StripHexPrefix(hexAddress), ct);
+    public Task<AobMakerResult> NavigateHexViewAsync(string hexAddress, CancellationToken ct = default)
+        => NavigateAsync(TypeNavigateHexView, StripHexPrefix(hexAddress), ct);
 
-    public Task<bool> NavigateDisassemblerAsync(string hexAddress, CancellationToken ct = default)
-        => SendAddressOnlyAsync(TypeNavigateDisassembler, StripHexPrefix(hexAddress), ct);
+    public Task<AobMakerResult> NavigateDisassemblerAsync(string hexAddress, CancellationToken ct = default)
+        => NavigateAsync(TypeNavigateDisassembler, StripHexPrefix(hexAddress), ct);
 
-    public async Task<bool> CreateAAScriptAsync(string description, string script,
-                                                bool autoActivate = false,
-                                                CancellationToken ct = default)
+    public Task<AobMakerResult> CreateAAScriptAsync(string description, string script,
+                                                    bool autoActivate = false,
+                                                    CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(script))
-        {
-            Log($"AobMaker {TypeCreateAAScript}: empty script, skipping");
-            return false;
-        }
-        var request = new AobMakerMessage
+        if (string.IsNullOrEmpty(script)) return NotSent(TypeCreateAAScript, "the script is empty");
+        return SendAsync(new AobMakerMessage
         {
             Type         = TypeCreateAAScript,
             Description  = description,
             Script       = script,
             AutoActivate = autoActivate,
-        };
-        return await ExchangeAsync(request, ResponseTimeoutMs,
-            $"{TypeCreateAAScript} → '{description}' (scriptLen={script.Length}, autoActivate={autoActivate})",
-            ct).ConfigureAwait(false);
+        }, autoActivate ? _timeouts.Activate : _timeouts.Create, changesTable: true,
+           $"{TypeCreateAAScript} → '{description}' (scriptLen={script.Length}, autoActivate={autoActivate})", ct);
     }
 
-    public async Task<bool> CreateMemoryRecordAsync(string description, string address,
-                                                    CeValueType valueType, bool isSigned = false,
-                                                    CancellationToken ct = default)
+    public Task<AobMakerResult> CreateMemoryRecordAsync(string description, string address,
+                                                        CeValueType valueType, bool isSigned = false,
+                                                        CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(address))
-        {
-            Log($"AobMaker {TypeCreateMemoryRecord}: empty address, skipping");
-            return false;
-        }
-        var request = new AobMakerMessage
+        if (string.IsNullOrEmpty(address)) return NotSent(TypeCreateMemoryRecord, "the address is empty");
+        return SendAsync(new AobMakerMessage
         {
             Type        = TypeCreateMemoryRecord,
             Description = description,
             Address     = address,
             ValueType   = (int)valueType,
             IsSigned    = isSigned,
-        };
-        return await ExchangeAsync(request, ResponseTimeoutMs,
-            $"{TypeCreateMemoryRecord} → '{description}' @ {address} type={valueType} signed={isSigned}",
-            ct).ConfigureAwait(false);
+        }, _timeouts.Create, changesTable: true,
+           $"{TypeCreateMemoryRecord} → '{description}' @ {address} type={valueType} signed={isSigned}", ct);
     }
 
-    public async Task<bool> CreateAAScriptWithRecordsAsync(string description, string script,
-                                                           IReadOnlyList<AaScriptChildRecord> records,
-                                                           bool autoActivate = false,
-                                                           bool hideChildren = true,
-                                                           CancellationToken ct = default)
+    public Task<AobMakerResult> CreateAAScriptWithRecordsAsync(string description, string script,
+                                                               IReadOnlyList<AaScriptChildRecord> records,
+                                                               bool autoActivate = false,
+                                                               bool hideChildren = true,
+                                                               CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(script))
-        {
-            Log($"AobMaker {TypeCreateAAScriptWithRecords}: empty script, skipping");
-            return false;
-        }
-        var request = new AobMakerMessage
+        if (string.IsNullOrEmpty(script)) return NotSent(TypeCreateAAScriptWithRecords, "the script is empty");
+        return SendAsync(new AobMakerMessage
         {
             Type         = TypeCreateAAScriptWithRecords,
             Description  = description,
@@ -351,195 +330,196 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
             AutoActivate = autoActivate,
             HideChildren = hideChildren,
             Records      = MapRecords(records),
-        };
-        return await ExchangeAsync(request, ResponseTimeoutMs,
-            $"{TypeCreateAAScriptWithRecords} → '{description}' (scriptLen={script.Length}, records={records?.Count ?? 0})",
-            ct).ConfigureAwait(false);
+        }, autoActivate ? _timeouts.Activate : _timeouts.Create, changesTable: true,
+           $"{TypeCreateAAScriptWithRecords} → '{description}' (scriptLen={script.Length}, records={records?.Count ?? 0})", ct);
     }
 
-    public async Task<(bool Ok, string? ErrorMessage)> InjectTableFileAsync(string fileName, string content,
-                                                                            CancellationToken ct = default)
+    public Task<AobMakerResult> InjectTableFileAsync(string fileName, string content,
+                                                     CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(fileName))
             throw new ArgumentException("fileName must not be empty", nameof(fileName));
         if (string.IsNullOrEmpty(content))
             throw new ArgumentException("content must not be empty", nameof(content));
-
-        if (!await ReconnectAsync(ct).ConfigureAwait(false))
+        return SendAsync(new AobMakerMessage
         {
-            SetAvailable(false);
-            Log($"AobMaker {TypeInjectTableFile} → '{fileName}': pipe unavailable");
-            return (false, null);
-        }
+            Type     = TypeInjectTableFile,
+            FileName = fileName,
+            Content  = content,
+        }, _timeouts.Create, changesTable: true,
+           $"{TypeInjectTableFile} → '{fileName}' ({content.Length:N0} chars)", ct);
+    }
 
-        try
-        {
-            var request = new AobMakerMessage
-            {
-                Type     = TypeInjectTableFile,
-                FileName = fileName,
-                Content  = content,
-            };
-            await WriteMessageAsync(_pipe!, request, ct).ConfigureAwait(false);
+    /// <inheritdoc/>
+    /// <remarks>Three connections under one lease. The End request goes out once on
+    /// every path after a successful Begin, cancellation included: it is what frees the
+    /// batch in CE. Nothing is retried, because the plugin does not roll records back.</remarks>
+    public async Task<AobMakerResult> CreateRecordTreeAsync(string description, IReadOnlyList<CeRecordNode> nodes,
+                                                            CancellationToken ct = default)
+    {
+        string tag = $"CreateRecordTree → '{description}' ({nodes.Count} node(s))";
+        if (nodes.Count == 0) return await NotSent(tag, "there are no records").ConfigureAwait(false);
 
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(InjectResponseTimeoutMs);
-            AobMakerMessage? response = await ReadMessageAsync(_pipe!, timeoutCts.Token).ConfigureAwait(false);
-            CleanupPipe();
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        if (lease is null) return new AobMakerResult(AobMakerOutcome.Cancelled);
 
-            if (response == null || !response.Success)
-            {
-                string msg = response?.Message ?? "no response";
-                Log($"AobMaker {TypeInjectTableFile} → '{fileName}': failure ({msg})");
-                // CE plugin reachable but command failed — keep IsAvailable=true.
-                if (response != null) SetAvailable(true);
-                return (false, response?.Message);
-            }
-            SetAvailable(true);
-            Log($"AobMaker {TypeInjectTableFile} → '{fileName}': ok ({content.Length:N0} chars)");
-            return (true, null);
-        }
-        catch (OperationCanceledException)
+        var (begin, beginResult) = await RoundTripAsync(lease, new AobMakerMessage
         {
-            Log($"AobMaker {TypeInjectTableFile} → '{fileName}': timed out");
-            CleanupPipe();
-            return (false, "timed out waiting for CE Plugin response");
-        }
-        catch (Exception ex)
+            Type        = TypeCreateRecordTreeBegin,
+            Description = description,
+            TotalNodes  = nodes.Count,
+            Schema      = 1,
+        }, _timeouts.Short, changesTable: false, tag + " begin", ct).ConfigureAwait(false);
+        if (!beginResult.Ok) return beginResult;
+        if (string.IsNullOrEmpty(begin!.BatchId))
+            return new AobMakerResult(AobMakerOutcome.Refused, "the plugin gave no batch id");
+
+        bool verbatim = begin.Features?.Contains(FeatureScriptVerbatim) == true;
+        var (chunk, chunkResult) = await RoundTripAsync(lease, new AobMakerMessage
         {
-            Log($"AobMaker {TypeInjectTableFile} → '{fileName}': {ex.GetType().Name}: {ex.Message}");
-            SetAvailable(false);
-            CleanupPipe();
-            return (false, ex.Message);
+            Type    = TypeCreateRecordTreeChunk,
+            BatchId = begin.BatchId,
+            Seq     = 0,
+            Nodes   = MapNodes(nodes, verbatim),
+        }, _timeouts.Create, changesTable: true, tag + " chunk", ct).ConfigureAwait(false);
+
+        var (end, _) = await RoundTripAsync(lease, new AobMakerMessage
+        {
+            Type    = TypeCreateRecordTreeEnd,
+            BatchId = begin.BatchId,
+        }, _timeouts.Short, changesTable: false, tag + " end", CancellationToken.None).ConfigureAwait(false);
+
+        int created = Math.Max(chunk?.Created ?? 0, end?.TotalCreated ?? 0);
+        switch (chunkResult.Outcome)
+        {
+            case AobMakerOutcome.Ok when created >= nodes.Count:
+                return chunkResult;
+            case AobMakerOutcome.Ok:
+            case AobMakerOutcome.Refused:
+                string why = chunkResult.Ok ? "CE built fewer records than were sent" : chunkResult.Message ?? "no reason given";
+                string left = created > 0
+                    ? $"{why} — {created} of {nodes.Count} record(s) are in CE; check CE before retrying"
+                    : why;
+                Log($"AobMaker {tag}: partial ({left})");
+                return new AobMakerResult(AobMakerOutcome.Refused, left);
+            default:
+                return chunkResult;
         }
     }
 
     // ---------- Internals -----------------------------------------------
 
-    private async Task<bool> SendAddressOnlyAsync(string type, string hexAddress, CancellationToken ct)
+    private Task<AobMakerResult> NavigateAsync(string type, string hexAddress, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(hexAddress))
-        {
-            Log($"AobMaker {type}: empty address, skipping");
-            return false;
-        }
-        var request = new AobMakerMessage { Type = type, Address = hexAddress };
-        return await ExchangeAsync(request, ResponseTimeoutMs,
-            $"{type} → {hexAddress}", ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(hexAddress)) return NotSent(type, "the address is empty");
+        return SendAsync(new AobMakerMessage { Type = type, Address = hexAddress },
+                         _timeouts.Short, changesTable: false, $"{type} → {hexAddress}", ct);
     }
 
-    /// <summary>
-    /// Connect → write request → read response → cleanup. Updates
-    /// <see cref="IsAvailable"/> and logs the outcome. Returns
-    /// <c>response.Success</c>, or false on any failure path.
-    /// </summary>
-    private async Task<bool> ExchangeAsync(AobMakerMessage request, int timeoutMs,
-                                           string logTag, CancellationToken ct)
+    private Task<AobMakerResult> NotSent(string tag, string why)
     {
-        await _pipeGate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        Log($"AobMaker {tag}: not sent ({why})");
+        return Task.FromResult(new AobMakerResult(AobMakerOutcome.NotSent, why));
+    }
+
+    private async Task<AobMakerResult> SendAsync(AobMakerMessage request, int timeoutMs, bool changesTable,
+                                                 string logTag, CancellationToken ct)
+    {
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        if (lease is null)
         {
-        if (!await ReconnectAsync(ct).ConfigureAwait(false))
-        {
-            SetAvailable(false);
-            Log($"AobMaker {logTag}: pipe unavailable");
-            return false;
+            Log($"AobMaker {logTag}: cancelled before it was sent");
+            return new AobMakerResult(AobMakerOutcome.Cancelled);
         }
-        try
+        var (_, result) = await RoundTripAsync(lease, request, timeoutMs, changesTable, logTag, ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <param name="changesTable">The request changes the user's table, so one that was
+    /// delivered and not answered may still have taken effect.</param>
+    private async Task<(AobMakerMessage? Reply, AobMakerResult Result)> RoundTripAsync(
+        AobMakerPipe.Lease lease, AobMakerMessage request, int timeoutMs, bool changesTable,
+        string logTag, CancellationToken ct)
+    {
+        AobMakerPipeReply raw = await lease.ExchangeAsync(Encode(request), timeoutMs, ct).ConfigureAwait(false);
+
+        AobMakerMessage? reply = null;
+        AobMakerResult result;
+        if (raw.Payload is null)
         {
-            await WriteMessageAsync(_pipe!, request, ct).ConfigureAwait(false);
-
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(timeoutMs);
-            AobMakerMessage? response = await ReadMessageAsync(_pipe!, timeoutCts.Token).ConfigureAwait(false);
-            CleanupPipe();
-
-            if (response == null || !response.Success)
+            result = new AobMakerResult(raw.Failure switch
             {
-                Log($"AobMaker {logTag}: failure ({response?.Message ?? "no response"})");
-                if (response != null) SetAvailable(true); // plugin replied, command failed
-                return false;
+                AobMakerPipeFailure.Absent       => AobMakerOutcome.Unreachable,
+                AobMakerPipeFailure.Busy         => AobMakerOutcome.Busy,
+                AobMakerPipeFailure.AccessDenied => AobMakerOutcome.AccessDenied,
+                AobMakerPipeFailure.TooLarge     => AobMakerOutcome.NotSent,
+                AobMakerPipeFailure.TimedOut     => AobMakerOutcome.TimedOut,
+                AobMakerPipeFailure.Cancelled    => AobMakerOutcome.Cancelled,
+                _                                => AobMakerOutcome.NoReply,
+            }, raw.Detail, MayHaveTakenEffect: changesTable && raw.Delivered);
+        }
+        else
+        {
+            try
+            {
+                reply = JsonSerializer.Deserialize(raw.Payload, AobMakerJsonContext.Default.AobMakerMessage);
             }
-            SetAvailable(true);
-            Log($"AobMaker {logTag}: ok");
-            return true;
+            catch (JsonException) { /* reported as no reply */ }
+
+            result = reply switch
+            {
+                null => new AobMakerResult(AobMakerOutcome.NoReply, MayHaveTakenEffect: changesTable),
+                { Success: true } => new AobMakerResult(AobMakerOutcome.Ok, reply.Message, reply.Activated),
+                { Type: TypeError } when reply.Message == UnknownTypeMessage
+                    => new AobMakerResult(AobMakerOutcome.NotSupported, reply.Message),
+                _ => new AobMakerResult(AobMakerOutcome.Refused, reply.Message),
+            };
         }
-        catch (OperationCanceledException)
-        {
-            Log($"AobMaker {logTag}: timed out");
-            CleanupPipe();
-            return false;
-        }
-        catch (Exception ex)
-        {
-            Log($"AobMaker {logTag}: {ex.GetType().Name}: {ex.Message}");
-            SetAvailable(false);
-            CleanupPipe();
-            return false;
-        }
-        }
-        finally
-        {
-            _pipeGate.Release();
-        }
+
+        Log($"AobMaker {logTag}: {result.Outcome}"
+            + (result.Activated is { } on ? $" activated={on}" : string.Empty)
+            + (string.IsNullOrEmpty(result.Message) ? string.Empty : $" ({result.Message})")
+            + (result.MayHaveTakenEffect ? " — may have taken effect" : string.Empty));
+        return (reply, result);
     }
 
-    private async Task<bool> ReconnectAsync(CancellationToken ct)
+    /// <summary>Relaxed escaping keeps quotes, angle brackets and non-ASCII as UTF-8,
+    /// which every plugin build reads; older ones do not decode \uXXXX.</summary>
+    internal static byte[] Encode(AobMakerMessage msg) =>
+        JsonSerializer.SerializeToUtf8Bytes(msg, AobMakerJsonContext.Relaxed.AobMakerMessage);
+
+    private static List<CeRecordNodeWire> MapNodes(IReadOnlyList<CeRecordNode> nodes, bool scriptVerbatim)
     {
-        try
+        var list = new List<CeRecordNodeWire>(nodes.Count);
+        for (int i = 0; i < nodes.Count; ++i)
         {
-            CleanupPipe();
-            _pipe = new NamedPipeClientStream(".", _pipeNameOverride,
-                                              PipeDirection.InOut,
-                                              PipeOptions.Asynchronous);
-            await _pipe.ConnectAsync(ConnectTimeoutMs, ct).ConfigureAwait(false);
-            return true;
+            CeRecordNode n = nodes[i];
+            list.Add(new CeRecordNodeWire
+            {
+                Id        = i,
+                Parent    = n.Parent,
+                Desc      = n.Description,
+                Addr      = n.Address,
+                Type      = n.Script is null ? n.Type : null,
+                Signed    = n.IsSigned,
+                Length    = n.Length,
+                Unicode   = n.Unicode,
+                Collapsed = n.Collapsed,
+                Offsets   = n.Offsets is { Count: > 0 } ? new List<int>(n.Offsets) : null,
+                // A plugin that does not list the feature adds a line break itself.
+                Script    = scriptVerbatim ? n.Script : TrimLastLineBreak(n.Script),
+            });
         }
-        catch
-        {
-            CleanupPipe();
-            return false;
-        }
+        return list;
     }
 
-    private static async Task WriteMessageAsync(Stream stream, AobMakerMessage msg, CancellationToken ct)
+    private static string? TrimLastLineBreak(string? script)
     {
-        // Relaxed encoder: avoids \uXXXX escapes for single quotes / angle
-        // brackets / non-ASCII, since CE Plugin's Lua JSON parser doesn't
-        // handle those (matches UE5CEDumper / AOBMaker's encoder choice).
-        string json = JsonSerializer.Serialize(msg, AobMakerJsonContext.Relaxed.AobMakerMessage);
-        byte[] payload = Encoding.UTF8.GetBytes(json);
-        byte[] lengthBuf = BitConverter.GetBytes((uint)payload.Length);
-        await stream.WriteAsync(lengthBuf, ct).ConfigureAwait(false);
-        await stream.WriteAsync(payload, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
-    }
-
-    private static async Task<AobMakerMessage?> ReadMessageAsync(Stream stream, CancellationToken ct)
-    {
-        byte[] lengthBuf = new byte[4];
-        if (await ReadExactAsync(stream, lengthBuf, 4, ct).ConfigureAwait(false) < 4) return null;
-        uint length = BitConverter.ToUInt32(lengthBuf, 0);
-        if (length == 0 || length > MaxMessageSize) return null;
-        byte[] payload = new byte[length];
-        if (await ReadExactAsync(stream, payload, (int)length, ct).ConfigureAwait(false) < (int)length)
-            return null;
-        string json = Encoding.UTF8.GetString(payload);
-        return JsonSerializer.Deserialize(json, AobMakerJsonContext.Default.AobMakerMessage);
-    }
-
-    private static async Task<int> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct)
-    {
-        int total = 0;
-        while (total < count)
-        {
-            int read = await stream
-                .ReadAsync(buffer.AsMemory(total, count - total), ct)
-                .ConfigureAwait(false);
-            if (read == 0) break;
-            total += read;
-        }
-        return total;
+        if (script is null) return null;
+        string trimmed = script.EndsWith("\r\n", StringComparison.Ordinal) ? script[..^2]
+                       : script.EndsWith('\n') || script.EndsWith('\r')    ? script[..^1]
+                       : script;
+        return trimmed.Length == 0 ? script : trimmed;
     }
 
     private static List<AaScriptChildRecordWire>? MapRecords(IReadOnlyList<AaScriptChildRecord>? records)
@@ -569,33 +549,15 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
 
     private void Log(string line) => _logger?.Write(Constants.LogCategoryView, line);
 
-    private void SetAvailable(bool value)
-    {
-        if (_isAvailable == value) return;
-        _isAvailable = value;
-        AvailabilityChanged?.Invoke(this, value);
-    }
-
-    private void CleanupPipe()
-    {
-        if (_pipe is null) return;
-        try { _pipe.Dispose(); } catch { /* best effort */ }
-        _pipe = null;
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        CleanupPipe();
-        _pipeGate.Dispose();
-    }
+    public void Dispose() => _pipe.Dispose();
 }
 
 /// <summary>
-/// Wire model — every field optional except <c>type</c>. The CE Plugin
-/// silently ignores extras, so the same message class serves all six
-/// command types we send.
+/// Wire model — every field optional except <c>type</c>. The CE plugin ignores
+/// the fields a command does not use, so one class serves every command and
+/// reply. Member order is wire order: plugin builds before v20260930 take the
+/// first occurrence of a key, nested or not, so scalars come before arrays of
+/// objects.
 /// </summary>
 internal sealed class AobMakerMessage
 {
@@ -636,6 +598,34 @@ internal sealed class AobMakerMessage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool    IsSigned { get; set; }
 
+    // Reply to a create with autoActivate. Absent = not known.
+    [JsonPropertyName("activated")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool?   Activated { get; set; }
+
+    // CreateRecordTree* scalars
+    [JsonPropertyName("totalNodes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    TotalNodes { get; set; }
+    [JsonPropertyName("schema")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    Schema { get; set; }
+    [JsonPropertyName("batchId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BatchId { get; set; }
+    [JsonPropertyName("seq")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    Seq { get; set; }
+    [JsonPropertyName("created")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    Created { get; set; }
+    [JsonPropertyName("totalCreated")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    TotalCreated { get; set; }
+    [JsonPropertyName("features")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Features { get; set; }
+
     // CreateAAScriptWithRecords-specific
     [JsonPropertyName("hideChildren")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -643,6 +633,10 @@ internal sealed class AobMakerMessage
     [JsonPropertyName("records")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AaScriptChildRecordWire>? Records { get; set; }
+
+    [JsonPropertyName("nodes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CeRecordNodeWire>? Nodes { get; set; }
 
     // InjectTableFile
     [JsonPropertyName("fileName")]
@@ -677,7 +671,43 @@ internal sealed class AaScriptChildRecordWire
     public string? Color { get; set; }
 }
 
+/// <summary>Per-node element of <c>CreateRecordTreeChunk</c>'s <c>nodes[]</c>.
+/// Defaults are omitted: the plugin reads an absent member as its default, and
+/// older builds misread an explicit null.</summary>
+internal sealed class CeRecordNodeWire
+{
+    [JsonPropertyName("id")] public int Id { get; set; }
+    [JsonPropertyName("parent")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Parent { get; set; }
+    [JsonPropertyName("desc")] public string Desc { get; set; } = string.Empty;
+    [JsonPropertyName("addr")] public string Addr { get; set; } = string.Empty;
+    [JsonPropertyName("type")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Type { get; set; }
+    [JsonPropertyName("signed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Signed { get; set; }
+    [JsonPropertyName("length")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Length { get; set; }
+    [JsonPropertyName("unicode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unicode { get; set; }
+    [JsonPropertyName("collapsed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Collapsed { get; set; }
+    [JsonPropertyName("offsets")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<int>? Offsets { get; set; }
+    [JsonPropertyName("script")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Script { get; set; }
+}
+
 [JsonSerializable(typeof(AobMakerMessage))]
+[JsonSerializable(typeof(CeRecordNodeWire))]
+[JsonSerializable(typeof(List<CeRecordNodeWire>))]
 [JsonSerializable(typeof(AaScriptChildRecordWire))]
 [JsonSerializable(typeof(List<AaScriptChildRecordWire>))]
 [JsonSourceGenerationOptions(
@@ -687,7 +717,7 @@ internal sealed partial class AobMakerJsonContext : JsonSerializerContext
 {
     private static AobMakerJsonContext? _relaxed;
     /// <summary>UnsafeRelaxedJsonEscaping context — see the writer comment in
-    /// <see cref="AobMakerBridge.WriteMessageAsync"/>.</summary>
+    /// <see cref="AobMakerBridge.Encode"/>.</summary>
     public static AobMakerJsonContext Relaxed => _relaxed ??= new(new JsonSerializerOptions
     {
         Encoder                = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

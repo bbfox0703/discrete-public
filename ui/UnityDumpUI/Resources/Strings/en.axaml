@@ -243,7 +243,7 @@
   <sys:String x:Key="AddrLookup.CopyInstance">Copy instance address</sys:String>
   <!-- Push lookup result to CE's address list. -->
   <sys:String x:Key="AddrLookup.SendToCe">Send to CE Table…</sys:String>
-  <sys:String x:Key="AddrLookup.SendToCeTooltip">Push the resolved instance pointer + field offsets to the open CE table as a parent AA-script entry plus child memory records. Requires "Load Discrete Bridge" enabled in CE.</sys:String>
+  <sys:String x:Key="AddrLookup.SendToCeTooltip">Push the resolved instance pointer + field offsets to the open CE table as a parent AA-script entry plus child memory records. A System.String field needs AOBMaker v20260813 or later; with an older plugin the table goes to the clipboard as CE XML.</sys:String>
   <sys:String x:Key="AddrLookup.NoResult">No managed instance found in the scanned window. Try raising the backward scan, or check the address is from a live heap-resident object.</sys:String>
   <sys:String x:Key="AddrLookup.NotFoundReason">Reason:</sys:String>
 
@@ -353,6 +353,9 @@
   <sys:String x:Key="MethodOverloads.CopyAobScriptTooltip">DLL-free fallback. AOB-scans the method prologue, which is often non-unique (many methods share the same opening bytes), so the scan can match the wrong site. Prefer "Copy: register (sig-match)" — universal across Mono / IL2CPP and update-safe.</sys:String>
   <sys:String x:Key="MethodOverloads.CreateAaInCe">Push aobscan to CE</sys:String>
   <sys:String x:Key="MethodOverloads.AutoActivate">Auto-activate</sys:String>
+  <sys:String x:Key="MethodOverloads.AutoActivateTooltip">Off (the default): a pushed script arrives unticked, and you tick it in CE. On: CE ticks and runs it at once, and the push waits for it (an AOB scan or a Mono attach can take a while; a CE dialog holds it until you close it). Remembered.</sys:String>
+  <sys:String x:Key="MethodOverloads.CancelPush">Cancel push</sys:String>
+  <sys:String x:Key="MethodOverloads.CancelPushTooltip">Stop waiting. A request CE already has is not undone: check CE before pushing again.</sys:String>
   <sys:String x:Key="MethodOverloads.Close">Close</sys:String>
   <sys:String x:Key="MethodOverloads.CallMethodMenu">Call method…</sys:String>
   <sys:String x:Key="MethodOverloads.GotoAddressMenu">Go to method address in CE (AOBMaker)</sys:String>

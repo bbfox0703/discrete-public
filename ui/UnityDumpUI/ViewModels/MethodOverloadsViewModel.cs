@@ -27,6 +27,7 @@ using CommunityToolkit.Mvvm.Input;
 using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
+using UnityDumpUI.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -46,13 +47,15 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
                                     string? defaultInstanceAddress = null,
                                     bool   supportsSignatureMatch = false,
                                     IAobMakerAppClient? aobMakerApp = null,
-                                    bool   experimentalEnabled = false)
+                                    bool   experimentalEnabled = false,
+                                    bool   autoActivateInCe = false)
     {
         _backend     = backend;
         _logger      = logger;
         _aobMaker    = aobMaker;
         _aobMakerApp = aobMakerApp;
         _experimentalEnabled = experimentalEnabled;
+        _autoActivateInCe    = autoActivateInCe;
         Assembly     = assembly;
         Namespace    = @namespace;
         ClassName    = className;
@@ -129,7 +132,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
     /// <summary>
     /// View-supplied clipboard write — wired by the Window code-behind.
     /// </summary>
-    public Func<string, Task>? CopyToClipboardAsync { get; set; }
+    public Func<string, Task<bool>>? CopyToClipboardAsync { get; set; }
 
     /// <summary>
     /// View-supplied "Call method dialog opener" — wired by the Window
@@ -168,6 +171,12 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(CopyMonoSymbolScriptCommand))]
     [NotifyCanExecuteChangedFor(nameof(CreateMonoSymbolInCeCommand))]
     private bool _isBusy;
+
+    /// <summary>A script push is running; drives the Cancel button.</summary>
+    [ObservableProperty]
+    private bool _isPushing;
+
+    private CancellationTokenSource? _pushCts;
 
     [ObservableProperty]
     private string? _statusMessage;
@@ -285,13 +294,41 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
 
     private bool CanRunCommands() => !IsBusy;
 
+    /// <summary>The overloads to script, and what the AOBMaker app said about the ones
+    /// it gave no unique AOB for.</summary>
+    private sealed record ScriptBag(List<AaScriptOverload> Overloads, List<(string Overload, string Reason)> AppFailures)
+    {
+        public int Count => Overloads.Count;
+
+        /// <summary>Tail for a status line; empty when the app failed for none.</summary>
+        public string StatusTail => AppFailures.Count == 0
+            ? string.Empty
+            : $" No unique AOB for {AppFailures.Count} of {Count} overload(s), so the script scans for the method "
+              + $"prologue, which may match elsewhere: {AppFailures[0].Reason}";
+
+        /// <summary>The script, with one comment line per overload the app failed for
+        /// above <c>[ENABLE]</c>.</summary>
+        public string WithBanner(string script)
+        {
+            if (AppFailures.Count == 0) return script;
+            var sb = new StringBuilder(script.Length + 256);
+            foreach (var (overload, reason) in AppFailures)
+                sb.Append("// WARNING: no unique AOB for ").Append(OneLine(overload))
+                  .Append(", prologue pattern used: ").AppendLine(OneLine(reason));
+            return sb.Append(script).ToString();
+        }
+
+        private static string OneLine(string text) => text.Replace('\r', ' ').Replace('\n', ' ');
+    }
+
     /// <summary>
     /// Build one <see cref="AaScriptOverload"/> per selected row, fetching
     /// each one's AOB pattern via <c>getMethodAobPattern</c>. Returns null
     /// on failure (status / error message already set on the VM).
     /// </summary>
-    private async Task<List<AaScriptOverload>?> BuildScriptBagAsync(
-        IReadOnlyList<MethodOverloadRow> picks, int aobLength, bool preferUniqueAob = false)
+    private async Task<ScriptBag?> BuildScriptBagAsync(
+        IReadOnlyList<MethodOverloadRow> picks, int aobLength, bool preferUniqueAob = false,
+        CancellationToken ct = default)
     {
         int len = Math.Clamp(aobLength, 8, 128);
         // Every param-type token across ALL overloads of this method (not just
@@ -311,12 +348,13 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         uint? gamePid = null;
         if (useApp && _backend.TryGetConnectedGamePid(out uint pid)) gamePid = pid;
 
-        var bag = new List<AaScriptOverload>(picks.Count);
+        var bag = new ScriptBag(new List<AaScriptOverload>(picks.Count), new List<(string, string)>());
+        string? appDown = null;   // once set, the app would answer every overload the same way
         int idx = 0;
         foreach (var row in picks)
         {
             idx++;
-            var patt = await _backend.GetMethodAobPatternAsync(row.Address!, len).ConfigureAwait(true);
+            var patt = await _backend.GetMethodAobPatternAsync(row.Address!, len, ct).ConfigureAwait(true);
             if (!string.IsNullOrEmpty(patt.Error))
             {
                 StatusMessage = $"AOB scan failed for {row.SignatureLabel}: {patt.Error}";
@@ -330,29 +368,40 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
 
             // Module-backed (IL2CPP) overloads can be upgraded to a UNIQUE AOB
             // via the app. Mono-JIT entries (empty module) keep the bridge
-            // resolve path. App failure (game unreadable / no unique pattern in
-            // the extend cap) falls back to the DLL prologue pattern + warning.
+            // resolve path. An app failure falls back to the DLL prologue
+            // pattern, and the status line and the script both say so.
             if (useApp && !string.IsNullOrEmpty(moduleName))
             {
-                StatusMessage = $"Asking AOBMaker app for a unique AOB ({idx}/{picks.Count})…";
-                var gen = await _aobMakerApp!
-                    .GenerateAobAsync(moduleName, patt.Address ?? row.Address!, gamePid)
-                    .ConfigureAwait(true);
-                if (gen.Success && !string.IsNullOrEmpty(gen.Aob))
+                string? reason = appDown;
+                if (reason is null)
                 {
-                    pattern   = gen.Aob!;
-                    aobUnique = true;
-                    aobOffset = gen.InjectionOffset;
+                    StatusMessage = $"Asking AOBMaker app for a unique AOB ({idx}/{picks.Count})…";
+                    var gen = await _aobMakerApp!
+                        .GenerateAobAsync(moduleName, patt.Address ?? row.Address!, gamePid, ct: ct)
+                        .ConfigureAwait(true);
+                    ct.ThrowIfCancellationRequested();
+                    if (gen.Success && !string.IsNullOrEmpty(gen.Aob))
+                    {
+                        pattern   = gen.Aob!;
+                        aobUnique = true;
+                        aobOffset = gen.InjectionOffset;
+                    }
+                    else
+                    {
+                        reason = gen.DescribeFailure();
+                        if (gen.FailureIsAboutTheApp) appDown = reason;
+                    }
                 }
-                else
+                if (reason is not null)
                 {
+                    bag.AppFailures.Add(($"{MethodName}{row.SignatureLabel}", reason));
                     _logger.Write(Constants.LogCategoryView,
-                        $"MethodOverloadsViewModel: AOBMaker app GenerateAob failed for {row.SignatureLabel} " +
-                        $"— falling back to DLL prologue pattern ({gen.Message ?? "no message"})");
+                        $"MethodOverloadsViewModel: no unique AOB for {row.SignatureLabel} "
+                        + $"— DLL prologue pattern used ({reason})");
                 }
             }
 
-            bag.Add(new AaScriptOverload
+            bag.Overloads.Add(new AaScriptOverload
             {
                 MethodName       = MethodName,
                 ClassName        = ClassName,
@@ -411,9 +460,10 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         {
             var bag = await BuildScriptBagAsync(picks, AobLength, preferUniqueAob: true).ConfigureAwait(true);
             if (bag is null) return;
-            string script = AobAaScriptGenerator.Build(bag);
-            await CopyToClipboardAsync(script).ConfigureAwait(true);
-            StatusMessage = $"Copied AOB AA script for {bag.Count} overload(s) to clipboard.";
+            string script = bag.WithBanner(AobAaScriptGenerator.Build(bag.Overloads));
+            StatusMessage = await CopyToClipboardAsync(script).ConfigureAwait(true)
+                ? $"Copied AOB AA script for {bag.Count} overload(s) to clipboard.{bag.StatusTail}"
+                : ClipboardCopy.FailedText;
         }
         catch (Exception ex)
         {
@@ -430,9 +480,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
     /// <summary>
     /// Push the generated AOB AA script straight into CE's address list as
     /// a new memory record (vtAutoAssembler) via the AOBMaker bridge. Skip
-    /// the clipboard round-trip — UE5CEDumper-style. Optional
-    /// <c>autoActivate</c> flips the cheat entry's checkbox on after
-    /// creation so the AOB scan + symbol register fires immediately.
+    /// the clipboard round-trip. <see cref="AutoActivateInCe"/> has CE tick
+    /// the record, so the AOB scan + symbol register runs at once.
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanRunCreateInCe))]
     public async Task CreateAaScriptInCeAsync()
@@ -444,68 +493,98 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
             return;
         }
 
-        IsBusy = true;
-        ErrorMessage = null;
-        StatusMessage = $"Pushing AOB script for {picks.Count} overload(s) to CE…";
-        try
+        await PushToCeAsync($"Pushing AOB script for {picks.Count} overload(s) to CE…", async ct =>
         {
-            var bag = await BuildScriptBagAsync(picks, AobLength, preferUniqueAob: true).ConfigureAwait(true);
+            var bag = await BuildScriptBagAsync(picks, AobLength, preferUniqueAob: true, ct).ConfigureAwait(true);
             if (bag is null) return;
-            string script      = AobAaScriptGenerator.Build(bag);
+            string script      = bag.WithBanner(AobAaScriptGenerator.Build(bag.Overloads));
             string description = picks.Count == 1
-                ? $"{ClassName}.{MethodName} {bag[0].HumanSuffix}"
+                ? $"{ClassName}.{MethodName} {bag.Overloads[0].HumanSuffix}"
                 : $"{ClassName}.{MethodName}  ({picks.Count} overloads)";
 
             // Mono-JIT overloads resolve via registerMethodSymbol (the AA
             // self-loads unity_symbols.lua); embed it only when the script
             // actually uses it (IL2CPP AOB scripts need no lua).
             if (script.Contains("registerMethodSymbol", StringComparison.Ordinal)
-                && !await EmbedBridgeLuaAsync("unity_symbols.lua").ConfigureAwait(true))
+                && !await EmbedBridgeLuaAsync("unity_symbols.lua", ct).ConfigureAwait(true))
                 return;
 
-            bool ok = await _aobMaker.CreateAAScriptAsync(description, script,
-                                                          autoActivate: AutoActivateInCe)
-                                     .ConfigureAwait(true);
-            StatusMessage = ok
-                ? $"Created '{description}' in CE address list ({bag.Count} overload(s))."
-                : "AOBMaker pipe unavailable — start CE with the AOBMaker plugin loaded, then retry.";
+            await CreateInCeAsync(description, script, bag.StatusTail, ct).ConfigureAwait(true);
+        }).ConfigureAwait(true);
+    }
+
+    /// <summary>Run one push: busy state, cancellation, and the failures that are not
+    /// an <see cref="AobMakerResult"/>.</summary>
+    private async Task PushToCeAsync(string startStatus, Func<CancellationToken, Task> push)
+    {
+        using var cts = new CancellationTokenSource();
+        _pushCts      = cts;
+        IsBusy        = true;
+        IsPushing     = true;
+        ErrorMessage  = null;
+        StatusMessage = startStatus;
+        try
+        {
+            await push(cts.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            StatusMessage = "Cancelled — nothing was created in CE.";
         }
         catch (Exception ex)
         {
             ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
             _logger.Write(Constants.LogCategoryView,
-                $"MethodOverloadsViewModel: AOBMaker CreateAAScript failed: {ex.Message}");
+                $"MethodOverloadsViewModel: push to CE failed: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
-            IsBusy = false;
+            _pushCts  = null;
+            IsPushing = false;
+            IsBusy    = false;
         }
     }
+
+    private async Task CreateInCeAsync(string description, string script, string statusTail, CancellationToken ct)
+    {
+        // The checkbox can change while CE runs the script.
+        bool activate = AutoActivateInCe;
+        if (activate) StatusMessage = $"Waiting for CE to create and run '{description}'…";
+        AobMakerResult sent = await _aobMaker!.CreateAAScriptAsync(description, script, activate, ct)
+                                              .ConfigureAwait(true);
+        StatusMessage = (sent.Ok ? sent.DescribeCreated(description, activate) : sent.DescribeFailure()) + statusTail;
+    }
+
+    /// <summary>Stop waiting for the running push. CE is not interrupted: a script it
+    /// is already running runs on.</summary>
+    [RelayCommand]
+    public void CancelPush() => _pushCts?.Cancel();
 
     /// <summary>
     /// Embed a bridge lua file into the open CE table (idempotent on the
     /// plugin side) so a generated AA that self-loads it finds it. Returns
-    /// false + sets StatusMessage on failure (e.g. AOBMaker pipe down).
+    /// false + sets StatusMessage on failure.
     /// </summary>
-    private async Task<bool> EmbedBridgeLuaAsync(string fileName)
+    private async Task<bool> EmbedBridgeLuaAsync(string fileName, CancellationToken ct)
     {
-        if (_aobMaker is null)
-        {
-            StatusMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded.";
-            return false;
-        }
-        var (ok, err) = await _aobMaker.InjectTableFileAsync(
-            fileName, UnityDumpUI.Core.Services.BridgeLuaResources.Read(fileName))
+        AobMakerResult embedded = await _aobMaker!.InjectTableFileAsync(
+            fileName, UnityDumpUI.Core.Services.BridgeLuaResources.Read(fileName), ct)
             .ConfigureAwait(true);
-        if (!ok)
-            StatusMessage = $"Couldn't embed {fileName}: {err ?? "AOBMaker pipe unavailable"}";
-        return ok;
+        if (!embedded.Ok)
+            StatusMessage = $"Couldn't embed {fileName}; the script was not sent. {embedded.DescribeFailure()}";
+        return embedded.Ok;
     }
 
-    /// <summary>If true, the CE-side memory record's checkbox is flipped on
-    /// after creation so AOB scan + registersymbol run immediately.</summary>
+    /// <summary>If true, CE ticks the new record, so its AOB scan / registration runs
+    /// at once, while the plugin serves nobody else. Off by default.</summary>
     [ObservableProperty]
-    private bool _autoActivateInCe = true;
+    private bool _autoActivateInCe;
+
+    /// <summary>Told when the user changes <see cref="AutoActivateInCe"/>, so the choice
+    /// outlives this window.</summary>
+    public Action<bool>? AutoActivateChanged { get; set; }
+
+    partial void OnAutoActivateInCeChanged(bool value) => AutoActivateChanged?.Invoke(value);
 
     private bool CanRunSelectionCmd() =>
         !IsBusy && CopyToClipboardAsync is not null && Overloads.Any(r => r.IsSelected);
@@ -573,8 +652,9 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
 
         try
         {
-            await CopyToClipboardAsync(sb.ToString()).ConfigureAwait(true);
-            StatusMessage = $"Copied registerSymbol script for {symbols.Count} overload(s) to clipboard.";
+            StatusMessage = await CopyToClipboardAsync(sb.ToString()).ConfigureAwait(true)
+                ? $"Copied registerSymbol script for {symbols.Count} overload(s) to clipboard."
+                : ClipboardCopy.FailedText;
         }
         catch (Exception ex)
         {
@@ -613,9 +693,10 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
             // honest. AOB length doesn't matter; minimum allowed is 8.
             var bag = await BuildScriptBagAsync(picks, aobLength: 8).ConfigureAwait(true);
             if (bag is null) return;
-            string script = MonoRegisterSymbolAaScriptGenerator.Build(bag);
-            await CopyToClipboardAsync(script).ConfigureAwait(true);
-            StatusMessage = $"Copied mono_registerSymbolEx AA script for {bag.Count} overload(s) to clipboard.";
+            string script = MonoRegisterSymbolAaScriptGenerator.Build(bag.Overloads);
+            StatusMessage = await CopyToClipboardAsync(script).ConfigureAwait(true)
+                ? $"Copied mono_registerSymbolEx AA script for {bag.Count} overload(s) to clipboard."
+                : ClipboardCopy.FailedText;
         }
         catch (Exception ex)
         {
@@ -647,39 +728,21 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
             return;
         }
 
-        IsBusy       = true;
-        ErrorMessage = null;
-        StatusMessage = $"Pushing mono_registerSymbolEx script for {picks.Count} overload(s) to CE…";
-        try
+        await PushToCeAsync($"Pushing mono_registerSymbolEx script for {picks.Count} overload(s) to CE…", async ct =>
         {
-            var bag = await BuildScriptBagAsync(picks, aobLength: 8).ConfigureAwait(true);
+            var bag = await BuildScriptBagAsync(picks, aobLength: 8, ct: ct).ConfigureAwait(true);
             if (bag is null) return;
-            string script      = MonoRegisterSymbolAaScriptGenerator.Build(bag);
+            string script      = MonoRegisterSymbolAaScriptGenerator.Build(bag.Overloads);
             string description = picks.Count == 1
-                ? $"{ClassName}.{MethodName} {bag[0].HumanSuffix} (DLL-free)"
+                ? $"{ClassName}.{MethodName} {bag.Overloads[0].HumanSuffix} (DLL-free)"
                 : $"{ClassName}.{MethodName}  ({picks.Count} overloads, DLL-free)";
 
             // The AA self-loads mono_registersymbol_helpers.lua — embed it.
-            if (!await EmbedBridgeLuaAsync("mono_registersymbol_helpers.lua").ConfigureAwait(true))
+            if (!await EmbedBridgeLuaAsync("mono_registersymbol_helpers.lua", ct).ConfigureAwait(true))
                 return;
 
-            bool ok = await _aobMaker.CreateAAScriptAsync(description, script,
-                                                          autoActivate: AutoActivateInCe)
-                                     .ConfigureAwait(true);
-            StatusMessage = ok
-                ? $"Created '{description}' in CE address list ({bag.Count} overload(s))."
-                : "AOBMaker pipe unavailable — start CE with the AOBMaker plugin loaded, then retry.";
-        }
-        catch (Exception ex)
-        {
-            ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
-            _logger.Write(Constants.LogCategoryView,
-                $"MethodOverloadsViewModel: mono_register AOBMaker push failed: {ex.Message}");
-        }
-        finally
-        {
-            IsBusy = false;
-        }
+            await CreateInCeAsync(description, script, string.Empty, ct).ConfigureAwait(true);
+        }).ConfigureAwait(true);
     }
 
     private bool CanRunMonoSelectionCmd() =>
@@ -702,8 +765,9 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         if (picks.Count == 0 || CopyToClipboardAsync is null) return;
         string text = string.Join(Environment.NewLine,
             picks.Select(r => $"{r.Address}  // {ClassName}.{MethodName}{r.SignatureLabel}"));
-        await CopyToClipboardAsync(text).ConfigureAwait(true);
-        StatusMessage = $"Copied {picks.Count} address(es) to clipboard.";
+        StatusMessage = await CopyToClipboardAsync(text).ConfigureAwait(true)
+            ? $"Copied {picks.Count} address(es) to clipboard."
+            : ClipboardCopy.FailedText;
     }
 
     /// <summary>
@@ -724,13 +788,9 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
                           + "methods have no compiled body to jump to.";
             return;
         }
-        if (_aobMaker is null || !_aobMaker.IsAvailable)
-        {
-            StatusMessage = "AOBMaker pipe unavailable — open CE with the AOBMaker plugin loaded, then retry.";
-            return;
-        }
-        bool ok = await _aobMaker.NavigateDisassemblerAsync(row.Address, default).ConfigureAwait(true);
-        if (ok)
+        if (_aobMaker is null) return;
+        AobMakerResult went = await _aobMaker.NavigateDisassemblerAsync(row.Address).ConfigureAwait(true);
+        if (went.Ok)
         {
             StatusMessage = $"CE disassembler → {ClassName}.{row.Name}{row.SignatureLabel} @ {row.Address}";
             _logger.Write(Constants.LogCategoryView,
@@ -738,7 +798,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         }
         else
         {
-            StatusMessage = "Couldn't reach CE's disassembler — open CE with the AOBMaker plugin loaded, then retry.";
+            StatusMessage = $"CE disassembler: {went.DescribeFailure()}";
         }
     }
 

@@ -2008,6 +2008,9 @@
                                 IsVisible="{Binding AddressLookup.HasAobMaker}"
                                 ToolTip.Tip="{StaticResource AddrLookup.SendToCeTooltip}" />
                       </WrapPanel>
+                      <TextBlock Text="{Binding AddressLookup.SendStatus}"
+                                 IsVisible="{Binding AddressLookup.SendStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                 TextWrapping="Wrap" Margin="0,6,0,0" />
                     </StackPanel>
                   </Border>
                 </StackPanel>
