@@ -656,10 +656,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         sb.AppendLine();
         sb.AppendLine("[DISABLE]");
         sb.AppendLine("{$lua}");
-        foreach (var sym in symbols)
-        {
-            sb.Append("unregisterSymbol(\"").Append(sym).AppendLine("\")");
-        }
+        sb.AppendLine("if syntaxcheck then return end");
+        AaLuaLoader.AppendReleaseSymbols(sb, symbols.Select(LuaText.Quoted));
 
         try
         {

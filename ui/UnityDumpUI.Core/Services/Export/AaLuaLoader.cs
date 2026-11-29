@@ -12,7 +12,7 @@ using System.Text;
 
 namespace UnityDumpUI.Core.Services.Export;
 
-internal static class AaLuaLoader
+public static class AaLuaLoader
 {
     /// <summary>
     /// Append a lua block that loads <paramref name="fileName"/> out of the cheat table
@@ -113,11 +113,89 @@ internal static class AaLuaLoader
     public static void AppendRegistrationCheck(StringBuilder sb, IEnumerable<string> symbolLiterals)
     {
         sb.AppendLine("if not registered then");
-        foreach (string s in symbolLiterals)
-            sb.Append("  pcall(unregisterSymbol, '").Append(s).AppendLine("')");
+        AppendReleaseSymbols(sb, symbolLiterals);
         sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
         sb.AppendLine("  error('[Discrete] a symbol could not be registered -- see the message above')");
         sb.AppendLine("end");
+    }
+
+    /// <summary>
+    /// Emit the removal of this entry's symbols, except one that another ticked entry
+    /// registers too: the same method pushed twice gives two entries with one symbol.
+    /// Who else holds a symbol is read from CE's address list, whose ticks are what is
+    /// true: CE unticks entries without running [DISABLE] when it opens another process,
+    /// and drops them when it opens another table, so a count kept in Lua would drift. An
+    /// entry counts as a holder when its script calls anything named
+    /// <c>…register…symbol…</c> with the symbol first, the assembler's
+    /// <c>registersymbol(a b)</c> included, so entries of older tables and hand-written
+    /// ones count as well.
+    /// </summary>
+    /// <param name="sb">Target builder: a {$lua} block where <c>memrec</c> is in scope.</param>
+    /// <param name="symbolLiterals">The symbols, already escaped for a single-quoted
+    /// Lua literal.</param>
+    public static void AppendReleaseSymbols(StringBuilder sb, IEnumerable<string> symbolLiterals)
+    {
+        sb.AppendLine("do");
+        sb.AppendLine("  -- A symbol that another ticked entry registers too stays.");
+        sb.AppendLine("  local held = {}");
+        sb.AppendLine("  pcall(synchronize, function()");
+        sb.AppendLine("    local list, own = getAddressList(), memrec and memrec.ID");
+        sb.AppendLine("    for i = 0, list.Count - 1 do");
+        sb.AppendLine("      local r = list.getMemoryRecord(i)");
+        sb.AppendLine("      if r.Type == vtAutoAssembler and r.Active and r.ID ~= own then");
+        sb.AppendLine("        for call, args in r.Script:lower():gmatch('([%w_]*register[%w_]*symbol[%w_]*)%s*%(%s*[\"\\']?([%w_,%s]*)') do");
+        sb.AppendLine("          if not call:find('unregister', 1, true) then");
+        sb.AppendLine("            for name in args:gmatch('[%w_]+') do held[name] = true end");
+        sb.AppendLine("          end");
+        sb.AppendLine("        end");
+        sb.AppendLine("      end");
+        sb.AppendLine("    end");
+        sb.AppendLine("  end)");
+        sb.Append("  for _, name in ipairs({ ");
+        bool first = true;
+        foreach (string s in symbolLiterals)
+        {
+            if (!first) sb.Append(", ");
+            sb.Append('\'').Append(s).Append('\'');
+            first = false;
+        }
+        sb.AppendLine(" }) do");
+        sb.AppendLine("    if not held[name:lower()] then pcall(unregisterSymbol, name) end");
+        sb.AppendLine("  end");
+        sb.AppendLine("end");
+    }
+
+    /// <summary>
+    /// Emit the untick of a momentary entry, as the last thing its [ENABLE] block does.
+    /// CE sets Active only after the block has run, so clearing it there changes nothing:
+    /// it has to wait for a timer. The record may be gone by then and another may have its
+    /// ID, so it is looked up again and taken only when it is the same object with the same
+    /// script. An asynchronous record is waited for, because CE ignores the untick while it
+    /// is being processed.
+    /// </summary>
+    public static void AppendDeferredUntick(StringBuilder sb)
+    {
+        sb.AppendLine("-- A momentary entry: it unticks itself, so ticking it again repeats the call.");
+        sb.AppendLine("pcall(function()");
+        sb.AppendLine("  local id, script, object = memrec.ID, memrec.Script, userDataToInteger(memrec)");
+        sb.AppendLine("  synchronize(function()");
+        sb.AppendLine("    local tries = 0");
+        sb.AppendLine("    local t = createTimer(nil, false)");
+        sb.AppendLine("    t.Interval = 50");
+        sb.AppendLine("    t.OnTimer = function(timer)");
+        sb.AppendLine("      tries = tries + 1");
+        sb.AppendLine("      local entry = nil");
+        sb.AppendLine("      pcall(function()");
+        sb.AppendLine("        local r = getAddressList().getMemoryRecordByID(id)");
+        sb.AppendLine("        if r ~= nil and userDataToInteger(r) == object and r.Script == script then entry = r end");
+        sb.AppendLine("      end)");
+        sb.AppendLine("      if entry ~= nil and entry.AsyncProcessing and tries < 200 then return end");
+        sb.AppendLine("      timer.destroy()");
+        sb.AppendLine("      if entry ~= nil then entry.Active = false end");
+        sb.AppendLine("    end");
+        sb.AppendLine("    t.Enabled = true");
+        sb.AppendLine("  end)");
+        sb.AppendLine("end)");
     }
 
     /// <summary>

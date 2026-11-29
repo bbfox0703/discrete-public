@@ -228,6 +228,41 @@ public class CeLuaVmTests
         Assert.Contains("OK:", output);
     }
 
+    [Fact]
+    public async Task EntriesInAnAddressList_ShareSymbols_AndMomentaryOnesUntick()
+    {
+        string host = RequireHost();
+        using var dir = new TempDir();
+        AaScriptOverload plain = Overload("Load", "", 0);
+        AaScriptOverload second = new()
+        {
+            MethodName = "Save", ClassName = "Load", Namespace = "", HumanSuffix = "noargs", Signature = "()",
+            Pattern = "", ModuleName = "", Address = "0x1", ModuleOffset = "",
+        };
+        string symbol = AobAaScriptGenerator.MakeSymbolName(plain, new HashSet<string>());
+        dir.Write("symbol.txt", symbol);
+        dir.Write("symbol2.txt", AobAaScriptGenerator.MakeSymbolName(second, new HashSet<string>()));
+        dir.Write("mono.cea", MonoRegisterSymbolAaScriptGenerator.Build(new[] { plain }));
+        dir.Write("mono_two.cea", MonoRegisterSymbolAaScriptGenerator.Build(new[] { plain, second }));
+        dir.Write("jit.cea", AobAaScriptGenerator.Build(new[] { plain }));
+        dir.Write("aob.cea", AobAaScriptGenerator.Build(new[] { Overload("Load", "GameAssembly.dll", 0) }));
+        dir.Write("aob_offset.cea", AobAaScriptGenerator.Build(new[] { Overload("Load", "GameAssembly.dll", 5) }));
+        dir.Write("call.cea", CallMethodAaScriptGenerator.Build("A", "", "C", "M", null, null, Array.Empty<CallMethodArg>()));
+        string? copied = null;
+        var vm = new MethodOverloadsViewModel(null!, null!, "Load", "Load", "Load", "Load")
+        {
+            CopyToClipboardAsync = text => { copied = text; return Task.FromResult(true); },
+        };
+        vm.Overloads.Add(new MethodOverloadRow(new MethodOverloadEntry
+        {
+            Name = "Load", Address = "0x00007FF876123450", Signature = "(Load)", HumanSuffix = "Load", Compiled = true,
+        }) { IsSelected = true });
+        await vm.CopyRegisterSymbolScriptAsync();
+        dir.Write("clipboard.cea", copied!);
+        string output = RunHost(host, Path.Combine(RepoRoot(), "tools", "verify", "lua", "address_list.lua"), dir.Root);
+        Assert.Contains("OK:", output);
+    }
+
     // ---- CE's view of an AA script -----------------------------------------
 
     private static string[] CeLines(string script) =>

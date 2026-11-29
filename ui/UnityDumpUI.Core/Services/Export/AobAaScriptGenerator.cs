@@ -341,50 +341,22 @@ public static class AobAaScriptGenerator
         sb.AppendLine();
 
         sb.AppendLine("[DISABLE]");
-        // unregisterSymbol is a Lua function in CE (not an AA directive) when
-        // the symbol was set via registerSymbol; the matching path for
-        // aobscanmodule-registered symbols is the {$asm} `unregistersymbol`
-        // directive. Cover both — {$lua} for bridge-registered (Mono JIT) AND
-        // offset-registered method-entry symbols, {$asm} for the aobscanmodule
-        // anchors.
-        bool anyLuaSymbol = anyMonoJit;
+        // Lua's unregisterSymbol removes a symbol whoever registered it, the assembler's
+        // registersymbol included, so the whole removal can ask first who else holds it.
+        sb.AppendLine("{$lua}");
+        sb.AppendLine("if syntaxcheck then return end");
+        // Reset the shared did-anything-fail flag on [DISABLE] too so
+        // a prior failed [ENABLE] does not keep CE's Lua Engine stuck open
+        // on subsequent clean disables (docs/lua-logging.md).
+        AaLuaLoader.AppendHadErrorReset(sb);
+        var names = new List<string>(overloads.Count * 2);
         for (int i = 0; i < overloads.Count; ++i)
-            if (luaOffset[i]) { anyLuaSymbol = true; break; }
-        if (anyLuaSymbol)
         {
-            sb.AppendLine("{$lua}");
-            sb.AppendLine("if syntaxcheck then return end");
-            // Reset the shared did-anything-fail flag on [DISABLE] too so
-            // a prior failed [ENABLE] does not keep CE's Lua Engine stuck open
-            // on subsequent clean disables (docs/lua-logging.md).
-            AaLuaLoader.AppendHadErrorReset(sb);
-            for (int i = 0; i < overloads.Count; ++i)
-            {
-                // Mono JIT: symbol registered via registerMethodSymbol; offset
-                // entries: method-entry symbol registered via registerSymbol.
-                if (string.IsNullOrEmpty(overloads[i].ModuleName) || luaOffset[i])
-                    sb.Append("pcall(unregisterSymbol, '").Append(LuaText.Quoted(symbols[i])).AppendLine("')");
-            }
-            // Close the Lua Engine on a clean disable. The unregisters are all
-            // pcall-wrapped (quiet), so this DISABLE {$lua} block runs silently.
-            // Only emitted when a real {$lua} block exists (anyLuaSymbol) — a
-            // pure-{$asm} DISABLE runs no Lua, so nothing pops the engine.
-            AaLuaLoader.AppendCloseLuaEngineTail(sb);
+            names.Add(LuaText.Quoted(symbols[i]));
+            if (luaOffset[i]) names.Add(LuaText.Quoted(anchors[i]));
         }
-        bool anyAob = false;
-        for (int i = 0; i < overloads.Count; ++i)
-            if (!string.IsNullOrEmpty(overloads[i].ModuleName)) { anyAob = true; break; }
-        if (anyAob)
-        {
-            sb.AppendLine("{$asm}");
-            for (int i = 0; i < overloads.Count; ++i)
-            {
-                // aobscanmodule registered the ANCHOR name (== symbols[i] for
-                // offset-0 entries, "<sym>_aob" for offset entries).
-                if (!string.IsNullOrEmpty(overloads[i].ModuleName))
-                    sb.Append("unregistersymbol(").Append(anchors[i]).AppendLine(")");
-            }
-        }
+        AaLuaLoader.AppendReleaseSymbols(sb, names);
+        AaLuaLoader.AppendCloseLuaEngineTail(sb);
 
         return sb.ToString();
     }

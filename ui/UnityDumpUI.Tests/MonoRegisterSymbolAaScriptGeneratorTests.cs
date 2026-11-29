@@ -64,13 +64,12 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
         int c1   = enable.IndexOf("registered = _G.discrete_mono_registerSymbolEx('Mathf_Abs_int32'", StringComparison.Ordinal);
         int c2   = enable.IndexOf("registered = _G.discrete_mono_registerSymbolEx('Mathf_Abs_single'", StringComparison.Ordinal);
         int fail = enable.IndexOf("if not registered then", StringComparison.Ordinal);
-        int un1  = enable.IndexOf("pcall(unregisterSymbol, 'Mathf_Abs_int32')", StringComparison.Ordinal);
-        int un2  = enable.IndexOf("pcall(unregisterSymbol, 'Mathf_Abs_single')", StringComparison.Ordinal);
+        int un   = enable.IndexOf("ipairs({ 'Mathf_Abs_int32', 'Mathf_Abs_single' })", StringComparison.Ordinal);
         int flag = enable.IndexOf("_G.DISCRETE_HAD_ERROR = true", fail, StringComparison.Ordinal);
         int err  = enable.IndexOf("error(", flag, StringComparison.Ordinal);
         int tail = enable.IndexOf("getLuaEngine()", StringComparison.Ordinal);
-        Assert.True(init >= 0 && init < c1 && c1 < c2 && c2 < fail && fail < un1 && un1 < un2
-                    && un2 < flag && flag < err && err < tail, s);
+        Assert.True(init >= 0 && init < c1 && c1 < c2 && c2 < fail && fail < un
+                    && un < flag && flag < err && err < tail, s);
         Assert.Equal(2, enable.Split(") and registered").Length - 1);
     }
 
@@ -189,10 +188,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
             "_G.discrete_mono_registerSymbolEx('ItemBundle_AddItems_ItemBundle', '', 'ItemBundle', 'AddItems', { 'ItemBundle' })",
             s);
 
-        // Both unregisterSymbol calls in [DISABLE], pcall-wrapped so a
-        // partial [ENABLE] still tears down cleanly.
-        Assert.Contains("pcall(unregisterSymbol, 'ItemBundle_AddItems_uint_uint')", s);
-        Assert.Contains("pcall(unregisterSymbol, 'ItemBundle_AddItems_ItemBundle')", s);
+        Assert.Contains("ipairs({ 'ItemBundle_AddItems_uint_uint', 'ItemBundle_AddItems_ItemBundle' })", s);
     }
 
     [Fact]
@@ -279,9 +275,9 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
             paramTypes: new[] { "System.Single" });
         string s = MonoRegisterSymbolAaScriptGenerator.Build(new[] { ov1, ov2 });
 
-        Assert.Contains("[DISABLE]", s);
-        Assert.Contains("pcall(unregisterSymbol, 'Mathf_Abs_int32')", s);
-        Assert.Contains("pcall(unregisterSymbol, 'Mathf_Abs_float')", s);
+        string disable = s.Substring(s.IndexOf("[DISABLE]", StringComparison.Ordinal));
+        Assert.Contains("ipairs({ 'Mathf_Abs_int32', 'Mathf_Abs_float' })", disable);
+        Assert.Contains("pcall(unregisterSymbol, name)", disable);
     }
 
     [Fact]

@@ -3,8 +3,8 @@
 // Wraps the user's filled-in MethodCallWindow inputs into an AA script
 // whose [ENABLE] block fires the corresponding callUnityMethod() through
 // scripts/unity_invoke.lua. Pushed into CE's address list via
-// IAobMakerBridge.CreateAAScriptAsync. End-user just toggles
-// the entry's checkbox to repeat the call.
+// IAobMakerBridge.CreateAAScriptAsync. End-user just ticks the entry to make
+// the call; it unticks itself, ready for the next one.
 //
 // Output shape:
 //
@@ -21,11 +21,11 @@
 //     args,
 //     { signatureMatch = '(System.Int32)' })
 //   prettyPrint(r)
+//   <deferred untick>
 //
 //   [DISABLE]
 //   {$lua}
-//   -- callMethod has no teardown — re-disable the entry to clear it from
-//   -- CE's "active scripts" view.
+//   -- callMethod has no teardown
 //
 // The bridge guard (AaLuaLoader.AppendBridgeGuard) raises an error rather than
 // print + return, because CE ticks an entry whose script returns.
@@ -128,15 +128,17 @@ public static class CallMethodAaScriptGenerator
         // the result — prettyPrint always prints (see unity_invoke.lua) — so we
         // leave CE's Lua Engine open on this action rather than closing it like
         // the quiet register / address-lookup generators. (docs/lua-logging.md)
+        // A call that the game refused has printed why by now and unticks too; one that
+        // raised never ticked the entry.
+        AaLuaLoader.AppendDeferredUntick(sb);
         sb.AppendLine();
 
-        // [DISABLE]: nothing to tear down. CE re-fires [ENABLE] on every
-        // toggle, which is exactly the "repeat the call" behaviour the
-        // user wants. Empty {$lua} block keeps the entry visually
-        // symmetric (every AA we generate has both blocks).
+        // [DISABLE]: nothing to tear down, and nothing that would print or close the
+        // Lua Engine over the result. The {$lua} block keeps the entry symmetric with
+        // every other AA we generate.
         sb.AppendLine("[DISABLE]");
         sb.AppendLine("{$lua}");
-        sb.AppendLine("-- callMethod has no teardown — re-toggle to repeat the call");
+        sb.AppendLine("-- callMethod has no teardown — tick the entry again to repeat the call");
 
         return sb.ToString();
     }

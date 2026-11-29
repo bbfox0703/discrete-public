@@ -47,6 +47,19 @@ public class CallMethodAaScriptGeneratorTests
     }
 
     [Fact]
+    public void Build_UnticksItself_LastAndFromATimer()
+    {
+        string s = CallMethodAaScriptGenerator.Build(
+            "mscorlib", "System", "Math", "Abs", signatureMatch: null, instanceAddress: null, args: NoArgs());
+        string enable = s[..s.IndexOf("[DISABLE]", StringComparison.Ordinal)];
+        int shown = enable.IndexOf("prettyPrint(r)", StringComparison.Ordinal);
+        int timer = enable.IndexOf("createTimer(nil, false)", StringComparison.Ordinal);
+        int untick = enable.IndexOf("entry.Active = false", StringComparison.Ordinal);
+        Assert.True(shown >= 0 && shown < timer && timer < untick, s);
+        Assert.DoesNotContain("Active", s[s.IndexOf("[DISABLE]", StringComparison.Ordinal)..]);
+    }
+
+    [Fact]
     public void Build_NoArgs_NoOpts_EmitsBareCallSite()
     {
         string s = CallMethodAaScriptGenerator.Build(

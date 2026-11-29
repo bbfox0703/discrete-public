@@ -414,7 +414,7 @@
   <!-- Send-to-CE button. Only visible when an AOBMaker bridge
        is wired (i.e. CE is open with the plugin loaded). -->
   <sys:String x:Key="MethodCall.SendToCeButton">Send to CE Table…</sys:String>
-  <sys:String x:Key="MethodCall.SendToCeTooltip">Push the current method-call inputs to the open CE table as an AA-script entry. End-user toggles the entry's checkbox to repeat the call. Requires "Load Discrete Bridge" enabled in CE.</sys:String>
+  <sys:String x:Key="MethodCall.SendToCeTooltip">Push the current method-call inputs to the open CE table as an AA-script entry. Ticking the entry makes the call; it unticks itself, so tick it again to repeat. Requires "Load Discrete Bridge" enabled in CE.</sys:String>
   <sys:String x:Key="MethodCall.ResultHeader">Result</sys:String>
   <sys:String x:Key="MethodCall.ResultOk">Returned</sys:String>
   <sys:String x:Key="MethodCall.ResultException">Managed exception</sys:String>

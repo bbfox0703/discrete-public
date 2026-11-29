@@ -410,8 +410,8 @@ public sealed partial class MethodCallViewModel : ObservableObject
 
     /// <summary>
     /// Push the current MethodCallWindow inputs to CE's
-    /// address list as an AA-script entry. End-user toggles the entry's
-    /// checkbox to repeat the call. Generates the script via
+    /// address list as an AA-script entry. End-user ticks the entry
+    /// (it unticks itself) to repeat the call. Generates the script via
     /// <see cref="CallMethodAaScriptGenerator"/> (which prepends the
     /// _G.discrete_bridgeLoaded guard so the entry aborts cleanly when
     /// the user hasn't loaded the bridge bootstrap yet).
@@ -484,7 +484,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
             AobMakerResult sent = await _aobMaker.CreateAAScriptAsync(desc, script, autoActivate: false)
                                                  .ConfigureAwait(true);
             StatusMessage = sent.Ok
-                ? $"Created '{desc}' in CE{(sent.Folder is null ? string.Empty : $" (folder '{sent.Folder}')")} — toggle the entry to repeat the call."
+                ? $"Created '{desc}' in CE{(sent.Folder is null ? string.Empty : $" (folder '{sent.Folder}')")} — tick the entry to make the call again."
                 : $"Send to CE: {sent.DescribeFailure()}";
         }
         catch (Exception ex)

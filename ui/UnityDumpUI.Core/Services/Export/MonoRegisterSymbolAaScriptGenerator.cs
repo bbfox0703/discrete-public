@@ -150,12 +150,7 @@ public static class MonoRegisterSymbolAaScriptGenerator
         // EVERY [ENABLE]/[DISABLE] block clears the flag so the close-tail
         // judges this run, not an earlier one.
         AaLuaLoader.AppendHadErrorReset(sb);
-        // pcall: the symbol may already be gone (CE's "delete all symbols").
-        for (int i = 0; i < overloads.Count; ++i)
-        {
-            sb.Append("pcall(unregisterSymbol, '")
-              .Append(LuaText.Quoted(symbols[i])).AppendLine("')");
-        }
+        AaLuaLoader.AppendReleaseSymbols(sb, symbols.Select(LuaText.Quoted));
 
         // Close the Lua Engine on a clean disable too. The unregister failures
         // above are swallowed by pcall, so this run is always quiet — and the

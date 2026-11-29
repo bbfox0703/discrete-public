@@ -412,6 +412,7 @@ eq(outcome.ok, true, "an older bridge entry with the new unity_dump.lua")
 package.preload["utils"] = nil
 
 -- ---------------------------------------------------------------- dependent rows
+createTimer = function() return { destroy = function() end } end
 local HELPER = "_G.loads = (_G.loads or 0) + 1\n" ..
                "function callUnityMethod() return %d end\n" ..
                "function prettyPrint(r) _G.shown = r end\n" ..
@@ -459,7 +460,6 @@ check(not ok and e:find("parse error in unity_invoke.lua", 1, true), "an unparsa
 fresh()
 P = process(51)
 tableFiles["unity_symbols.lua"] = "function registerMethodSymbol(s) _G.regs = (_G.regs or 0) + 1; return true end"
-createTimer = function() return { destroy = function() end } end
 ok, e = run("monojit.enable.lua")
 check(not ok and e:find("Load Discrete Bridge", 1, true), "Mono JIT row without a bridge: refused")
 discrete_bridgeLoaded = 51
