@@ -22,6 +22,7 @@
 #include "ManagedLayout.h"
 #include "Memory.h"
 #include "../il2cpp/MetadataLoadGate.h"
+#include "../proxy/HostFilter.h"
 #include "MethodInvokeValidation.h"
 #include "MethodSignatureFormat.h"
 #include "MethodTokenIndex.h"
@@ -3235,6 +3236,27 @@ void Test_DR5_MetadataLoadGate() {
     CHECK(!rejected.ShouldTry(std::numeric_limits<std::uint64_t>::max()));
 }
 
+static void Test_ProxyHostFilter() {
+    using Discrete::Proxy::IsKnownNonGameHost;
+    CHECK(IsKnownNonGameHost(L"C:\\Games\\Foo\\UnityCrashHandler64.exe"));
+    CHECK(IsKnownNonGameHost(L"C:/Games/Foo/UnityCrashHandler32.exe"));
+    CHECK(IsKnownNonGameHost(L"\\\\?\\C:\\Games\\Foo\\unitycrashhandler.EXE"));
+    CHECK(IsKnownNonGameHost(L"C:\\dist\\DiscreteUI.exe"));
+    CHECK(IsKnownNonGameHost(L"discreteui.exe"));
+
+    // A game is never refused: only the whole file name counts, not a folder and not a part.
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\Foo\\Foo.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\DiscreteUI.exe\\Foo.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\DiscreteUI.exe/Foo.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\UnityCrashHandler64.exe.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\MyDiscreteUI.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\UnityCrashHandler6.exe"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\DiscreteUI"));
+    CHECK(!IsKnownNonGameHost(L"C:\\Games\\DiscreteUI.exe\\\\"));
+    CHECK(!IsKnownNonGameHost(L""));
+    CHECK(!IsKnownNonGameHost(nullptr));
+}
+
 int main(int argc, char** argv) {
     if (argc == 2) return RunPipeServerChildMode(argv[1]);
 
@@ -3269,6 +3291,7 @@ int main(int argc, char** argv) {
     Test_AL11_LoggerAtomicAppendAndConcurrentRename();
     Test_DR1_AobAddressOperands();
     Test_DR5_MetadataLoadGate();
+    Test_ProxyHostFilter();
     RunPipeServerTests();
     RunRuntimeCoreTests(g_checks, g_failures);
 

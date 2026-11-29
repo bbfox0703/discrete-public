@@ -130,13 +130,16 @@ Unity-game.exe
      use. See [version.def](../dll/src/proxy/version/version.def).
 
 2. **Backend loader**. `Proxy_StartBackendLoader(HMODULE proxySelf)`
-   spawns a worker thread that:
+   does nothing in Unity's crash handler and in `DiscreteUI.exe`: the proxy
+   only forwards there, without a log. They are recognised by exact file name
+   ([HostFilter.h](../dll/src/proxy/HostFilter.h)), never by the lack of a
+   `*_Data` folder, which a packed game does not have on disk. In any other
+   program it spawns a worker thread that:
    - Waits for Mono or IL2CPP to be loaded, with no deadline (a
      resolution dialog or a splash screen can hold the engine back for
      minutes). An ntdll DLL-load notification wakes it, backed by a
      capped poll. The probe is module lookups only, so a process that
-     never becomes Unity (a launcher, a crash handler) pays next to
-     nothing. The proxy pins itself for this: a host that frees it would
+     never becomes Unity (a launcher) pays next to nothing. The proxy pins itself for this: a host that frees it would
      otherwise unmap the code under the thread and the notification.
    - Once Mono or IL2CPP is detected, `LoadLibraryW`s the matching
      `Discrete-{Mono,IL2CPP}.dll` from the proxy's own directory.
@@ -414,6 +417,7 @@ game directory.
 | File | What |
 |---|---|
 | [dll/src/proxy/loader.h](../dll/src/proxy/loader.h) | Public contract: the pre-CRT latch, `Proxy_LoadRealDll`, `Proxy_GetRealExport`, `Proxy_StartBackendLoader` |
+| [dll/src/proxy/HostFilter.h](../dll/src/proxy/HostFilter.h) | Programs the proxy only forwards in |
 | [dll/src/proxy/loader.cpp](../dll/src/proxy/loader.cpp) | Implementation: pre-CRT gate + counter, HMODULE cache, system32 path resolution, worker-thread backend loader |
 | [dll/src/proxy/version/version.cpp](../dll/src/proxy/version/version.cpp) | Per-export `PROXY_THUNK` macros — the 12 `version.dll` exports Unity needs |
 | [dll/src/proxy/version/version.def](../dll/src/proxy/version/version.def) | Export aliasing (Proxy_name → name) |

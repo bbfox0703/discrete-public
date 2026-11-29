@@ -7,6 +7,8 @@
 
 #include "loader.h"
 
+#include "HostFilter.h"
+
 #include "../shared/BackendDetector.h"
 #include "../shared/Logger.h"
 #include "../shared/ModuleLifecycle.h"
@@ -84,6 +86,14 @@ VOID CALLBACK OnDllLoadedNotify(ULONG reason, const void*, PVOID context) {
         // Pure kernel SetEvent — safe under loader lock, zero heap/CRT use.
         ::SetEvent(static_cast<HANDLE>(context));
     }
+}
+
+// A path that does not fit answers false: an unknown host is treated as a game.
+bool HostIsKnownNonGame() noexcept {
+    wchar_t path[MAX_PATH * 2] = {};
+    const DWORD cap = static_cast<DWORD>(std::size(path));
+    const DWORD n = ::GetModuleFileNameW(nullptr, path, cap);
+    return n != 0 && n < cap && IsKnownNonGameHost(path);
 }
 
 void LogProxyLine(const char* line) noexcept {
@@ -291,9 +301,12 @@ FARPROC Proxy_GetRealExport(HMODULE realDll, const char* exportName) noexcept {
 }
 
 void Proxy_StartBackendLoader(HMODULE proxySelf) noexcept {
+    // Silent: a log line would create a log folder for every run of such a program.
+    if (HostIsKnownNonGame()) return;
+
     // The loader thread waits as long as the process lives, and ntdll calls back
     // into this module meanwhile. A host that loads the proxy dynamically (a
-    // launcher, a crash handler) may free it again, so it has to stay mapped.
+    // launcher) may free it again, so it has to stay mapped.
     if (!ModuleLifecycle::PinModuleContaining(
             reinterpret_cast<const void*>(&BackendLoaderThread))) {
         LogProxyLine("[PROXY] ERROR: cannot pin the proxy module; no backend DLL will be loaded.");

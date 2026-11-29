@@ -24,6 +24,19 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (build 1600) — The proxy only forwards in Unity's crash handler and in DiscreteUI `[PROXY-HOST-FILTER-2026-11-29]`
+
+- **What changes:** `UnityCrashHandler64.exe` / `32` / `UnityCrashHandler.exe` and `DiscreteUI.exe` get no loader thread, no pinned
+  proxy and no log (`HostFilter.h`). Every other program waits for a Unity runtime as before.
+- **Why:** a live run (IL2CPP x64, proxy loaded, build 1599, otherwise clean) showed a "still waiting" line and a log folder for the
+  game's crash handler and for each start of the UI from `dist\`, which holds the proxies. A side effect of A-M5: the loader gave up
+  silently after 5 s before. Exact names, because a packed game has no `*_Data` folder on disk and must not be refused.
+- **Tests:** `CI=true build.cmd publish`: C# 1749, Rust 121 / 122, C++ 2190 / 2191, Lua 78 + 368, golden 1589 + 33, no warnings;
+  `proxy_precrt_gate --all`. Before / after on the shipped files: DiscreteUI with `version.dll` loaded wrote the line and the folder,
+  now neither, and exits 0; an unknown host still writes it with both proxies. Not verified: a real crash handler, build 1600 in a game.
+
+-----
+
 ## 2026-11-29 (build 1599) — The improvements reviewed by readers who did not write them `[SIBLING-IMPROVE-REVIEW-2026-11-29]`
 
 - **Pipe, UI and Lua rows (5):** the "…" button comes back after a disconnect; a full DLL refuses a client instead of accepting and

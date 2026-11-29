@@ -268,6 +268,7 @@ endif()
 # files multiple times. Built for both x64 (dist/) and x86 (dist/x86/).
 # ---------------------------------------------------------------------------
 set(PROXY_SHARED_SOURCES
+    src/proxy/HostFilter.h
     src/proxy/loader.cpp
     src/proxy/loader.h
     src/shared/BackendDetector.cpp
