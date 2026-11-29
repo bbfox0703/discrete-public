@@ -166,6 +166,14 @@ public static partial class CeXmlExporter
                     {
                         List<WalkedField>? kids = await WalkObjectByHeaderAsync(
                             f.Ptr!, assemblyName, options, live, f.Type, ct).ConfigureAwait(false);
+                        if (kids is { Count: 0 })
+                        {
+                            OpenGroup(sb, indent, rs, desc, rel,
+                                      offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
+                                      varType: null, showAsHex: true);
+                            CloseGroup(sb, indent);
+                            return;
+                        }
                         if (kids is { Count: > 0 })
                         {
                             // Collapse pointer → single scalar leaf into one CE record:
@@ -429,7 +437,8 @@ public static partial class CeXmlExporter
     }
 
     /// <summary>Walk an object via its header (IL2CPP) with the Mono name-based
-    /// fallback, returning its fields — or null when nothing resolves. The
+    /// fallback, returning its fields — empty when it was read and has none, null when
+    /// nothing resolves. The
     /// walk-only half of <see cref="EmitChildFieldsByHeaderAsync"/>, factored
     /// out so the collapse paths can inspect the deref'd object's members before
     /// choosing how to emit. Pure resolution: no emission, no cycle bookkeeping.</summary>
@@ -438,11 +447,13 @@ public static partial class CeXmlExporter
         string? fallbackType, CancellationToken ct)
     {
         WalkInstanceResult? res = null;
+        bool read = false;
         try
         {
             WalkInstanceResult attempt =
                 await live.WalkInstanceFromHeaderAsync(objAddr, ct).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(attempt.Error) && attempt.Fields is { Count: > 0 })
+            read = string.IsNullOrEmpty(attempt.Error);
+            if (read && attempt.Fields is { Count: > 0 })
                 res = attempt;
         }
         catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex)) { /* fall through to name path */ }
@@ -462,6 +473,7 @@ public static partial class CeXmlExporter
                     {
                         WalkInstanceResult attempt = await live
                             .WalkInstanceAsync(objAddr, asm, ns, nv, ct).ConfigureAwait(false);
+                        read |= string.IsNullOrEmpty(attempt.Error);
                         if (string.IsNullOrEmpty(attempt.Error) && attempt.Fields is { Count: > 0 })
                         { res = attempt; break; }
                     }
@@ -471,7 +483,7 @@ public static partial class CeXmlExporter
             }
         }
 
-        return res?.Fields is { Count: > 0 } resolved ? resolved : null;
+        return res?.Fields is { Count: > 0 } resolved ? resolved : read ? new List<WalkedField>() : null;
     }
 
     /// <summary>Assembly search order for the name-based walk fallback —
@@ -525,7 +537,8 @@ public static partial class CeXmlExporter
 
     /// <summary>Walk an inline value-type struct by explicit class name across
     /// the assembly candidate list (the walk-only half of
-    /// <see cref="EmitChildFieldsByNameAsync"/>). Returns its members or null.
+    /// <see cref="EmitChildFieldsByNameAsync"/>). Returns its members, none when it was read
+    /// and has none, or null.
     /// Used by the flatten path to inspect members before emitting.</summary>
     private static async Task<List<WalkedField>?> WalkStructByNameAsync(
         string addr, string? assemblyName, string ns, string name, ExportOptions options,
@@ -536,6 +549,7 @@ public static partial class CeXmlExporter
         if (isGeneric) { nameVariants.Add(name + "`1"); nameVariants.Add(name + "`2"); nameVariants.Add(name + "`3"); }
 
         WalkInstanceResult? res = null;
+        bool read = false;
         foreach (string asm in BuildExportAssemblyCandidates(assemblyName, ns))
         {
             foreach (string nv in nameVariants)
@@ -544,6 +558,7 @@ public static partial class CeXmlExporter
                 {
                     WalkInstanceResult attempt = await live
                         .WalkInstanceAsync(addr, asm, ns, nv, ct).ConfigureAwait(false);
+                    read |= string.IsNullOrEmpty(attempt.Error);
                     if (string.IsNullOrEmpty(attempt.Error) && attempt.Fields is { Count: > 0 })
                     { res = attempt; break; }
                 }
@@ -551,7 +566,7 @@ public static partial class CeXmlExporter
             }
             if (res is not null) break;
         }
-        return res?.Fields is { Count: > 0 } fields ? fields : null;
+        return res?.Fields is { Count: > 0 } fields ? fields : read ? new List<WalkedField>() : null;
     }
 
     // ---------- Flatten / collapse (UE5CEDumper-style) --------------------
@@ -775,7 +790,7 @@ public static partial class CeXmlExporter
             int max = f.ValueSize is int vs and > 0 ? vs : room == int.MaxValue ? 1 : Math.Min(room, 4);
             vartype = TemplateExportHelpers.OpaqueVartype(TemplateExportHelpers.ScalarWidth(max));
         }
-        int list = await rs.Enums.ForAsync(f.Type, vartype, hex: false, signed, ct).ConfigureAwait(false);
+        int list = await rs.Enums.ForAsync(f.Type, f.EnumClass, vartype, hex: false, signed, ct).ConfigureAwait(false);
         EmitLeaf(sb, indent, rs, desc, vartype: vartype,
                  showAsHex: false, showAsSigned: signed, address: rel, offsets: offsets, enumList: list);
     }
@@ -944,7 +959,11 @@ public static partial class CeXmlExporter
         // Depth / limit off → leaf regardless of fill (no slot level to fill).
         if (!canDrill || options.ArrayLimit <= 0)
         {
-            if (!string.IsNullOrEmpty(f.Ptr) && f.Ptr != "0x0000000000000000") rs.Report.DepthStops++;
+            if (!string.IsNullOrEmpty(f.Ptr) && f.Ptr != "0x0000000000000000")
+            {
+                if (canDrill) rs.Report.ArraysOff++;
+                else rs.Report.DepthStops++;
+            }
             EmitLeaf(sb, indent, rs, desc, vartype: PointerVartype(options), showAsHex: true,
                      address: rel, offsets: null);
             return;
@@ -1059,7 +1078,15 @@ public static partial class CeXmlExporter
 
         if (walk is null || !string.IsNullOrEmpty(walk.Error)) rs.Report.Unreadable++;
         else if (!slotsAddressable) rs.Report.Unresolved(elementType);
-        else if (walk.Length > (ulong)(walk.Elements?.Count ?? 0)) rs.Report.CutArray(walk.Length);
+        else if (walk.Length > (ulong)(walk.Elements?.Count ?? 0))
+        {
+            // A list's array is its capacity: slots past its count hold nothing.
+            int shown = walk.Elements?.Count ?? 0;
+            if (!isList) rs.Report.CutArray(walk.Length);
+            else if (await ReadListCountAsync(live, fieldPtr + (ulong)(itemsOff + ptr), walk.Length, ct)
+                         .ConfigureAwait(false) is not int count) rs.Report.CutList(walk.Length);
+            else if (count > shown) rs.Report.CutArray((ulong)count);
+        }
 
         string headerLabel = !options.VerboseDescription
             ? desc
@@ -1128,7 +1155,7 @@ public static partial class CeXmlExporter
 
             // Enum elements: every slot carries the list of the one element type.
             int enumList = elemClass.Category == TemplateExportHelpers.TypeCategory.Enum
-                ? await EnumListForAsync(rs, elementType, elemClass.ScalarType, slotSize, options, ct).ConfigureAwait(false)
+                ? await EnumListForAsync(rs, elementType, f.EnumClass, elemClass.ScalarType, slotSize, options, ct).ConfigureAwait(false)
                 : -1;
             PlannedWalk? PlanSlot(int i)
             {
@@ -1282,6 +1309,21 @@ public static partial class CeXmlExporter
 
         if (innerGroup) CloseGroup(sb, indent + "  ");
         CloseGroup(sb, indent);
+    }
+
+    /// <summary>List&lt;T&gt;._size at <paramref name="address"/>, the item count; null when it
+    /// cannot be read or is no count of a list of that capacity.</summary>
+    private static async Task<int?> ReadListCountAsync(
+        ILiveExportSource live, ulong address, ulong capacity, CancellationToken ct)
+    {
+        try
+        {
+            ReadMemoryResult mem = await live.ReadMemoryAsync($"0x{address:X16}", 4, ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(mem.Error) || mem.Hex is not { Length: >= 8 }) return null;
+            int count = unchecked((int)(uint)ParseLePointer(mem.Hex, 4));
+            return count >= 0 && (ulong)count <= capacity ? count : null;
+        }
+        catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex)) { return null; }
     }
 
     /// <summary>True for an array slot that holds a struct to expand: primitives and enums are
@@ -1578,7 +1620,7 @@ public static partial class CeXmlExporter
         if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                         or TemplateExportHelpers.TypeCategory.KnownValue)
         {
-            int list = await EnumListForAsync(rs, tc, fld.Type, options, ct).ConfigureAwait(false);
+            int list = await EnumListForAsync(rs, tc, fld.Type, fld.EnumClass, options, ct).ConfigureAwait(false);
             EmitTypedValue(sb, indent, rs, desc, tc.ScalarType, rel, tc.SafeSize, options, enumList: list);
             return;
         }

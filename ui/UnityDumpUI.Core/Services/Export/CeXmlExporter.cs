@@ -412,7 +412,7 @@ public static partial class CeXmlExporter
             && InstanceFieldClassifier.TryParseCollectionType(f.Type, out string elementType, out bool isList))
         {
             await EmitTemplateCollectionAsync(
-                sb, indent, rs, desc, addr, elementType, isList, ptr,
+                sb, indent, rs, desc, addr, elementType, f.EnumClass, isList, ptr,
                 assemblyName, options, lookup, visited, currentDepth, ct).ConfigureAwait(false);
             return;
         }
@@ -460,7 +460,7 @@ public static partial class CeXmlExporter
         {
         case TemplateExportHelpers.TypeCategory.Enum:
         case TemplateExportHelpers.TypeCategory.KnownValue:
-            int list = await EnumListForAsync(rs, tc, f.Type, options, ct).ConfigureAwait(false);
+            int list = await EnumListForAsync(rs, tc, f.Type, f.EnumClass, options, ct).ConfigureAwait(false);
             EmitTypedValue(sb, indent, rs, desc, tc.ScalarType, addr, tc.SafeSize, options, enumList: list);
             return;
 
@@ -544,7 +544,7 @@ public static partial class CeXmlExporter
 
     private static async Task EmitTemplateCollectionAsync(
         StringBuilder sb, string indent, RenderState rs,
-        string desc, string addr, string elementType, bool isList, int ptr,
+        string desc, string addr, string elementType, EnumClassRef? elementEnum, bool isList, int ptr,
         string? assemblyName, ExportOptions options,
         IClassInfoLookup? lookup, HashSet<string> visited,
         int currentDepth, CancellationToken ct)
@@ -557,9 +557,13 @@ public static partial class CeXmlExporter
                   collapsed: options.CollapsePointerNodes,
                   varType: null, showAsHex: true);
 
-        if (options.ArrayLimit <= 0 || currentDepth >= options.DrilldownDepth)
+        if (currentDepth >= options.DrilldownDepth)
         {
             rs.Report.DepthStops++;
+        }
+        else if (options.ArrayLimit <= 0)
+        {
+            rs.Report.ArraysOff++;
         }
         else
         {
@@ -602,7 +606,7 @@ public static partial class CeXmlExporter
                 if (tc.Category is TemplateExportHelpers.TypeCategory.Enum
                                 or TemplateExportHelpers.TypeCategory.KnownValue)
                 {
-                    int list = await EnumListForAsync(rs, tc, elementType, options, ct).ConfigureAwait(false);
+                    int list = await EnumListForAsync(rs, tc, elementType, elementEnum, options, ct).ConfigureAwait(false);
                     EmitTypedSlots(sb, elemIndent, rs, tc.ScalarType, dataOff, tc.Size, tc.SafeSize, options, ct, list);
                 }
                 else if (tc.Category == TemplateExportHelpers.TypeCategory.ValueStruct)
@@ -737,19 +741,21 @@ public static partial class CeXmlExporter
     /// <summary>The drop-down list of a classified enum value that
     /// <see cref="EmitTypedValue"/> is going to write; -1 when it is none.</summary>
     private static Task<int> EnumListForAsync(
-        RenderState rs, TemplateExportHelpers.TypeClass tc, string? enumType, ExportOptions options, CancellationToken ct)
+        RenderState rs, TemplateExportHelpers.TypeClass tc, string? enumType, EnumClassRef? exact,
+        ExportOptions options, CancellationToken ct)
         => tc.Category == TemplateExportHelpers.TypeCategory.Enum
-            ? EnumListForAsync(rs, enumType, tc.ScalarType, tc.SafeSize, options, ct)
+            ? EnumListForAsync(rs, enumType, exact, tc.ScalarType, tc.SafeSize, options, ct)
             : Task.FromResult(-1);
 
     private static Task<int> EnumListForAsync(
-        RenderState rs, string? enumType, string? scalarType, int size, ExportOptions options, CancellationToken ct)
+        RenderState rs, string? enumType, EnumClassRef? exact, string? scalarType, int size,
+        ExportOptions options, CancellationToken ct)
     {
         ManagedTypeShape shape = UnityTypeMap.Resolve(scalarType, options.PointerSize);
         if (shape.IsPointer)   // an opaque value: hex, unsigned
-            return rs.Enums.ForAsync(enumType, TemplateExportHelpers.OpaqueVartype(size), hex: true, signed: false, ct);
+            return rs.Enums.ForAsync(enumType, exact, TemplateExportHelpers.OpaqueVartype(size), hex: true, signed: false, ct);
         (bool hex, bool signed) = UnityTypeMap.CeDisplay(scalarType);
-        return rs.Enums.ForAsync(enumType, shape.CeTypeKeyword, hex, signed, ct);
+        return rs.Enums.ForAsync(enumType, exact, shape.CeTypeKeyword, hex, signed, ct);
     }
 
     /// <summary>Emit <see cref="ExportOptions.ArrayLimit"/> contiguous inline slots

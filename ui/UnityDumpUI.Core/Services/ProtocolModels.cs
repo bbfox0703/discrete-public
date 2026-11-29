@@ -197,6 +197,16 @@ public sealed class FieldEntry
     [JsonPropertyName("is_value_type")]   public bool    IsValueType    { get; set; }
     [JsonPropertyName("underlying_type")] public string? UnderlyingType { get; set; }
     [JsonPropertyName("value_size")]      public int?    ValueSize      { get; set; }
+    [JsonPropertyName("enum_class")]      public EnumClassRef? EnumClass { get; set; }
+}
+
+/// <summary>The exact class of an enum field, or of a <c>T[]</c> field's enum elements.
+/// <see cref="Name"/> spells a nested enum <c>Outer/Inner</c>.</summary>
+public sealed class EnumClassRef
+{
+    [JsonPropertyName("assembly")]  public string? Assembly  { get; set; }
+    [JsonPropertyName("namespace")] public string? Namespace { get; set; }
+    [JsonPropertyName("name")]      public string? Name      { get; set; }
 }
 
 public sealed class MethodEntry
@@ -306,6 +316,7 @@ public sealed class WalkedField
     [JsonPropertyName("underlying_type")] public string? UnderlyingType { get; set; }
     /// <summary>Inline size of a value-type field; null when not known.</summary>
     [JsonPropertyName("value_size")]      public int?    ValueSize      { get; set; }
+    [JsonPropertyName("enum_class")]      public EnumClassRef? EnumClass { get; set; }
 
     // Dictionary<K,V> walk: the DLL emits key→value pairs as embedded child
     // <see cref="Fields"/> (each named "[key]" with its value decode merged) and
@@ -1169,6 +1180,8 @@ public sealed class CallMethodMethodInfo
 
 public sealed class GetEnumValuesResult
 {
+    /// <summary>The assembly that declares the enum; null from a DLL that does not say.</summary>
+    [JsonPropertyName("assembly")]        public string?              Assembly       { get; set; }
     [JsonPropertyName("namespace")]       public string?              Namespace      { get; set; }
     [JsonPropertyName("name")]            public string?              Name           { get; set; }
     [JsonPropertyName("underlying_type")] public string?              UnderlyingType { get; set; }

@@ -280,25 +280,19 @@ internal static class TemplateExportHelpers
             is { } known)
             return known;
 
-        if (resolve is null || !TrySplitClassName(type, out string ns, out string name, out int arity))
-            return unresolved;
-
+        if (resolve is null) return unresolved;
+        GetClassInfoResult? info = null;
         bool layoutKnown = true;
-        GetClassInfoResult? info = await resolve(ns, name, ct).ConfigureAwait(false);
-        if (info is null && arity > 0)
+        string key = string.Empty;
+        foreach (ClassSpelling sp in ClassSpellings(type))
         {
-            layoutKnown = false;
-            info = await resolve(ns, name + "`" + arity.ToString(CultureInfo.InvariantCulture), ct)
-                .ConfigureAwait(false);
+            if (key.Length == 0) key = $"{assemblyName ?? "?"}!{sp.Ns}.{sp.Name}";
+            info = await resolve(sp.Ns, sp.Name, ct).ConfigureAwait(false);
+            layoutKnown = sp.LayoutKnown;
+            if (info is not null) break;
         }
-        // A class nested two or more levels deep reads as namespace segments; the lookup
-        // itself tries one level.
-        for (int depth = 2; info is null && arity == 0 && depth <= 4
-                            && TryNestedSpelling(ns, name, depth, out string ons, out string oname); ++depth)
-            info = await resolve(ons, oname, ct).ConfigureAwait(false);
         if (info is null) return unresolved;
 
-        string key = $"{assemblyName ?? "?"}!{ns}.{name}";
         if (IsEnumClass(info))
         {
             string underlying = ResolveEnumUnderlyingType(info);
@@ -387,63 +381,100 @@ internal static class TemplateExportHelpers
         return scalarInner ? known : known with { SafeSize = il.SafeSize + 1 };
     }
 
-    /// <summary>Split a type name for a class lookup, System.* included
-    /// (<see cref="InstanceFieldClassifier.TryParseClassName"/> refuses those because
-    /// it decides what to WALK). <paramref name="arity"/> is the number of generic
-    /// arguments, 0 for a non-generic type.</summary>
-    private static bool TrySplitClassName(string type, out string ns, out string name, out int arity)
+    /// <summary>One way a type may be spelled in a class lookup. <see cref="LayoutKnown"/> is
+    /// false for the open definition of a generic instantiation.</summary>
+    public readonly record struct ClassSpelling(string Ns, string Name, bool LayoutKnown);
+
+    /// <summary>The (namespace, name) pairs a type may be looked up by, most likely first,
+    /// System.* included (<see cref="InstanceFieldClassifier.TryParseClassName"/> refuses those
+    /// because it decides what to WALK). A type name shows a nested class as a namespace segment,
+    /// and the arguments of an enclosing generic class behind the nested one
+    /// (<c>N.Outer.State&lt;int&gt;</c> is <c>N</c> + <c>Outer`1/State</c>).</summary>
+    public static IEnumerable<ClassSpelling> ClassSpellings(string type)
     {
-        ns = string.Empty;
-        arity = 0;
-        string outer = type;
-        int lt = type.IndexOf('<');
-        if (lt > 0 && type.EndsWith(">", StringComparison.Ordinal))
+        if (!TrySplitSegments(type, out List<(string Name, int Arity)> segs)) yield break;
+        int last = segs.Count - 1;
+        (string name, int arity) = segs[last];
+        string Dotted(int count) => string.Join('.', segs.GetRange(0, count).ConvertAll(s => s.Name));
+        static string Open(string n, int a) => a == 0 ? n : n + "`" + a.ToString(CultureInfo.InvariantCulture);
+
+        int generic = segs.FindIndex(s => s.Arity > 0);
+        if (generic >= 0 && generic < last)
         {
-            outer = type.Substring(0, lt);
-            arity = 1;
-            int depth = 0;
-            for (int i = lt + 1; i < type.Length - 1; ++i)
+            // The enclosing class says it is generic itself.
+            for (int from = generic; from >= Math.Max(0, generic - 2); --from)
             {
-                char c = type[i];
-                if (c is '<' or '[') ++depth;
-                else if (c is '>' or ']') --depth;
-                else if (c == ',' && depth == 0) ++arity;
+                string outer = string.Join('/', segs.GetRange(from, last - from).ConvertAll(s => Open(s.Name, s.Arity)));
+                yield return new ClassSpelling(Dotted(from), outer + "/" + name, false);
+                if (arity > 0) yield return new ClassSpelling(Dotted(from), outer + "/" + Open(name, arity), false);
+            }
+            yield break;
+        }
+
+        yield return new ClassSpelling(Dotted(last), name, true);
+        if (arity > 0) yield return new ClassSpelling(Dotted(last), Open(name, arity), false);
+        for (int depth = 1; depth <= (arity > 0 ? 2 : 4) && depth <= last; ++depth)
+        {
+            int from = last - depth;
+            List<string> outer = segs.GetRange(from, depth).ConvertAll(s => s.Name);
+            if (arity == 0)
+            {
+                yield return new ClassSpelling(Dotted(from), string.Join('/', outer) + "/" + name, true);
+                continue;
+            }
+            // The arguments belong to one of the enclosing classes, or to the class itself.
+            for (int host = 0; host < depth; ++host)
+            {
+                var path = new List<string>(outer);
+                path[host] = Open(path[host], arity);
+                yield return new ClassSpelling(Dotted(from), string.Join('/', path) + "/" + name, false);
+            }
+            yield return new ClassSpelling(Dotted(from), string.Join('/', outer) + "/" + Open(name, arity), false);
+        }
+    }
+
+    // Split at the dots outside generic arguments. Arity counts a segment's arguments, or is
+    // its `n; the name is without either.
+    private static bool TrySplitSegments(string type, out List<(string Name, int Arity)> segs)
+    {
+        segs = new List<(string, int)>();
+        int start = 0, depth = 0, args = 0, nameEnd = -1;
+        for (int i = 0; i <= type.Length; ++i)
+        {
+            char c = i < type.Length ? type[i] : '.';
+            if (c is '<' or '[')
+            {
+                if (depth++ == 0)
+                {
+                    if (c == '[') return false;
+                    nameEnd = i;
+                    args = 1;
+                }
+            }
+            else if (c is '>' or ']')
+            {
+                if (--depth < 0) return false;
+            }
+            else if (c == ',' && depth == 1)
+            {
+                ++args;
+            }
+            else if (c == '.' && depth == 0)
+            {
+                string raw = type[start..(nameEnd >= 0 ? nameEnd : i)];
+                string bare = UnityTypeMap.StripArity(raw);
+                int arity = args;
+                if (bare.Length < raw.Length && !int.TryParse(raw.AsSpan(bare.Length + 1), NumberStyles.None,
+                                                              CultureInfo.InvariantCulture, out arity))
+                    return false;
+                if (bare.Length == 0) return false;
+                segs.Add((bare, arity));
+                start = i + 1;
+                args = 0;
+                nameEnd = -1;
             }
         }
-        name = outer;
-        if (outer.Length == 0 || outer.EndsWith("]", StringComparison.Ordinal)) return false;
-        int dot = outer.LastIndexOf('.');
-        if (dot >= 0)
-        {
-            ns   = outer.Substring(0, dot);
-            name = outer.Substring(dot + 1);
-        }
-        return name.Length > 0;
-    }
-
-    /// <summary>The (namespace, name) pairs a non-generic class may be known by, most likely
-    /// first: a nested class reads as a namespace segment in a type name.</summary>
-    public static IEnumerable<(string Ns, string Name)> ClassSpellings(string type)
-    {
-        if (!TrySplitClassName(type, out string ns, out string name, out int arity) || arity > 0) yield break;
-        yield return (ns, name);
-        for (int depth = 1; depth <= 4 && TryNestedSpelling(ns, name, depth, out string ons, out string oname); ++depth)
-            yield return (ons, oname);
-    }
-
-    // Move the last `depth` segments of ns into the name: "N.A.B" + "C" -> "N" + "A/B/C".
-    private static bool TryNestedSpelling(string ns, string name, int depth, out string outerNs, out string nested)
-    {
-        outerNs = ns;
-        nested  = name;
-        for (int i = 0; i < depth; ++i)
-        {
-            if (outerNs.Length == 0) return false;
-            int dot = outerNs.LastIndexOf('.');
-            nested  = outerNs.Substring(dot + 1) + "/" + nested;
-            outerNs = dot < 0 ? string.Empty : outerNs.Substring(0, dot);
-        }
-        return true;
+        return depth == 0 && segs.Count > 0;
     }
 
     /// <summary>CE VariableType for an opaque inline value of <paramref name="size"/>

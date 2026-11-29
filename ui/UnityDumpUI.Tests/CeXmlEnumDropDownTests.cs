@@ -31,6 +31,7 @@ public class CeXmlEnumDropDownTests
         public Dictionary<string, GetEnumValuesResult> Enums { get; } = new();
         public List<string> EnumCalls { get; } = new();
         public Func<string, Exception?> EnumThrows { get; set; } = _ => null;
+        public Func<string, string, GetEnumValuesResult>? Answer { get; set; }
 
         public FakeLive Class(string ns, string name, string parent, params FieldEntry[] fields)
         {
@@ -59,6 +60,7 @@ public class CeXmlEnumDropDownTests
         {
             EnumCalls.Add($"{a}|{ns}.{n}");
             if (EnumThrows($"{ns}.{n}") is { } ex) return Task.FromException<GetEnumValuesResult>(ex);
+            if (Answer is not null) return Task.FromResult(Answer(a, $"{ns}.{n}"));
             return Task.FromResult(Enums.TryGetValue($"{ns}.{n}", out GetEnumValuesResult? r)
                 ? r : new GetEnumValuesResult { Error = "class not found" });
         }
@@ -248,7 +250,7 @@ public class CeXmlEnumDropDownTests
     [Fact]
     public async Task SeveralRecordsOfOneEnum_LinkToOneUniquelyDescribedList()
     {
-        FakeLive live = WithState(LiveOf(E("enum list: Game.State (4 bytes, signed)", "Game.State", 0x10),
+        FakeLive live = WithState(LiveOf(E("enum list: Assembly-CSharp!Game.State (4 bytes, signed)", "Game.State", 0x10),
                                          E("a", "Game.State", 0x14), E("b", "Game.State", 0x18)));
         live.Enum("Game", "STATE", "System.Int32", ("X", "7"));
         live.Root.Fields!.Add(E("c", "Game.STATE", 0x1C));
@@ -423,6 +425,170 @@ public class CeXmlEnumDropDownTests
         Assert.Equal(8, live.EnumCalls.Count);
         Assert.Equal(40, report.EnumListsMissing);
         Assert.Contains("40 enums without a list", report.Summary);
+    }
+
+    [Fact]
+    public async Task EnumsThatAreNotFound_DoNotSwitchTheOthersOff()
+    {
+        WalkedField[] fields = Enumerable.Range(0, 20).Select(i => E($"f{i}", $"Game.Hero.E{i}", 0x10 + 4 * i))
+            .Append(E("last", "Game.State", 0x100)).ToArray();
+        var report = new ExportReport();
+        FakeLive live = WithState(LiveOf(fields));
+        XDocument doc = XDocument.Parse(await LiveXml(live, report: report));
+        Assert.Equal(3, Items(doc, Entry(doc, "last")).Count);
+        Assert.Equal(20, report.EnumListsMissing);
+    }
+
+    [Theory]
+    [InlineData("mono_field_get_data not exported in this Mono build", "rebuild")]
+    [InlineData("global-metadata.dat not loaded", null)]
+    public async Task AnAnswerThatTheRuntimeCannot_IsAskedAFewTimesOnly(string error, string? hint)
+    {
+        FakeLive live = LiveOf(Enumerable.Range(0, 40).Select(i => E($"f{i}", $"Game.E{i}", 0x10 + 4 * i)).ToArray());
+        for (int i = 0; i < 40; ++i) live.Enums[$"Game.E{i}"] = new GetEnumValuesResult { Error = error, Hint = hint };
+        XDocument doc = XDocument.Parse(await LiveXml(live));
+        Assert.Equal(8, live.EnumCalls.Count);
+        Assert.Empty(doc.Descendants("DropDownList"));
+    }
+
+    [Fact]
+    public async Task QuestionsAreBounded()
+    {
+        // Every spelling of a deeply nested enum misses.
+        FakeLive live = LiveOf(Enumerable.Range(0, 300).Select(i => E($"f{i}", $"A.B.C.D.E.F{i}", 0x10 + 4 * i)).ToArray());
+        await LiveXml(live);
+        Assert.InRange(live.EnumCalls.Count, 256, 1024);
+    }
+
+    // ---- Which class it is -----------------------------------------------
+
+    private static WalkedField Exact(WalkedField f, string assembly, string ns, string name)
+    {
+        f.EnumClass = new EnumClassRef { Assembly = assembly, Namespace = ns, Name = name };
+        return f;
+    }
+
+    [Fact]
+    public async Task TwoEnumsOfOneName_InTwoAssemblies_DoNotShareAList()
+    {
+        // The fake answers by namespace and name only, so the assembly is in the key or nowhere.
+        FakeLive live = LiveOf(
+            Exact(E("a1", "Game.State", 0x10), "First", "Game", "State"), Exact(E("a2", "Game.State", 0x14), "First", "Game", "State"),
+            Exact(E("b1", "Game.State", 0x18), "Second", "Game", "State"), Exact(E("b2", "Game.State", 0x1C), "Second", "Game", "State"));
+        live.Answer = (asm, _) => new GetEnumValuesResult
+        {
+            Assembly = asm, UnderlyingType = "System.Int32",
+            Values = { new EnumValueEntry { Name = "In" + asm, Value = JsonDocument.Parse("1").RootElement.Clone() } },
+        };
+        XDocument doc = XDocument.Parse(await LiveXml(live));
+        Assert.Equal(new[] { ("1", "InFirst") }, Items(doc, Entry(doc, "a2")));
+        Assert.Equal(new[] { ("1", "InSecond") }, Items(doc, Entry(doc, "b2")));
+        Assert.Equal("enum list: First!Game.State (4 bytes, signed)", Desc(ListOwner(doc, Entry(doc, "a1"))!));
+        Assert.Equal("enum list: Second!Game.State (4 bytes, signed)", Desc(ListOwner(doc, Entry(doc, "b1"))!));
+        Assert.Equal(new[] { "First|Game.State", "Second|Game.State" }, live.EnumCalls);
+    }
+
+    [Fact]
+    public async Task TheSameEnum_NamedByTheDllOrFoundByName_IsOneList()
+    {
+        FakeLive live = LiveOf(Exact(E("a", "Game.State", 0x10), "Lib", "Game", "State"), E("b", "Game.State", 0x14));
+        live.Answer = (_, _) => new GetEnumValuesResult   // declared in Lib, whichever assembly was asked
+        {
+            Assembly = "Lib", UnderlyingType = "System.Int32",
+            Values = { new EnumValueEntry { Name = "X", Value = JsonDocument.Parse("1").RootElement.Clone() } },
+        };
+        XDocument doc = XDocument.Parse(await LiveXml(live));
+        Assert.Same(ListOwner(doc, Entry(doc, "a")), ListOwner(doc, Entry(doc, "b")));
+    }
+
+    [Fact]
+    public async Task TheClassTheDllNames_IsAskedAsItIs_InEveryPlace()
+    {
+        const string type = "Game.Outer.State<System.Int32>";
+        FakeLive Make()
+        {
+            var live = LiveOf(
+                Exact(E("f", type, 0x10), "Lib", "Game", "Outer`1/State"),
+                new WalkedField { Name = "arr", Type = type + "[]", Offset = 0x20, Ptr = ArrayObj, Address = "0xB920",
+                                  EnumClass = new EnumClassRef { Assembly = "Lib", Namespace = "Game", Name = "Outer`1/State" } });
+            live.Enum("Game", "Outer`1/State", "System.Int32", ("X", "1"));
+            live.Array = new WalkArrayResult
+            {
+                Length = 1, Count = 1, ElementSize = 4, IsPointer = false, ElementClassName = "State",
+                DataAddress = "0x0000000000500020",
+                Elements = new List<WalkedArrayElement> { new() { Index = 0, Address = "0x0000000000500020" } },
+            };
+            return live;
+        }
+        FakeLive live = Make();
+        XDocument doc = XDocument.Parse(await LiveXml(live));
+        Assert.Single(Items(doc, Entry(doc, "f")));
+        Assert.Single(Items(doc, Entry(doc, "[0]")));
+        Assert.Equal(new[] { "Lib|Game.Outer`1/State" }, live.EnumCalls);
+
+        FakeLive lookup = Make();
+        FieldEntry field = F("f", type, 0x10), array = F("all", type + "[]", 0x18);
+        field.IsEnum = field.IsValueType = true;
+        field.UnderlyingType = "System.Int32";
+        field.EnumClass = array.EnumClass = new EnumClassRef { Assembly = "Lib", Namespace = "Game", Name = "Outer`1/State" };
+        doc = XDocument.Parse(await TemplateXml(lookup, Hero(field, array), ExportOptions.Defaults with { ArrayLimit = 1 }));
+        Assert.Single(Items(doc, Entry(doc, "f")));
+        Assert.Single(Items(doc, Entry(doc, "[0]")));
+        Assert.Equal(new[] { "Lib|Game.Outer`1/State" }, lookup.EnumCalls);
+    }
+
+    [Fact]
+    public async Task AnOlderDll_ThatNamesNoClass_IsAskedTheNestedSpellings()
+    {
+        const string type = "Game.Outer.State<System.Int32>";
+        FakeLive live = LiveOf(E("f", type, 0x10));
+        live.Enum("Game", "Outer`1/State", "System.Int32", ("X", "1"));
+        XDocument doc = XDocument.Parse(await LiveXml(live));
+        Assert.Single(Items(doc, Entry(doc, "f")));
+    }
+
+    [Theory]
+    [InlineData("Game.State", "Game|State Game/State|")]
+    [InlineData("State", "|State")]
+    [InlineData("Game.Hero.State", "Game.Hero|State Game|Hero/State |Game/Hero/State")]
+    [InlineData("Game.Outer.State<System.Int32>", "Game.Outer|State Game.Outer|State`1 Game|Outer`1/State Game|Outer/State`1")]
+    [InlineData("Game.Outer.State<System.Int32,System.Collections.Generic.List<A.B>>", "Game|Outer`2/State")]
+    [InlineData("Game.A.B.State<X>", "Game.A|B`1/State Game|A`1/B/State Game|A/B`1/State")]
+    [InlineData("Game.Outer<System.Int32>.State", "Game|Outer`1/State")]
+    [InlineData("Game.Outer`2.State", "Game|Outer`2/State |Game/Outer`2/State")]
+    [InlineData("Game.Pair<System.Int32,Game.Foo<A>>", "Game|Pair Game|Pair`2")]
+    [InlineData("Game.Outer/State", "Game|Outer/State")]
+    public void ClassSpellings_CoverTheWaysAClassIsNested(string type, string expected)
+    {
+        List<string> got = TemplateExportHelpers.ClassSpellings(type).Select(s => $"{s.Ns}|{s.Name}").ToList();
+        foreach (string e in expected.Split(' ').Where(e => !e.EndsWith('|'))) Assert.Contains(e, got);
+        Assert.InRange(got.Count, 1, 8);
+        Assert.Equal(got.Count, got.Distinct().Count());
+        Assert.DoesNotContain(got, g => g.Contains('<') || g.Contains(','));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("A.B[]")]
+    [InlineData("A..B")]
+    [InlineData("A.B<C")]
+    [InlineData("A>.B")]
+    public void ClassSpellings_OfNoClassName_AreNone(string type)
+        => Assert.Empty(TemplateExportHelpers.ClassSpellings(type));
+
+    [Fact]
+    public void TheWire_CarriesTheClassOfAnEnum()
+    {
+        const string json = """{"name":"s","type":"Game.State","offset":16,"is_enum":true,"enum_class":{"assembly":"Lib","namespace":"Game","name":"Hero/State"}}""";
+        WalkedField w = JsonSerializer.Deserialize(
+            "{\"id\":1,\"result\":{\"fields\":[" + json + "]}}", ProtocolJsonContext.Default.RpcEnvelopeWalkInstanceResult)!.Result!.Fields![0];
+        Assert.Equal(("Lib", "Game", "Hero/State"), (w.EnumClass!.Assembly, w.EnumClass.Namespace, w.EnumClass.Name));
+        FieldEntry f = JsonSerializer.Deserialize(
+            "{\"id\":1,\"result\":{\"fields\":[" + json + "]}}", ProtocolJsonContext.Default.RpcEnvelopeGetClassInfoResult)!.Result!.Fields![0];
+        Assert.Equal("Hero/State", f.EnumClass!.Name);
+        GetEnumValuesResult r = JsonSerializer.Deserialize(
+            """{"id":1,"result":{"assembly":"Lib","values":[]}}""", ProtocolJsonContext.Default.RpcEnvelopeGetEnumValuesResult)!.Result!;
+        Assert.Equal("Lib", r.Assembly);
     }
 
     [Fact]

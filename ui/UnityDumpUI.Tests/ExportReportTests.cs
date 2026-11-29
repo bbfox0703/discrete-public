@@ -22,6 +22,7 @@ public class ExportReportTests
         public Dictionary<string, WalkInstanceResult> Objects { get; } = new();
         public Dictionary<string, WalkArrayResult> Arrays { get; } = new();
         public Dictionary<string, GetClassInfoResult> Classes { get; } = new();
+        public Dictionary<string, string> Memory { get; } = new();
         public int Walks;
         public CancellationTokenSource? CancelAfterWalks;
         public int CancelAt;
@@ -29,7 +30,9 @@ public class ExportReportTests
         public Task<GetClassInfoResult?> GetClassInfoAsync(string a, string ns, string n, CancellationToken ct = default)
             => Task.FromResult(Classes.TryGetValue($"{ns}.{n}", out GetClassInfoResult? c) ? c : null);
         public Task<ReadMemoryResult> ReadMemoryAsync(string address, int size, CancellationToken ct = default)
-            => Task.FromResult(new ReadMemoryResult { Error = "unmapped" });
+            => Task.FromResult(Memory.TryGetValue(address, out string? hex) && hex.Length == 2 * size
+                ? new ReadMemoryResult { Hex = hex }
+                : new ReadMemoryResult { Error = "unmapped" });
         public Task<WalkArrayResult> WalkArrayAsync(string a, string? et, int? l, int? es, string? ea, string? en,
                                                     string? em, CancellationToken ct = default)
             => Task.FromResult(Arrays.TryGetValue(a, out WalkArrayResult? r) ? r : new WalkArrayResult { Error = "no array" });
@@ -123,7 +126,7 @@ public class ExportReportTests
         Assert.Equal(1, r.Cycles);
         Assert.Equal(2, r.Unreadable);   // the broken array and the gone object
         Assert.Equal(new[] { "Other.Blob" }, r.UnresolvedTypes);
-        Assert.Equal("1 array cut at 16 slots (longest 120); 1 dictionary cut; 1 value not expanded past depth 2; "
+        Assert.Equal("1 array cut at 16 items (longest 120); 1 dictionary cut; 1 value not expanded past depth 2; "
                      + "1 cycle not followed; 2 objects not readable; 1 type not resolved (Other.Blob)", r.Summary);
 
         // CE reads past the comment: it comes before the table and nowhere else.
@@ -148,6 +151,67 @@ public class ExportReportTests
         Assert.Equal(2, r.DepthStops);   // the one live slot, and the array inside the struct
         (_, r) = await Live(live, ExportOptions.Defaults with { DrilldownDepth = 0 });
         Assert.Equal(2, r.DepthStops);   // the array and the struct
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnObjectWithoutFields_WasRead(bool collapse)
+    {
+        FakeLive live = LiveOf(
+            P("marker", "Game.Marker", 0x10, 0x700000), P("gone", "Game.Marker", 0x18, 0x710000),
+            new WalkedField { Name = "tag", Type = "Game.Tag", Offset = 0x20, IsValueType = true, Address = "0x000000000000B920" },
+            P("markers", "Game.Marker[]", 0x28, 0x500000));
+        live.Objects["0x0000000000700000"] = new WalkInstanceResult { Fields = new() };
+        live.Objects["0x000000000000B920"] = new WalkInstanceResult();
+        live.Arrays["0x0000000000500000"] = new WalkArrayResult
+        {
+            Length = 1, Count = 1, ElementSize = 8, IsPointer = true, ElementClassName = "Marker",
+            Elements = new() { new() { Index = 0, Ptr = "0x0000000000700000" } },
+        };
+        (string xml, ExportReport r) = await Live(live, ExportOptions.Defaults with
+        {
+            DrilldownDepth = 3, CollapseLeafPointers = collapse, CollapseChain = collapse, FlattenValueStructs = collapse,
+        });
+        Assert.Equal(1, r.Unreadable);   // "gone", and only that
+        Assert.Contains("marker", xml);
+    }
+
+    [Fact]
+    public async Task ArrayLimitZero_IsNotADepthStop()
+    {
+        FakeLive live = LiveOf(P("ints", "System.Int32[]", 0x10, 0x500000));
+        (_, ExportReport r) = await Live(live, ExportOptions.Defaults with { ArrayLimit = 0 });
+        Assert.Equal((1, 0), (r.ArraysOff, r.DepthStops));
+        Assert.Equal("1 array not listed (array limit 0)", r.Summary);
+        (_, r) = await Live(live, ExportOptions.Defaults with { ArrayLimit = 0, DrilldownDepth = 0 });
+        Assert.Equal((0, 1), (r.ArraysOff, r.DepthStops));
+
+        GetClassInfoResult hero = Class("Hero", "Object", F("ints", "System.Int32[]", 0x10));
+        ExportReport t = new(), c = new();
+        ExportOptions options = ExportOptions.Defaults with { ArrayLimit = 0 };
+        await CeXmlExporter.RenderAsync("X", hero, null, "A", options, new FakeLive(), TestContext.Current.CancellationToken, report: t);
+        await CsxExporter.RenderAsync(hero, null, "A", options, new FakeLive(), TestContext.Current.CancellationToken, c);
+        Assert.Equal((1, 0, 1, 0), (t.ArraysOff, t.DepthStops, c.ArraysOff, c.DepthStops));
+    }
+
+    [Theory]
+    [InlineData(8, 16, 0, 0, 0, 16)]          // all items shown: the rest of the capacity is empty
+    [InlineData(4, 16, 0, 0, 0, 16)]
+    [InlineData(8, 40, 1, 40, 0, 16)]         // items were left out: how many there are
+    [InlineData(8, -1, 0, 0, 1, 16)]          // _size could not be read
+    [InlineData(8, 4096, 0, 0, 1, 16)]        // no count of a list that size
+    public async Task AList_ReportsItsItems_NotItsCapacity(int ptr, int size, int cut, int longest, int listsCut, int limit)
+    {
+        FakeLive live = LiveOf(P("list", "System.Collections.Generic.List<System.Int32>", 0x10, 0x600000));
+        live.Objects[Base].PointerSize = ptr;
+        live.Memory[$"0x{0x600000 + 2 * ptr:X16}"] = Convert.ToHexString(BitConverter.GetBytes(0x500000ul))[..(2 * ptr)];
+        if (size >= 0) live.Memory[$"0x{0x600000 + 3 * ptr:X16}"] = Convert.ToHexString(BitConverter.GetBytes(size));
+        live.Arrays["0x0000000000500000"] = Array(64, 16, 0x500000);
+        (_, ExportReport r) = await Live(live, ExportOptions.Defaults with { ArrayLimit = limit });
+        Assert.Equal((cut, (ulong)longest, listsCut), (r.ArraysCut, r.LongestArray, r.ListsCut));
+        if (listsCut > 0)
+            Assert.Equal("1 list cut at 16 slots (item count not known, capacity up to 64)", r.Summary);
     }
 
     [Fact]

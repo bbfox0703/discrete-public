@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -116,9 +117,9 @@ public static partial class CeXmlExporter
     /// A list one record uses is written into it. A list several use is written once, into a
     /// group row of its own at the end of the table, and the records carry a
     /// <c>DropDownListLink</c>. CE finds the owner by its description, case-insensitively, over
-    /// the user's whole table, so the description names the enum and the display form: a second
-    /// export pasted next to the first one resolves to an equal list. A link whose owner is gone
-    /// leaves a plain editable value.
+    /// the user's whole table, so the description names the enum, its assembly and the display
+    /// form: a second export pasted next to the first one resolves to an equal list. A link whose
+    /// owner is gone leaves a plain editable value.
     /// </para>
     /// </summary>
     private sealed class EnumLists
@@ -129,17 +130,21 @@ public static partial class CeXmlExporter
         internal const int MaxTypes = 256;
         /// <summary>Characters all lists of one render may take.</summary>
         internal const int MaxChars = 1 << 20;
-        /// <summary>Enums that fail before the render stops asking: a runtime that cannot list
-        /// enum members answers that for every one.</summary>
+        /// <summary>Answers in a row that say the runtime cannot list enum members at all, before
+        /// the render stops asking. An enum that was not found is not one.</summary>
         internal const int MaxFailures = 8;
+        /// <summary>Questions one render may ask; a type name that does not say how its class is
+        /// nested takes several.</summary>
+        internal const int MaxCalls = 1024;
 
         private const int MaxOwnerNameChars = 200;
         private const int LinkChars = 120;
 
-        private sealed record EnumNames(int Width, List<(ulong Bits, string Name)> Members, int Total);
+        private sealed record EnumNames(string Assembly, int Width, List<(ulong Bits, string Name)> Members, int Total);
 
         private sealed class EnumList
         {
+            public required string Assembly;
             public required string Type;
             public required string Form;
             public required string Body;
@@ -151,14 +156,15 @@ public static partial class CeXmlExporter
         private readonly RenderState _rs;
         private readonly IEnumValuesSource? _source;
         private readonly string? _assembly;
-        private readonly Dictionary<string, EnumNames?> _names = new(StringComparer.Ordinal);
-        private readonly Dictionary<(string, string), int> _index = new();
+        private readonly Dictionary<(string, string, string), EnumNames?> _names = new();
+        private readonly Dictionary<(string, string, string), int> _index = new();
         private readonly List<EnumList> _lists = new();
         private readonly List<(int Pos, string Indent, int List)> _marks = new();
         private int _ownersAt = -1;
         private string _ownersIndent = string.Empty;
         private int _chars;
         private int _failures;
+        private int _calls;
 
         public EnumLists(RenderState rs, IEnumValuesSource? source, string? assembly)
         {
@@ -172,7 +178,9 @@ public static partial class CeXmlExporter
 
         /// <summary>The list for a record of CE type <paramref name="vartype"/> that shows a value
         /// of enum <paramref name="type"/>; -1 when there is none.</summary>
-        public async Task<int> ForAsync(string? type, string vartype, bool hex, bool signed, CancellationToken ct)
+        /// <param name="exact">The enum's class, where the DLL names it.</param>
+        public async Task<int> ForAsync(string? type, EnumClassRef? exact, string vartype, bool hex, bool signed,
+                                        CancellationToken ct)
         {
             if (_source is null || string.IsNullOrEmpty(type)) return -1;
             int width = vartype switch { "Byte" => 1, "2 Bytes" => 2, "4 Bytes" => 4, "8 Bytes" => 8, _ => 0 };
@@ -180,14 +188,15 @@ public static partial class CeXmlExporter
             if (hex) signed = false;   // CE shows a hex value unsigned
 
             string form = $"{width} byte{(width == 1 ? "" : "s")}, {(hex ? "hex" : signed ? "signed" : "unsigned")}";
-            if (_index.TryGetValue((type, form), out int known)) return known;
-
-            EnumNames? names = await NamesAsync(type, ct).ConfigureAwait(false);
-            int list = -1;
+            EnumNames? names = await NamesAsync(type, exact, ct).ConfigureAwait(false);
             // A record of another width than the enum's shows another number than the member's.
-            if (names is not null && names.Width == width)
+            if (names is null || names.Width != width) return -1;
+            // Two assemblies may each have an enum of that name.
+            if (!_index.TryGetValue((names.Assembly, type, form), out int list))
+            {
                 list = Add(type, form, names, width, hex, signed);
-            _index[(type, form)] = list;
+                _index[(names.Assembly, type, form)] = list;
+            }
             return list;
         }
 
@@ -231,46 +240,66 @@ public static partial class CeXmlExporter
             _chars += body.Length;
             total += names.Total - names.Members.Count;
             if (listed < total) _rs.Report.EnumListsShortened++;
-            _lists.Add(new EnumList { Type = type, Form = form, Body = body.ToString(), Listed = listed, Total = total });
+            _lists.Add(new EnumList { Assembly = names.Assembly, Type = type, Form = form, Body = body.ToString(), Listed = listed, Total = total });
             return _lists.Count - 1;
         }
 
-        private async Task<EnumNames?> NamesAsync(string type, CancellationToken ct)
+        private async Task<EnumNames?> NamesAsync(string type, EnumClassRef? exact, CancellationToken ct)
         {
-            if (_names.TryGetValue(type, out EnumNames? cached)) return cached;
-            EnumNames? names = null;
-            if (_names.Count < MaxTypes && _failures < MaxFailures)
-            {
-                names = await AskAsync(type, ct).ConfigureAwait(false);
-                _failures = names is null ? _failures + 1 : 0;
-            }
+            if (string.IsNullOrEmpty(exact?.Name)) exact = null;
+            var key = (exact?.Assembly ?? string.Empty, exact?.Namespace ?? string.Empty, exact?.Name ?? type);
+            if (_names.TryGetValue(key, out EnumNames? cached)) return cached;
+            EnumNames? names = _names.Count < MaxTypes && _failures < MaxFailures
+                ? await AskAsync(type, exact, ct).ConfigureAwait(false)
+                : null;
             if (names is null) _rs.Report.EnumListsMissing++;
-            _names[type] = names;
+            _names[key] = names;
             return names;
         }
 
-        private async Task<EnumNames?> AskAsync(string type, CancellationToken ct)
+        private async Task<EnumNames?> AskAsync(string type, EnumClassRef? exact, CancellationToken ct)
         {
-            foreach ((string ns, string name) in TemplateExportHelpers.ClassSpellings(type))
+            IEnumerable<(string Ns, string Name)> spellings = exact is not null
+                ? new[] { (exact.Namespace ?? string.Empty, exact.Name!) }
+                : TemplateExportHelpers.ClassSpellings(type).Select(s => (s.Ns, s.Name));
+            foreach ((string ns, string name) in spellings)
             {
-                foreach (string asm in BuildExportAssemblyCandidates(_assembly, ns))
+                string[] assemblies = string.IsNullOrEmpty(exact?.Assembly)
+                    ? BuildExportAssemblyCandidates(_assembly, ns)
+                    : new[] { exact.Assembly };
+                foreach (string asm in assemblies)
                 {
                     if (asm.Length == 0) continue;
+                    if (_calls++ >= MaxCalls) return null;
                     ct.ThrowIfCancellationRequested();
                     GetEnumValuesResult r;
                     try
                     {
                         r = await _source!.GetEnumValuesAsync(asm, ns, name, ct).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex)) { return null; }
-                    if (string.IsNullOrEmpty(r.Error)) return Parse(r);
+                    catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex))
+                    {
+                        _failures++;
+                        return null;
+                    }
+                    if (string.IsNullOrEmpty(r.Error))
+                    {
+                        _failures = 0;
+                        return Parse(r, string.IsNullOrEmpty(r.Assembly) ? asm : r.Assembly);
+                    }
+                    // A hint, or no metadata file: the same for every enum. An older DLL has no hint there.
+                    if (!string.IsNullOrEmpty(r.Hint) || r.Error.EndsWith("not loaded", StringComparison.Ordinal))
+                    {
+                        _failures++;
+                        return null;
+                    }
                     if (!string.IsNullOrEmpty(r.Parent)) return null;   // found, and not an enum
                 }
             }
             return null;
         }
 
-        private static EnumNames? Parse(GetEnumValuesResult r)
+        private static EnumNames? Parse(GetEnumValuesResult r, string assembly)
         {
             if (!TemplateExportHelpers.IsIntegerType(r.UnderlyingType)) return null;
             var members = new List<(ulong, string)>(r.Values.Count);
@@ -287,7 +316,7 @@ public static partial class CeXmlExporter
             }
             return members.Count == 0
                 ? null
-                : new EnumNames(UnityTypeMap.Resolve(r.UnderlyingType).SizeBytes, members, r.Values.Count);
+                : new EnumNames(assembly, UnityTypeMap.Resolve(r.UnderlyingType).SizeBytes, members, r.Values.Count);
         }
 
         /// <summary>The text CE shows for <paramref name="bits"/> in a record of that form
@@ -358,7 +387,7 @@ public static partial class CeXmlExporter
         private static string OwnerName(EnumList l, HashSet<string> taken)
         {
             var sb = new StringBuilder("enum list: ");
-            foreach (char c in l.Type)
+            foreach (char c in $"{l.Assembly}!{l.Type}")
             {
                 if (sb.Length >= MaxOwnerNameChars) { sb.Append("..."); break; }
                 if (c is > ' ' and < (char)0x7F and not ('"' or '\\')) sb.Append(c);

@@ -28,8 +28,18 @@ public sealed class ExportReport
     /// <summary>Collections with more slots than were written.</summary>
     public int ArraysCut { get; private set; }
 
-    /// <summary>Slots of the longest one.</summary>
+    /// <summary>Items of the longest one.</summary>
     public ulong LongestArray { get; private set; }
+
+    /// <summary>Lists whose capacity was not written whole and whose item count is not known:
+    /// the rest may hold nothing.</summary>
+    public int ListsCut { get; private set; }
+
+    /// <summary>Capacity of the largest one.</summary>
+    public ulong LargestCapacity { get; private set; }
+
+    /// <summary>Collections not listed because the array limit is 0.</summary>
+    public int ArraysOff { get; internal set; }
 
     /// <summary>Collections written with a fixed slot count, because a layout knows no length.</summary>
     public int TemplateArrays { get; internal set; }
@@ -72,6 +82,12 @@ public sealed class ExportReport
         LongestArray = Math.Max(LongestArray, length);
     }
 
+    internal void CutList(ulong capacity)
+    {
+        ListsCut++;
+        LargestCapacity = Math.Max(LargestCapacity, capacity);
+    }
+
     internal void Unresolved(string? type)
         => _unresolved.Add(string.IsNullOrEmpty(type) ? "?" : type);
 
@@ -84,7 +100,11 @@ public sealed class ExportReport
             if (Stopped)
                 parts.Add($"STOPPED at the output limit of {N(StoppedAtChars)} characters: lower the depth or the array limit");
             if (ArraysCut > 0)
-                parts.Add($"{Count(ArraysCut, "array")} cut at {N(_arrayLimit)} slots (longest {LongestArray.ToString("N0", CultureInfo.InvariantCulture)})");
+                parts.Add($"{Count(ArraysCut, "array")} cut at {N(_arrayLimit)} items (longest {N(LongestArray)})");
+            if (ListsCut > 0)
+                parts.Add($"{Count(ListsCut, "list")} cut at {N(_arrayLimit)} slots (item count not known, capacity up to {N(LargestCapacity)})");
+            if (ArraysOff > 0)
+                parts.Add($"{Count(ArraysOff, "array")} not listed (array limit 0)");
             if (TemplateArrays > 0)
                 parts.Add($"{Count(TemplateArrays, "array")} shown with {N(_arrayLimit)} slots, length not known");
             if (DictionariesCut > 0)
@@ -127,4 +147,6 @@ public sealed class ExportReport
     private static string Count(int n, string noun) => n == 1 ? $"1 {noun}" : $"{N(n)} {noun}s";
 
     private static string N(int n) => n.ToString("N0", CultureInfo.InvariantCulture);
+
+    private static string N(ulong n) => n.ToString("N0", CultureInfo.InvariantCulture);
 }

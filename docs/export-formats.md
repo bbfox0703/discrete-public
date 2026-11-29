@@ -180,14 +180,28 @@ members come from `getEnumValues`, asked once per enum and export.
   several records use has its list once, in an `enum lists` group row at the end of the
   table, and the records carry a `<DropDownListLink>`. CE finds the owner by its
   description, without case, over the whole address list, so the owner is described by
-  the enum and the display form (`enum list: Game.State (4 bytes, signed)`; ASCII only,
-  as CE converts the code page of a description but not of a link): two exports pasted
-  into one table resolve to equal lists. Deleting the row leaves plain numbers.
+  the enum, its assembly and the display form (`enum list: Assembly-CSharp!Game.State
+  (4 bytes, signed)`; ASCII only, as CE converts the code page of a description but not
+  of a link): two exports pasted into one table resolve to equal lists, and two enums of
+  one name in two assemblies do not share one.
+  Deleting the row leaves plain numbers in every record that links to it. When two
+  exports brought two equal rows, CE knows the description only once: deleting either
+  row may leave the records of both plain until the table is saved and loaded again,
+  which finds the row that is left.
+- **Which enum.** The DLL names the class of an enum field, and of an enum array's
+  elements, in full (`enum_class` in [pipe-protocol.md](pipe-protocol.md)), so nested
+  enums, enums inside a generic class and same-named ones are the right ones. Where it
+  does not (an older DLL, a `List<T>`), the type name is looked up in its likely
+  spellings; a name shared by two assemblies is then the one the exported class's own
+  assembly finds first.
+- **Send to CE** leaves the lists out: an import carries none, and the rows that hold
+  them would be empty. The status line says how many records show plain numbers. The
+  clipboard copy of a table that could not be sent keeps them.
 - **Bounds**: 512 members per list, 256 enums and 1 Mi characters of lists per export.
   A shortened or missing list is in the [report](#what-was-left-out), and a shortened
   shared list says so in its description. An enum whose members cannot be read (stripped
-  metadata, a Mono without `mono_field_get_data`) has no list; after 8 failures in a row
-  the export stops asking.
+  metadata, a Mono without `mono_field_get_data`) has no list; after 8 answers in a row
+  that say so the export stops asking. An enum that was not found only goes without.
 
 #### `Fill empty array slots` (live mode)
 
@@ -621,16 +635,18 @@ every child node for an element), nor does a `.h`.
 [ExportReport.cs](../ui/UnityDumpUI.Core/Services/Export/ExportReport.cs) counts, for one
 render:
 
-- collections with more slots than the array limit (and the longest one), dictionaries
-  cut by the walk, and layout-only collections whose length is not known;
+- collections with more items than the array limit (and the longest one), dictionaries
+  cut by the walk, layout-only collections whose length is not known, and collections
+  not listed because the limit is 0;
 - objects, structs and collections not expanded because of the drilldown depth, and
   references back to an object being expanded;
-- objects and arrays that could not be read;
+- objects and arrays that could not be read (an object without fields was read);
 - types nothing is known about, by name;
 - shortened and missing enum lists.
 
-Engine and framework objects are not followed by design and are not counted. A list's
-slots are its capacity, which may be more than its items.
+Engine and framework objects are not followed by design and are not counted. The slots
+of a `List<T>` are its capacity, so it is cut only when its `_size` is more than what was
+written; when that cannot be read the report says that the item count is not known.
 
 **Output bound.** `ExportOptions.MaxOutputChars` (256 Mi characters) bounds what one
 render of a cheat table or a `.csx` may produce. Every loop that emits checks it and the

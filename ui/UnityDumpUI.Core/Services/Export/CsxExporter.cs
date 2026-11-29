@@ -322,7 +322,8 @@ public static class CsxExporter
                 }
                 else
                 {
-                    rs.Report.DepthStops++;
+                    if (currentDepth < options.DrilldownDepth) rs.Report.ArraysOff++;
+                    else rs.Report.DepthStops++;
                     EmitFlat(sb, rs, indent, fieldOffset, "Pointer", ptr, desc, "hexadecimal");
                 }
                 continue;
