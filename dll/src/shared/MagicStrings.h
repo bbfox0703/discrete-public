@@ -8,7 +8,11 @@
 namespace Discrete::MagicStrings {
 
 // IPC ----------------------------------------------------------------------
-inline constexpr const wchar_t* PipeName = L"\\\\.\\pipe\\DiscreteBfx";
+// The process serves PipeNamePrefix + its own pid in decimal.
+inline constexpr const wchar_t* PipeNamePrefix = L"\\\\.\\pipe\\DiscreteBfx_";
+// Served as well while no other process owns it: saved tables and older scripts
+// know this name.
+inline constexpr const wchar_t* LegacyPipeName = L"\\\\.\\pipe\\DiscreteBfx";
 
 // Logging ------------------------------------------------------------------
 inline constexpr const wchar_t* LogRootEnvVar = L"LOCALAPPDATA";

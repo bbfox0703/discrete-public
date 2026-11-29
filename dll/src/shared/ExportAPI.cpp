@@ -1945,8 +1945,9 @@ json BuildHandshakeJson() {
 
     json j;
     j["engine"]       = "Unity";
-    // Lets a client tell this game from another instance of it that owns the pipe.
+    // Lets a client tell this game from another one that owns the legacy pipe name.
     j["pid"]          = static_cast<std::uint32_t>(::GetCurrentProcessId());
+    j["legacy_pipe"]  = PipeServer::OwnsLegacyPipeName();
     j["backend"]      = BackendDetector::BackendName(d.backend);
     j["dll_variant"]  = BackendName(BackendOfBuild());
     j["game_module"]  = Utf8FromWide(d.gameModule);
@@ -10609,6 +10610,10 @@ int Discrete_StartPipe() {
 
 std::int32_t Discrete_IsPipeListening() {
     return Discrete::PipeServer::OwnsPipeName() ? 1 : 0;
+}
+
+std::int32_t Discrete_IsLegacyPipeListening() {
+    return Discrete::PipeServer::OwnsLegacyPipeName() ? 1 : 0;
 }
 
 void Discrete_StopPipe() {

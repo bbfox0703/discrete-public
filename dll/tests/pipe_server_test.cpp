@@ -1,4 +1,4 @@
-// pipe_server_test.cpp — PipeServer over a real named pipe whose name belongs to
+// pipe_server_test.cpp — PipeServer over real named pipes whose names belong to
 // this test run, so a game with the DLL loaded cannot interfere.
 
 #include "pipe_server_test.h"
@@ -22,6 +22,8 @@ namespace SC = Discrete::ScanCancel;
 namespace {
 
 constexpr wchar_t kPipeNameEnv[] = L"DISCRETE_TEST_PIPE";
+constexpr wchar_t kLegacySuffix[] = L"_legacy";
+constexpr wchar_t kOtherSuffix[]  = L"_other";
 constexpr int     kChildExitCode = 7;
 
 // Client end of the pipe. Overlapped, so a server that never answers fails a
@@ -135,7 +137,11 @@ std::atomic<int>  g_scanEntered{0};
 std::atomic<int>  g_scanCancelled{0};
 std::atomic<bool> g_scanRelease{false};
 
+// What "who" answers.
+const char* g_who = "parent";
+
 void RegisterTestHandlers() {
+    PS::RegisterHandler("who", [](const json&) -> json { return g_who; });
     PS::RegisterHandler("echo", [](const json&) -> json { return "echo"; });
     PS::RegisterHandler("throwStd", [](const json&) -> json { throw std::bad_alloc(); });
     PS::RegisterHandler("throwOther", [](const json&) -> json { throw 42; });
@@ -155,6 +161,15 @@ void RegisterTestHandlers() {
     PS::RegisterHandler("cancelScan", [](const json&) -> json {
         return SC::RequestCancelForOwner(SC::CurrentToken().OwnerPid());
     });
+}
+
+bool WaitUntil(bool (*condition)(), DWORD timeoutMs) {
+    const ULONGLONG deadline = ::GetTickCount64() + timeoutMs;
+    while (!condition()) {
+        if (::GetTickCount64() >= deadline) return false;
+        ::Sleep(5);
+    }
+    return true;
 }
 
 // Starts this executable again in a child mode.
@@ -385,14 +400,186 @@ void Test_ProcessExitWithServerRunning() {
     CHECK(child.WaitExitCode(20000) == static_cast<DWORD>(kChildExitCode));
 }
 
+void Test_OwnPipeName() {
+    CHECK(PS::PipeNameForProcess(1234) == L"\\\\.\\pipe\\DiscreteBfx_1234");
+    CHECK(PS::PipeNameForProcess(0xFFFFFFFFu) == L"\\\\.\\pipe\\DiscreteBfx_4294967295");
+    // Without names of a test's choosing the server comes up under the process's own.
+    ChildProcess child(L"real-own-name");
+    CHECK(child.Started());
+    CHECK(child.WaitExitCode(20000) == static_cast<DWORD>(kChildExitCode));
+}
+
+// Both names lead to the same handlers, the same client limit and the same owners.
+void Test_TwoNames(const std::wstring& name, const std::wstring& legacy) {
+    PS::Testing::SetPipeNames(name.c_str(), legacy.c_str());
+    for (int round = 0; round < 3; ++round) {
+        CHECK(PS::Start());
+        PS::WaitForFirstInstance(5000);
+        CHECK(PS::OwnsPipeName());
+        CHECK(WaitUntil(&PS::OwnsLegacyPipeName, 5000));
+        TestClient own;
+        TestClient old;
+        CHECK(own.Connect(name, 5000));
+        CHECK(old.Connect(legacy, 5000));
+        CHECK(IsEcho(own.Call("echo")));
+        CHECK(IsEcho(old.Call("echo")));
+        PS::Stop();
+        CHECK(!PS::OwnsPipeName());
+        CHECK(!PS::OwnsLegacyPipeName());
+        CHECK(PS::ActiveClientCount() == 0);
+    }
+
+    // Four clients of one name use every slot: a client of the other name is served
+    // when one of them leaves.
+    CHECK(PS::Start());
+    TestClient held[4];
+    for (TestClient& c : held) {
+        CHECK(c.Connect(name, 5000));
+        CHECK(IsEcho(c.Call("echo")));
+    }
+    TestClient waiting;
+    CHECK(waiting.Connect(legacy, 5000));
+    CHECK(waiting.Send(json{{"id", 1}, {"cmd", "echo"}}.dump()));
+    CHECK(waiting.ReadLine(500).empty());
+    CHECK(PS::ActiveClientCount() == 4);
+    held[0].Close();
+    CHECK(IsEcho(TestClient::Parse(waiting.ReadLine(5000))));
+    CHECK(WaitUntil([] { return PS::ActiveClientCount() == 4; }, 5000));
+    // A stop does not wait for a client that is still queued.
+    TestClient queued;
+    CHECK(queued.Connect(legacy, 5000));
+    const ULONGLONG t0 = ::GetTickCount64();
+    PS::Stop();
+    CHECK(::GetTickCount64() - t0 < 1500);
+    CHECK(PS::ActiveClientCount() == 0);
+    for (TestClient& c : held) c.Close();
+    waiting.Close();
+    queued.Close();
+    // Every slot came back.
+    CHECK(PS::Start());
+    for (TestClient& c : held) {
+        CHECK(c.Connect(legacy, 5000));
+        CHECK(IsEcho(c.Call("echo")));
+    }
+    PS::Stop();
+    for (TestClient& c : held) c.Close();
+
+    // cancelScan through one name reaches the caller's scan on the other.
+    g_scanEntered.store(0);
+    g_scanCancelled.store(0);
+    g_scanRelease.store(false);
+    CHECK(PS::Start());
+    TestClient scanning;
+    TestClient cancelling;
+    CHECK(scanning.Connect(name, 5000));
+    CHECK(scanning.Send(json{{"id", 1}, {"cmd", "scan"}}.dump()));
+    CHECK(WaitFor(g_scanEntered, 1));
+    CHECK(cancelling.Connect(legacy, 5000));
+    const json reply = cancelling.Call("cancelScan");
+    CHECK(reply.is_object() && reply["result"] == 1);
+    CHECK(WaitFor(g_scanCancelled, 1));
+    g_scanRelease.store(true);
+    PS::Stop();
+}
+
+// Another owner of the legacy name costs that name and nothing else.
+void Test_LegacyNameRefused(const std::wstring& name, const std::wstring& legacy) {
+    HANDLE foreign = CreateForeignInstance(legacy);
+    CHECK(foreign != INVALID_HANDLE_VALUE);
+    const ULONGLONG t0 = ::GetTickCount64();
+    CHECK(PS::Start());
+    PS::WaitForFirstInstance(5000);
+    CHECK(PS::OwnsPipeName());
+    TestClient c;
+    CHECK(c.Connect(name, 5000));
+    CHECK(IsEcho(c.Call("echo")));
+    CHECK(::GetTickCount64() - t0 < 1500);
+    CHECK(!PS::OwnsLegacyPipeName());
+    CHECK(!PS::Start());
+    c.Close();
+
+    const ULONGLONG t1 = ::GetTickCount64();
+    PS::Stop();   // prompt while the legacy name is waited for
+    CHECK(::GetTickCount64() - t1 < 1500);
+    CHECK(PS::Start());
+    ::Sleep(400);
+    CHECK(!PS::OwnsLegacyPipeName());
+    ::CloseHandle(foreign);
+    TestClient old;
+    CHECK(WaitUntil(&PS::OwnsLegacyPipeName, 8000));
+    CHECK(old.Connect(legacy, 5000));
+    CHECK(IsEcho(old.Call("echo")));
+    PS::Stop();
+}
+
+// Nor does a taken own name keep the legacy one from being served.
+void Test_OwnNameRefused(const std::wstring& name, const std::wstring& legacy) {
+    HANDLE foreign = CreateForeignInstance(name);
+    CHECK(foreign != INVALID_HANDLE_VALUE);
+    CHECK(PS::Start());
+    PS::WaitForFirstInstance(5000);
+    CHECK(!PS::OwnsPipeName());
+    TestClient old;
+    CHECK(old.Connect(legacy, 5000));
+    CHECK(IsEcho(old.Call("echo")));
+    CHECK(PS::OwnsLegacyPipeName());
+    CHECK(!PS::OwnsPipeName());
+    ::CloseHandle(foreign);
+    TestClient c;
+    CHECK(WaitUntil(&PS::OwnsPipeName, 8000));
+    CHECK(c.Connect(name, 5000));
+    CHECK(IsEcho(c.Call("echo")));
+    PS::Stop();
+}
+
+std::string WhoAnswers(const std::wstring& name) {
+    TestClient c;
+    if (!c.Connect(name, 8000)) return "nobody";
+    const json reply = c.Call("who");
+    if (!reply.is_object() || !reply.contains("result")) return "nothing";
+    return reply["result"].get<std::string>();
+}
+
+// Two processes: each has its own name, and the legacy one leads to the first until
+// that one gives it up.
+void Test_TwoProcesses(const std::wstring& name, const std::wstring& legacy) {
+    CHECK(PS::Start());
+    CHECK(WaitUntil(&PS::OwnsLegacyPipeName, 5000));
+    ChildProcess other(L"serve");
+    CHECK(other.Started());
+    const std::wstring otherName = name + kOtherSuffix;
+    CHECK(WhoAnswers(otherName) == "child");
+    CHECK(WhoAnswers(name) == "parent");
+    CHECK(WhoAnswers(legacy) == "parent");
+
+    PS::Stop();
+    CHECK(WhoAnswers(legacy) == "child");
+    CHECK(WhoAnswers(otherName) == "child");
+
+    // The other process has the legacy name now, which this one does without.
+    CHECK(PS::Start());
+    PS::WaitForFirstInstance(5000);
+    CHECK(PS::OwnsPipeName());
+    CHECK(WhoAnswers(name) == "parent");
+    CHECK(WhoAnswers(legacy) == "child");
+    CHECK(!PS::OwnsLegacyPipeName());
+
+    other.Kill();
+    CHECK(other.WaitExitCode(10000) == 99);
+    CHECK(WaitUntil(&PS::OwnsLegacyPipeName, 8000));
+    CHECK(WhoAnswers(legacy) == "parent");
+    PS::Stop();
+}
+
 std::wstring PipeNameFromEnv() {
     wchar_t buf[256] = {};
     const DWORD n = ::GetEnvironmentVariableW(kPipeNameEnv, buf, _countof(buf));
     return (n > 0 && n < _countof(buf)) ? std::wstring(buf) : std::wstring();
 }
 
-// The server keeps a pointer to the name.
+// The server keeps a pointer to each.
 std::wstring g_name;
+std::wstring g_legacyName;
 
 }  // namespace
 
@@ -404,11 +591,33 @@ int RunPipeServerChildMode(const char* mode) {
 
     if (which == "exit-with-server") {
         g_name += L"_exit";
-        PS::Testing::SetPipeName(g_name.c_str());
+        g_legacyName = g_name + kLegacySuffix;
+        PS::Testing::SetPipeNames(g_name.c_str(), g_legacyName.c_str());
         RegisterTestHandlers();
         TestClient c;
+        TestClient old;
         if (!PS::Start() || !c.Connect(g_name, 5000) || !IsEcho(c.Call("echo"))) return 3;
+        if (!old.Connect(g_legacyName, 5000) || !IsEcho(old.Call("echo"))) return 3;
         return kChildExitCode;
+    }
+    if (which == "real-own-name") {
+        RegisterTestHandlers();
+        TestClient c;
+        if (!PS::Start()) return 3;
+        if (!c.Connect(PS::PipeNameForProcess(::GetCurrentProcessId()), 5000)) return 3;
+        if (!IsEcho(c.Call("echo")) || !PS::OwnsPipeName()) return 3;
+        PS::Stop();
+        return kChildExitCode;
+    }
+    if (which == "serve") {
+        g_who = "child";
+        g_legacyName = g_name + kLegacySuffix;
+        g_name += kOtherSuffix;
+        PS::Testing::SetPipeNames(g_name.c_str(), g_legacyName.c_str());
+        RegisterTestHandlers();
+        if (!PS::Start()) return 3;
+        ::Sleep(60000);   // ended by the parent
+        return 6;
     }
     if (which == "scan-client") {
         TestClient c;
@@ -423,7 +632,8 @@ void RunPipeServerTests() {
     g_name = L"\\\\.\\pipe\\DiscreteServerTest_" + std::to_wstring(::GetCurrentProcessId()) +
              L"_" + std::to_wstring(::GetTickCount64());
     ::SetEnvironmentVariableW(kPipeNameEnv, g_name.c_str());
-    PS::Testing::SetPipeName(g_name.c_str());
+    g_legacyName = g_name + kLegacySuffix;
+    PS::Testing::SetPipeNames(g_name.c_str(), nullptr);
     RegisterTestHandlers();
 
     Test_StartStopAndDispatchErrors(g_name);
@@ -433,4 +643,10 @@ void RunPipeServerTests() {
     Test_OversizedRequestIsAnswered(g_name);
     Test_CancelIsPerClient(g_name);
     Test_ProcessExitWithServerRunning();
+
+    Test_OwnPipeName();
+    Test_TwoNames(g_name, g_legacyName);
+    Test_LegacyNameRefused(g_name, g_legacyName);
+    Test_OwnNameRefused(g_name, g_legacyName);
+    Test_TwoProcesses(g_name, g_legacyName);
 }

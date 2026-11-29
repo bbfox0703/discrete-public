@@ -132,11 +132,11 @@ void OnAttach(HMODULE self) {
     // Suppress DLL_THREAD_ATTACH/DETACH for performance.
     ::DisableThreadLibraryCalls(self);
 
-    // Auto-bring up the pipe server. Start() only spawns the acceptor thread; the
-    // pipe is created off DllMain. Discrete_StartPipe is not called here: it waits
-    // for that thread, which cannot run while we hold the loader lock.
+    // Auto-bring up the pipe server. Start() only spawns the acceptor threads; the
+    // pipes are created off DllMain. Discrete_StartPipe is not called here: it waits
+    // for such a thread, which cannot run while we hold the loader lock.
     if (Discrete_Init() == 0 && Discrete::PipeServer::Start()) {
-        Discrete::Log::Init("Pipe server thread started");
+        Discrete::Log::Init("Pipe server threads started");
     } else {
         Discrete::Log::Init("Pipe server failed to start");
     }
