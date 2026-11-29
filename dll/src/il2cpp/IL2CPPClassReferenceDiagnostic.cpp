@@ -25,13 +25,13 @@ namespace {
 #pragma warning(push)
 #pragma warning(disable: 4509)
 void* SehStaticData(fn_class_get_static_data fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 FieldInfo* SehNextField(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_fields", code);
         return nullptr;
     }

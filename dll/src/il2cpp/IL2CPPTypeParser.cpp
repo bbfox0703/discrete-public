@@ -15,7 +15,7 @@ namespace {
 #pragma warning(disable: 4509)
 char* SehTypeGetName(fn_type_get_name fn, const Il2CppType* type) {
     __try { return fn(type); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
 

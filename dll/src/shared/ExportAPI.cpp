@@ -85,7 +85,7 @@ using nlohmann::json;
 template <typename Fn, typename K>
 static K SehGetParent(Fn fn, K cur) {
     __try { return fn(cur); }
-    __except (Discrete::Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Discrete::Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // SEH-guarded class_value_size (two-arg: class + out-align). Returns the
 // value-type instance size used as the inline array-element stride for the
@@ -93,7 +93,7 @@ static K SehGetParent(Fn fn, K cur) {
 template <typename Fn, typename K>
 static int SehValueSize(Fn fn, K cur) {
     __try { std::uint32_t align = 0; return fn(cur, &align); }
-    __except (Discrete::Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Discrete::Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 #pragma warning(pop)
 

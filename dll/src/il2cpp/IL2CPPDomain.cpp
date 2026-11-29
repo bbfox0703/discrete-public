@@ -24,7 +24,7 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 const Il2CppAssembly** SehGetAssemblies(fn_domain_get_assemblies fn,
                                         Il2CppDomain* d, std::size_t* sz) {
     __try { return fn(d, sz); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
 

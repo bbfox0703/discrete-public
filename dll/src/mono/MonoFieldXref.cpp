@@ -133,18 +133,18 @@ std::size_t IlOpAdvance(const std::uint8_t* p, std::size_t remaining,
 #pragma warning(disable: 4509)
 MonoMethod* SehNextMethod(fn_class_get_methods fn, MonoClass* k, void** iter) {
     __try { return fn(k, iter); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoMethodHeader* SehGetHeader(fn_method_get_header fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const std::uint8_t* SehGetCode(fn_method_header_get_code fn,
                                MonoMethodHeader* h,
                                std::uint32_t* size, std::uint32_t* stack) {
     __try {
         return reinterpret_cast<const std::uint8_t*>(fn(h, size, stack));
-    } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+    } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
         if (size  != nullptr) *size  = 0;
         if (stack != nullptr) *stack = 0;
         return nullptr;
@@ -152,78 +152,78 @@ const std::uint8_t* SehGetCode(fn_method_header_get_code fn,
 }
 void SehFreeHeader(fn_metadata_free_mh fn, MonoMethodHeader* h) {
     __try { fn(h); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {}
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {}
 }
 MonoClassField* SehNextField(fn_class_get_fields fn, MonoClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("mono_class_get_fields", code);
         return nullptr;
     }
 }
 std::uint32_t SehGetFieldToken(fn_class_get_field_token fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 const char* SehFieldName(fn_field_get_name fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehFieldFlags(fn_field_get_flags fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 int SehFieldOffset(fn_field_get_offset fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 MonoType* SehFieldType(fn_field_get_type fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClassField* SehFieldFromToken(fn_field_from_token fn,
                                   MonoImage* img,
                                   std::uint32_t tok,
                                   MonoClass** outKlass) {
     __try { return fn(img, tok, outKlass, nullptr); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
         if (outKlass) *outKlass = nullptr;
         return nullptr;
     }
 }
 MonoClass* SehFieldGetParent(fn_field_get_parent fn, MonoClassField* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoImage* SehClassImage(fn_class_get_image fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassName(fn_class_get_name fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassNs(fn_class_get_namespace fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 MonoClass* SehClassNesting(fn_class_get_nesting_type fn, MonoClass* k) {
     __try { return fn(k); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehMethodName(fn_method_get_name fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehMethodToken(fn_method_get_token fn, MonoMethod* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 std::uint32_t SehMethodFlags(fn_method_get_flags fn, MonoMethod* m, std::uint32_t* iflags) {
     __try { return fn(m, iflags); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
 #pragma warning(pop)
 

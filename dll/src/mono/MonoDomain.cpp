@@ -36,7 +36,7 @@ bool SehAssemblyForeach(fn_assembly_foreach fn, EnumCtx* ctx, unsigned long& out
         fn(&OnAssembly, ctx);
         return true;
     } __except ((code = GetExceptionCode()),
-                Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
+                Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
         outFaultCode = code;
         return false;
     }

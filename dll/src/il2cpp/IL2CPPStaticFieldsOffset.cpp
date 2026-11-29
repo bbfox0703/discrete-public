@@ -32,7 +32,7 @@ namespace {
 #pragma warning(push)
 #pragma warning(disable: 4509)
 void* SehStaticDataProbe(fn_class_get_static_data fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
 
