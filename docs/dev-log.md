@@ -24,6 +24,23 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — The fixes reviewed by readers who did not write them; the comments cut to the rules `[AUDIT-REVIEW-2026-11-29]`
+
+- **Review of `dll/`:** one regression and four low issues, all fixed. **A-R16** Eight runtime shims had lost the runtime-call
+  filter again when the block A and B branches met; `tools/check_seh_filters.py` now fails on such a shim (it names those
+  eight on the earlier tree). **A-R17** Two static maps are leaked, so process exit cannot wait on an arena lock whose owner
+  was killed. **A-R18** A full pipe is retried every 250 ms instead of backing off to 2 s. **B-R19** An out-of-memory Mono
+  sweep keeps its two columns the same length. **B-R20** The IL2CPP generic-class cap counts classes with instances.
+- **Comments:** the ratchet goes from 1674 counted lines to 1 (a generated file): audit ids, phase numbers, dates, caller
+  lists and history are out of every comment in the C++, C#, XAML, Rust, Lua, Python and PowerShell sources. Every commit was
+  proven comment-only. Comments that were false are corrected, among them the thread-attach policy, what `callMethod` and
+  `findFieldReferences` support, the snapshot decode model and the metadata versions.
+- **Antivirus:** Bitdefender quarantined two scratch copies of `tools/*.ps1` text outside the repository
+  (`CMD:Heur.BZC.PZQ.Boxter`, on `Inject-Dll.ps1`). No tracked file was touched. Helper scripts are Python, and the repository
+  is not copied outside its folder.
+
+-----
+
 ## 2026-11-29 (build 1593) — Scans skip the DLL's own memory; a pipe conflict is reported `[AUDIT-RESIDUAL-FINAL-2026-11-29]`
 
 - **A-R15** `OwnMemory`: the containers that hold class, vtable or object-header words, and buffers with copies of game memory,

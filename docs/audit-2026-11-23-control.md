@@ -13,7 +13,7 @@
 
 <!-- derived: begin -->
 - **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 118 CLOSED, 0 OPEN
-- **Residual and new issues:** 68 — 68 FIXED
+- **Residual and new issues:** 73 — 73 FIXED
 - **Open by severity:** none
 <!-- derived: end -->
 
