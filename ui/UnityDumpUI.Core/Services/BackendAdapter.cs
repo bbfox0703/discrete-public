@@ -24,8 +24,8 @@ namespace UnityDumpUI.Core.Services;
 /// </summary>
 public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumValuesSource
 {
-    // Two connections to the SAME \\.\pipe\DiscreteBfx server (which serves
-    // up to kMaxPipeInstances=4 clients on independent threads). Heavy,
+    // Two connections to the SAME pipe server (which serves each client on a
+    // thread of its own). Heavy,
     // long-running commands (snapshot / value-scan / heap walks / bulk
     // dumps) ride the BULK pipe; lightweight read-only browse commands
     // (getClasses / getClassInfo / inspect reads) ride the INTERACTIVE
@@ -84,13 +84,14 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         string cmd,
         Dictionary<string, JsonElement>? args,
         System.Text.Json.Serialization.Metadata.JsonTypeInfo<RpcEnvelope<TResult>> envelopeType,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TimeSpan? readTimeout = null)
         where TResult : class
     {
         PipeClient pipe = PipeFor(cmd);
         try
         {
-            return await pipe.SendAsync(cmd, args, envelopeType, ct).ConfigureAwait(false);
+            return await pipe.SendAsync(cmd, args, envelopeType, ct, readTimeout).ConfigureAwait(false);
         }
         // Not connected, or the client was disposed under the call.
         catch (InvalidOperationException ex)
@@ -108,6 +109,9 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     /// state can't serve the full command surface).</summary>
     public bool IsConnected
         => _pipe.IsConnected && (ReferenceEquals(_bulk, _pipe) || _bulk.IsConnected);
+
+    /// <summary>The pipe the adapter connects to, without the <c>\\.\pipe\</c> in front.</summary>
+    public string PipeName => _pipe.PipeName;
 
     /// <summary>
     /// PID of the connected game process, resolved from the interactive pipe's
@@ -139,6 +143,42 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         await _pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
         if (!ReferenceEquals(_bulk, _pipe))
             await _bulk.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Connect every connection to <paramref name="pipeName"/>. Not connected at
+    /// all when one of them fails.</summary>
+    public async Task ConnectAsync(string pipeName, int timeoutMs, CancellationToken ct = default)
+    {
+        try
+        {
+            await _pipe.ConnectAsync(pipeName, timeoutMs, ct).ConfigureAwait(false);
+            if (!ReferenceEquals(_bulk, _pipe))
+                await _bulk.ConnectAsync(pipeName, timeoutMs, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await DisconnectAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Close every connection; a later connect reopens them.</summary>
+    public async Task DisconnectAsync()
+    {
+        await _pipe.DisconnectAsync().ConfigureAwait(false);
+        if (!ReferenceEquals(_bulk, _pipe)) await _bulk.DisconnectAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>The process every connection leads to. Null when Windows does not say, and
+    /// <paramref name="split"/> is set when they lead to different ones.</summary>
+    public uint? ServerProcessId(out bool split)
+    {
+        split = false;
+        if (!_pipe.TryGetServerProcessId(out uint pid)) return null;
+        if (ReferenceEquals(_bulk, _pipe)) return pid;
+        if (!_bulk.TryGetServerProcessId(out uint bulkPid)) return null;
+        split = bulkPid != pid;
+        return split ? null : pid;
     }
 
     /// <summary>
@@ -213,11 +253,16 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     /// <summary>
     /// Identifies the runtime / DLL build / backend.
     /// </summary>
-    public async Task<HandshakeResult> HandshakeAsync(CancellationToken ct = default)
+    public Task<HandshakeResult> HandshakeAsync(CancellationToken ct = default)
+        => HandshakeAsync(readTimeout: null, ct);
+
+    /// <summary>Handshake that gives up, and drops the connection, after
+    /// <paramref name="readTimeout"/>.</summary>
+    public async Task<HandshakeResult> HandshakeAsync(TimeSpan? readTimeout, CancellationToken ct)
     {
         var env = await Send(
             PipeCommands.Handshake, args: null,
-            ProtocolJsonContext.Default.RpcEnvelopeHandshakeResult, ct).ConfigureAwait(false);
+            ProtocolJsonContext.Default.RpcEnvelopeHandshakeResult, ct, readTimeout).ConfigureAwait(false);
         ThrowIfError(env.Error);
         HandshakeResult result = env.Result ?? throw new PipeProtocolException("handshake returned no result");
         _handshake = result;

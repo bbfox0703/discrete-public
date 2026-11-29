@@ -8,7 +8,8 @@ public class SmokeTests
     [Fact]
     public void Constants_PipeNameMatchesDllMagicString()
     {
-        Assert.Equal("DiscreteBfx", Constants.PipeName);
+        Assert.Equal("DiscreteBfx_", Constants.PipeNamePrefix);
+        Assert.Equal("DiscreteBfx", Constants.LegacyPipeName);
     }
 
     [Fact]

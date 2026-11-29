@@ -33,8 +33,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     // interactive browse RPCs, _bulkPipe carries heavy long-running ops
     // (snapshot / value-scan / heap walks). This keeps tree/Inspector
     // browsing responsive while a snapshot streams hundreds of chunk RPCs.
-    // The DLL serves up to kMaxPipeInstances (4) clients; the UI uses 2,
-    // leaving >=2 free for CLI / probe scripts.
+    // The DLL serves a few clients at a time (kMaxClients); the UI uses 2,
+    // leaving some free for CE scripts and probes.
     private PipeClient                  _pipe;
     private PipeClient                  _bulkPipe;
     private readonly BackendAdapter     _backend;
@@ -45,7 +45,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly IUnityGameScanner  _gameScanner;
     private readonly AobMakerBridge     _aobMaker;
     private readonly AobMakerAppClient  _aobMakerApp;
+    private readonly GamePipeConnector  _connector;
     private CancellationTokenSource?    _connectCts;
+
+    /// <summary>
+    /// View-supplied chooser for the game to connect to, given the games found (null =
+    /// cancelled). Unset counts as cancelled.
+    /// </summary>
+    public Func<IReadOnlyList<PipeTarget>, Task<PipeTarget?>>? PickPipeTargetAsync { get; set; }
 
     /// <summary>
     /// View-supplied factory that opens the process picker dialog and returns
@@ -59,6 +66,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         : this(new UnityDumpUI.Platform.WindowsProcessEnumerator(),
                new UnityDumpUI.Platform.WindowsDllInjector(),
                new UnityDumpUI.Platform.WindowsProxyInstaller(),
+               new UnityDumpUI.Platform.WindowsGamePipeDiscovery(),
                null)
     {
         // Scanner is constructed AFTER the proxy installer so it can hand
@@ -68,12 +76,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public MainWindowViewModel(IProcessEnumerator processes,
                                 IDllInjector injector,
                                 IProxyInstaller proxyInstaller,
+                                IGamePipeDiscovery gamePipes,
                                 IUnityGameScanner? gameScanner)
     {
         _pipe           = new PipeClient();
         _bulkPipe       = new PipeClient();
         _backend        = new BackendAdapter(_pipe, _bulkPipe);
         _logger         = new FileLogger();
+        _connector      = new GamePipeConnector(_backend, gamePipes,
+            line => _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe, line));
         _processes      = processes;
         _injector       = injector;
         _proxyInstaller = proxyInstaller;
@@ -284,7 +295,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         IsConnected      = false;
         SupportsStableMethodSymbols = false;
         ConnectionStatus = $"Disconnected ({reason})";
-        Engine = Backend2 = DllVariant = GameModule = UnityVersion = null;
+        Engine = Backend2 = DllVariant = GameModule = UnityVersion = GameProcess = null;
         Inspector.GameKey = null;   // clear the connected game's bookmarks
         MetadataVersion = null;
         AssembliesCount = 0;
@@ -617,6 +628,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(InjectAndConnectCommand))]
     private string _connectionStatus = "Disconnected";
 
+    /// <summary>The connected game: executable and process id.</summary>
+    [ObservableProperty] private string? _gameProcess;
+
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ConnectCommand))]
     [NotifyCanExecuteChangedFor(nameof(DisconnectCommand))]
@@ -629,6 +643,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ConnectCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ChooseGameCommand))]
     [NotifyCanExecuteChangedFor(nameof(InjectAndConnectCommand))]
     [NotifyCanExecuteChangedFor(nameof(InjectDiscreteBridgeCommand))]
     [NotifyCanExecuteChangedFor(nameof(ExportSymbolsX64dbgCommand))]
@@ -928,8 +943,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private bool CanDismissDispatcherBanner() => !DispatcherBannerBusy;
 
+    /// <summary>Connect to the one game that serves a Discrete pipe, or let the user choose
+    /// among several.</summary>
     [RelayCommand(CanExecute = nameof(CanConnect))]
-    private async Task ConnectAsync()
+    private Task ConnectAsync()
+        => ConnectToAsync(ct => _connector.FindTargetAsync(alwaysPick: false, PickPipeTargetAsync, ct));
+
+    /// <summary>The same, but always through the list.</summary>
+    [RelayCommand(CanExecute = nameof(CanConnect))]
+    private Task ChooseGameAsync()
+        => ConnectToAsync(ct => _connector.FindTargetAsync(alwaysPick: true, PickPipeTargetAsync, ct));
+
+    private async Task ConnectToAsync(Func<CancellationToken, Task<PipeTarget?>> findTarget)
     {
         // Wipe every red banner so a fresh attempt isn't visually polluted
         // by leftovers from the last failed/torn-down session.
@@ -942,7 +967,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _connectCts = new CancellationTokenSource();
         try
         {
-            HandshakeResult hs = await ConnectWithRetryAsync(_connectCts.Token).ConfigureAwait(true);
+            PipeTarget? target = await findTarget(_connectCts.Token).ConfigureAwait(true);
+            if (target is null)
+            {
+                ConnectionStatus = "Cancelled";
+                return;
+            }
+            HandshakeResult hs = await _connector.ConnectAsync(target,
+                (attempt, of) => ConnectionStatus = $"Connecting… ({attempt}/{of})",
+                _connectCts.Token).ConfigureAwait(true);
 
             Engine          = hs.Engine;
             Backend2        = hs.Backend;
@@ -959,9 +992,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Protocol        = hs.Protocol;
 
             IsConnected      = true;
-            ConnectionStatus = $"Connected — build {hs.Build}";
+            GameProcess      = _connector.ConnectedGame;
+            ConnectionStatus = $"Connected — {GameProcess}, build {hs.Build}";
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
-                $"connected backend={hs.Backend} build={hs.Build} unity={hs.UnityVersion}");
+                $"connected pipe={_backend.PipeName} game={GameProcess} backend={hs.Backend} " +
+                $"build={hs.Build} unity={hs.UnityVersion}");
 
             // Load this game's persisted Inspector bookmarks (keyed by the same
             // GameBuildId the snapshot DB uses).
@@ -1097,76 +1132,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Connect + handshake with a retry loop that covers the proxy DLL's
-    /// startup window. When a game re-launches under the proxy, two things
-    /// happen in parallel for several seconds:
-    ///   - the dying process's ghost named-pipe instance lingers in the
-    ///     kernel namespace and `NamedPipeClientStream.ConnectAsync` happily
-    ///     opens it, then the first IO fails with "Pipe is broken.";
-    ///   - the proxy DLL's <c>BackendLoaderThread</c> polls for the engine
-    ///     DLL for up to ~5 seconds before <c>LoadLibraryW</c>'ing the
-    ///     backend, which then starts the pipe server.
-    /// Total realistic window: ~5–7 seconds. Budget the retry loop a bit
-    /// past that. Bail fast on cancellation or genuine timeouts (no server
-    /// reachable at all).
-    /// </summary>
-    private async Task<HandshakeResult> ConnectWithRetryAsync(CancellationToken ct)
-    {
-        const int maxAttempts = 12;
-        const int delayMs     = 600;   // ~7.2 s total budget — covers proxy's 5 s detect + slack
-        Exception? lastEx = null;
-        for (int attempt = 1; attempt <= maxAttempts; ++attempt)
-        {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                await _backend.ConnectAsync(timeoutMs: 3000, ct).ConfigureAwait(true);
-                if (attempt > 1)
-                {
-                    _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
-                        $"connect attempt {attempt}/{maxAttempts} succeeded");
-                }
-                return await _backend.HandshakeAsync(ct).ConfigureAwait(true);
-            }
-            catch (Exception ex) when (IsTransientPipeError(ex) && attempt < maxAttempts)
-            {
-                lastEx = ex;
-                // Surface progress on the connection-bar status so the
-                // user can see we're not stuck — e.g., "Connecting… (3/12)".
-                ConnectionStatus = $"Connecting… ({attempt}/{maxAttempts})";
-                _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
-                    $"connect attempt {attempt}/{maxAttempts} failed transiently: {ex.GetType().Name}: {ex.Message}; retrying after {delayMs}ms");
-                // Do NOT call _pipe.DisposeAsync() here — that disposes the
-                // SemaphoreSlim gate permanently, which would brick the
-                // PipeClient for any future Connect (the next attempt or any
-                // user-initiated reconnect throws ObjectDisposedException on
-                // the gate). PipeClient.ConnectAsync already calls
-                // DisposeStreamsAsync() internally to reset stream state on
-                // each call, which is exactly what we need.
-                await Task.Delay(delayMs, ct).ConfigureAwait(true);
-            }
-        }
-        // Retry budget exhausted. Wrap the original error in something
-        // actionable so the user knows what to try next.
-        throw new IOException(
-            $"Could not connect after {maxAttempts} attempts ({maxAttempts * delayMs / 1000.0:F1}s). " +
-            "If the game just launched, give the proxy DLL a few more seconds to initialize and click Connect again. " +
-            $"Underlying error: {lastEx?.Message ?? "unknown"}",
-            lastEx);
-    }
-
-    /// <summary>
-    /// Distinguishes "stale handle, retry me" failures from "no server at
-    /// all, surface the error" failures. Pipe-broken / EOF errors are the
-    /// former; <see cref="TimeoutException"/> is the latter and bubbles
-    /// straight to the user.
-    /// </summary>
-    private static bool IsTransientPipeError(Exception ex) =>
-        ex is PipeDisconnectedException
-           or System.IO.IOException
-           or System.IO.EndOfStreamException;
-
-    /// <summary>
     /// Fire-and-forget post-handshake call to <c>getMetadataStats</c>. A
     /// non-clean verdict (single-letter / two-letter type names dominating
     /// the metadata) raises a banner so the user knows the field/method
@@ -1232,7 +1197,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             IsConnected      = false;
             SupportsStableMethodSymbols = false;
             ConnectionStatus = "Disconnected";
-            Engine = Backend2 = DllVariant = GameModule = UnityVersion = null;
+            Engine = Backend2 = DllVariant = GameModule = UnityVersion = GameProcess = null;
             MetadataVersion = null;
             AssembliesCount = 0;
             Build           = 0;
@@ -1347,8 +1312,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             IsBusy = false;
         }
 
-        // Hand off to the existing connect flow — same pipe, same handshake.
-        await ConnectAsync().ConfigureAwait(true);
+        // The injected game and no other, whatever else serves a pipe.
+        await ConnectToAsync(_ => Task.FromResult<PipeTarget?>(PipeTarget.ForProcess(row.Pid, row.Name)))
+            .ConfigureAwait(true);
     }
 
     private bool CanInject() => !IsBusy && !IsConnected;

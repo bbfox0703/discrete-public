@@ -25,6 +25,7 @@ public partial class MainWindow : Window
         // Hand the VM the View-scoped callbacks. Keeps the VM free of
         // Avalonia Window / StorageProvider types.
         vm.PickProcessAsync          = ShowPickerDialogAsync;
+        vm.PickPipeTargetAsync       = ShowGamePickerDialogAsync;
         vm.SaveFileAsync             = SaveFileAsync;
         vm.Browser.SaveFileAsync     = SaveFileAsync;
         vm.Browser.CopyToClipboardAsync       = CopyToClipboardAsync;
@@ -1066,6 +1067,10 @@ public partial class MainWindow : Window
         _ = pickerVm.RefreshCommand.ExecuteAsync(null);
         return await picker.ShowDialog<ProcessRow?>(this);
     }
+
+    /// <summary>Show the list of games to connect to. Null when cancelled.</summary>
+    private async Task<PipeTarget?> ShowGamePickerDialogAsync(IReadOnlyList<PipeTarget> targets)
+        => await new GamePickerWindow(new GamePickerViewModel(targets)).ShowDialog<PipeTarget?>(this);
 
     /// <summary>
     /// Show the Proxy Deploy panel. Non-modal so the user can keep it open

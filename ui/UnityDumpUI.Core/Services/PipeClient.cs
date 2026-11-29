@@ -2,7 +2,7 @@
 // DLL named pipe.
 //
 // The protocol is line-delimited JSON over a duplex named pipe. The DLL pipe
-// server accepts up to kMaxPipeInstances (4) concurrent client connections on
+// server serves a few client connections at a time (kMaxClients) on
 // independent worker threads; each PipeClient instance owns one connection,
 // serializes concurrent callers on that connection with a SemaphoreSlim, and
 // correlates every response by `id` (mismatches tear down the connection so
@@ -33,7 +33,7 @@ public readonly record struct RpcTelemetry(long ReadMs, long ParseMs, int Respon
 
 public sealed class PipeClient : IAsyncDisposable
 {
-    private readonly string         _pipeName;
+    private string                  _pipeName;
     private readonly SemaphoreSlim  _gate = new(1, 1);
     private NamedPipeClientStream?  _pipe;
     private StreamReader?           _reader;
@@ -64,13 +64,13 @@ public sealed class PipeClient : IAsyncDisposable
     /// </summary>
     public event EventHandler<PipeDisconnectedInfo>? Disconnected;
 
-    public PipeClient(string pipeName = Constants.PipeName)
+    public PipeClient(string pipeName = Constants.LegacyPipeName)
     {
         _pipeName = pipeName;
     }
 
     /// <summary>The named-pipe endpoint name this client connects to.</summary>
-    public string PipeName => _pipeName;
+    public string PipeName => Volatile.Read(ref _pipeName);
 
     public bool IsConnected => _pipe is { IsConnected: true };
 
@@ -123,12 +123,20 @@ public sealed class PipeClient : IAsyncDisposable
     private static extern bool GetNamedPipeServerProcessId(
         Microsoft.Win32.SafeHandles.SafePipeHandle handle, out uint serverProcessId);
 
-    public async Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
+    /// <summary>Connect to <paramref name="pipeName"/>, which later connects reuse.</summary>
+    public Task ConnectAsync(string pipeName, int timeoutMs, CancellationToken ct = default)
+        => ConnectCoreAsync(pipeName, timeoutMs, ct);
+
+    public Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
+        => ConnectCoreAsync(pipeName: null, timeoutMs, ct);
+
+    private async Task ConnectCoreAsync(string? pipeName, int timeoutMs, CancellationToken ct)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             await DisposeStreamsAsync().ConfigureAwait(false);
+            if (pipeName is not null) Volatile.Write(ref _pipeName, pipeName);
             // Reset the one-shot Disconnected guard so the next teardown
             // fires the event exactly once (the subscriber may have
             // re-Connected after a previous disconnect).

@@ -254,6 +254,9 @@
 
   <!-- Connection bar. -->
   <sys:String x:Key="Conn.Connect">Connect</sys:String>
+  <sys:String x:Key="Conn.ConnectTooltip">Connect to the game that has a Discrete DLL loaded. When several have one, you choose from a list.</sys:String>
+  <sys:String x:Key="Conn.ChooseGame">…</sys:String>
+  <sys:String x:Key="Conn.ChooseGameTooltip">Choose the game to connect to from a list. The list also shows the legacy pipe that a game with an older DLL serves.</sys:String>
   <sys:String x:Key="Conn.Disconnect">Disconnect</sys:String>
   <sys:String x:Key="Conn.StatusLabel">Status:</sys:String>
   <sys:String x:Key="Conn.Inject">Pick &amp; inject…</sys:String>
@@ -330,11 +333,21 @@
   <sys:String x:Key="Picker.ColBackend">Backend</sys:String>
   <sys:String x:Key="Picker.ColPath">Path</sys:String>
 
+  <!-- Game (pipe) picker dialog. -->
+  <sys:String x:Key="GamePicker.Title">Choose a game</sys:String>
+  <sys:String x:Key="GamePicker.Hint">These games have a Discrete DLL loaded. Each has a pipe of its own.</sys:String>
+  <sys:String x:Key="GamePicker.Connect">Connect</sys:String>
+  <sys:String x:Key="GamePicker.Cancel">Cancel</sys:String>
+  <sys:String x:Key="GamePicker.ColPid">PID</sys:String>
+  <sys:String x:Key="GamePicker.ColGame">Game</sys:String>
+  <sys:String x:Key="GamePicker.ColTitle">Window</sys:String>
+
   <!-- Handshake panel labels. -->
   <sys:String x:Key="Handshake.Title">Handshake</sys:String>
   <sys:String x:Key="Handshake.Engine">Engine</sys:String>
   <sys:String x:Key="Handshake.Backend">Backend</sys:String>
   <sys:String x:Key="Handshake.DllVariant">DLL variant</sys:String>
+  <sys:String x:Key="Handshake.GameProcess">Game process</sys:String>
   <sys:String x:Key="Handshake.GameModule">Game module</sys:String>
   <sys:String x:Key="Handshake.UnityVersion">Unity version</sys:String>
   <sys:String x:Key="Handshake.MetadataVersion">Metadata version</sys:String>

@@ -1,0 +1,50 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:UnityDumpUI.ViewModels"
+        x:Class="UnityDumpUI.Views.GamePickerWindow"
+        x:DataType="vm:GamePickerViewModel"
+        Width="620" Height="340"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Icon="avares://DiscreteUI/Assets/MainIcon.ico"
+        Title="{StaticResource GamePicker.Title}">
+  <DockPanel LastChildFill="True" Margin="12">
+
+    <TextBlock DockPanel.Dock="Top" Text="{StaticResource GamePicker.Hint}"
+               TextWrapping="Wrap" Opacity="0.8" Margin="0,0,0,8" />
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="{StaticResource GamePicker.Cancel}"
+              IsCancel="True"
+              Click="OnCancelClicked" />
+      <Button Content="{StaticResource GamePicker.Connect}"
+              IsEnabled="{Binding HasSelection}"
+              IsDefault="True"
+              Classes="accent"
+              Click="OnAcceptClicked" />
+    </StackPanel>
+
+    <DataGrid x:Name="GamesGrid"
+              ItemsSource="{Binding Games}"
+              SelectedItem="{Binding Selected, Mode=TwoWay}"
+              IsReadOnly="True"
+              AutoGenerateColumns="False"
+              CanUserResizeColumns="True"
+              CanUserSortColumns="True"
+              GridLinesVisibility="Horizontal"
+              DoubleTapped="OnGameRowDoubleTapped">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="{StaticResource GamePicker.ColPid}"   Width="80"
+                            Binding="{Binding PidLabel}"
+                            SortMemberPath="Pid" CanUserSort="True" />
+        <DataGridTextColumn Header="{StaticResource GamePicker.ColGame}"  Width="Auto" MinWidth="180"
+                            Binding="{Binding Game}"
+                            SortMemberPath="Game" CanUserSort="True" />
+        <DataGridTextColumn Header="{StaticResource GamePicker.ColTitle}" Width="Auto" MinWidth="260"
+                            Binding="{Binding Title}"
+                            SortMemberPath="Title" CanUserSort="True" />
+      </DataGrid.Columns>
+    </DataGrid>
+  </DockPanel>
+</Window>

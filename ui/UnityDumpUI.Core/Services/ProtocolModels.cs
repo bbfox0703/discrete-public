@@ -37,6 +37,9 @@ public sealed class HandshakeResult
     [JsonPropertyName("engine")]            public string? Engine          { get; set; }
     /// <summary>The game process the DLL lives in; null from a DLL that does not say.</summary>
     [JsonPropertyName("pid")]               public uint?   Pid             { get; set; }
+    /// <summary>True while this game also owns the legacy pipe name. Null from a DLL that
+    /// has no pipe of its own.</summary>
+    [JsonPropertyName("legacy_pipe")]       public bool?   LegacyPipe      { get; set; }
     [JsonPropertyName("backend")]           public string? Backend         { get; set; }
     [JsonPropertyName("dll_variant")]       public string? DllVariant      { get; set; }
     [JsonPropertyName("game_module")]       public string? GameModule      { get; set; }

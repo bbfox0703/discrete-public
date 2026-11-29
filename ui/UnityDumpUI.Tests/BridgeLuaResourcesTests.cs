@@ -12,6 +12,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
 using Xunit;
 
@@ -245,10 +246,13 @@ public class BridgeLuaResourcesTests
         Assert.Contains("connectToPipe", content);
         Assert.Contains("createThread", content);
         Assert.Contains("OnTimeout", content);
-        Assert.Contains("_closePipeOnce", content);
+        Assert.Contains("state.conn.close()", content);
         Assert.Contains("p.destroy()", content);
         Assert.Contains("pipe RPC timed out after", content);
         Assert.Contains("kDefaultRpcTimeoutMs", content);
+        // The process's own pipe first; the legacy name only behind the proof.
+        Assert.Contains("local kOwnPipePrefix        = \"" + Constants.PipeNamePrefix + "\"", content);
+        Assert.Contains("local kLegacyPipe           = \"" + Constants.LegacyPipeName + "\"", content);
     }
 
     [Fact]

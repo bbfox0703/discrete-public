@@ -116,8 +116,14 @@
       <StackPanel Orientation="Horizontal" Spacing="12" ZIndex="1">
         <Button Content="{StaticResource Conn.Inject}"
                 Command="{Binding InjectAndConnectCommand}" />
-        <Button Content="{StaticResource Conn.Connect}"
-                Command="{Binding ConnectCommand}" />
+        <StackPanel Orientation="Horizontal" Spacing="2">
+          <Button Content="{StaticResource Conn.Connect}"
+                  ToolTip.Tip="{StaticResource Conn.ConnectTooltip}"
+                  Command="{Binding ConnectCommand}" />
+          <Button Content="{StaticResource Conn.ChooseGame}"
+                  ToolTip.Tip="{StaticResource Conn.ChooseGameTooltip}"
+                  Command="{Binding ChooseGameCommand}" />
+        </StackPanel>
         <Button Content="{StaticResource Conn.Disconnect}"
                 Command="{Binding DisconnectCommand}" />
 
@@ -174,8 +180,10 @@
           <Button.Flyout>
             <Flyout Placement="Bottom">
               <Grid ColumnDefinitions="180,260"
-                    RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                    RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
                     RowSpacing="6" Margin="4">
+                <TextBlock Grid.Row="9" Grid.Column="0" Text="{StaticResource Handshake.GameProcess}"     Opacity="0.7" />
+                <TextBlock Grid.Row="9" Grid.Column="1" Text="{Binding GameProcess}" TextWrapping="Wrap" />
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="{StaticResource Handshake.Engine}"          Opacity="0.7" />
                 <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding Engine}" />
                 <TextBlock Grid.Row="1" Grid.Column="0" Text="{StaticResource Handshake.Backend}"         Opacity="0.7" />

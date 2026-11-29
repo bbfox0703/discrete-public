@@ -5,7 +5,11 @@ namespace UnityDumpUI.Core;
 /// </summary>
 public static class Constants
 {
-    public const string PipeName = @"DiscreteBfx";
+    /// <summary>Each game serves the pipe named this + its process id in decimal.</summary>
+    public const string PipeNamePrefix = "DiscreteBfx_";
+    /// <summary>The one pipe name of DLLs from before the pipe per process. A newer DLL
+    /// serves it too while no other game owns it.</summary>
+    public const string LegacyPipeName = "DiscreteBfx";
     /// <summary>
     /// App-data folder under %LOCALAPPDATA% — holds Logs\ plus the UI's
     /// user-state files (settings.json, window-state.txt, bookmarks, …).
