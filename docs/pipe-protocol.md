@@ -588,6 +588,37 @@ If the address is unreadable, the decoded entry carries `"error":
 The string layout (`length` at `+0x10`, UTF-16 chars at `+0x14`) is identical
 between Mono-bdwgc and IL2CPP, so the same decoder serves both backends.
 
+### `walkInstances` *(Both)*
+
+Several `walkInstance` requests in one round trip. Each item is the `args` object
+of one `walkInstance` (every form of it, `klass_from_header_addr` included) and
+runs through the same handler: same validation, same per-walk thread attach, same
+trace lines in the walk log.
+
+| Arg | Type | Notes |
+| --- | --- | --- |
+| `items` | array of objects | required, at most 256 (`WalkBatch::kMaxItems`); more is an error and walks nothing |
+| `timeLimitMs` | int | optional, default 250, clamped to 20–5000 |
+| `byteLimit` | int | optional, default 4 MiB, clamped to 64 KiB–16 MiB; an estimate of the reply, checked between items |
+
+```jsonc
+// → {
+//   "requested": 3,
+//   "count": 2,                 // results returned
+//   "stop": "time",             // only when shorter than the request:
+//                               // "time" | "bytes" | "cancelled" | "runtime_faulted"
+//   "results": [ { <walkInstance result> }, { "error": "..." } ]
+// }
+```
+
+`results[i]` answers `items[i]`, with its own `error` where that walk failed; one bad
+item does not fail the rest. The bounds are checked between items and the first item
+always runs, so a client that resends the remaining items makes progress (a
+`"cancelled"` reply may be empty). Like `walkInstance` it is refused as a whole after a
+runtime fault; a fault that latches half way ends it with
+`"stop": "runtime_faulted"`. It owns a cancellation scope, so `cancelScan` and a
+disconnect end it. Probe for it with the handshake's `commands`.
+
 ### `setInstanceField` *(Both)*
 
 Phase 21a — **inverse of `walkInstance`'s per-field read**. Given an instance

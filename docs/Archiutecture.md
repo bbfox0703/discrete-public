@@ -365,7 +365,7 @@ Pipe name: `\\.\pipe\DiscreteBfx`
 | `lookupSymbol` / `listSymbols` | Query registered CE symbols |
 | `getEnumValues` | Get enum member names and values |
 | `resolvePointer` | Follow pointer chain, return final address + type info |
-| `walkInstance` / `walkArray` | Read instance fields or array elements with live values (for LiveWalker) |
+| `walkInstance` / `walkInstances` (batch) / `walkArray` | Read instance fields or array elements with live values (for LiveWalker) |
 | `setInstanceField` | Write a primitive or address field on a live instance |
 | `whatIsAt` / `searchSymbols` / `findFieldReferences` | Reverse address lookup, cross-class symbol search, and field-reference analysis |
 | `scanFieldValue` / `beginValueScan` / `beginGroupScan` | Unity-aware value & group scanning (`refine*` / `end*` / `cancelScan`) |
@@ -467,7 +467,7 @@ Generates structure definition importable into CE's Structure Dissect view. Maps
 | System.Int64 | 8 Bytes |
 | System.Single | Float |
 | System.Double | Double |
-| System.String | Pointer (→ Il2CppString / MonoString) |
+| System.String | Pointer (→ length + Unicode String, within the drilldown depth) |
 | UnityEngine.Vector2 | 8 Bytes (2× Float) |
 | UnityEngine.Vector3 | 12 Bytes (3× Float) |
 | UnityEngine.Vector4 | 16 Bytes (4× Float) |

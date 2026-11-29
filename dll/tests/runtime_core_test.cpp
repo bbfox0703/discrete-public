@@ -17,7 +17,9 @@
 #include "PagedSweep.h"
 #include "RuntimeGate.h"
 #include "RuntimeHealth.h"
+#include "ScanCancel.h"
 #include "ThrottledRetry.h"
+#include "WalkBatch.h"
 
 #include <nlohmann/json.hpp>
 
@@ -820,6 +822,103 @@ void Test_BR14_SystemEnum() {
     CHECK(!IsSystemEnum("System", "ValueType"));
 }
 
+// -------------------------------------------------------------- walk batches
+
+void Test_WalkInstancesBatch() {
+    using namespace Discrete;
+    using nlohmann::json;
+    int calls = 0;
+    auto echo = [&calls](const json& item) -> json {
+        ++calls;
+        if (item.value("boom", false)) throw std::runtime_error("bad item");
+        return json{{"address", item.value("address", "")}, {"fields", json::array()}};
+    };
+    auto never = []() { return false; };
+    std::int64_t clock = 0;
+    auto now = [&clock]() { return clock; };
+
+    // One result per item, in order, an item's own failure included.
+    json args{{"items", json::array({json{{"address", "0x1"}}, json{{"boom", true}}, 7, json{{"address", "0x4"}}})}};
+    json r = WalkBatch::Run(args, echo, never, never, now);
+    CHECK(!r.contains("error") && !r.contains("stop"));
+    CHECK(r["requested"] == 4 && r["count"] == 4 && r["results"].size() == 4);
+    CHECK(r["results"][0]["address"] == "0x1" && r["results"][3]["address"] == "0x4");
+    CHECK(r["results"][1]["error"] == "bad item");
+    CHECK(r["results"][2].contains("error"));
+    CHECK(calls == 3);
+
+    // Malformed and oversized requests walk nothing.
+    calls = 0;
+    CHECK(WalkBatch::Run(json::object(), echo, never, never, now).contains("error"));
+    CHECK(WalkBatch::Run(json{{"items", "x"}}, echo, never, never, now).contains("error"));
+    CHECK(WalkBatch::Run(json::array(), echo, never, never, now).contains("error"));
+    json many = json::array();
+    for (std::size_t i = 0; i < WalkBatch::kMaxItems; ++i) many.push_back(json{{"address", "0x1"}});
+    json full{{"items", many}};
+    CHECK(WalkBatch::Run(full, echo, never, never, now)["count"] == WalkBatch::kMaxItems);
+    calls = 0;
+    full["items"].push_back(json::object());
+    CHECK(WalkBatch::Run(full, echo, never, never, now).contains("error"));
+    CHECK(calls == 0);
+    CHECK(WalkBatch::Run(json{{"items", json::array()}}, echo, never, never, now)["count"] == 0);
+
+    // The time bound: the first item always runs, so resending the rest ends.
+    json three{{"items", json::array({json::object(), json::object(), json::object()})}, {"timeLimitMs", 100}};
+    auto slow = [&](const json& item) { clock += 1000; return echo(item); };
+    r = WalkBatch::Run(three, slow, never, never, now);
+    CHECK(r["count"] == 1 && r["requested"] == 3 && r["stop"] == "time");
+
+    // The reply bound.
+    auto big = [](const json&) -> json { return json{{"blob", std::string(50000, 'x')}}; };
+    json bytesArgs{{"items", json::array({1, 2, 3, 4})}, {"byteLimit", 1}};
+    for (auto& i : bytesArgs["items"]) i = json::object();
+    r = WalkBatch::Run(bytesArgs, big, never, never, now);
+    CHECK(r["count"] == 2 && r["stop"] == "bytes");   // the bound itself is clamped to kMinBytes
+    CHECK(r.dump().size() < 3u * 50000u);
+
+    // Cancelled before anything, and half way; a latched fault stops the rest.
+    calls = 0;
+    r = WalkBatch::Run(three, echo, []() { return true; }, never, now);
+    CHECK(r["count"] == 0 && r["stop"] == "cancelled" && calls == 0);
+    r = WalkBatch::Run(three, echo, [&calls]() { return calls >= 2; }, never, now);
+    CHECK(r["count"] == 2 && r["stop"] == "cancelled");
+    calls = 0;
+    r = WalkBatch::Run(three, echo, never, [&calls]() { return calls >= 1; }, now);
+    CHECK(r["count"] == 1 && r["stop"] == "runtime_faulted");
+
+    // The real token: a cancel reaches a batch that owns a scope, and no later one.
+    {
+        ScanCancel::ClientToken token(4242u);
+        ScanCancel::ClientSlotGuard slot(token);
+        auto polled = []() { return ScanCancel::IsCancelRequested(); };
+        {
+            ScanCancel::Scope scope;
+            auto cancelling = [&](const json& item) {
+                (void)ScanCancel::RequestCancelForOwner(4242u);
+                return echo(item);
+            };
+            CHECK(WalkBatch::Run(three, cancelling, polled, never, now)["stop"] == "cancelled");
+        }
+        ScanCancel::Scope next;
+        CHECK(!WalkBatch::Run(three, echo, polled, never, now).contains("stop"));
+    }
+
+    // Out of memory fails the request: the rest of the batch would hide it.
+    bool threw = false;
+    try {
+        (void)WalkBatch::Run(three, [](const json&) -> json { throw std::bad_alloc(); }, never, never, now);
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // Hostile bounds are clamped, not trusted.
+    CHECK(WalkBatch::BoundArg(json{{"k", 18446744073709551615ull}}, "k", 5, 1, 9) == 9);
+    CHECK(WalkBatch::BoundArg(json{{"k", -7}}, "k", 5, 1, 9) == 1);
+    CHECK(WalkBatch::BoundArg(json{{"k", "9"}}, "k", 5, 1, 9) == 5);
+    CHECK(WalkBatch::BoundArg(json{{"k", 2.5}}, "k", 5, 1, 9) == 5);
+}
+
 }  // namespace
 
 void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
@@ -836,6 +935,7 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR14_SystemEnum();
     Test_AR15_OwnMemoryIsNotScanned();
     Test_AR15_OwnMemoryRegistry();
+    Test_WalkInstancesBatch();
     checks   += g_checks;
     failures += g_failures;
 }

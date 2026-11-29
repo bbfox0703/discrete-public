@@ -246,6 +246,30 @@ public sealed class WalkInstanceResult
     [JsonPropertyName("pointer_size")] public int                PointerSize { get; set; }
 }
 
+/// <summary>One item of a `walkInstances` request: the arguments of one `walkInstance`.</summary>
+public sealed class WalkInstancesItem
+{
+    [JsonPropertyName("address")]                public string  Address         { get; set; } = string.Empty;
+    [JsonPropertyName("assembly")]               public string? Assembly        { get; set; }
+    [JsonPropertyName("namespace")]              public string? Namespace       { get; set; }
+    [JsonPropertyName("name")]                   public string? Name            { get; set; }
+    [JsonPropertyName("klass_from_header_addr")] public string? HeaderAddress   { get; set; }
+}
+
+/// <summary>
+/// `walkInstances` result. <see cref="Results"/> answers the first items in order, each with
+/// its own error; it is shorter than the request when <see cref="Stop"/> is set
+/// (`time` / `bytes` / `cancelled` / `runtime_faulted`).
+/// </summary>
+public sealed class WalkInstancesResult
+{
+    [JsonPropertyName("requested")] public int                       Requested { get; set; }
+    [JsonPropertyName("count")]     public int                       Count     { get; set; }
+    [JsonPropertyName("stop")]      public string?                   Stop      { get; set; }
+    [JsonPropertyName("results")]   public List<WalkInstanceResult>? Results   { get; set; }
+    [JsonPropertyName("error")]     public string?                   Error     { get; set; }
+}
+
 /// <summary>
 /// One decoded field from <c>walkInstance</c>. Per pipe-protocol.md the per-type
 /// payload is heterogeneous (bool / int / number / hex string / decoded UTF-16

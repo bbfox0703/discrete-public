@@ -24,6 +24,7 @@
 #include "SehFilter.h"
 #include "SnapshotSession.h"
 #include "ValueScanSession.h"
+#include "WalkBatch.h"
 
 #if defined(DISCRETE_BACKEND_MONO)
 #  include "../mono/MonoAddressFinder.h"
@@ -2045,6 +2046,23 @@ void TryInstallMainThreadHookAndReport(json& j) {
         {"is_healthy",      IsHealthy()},
     };
     j["main_thread"] = std::move(mt);
+}
+
+// Registers one backend's walkInstance under its single and its batch command. A
+// batch item runs the same handler, so it attaches its thread, validates and
+// traces exactly as a single walk does.
+template <typename Walk>
+void RegisterWalkHandlers(Walk walkInstance) {
+    using namespace Discrete;
+    PipeServer::RegisterHandler(MagicStrings::CmdWalkInstance, walkInstance);
+    PipeServer::RegisterHandler(MagicStrings::CmdWalkInstances,
+        [walkInstance](const json& args) -> json {
+        ScanCancel::Scope scanCancelScope;
+        return WalkBatch::Run(args, walkInstance,
+            []() { return ScanCancel::IsCancelRequested(); },
+            []() { return RuntimeHealth::HasFaulted(); },
+            []() { return static_cast<std::int64_t>(::GetTickCount64()); });
+    });
 }
 
 void RegisterCoreHandlers() {
@@ -6344,8 +6362,7 @@ void RegisterCoreHandlers() {
     // decode every instance field's value. A MonoObject starts with its header
     // (vtable + sync); field offsets returned by mono_field_get_offset are absolute
     // from the object start, so address + offset is ready to read.
-    PipeServer::RegisterHandler(MagicStrings::CmdWalkInstance,
-        [parseAddr, formatHex, decodeField, resolveClassFromArgs](const json& args) -> json {
+    auto walkInstance = [parseAddr, formatHex, decodeField, resolveClassFromArgs](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         std::uintptr_t addr = 0;
         if (!args.contains("address") || !parseAddr(args["address"], addr)) {
@@ -6553,7 +6570,8 @@ void RegisterCoreHandlers() {
             {"pointer_size", static_cast<int>(Discrete::ManagedLayout::kPointerSize)},
             {"fields",       std::move(fields)},
         };
-    });
+    };
+    RegisterWalkHandlers(walkInstance);
 
     // monoGetVTable.
     // Resolves the MonoVTable* for a class in the root domain. The same call
@@ -6700,20 +6718,28 @@ void RegisterCoreHandlers() {
                 {"name", lit.name},
                 {"type", lit.typeName},
             };
-            // Diagnostic: show the first ~16 bytes of the blob (length prefix
-            // + value) so the encoding is auditable from the pipe response.
-            if (lit.data != nullptr) {
+            // A copy, because nothing bounds the last blob of an image: the longest
+            // prefix of it that reads. 13 bytes hold every length prefix and value.
+            std::uint8_t blob[16] = {};
+            std::size_t have = 0;
+            for (std::size_t want : {std::size_t{16}, std::size_t{13}, std::size_t{9}, std::size_t{5},
+                                     std::size_t{3}, std::size_t{2}}) {
+                if (lit.data != nullptr && Memory::SafeReadBytes(lit.data, blob, want)) {
+                    have = want;
+                    break;
+                }
+            }
+            // Diagnostic: the start of the blob (length prefix + value), so the
+            // encoding is auditable from the pipe response.
+            if (have != 0) {
                 std::string hex;
-                auto* bp = reinterpret_cast<const std::uint8_t*>(lit.data);
-                for (std::size_t i = 0; i < 16; ++i) {
-                    hex.push_back(kHex[bp[i] >> 4]);
-                    hex.push_back(kHex[bp[i] & 0xF]);
+                for (std::size_t i = 0; i < have; ++i) {
+                    hex.push_back(kHex[blob[i] >> 4]);
+                    hex.push_back(kHex[blob[i] & 0xF]);
                 }
                 entry["raw_hex"] = hex;
             }
-            if (!decodeRaw(underlying,
-                           reinterpret_cast<const std::uint8_t*>(lit.data),
-                           entry)) {
+            if (!decodeRaw(underlying, have != 0 ? blob : nullptr, entry)) {
                 entry.erase("error");
                 entry["decode_error"] = "unsupported underlying type: " + underlying;
             }
@@ -9778,8 +9804,7 @@ void RegisterCoreHandlers() {
 
     // walkInstance (IL2CPP). Same shape as the Mono handler above; the .NET object
     // layout (header, then fields by offset) is shared between both backends.
-    PipeServer::RegisterHandler(MagicStrings::CmdWalkInstance,
-        [parseAddr, formatHex, decodeField, resolveClassFromArgs](const json& args) -> json {
+    auto walkInstance = [parseAddr, formatHex, decodeField, resolveClassFromArgs](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         std::uintptr_t addr = 0;
         if (!args.contains("address") || !parseAddr(args["address"], addr)) {
@@ -9957,7 +9982,8 @@ void RegisterCoreHandlers() {
             {"pointer_size", static_cast<int>(Discrete::ManagedLayout::kPointerSize)},
             {"fields",       std::move(fields)},
         };
-    });
+    };
+    RegisterWalkHandlers(walkInstance);
 
     // getEnumValues (IL2CPP): the enum's underlying integer type comes from the
     // runtime `value__` field, and each member's FieldDefault blob from

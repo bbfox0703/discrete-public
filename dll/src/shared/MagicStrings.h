@@ -60,6 +60,7 @@ inline constexpr const char* CmdListSymbols        = "listSymbols";
 inline constexpr const char* CmdGetEnumValues      = "getEnumValues";
 inline constexpr const char* CmdResolvePointer     = "resolvePointer";
 inline constexpr const char* CmdWalkInstance       = "walkInstance";
+inline constexpr const char* CmdWalkInstances      = "walkInstances";
 inline constexpr const char* CmdWalkArray          = "walkArray";
 inline constexpr const char* CmdMonoCompileMethod  = "monoCompileMethod";
 inline constexpr const char* CmdMonoGetVTable      = "monoGetVTable";

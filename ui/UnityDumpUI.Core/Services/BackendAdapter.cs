@@ -20,9 +20,9 @@ namespace UnityDumpUI.Core.Services;
 /// to null on an RPC error or handler-level <c>result.error</c> so
 /// drilldown can fall through to opaque pointers gracefully. Also exposes
 /// the live-process surfaces (<see cref="ILiveExportSource"/>) for the CE
-/// XML live-data render mode.
+/// XML live-data render mode, with the optional batch walk and enum names.
 /// </summary>
-public sealed class BackendAdapter : ILiveExportSource
+public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumValuesSource
 {
     // Two connections to the SAME \\.\pipe\DiscreteBfx server (which serves
     // up to kMaxPipeInstances=4 clients on independent threads). Heavy,
@@ -40,6 +40,9 @@ public sealed class BackendAdapter : ILiveExportSource
     // docs/ce-bridge-integration.md / the pipe-server concurrency notes.
     private PipeClient _pipe;   // interactive (default for all light cmds)
     private PipeClient _bulk;   // heavy / long-running cmds
+
+    /// <summary>What the connected DLL's handshake said it serves; null until it did.</summary>
+    private volatile HandshakeResult? _handshake;
 
     /// <summary>
     /// Commands routed to the BULK connection. Everything not listed here
@@ -115,8 +118,6 @@ public sealed class BackendAdapter : ILiveExportSource
     public bool TryGetConnectedGamePid(out uint pid)
         => _pipe.TryGetServerProcessId(out pid);
 
-    private uint _handshakePid;
-
     /// <summary>
     /// The connected game's process id, as the pipe and its handshake give it. Null
     /// when disconnected, when neither says, or when they disagree.
@@ -126,7 +127,7 @@ public sealed class BackendAdapter : ILiveExportSource
         get
         {
             if (!IsConnected) return null;
-            uint told = _handshakePid;
+            uint told = _handshake?.Pid ?? 0;
             if (!TryGetConnectedGamePid(out uint pid)) return told != 0 ? told : null;
             return told == 0 || told == pid ? pid : null;
         }
@@ -134,6 +135,7 @@ public sealed class BackendAdapter : ILiveExportSource
 
     public async Task ConnectAsync(int timeoutMs, CancellationToken ct = default)
     {
+        _handshake = null;
         await _pipe.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
         if (!ReferenceEquals(_bulk, _pipe))
             await _bulk.ConnectAsync(timeoutMs, ct).ConfigureAwait(false);
@@ -150,7 +152,7 @@ public sealed class BackendAdapter : ILiveExportSource
     /// </summary>
     public void ReplacePipe(PipeClient newPipe, PipeClient? bulkPipe = null)
     {
-        _handshakePid = 0;
+        _handshake = null;
         _pipe = newPipe;
         _bulk = bulkPipe ?? newPipe;
     }
@@ -218,7 +220,7 @@ public sealed class BackendAdapter : ILiveExportSource
             ProtocolJsonContext.Default.RpcEnvelopeHandshakeResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         HandshakeResult result = env.Result ?? throw new PipeProtocolException("handshake returned no result");
-        _handshakePid = result.Pid ?? 0;
+        _handshake = result;
         return result;
     }
 
@@ -664,6 +666,42 @@ public sealed class BackendAdapter : ILiveExportSource
             ProtocolJsonContext.Default.RpcEnvelopeWalkInstanceResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         return env.Result ?? throw new PipeProtocolException("walkInstance returned no result");
+    }
+
+    /// <summary>The connected DLL serves `walkInstances`; false until a handshake said so.</summary>
+    public bool CanWalkInstances => _handshake?.SupportsCommand(PipeCommands.WalkInstances) == true;
+
+    /// <summary>
+    /// `walkInstances` — several `walkInstance` requests in one round trip. The reply answers
+    /// the first items in order and may be shorter than the request: the DLL bounds its time
+    /// and size, so the caller resends the rest.
+    /// </summary>
+    public async Task<IReadOnlyList<WalkInstanceResult>> WalkInstancesAsync(
+        IReadOnlyList<WalkRequest> items, CancellationToken ct = default)
+    {
+        var wire = new List<WalkInstancesItem>(items.Count);
+        foreach (WalkRequest r in items)
+        {
+            wire.Add(r.Name is null
+                ? new WalkInstancesItem { Address = r.Address, HeaderAddress = r.Address }
+                : new WalkInstancesItem
+                {
+                    Address = r.Address, Assembly = r.Assembly ?? string.Empty,
+                    Namespace = r.Namespace ?? string.Empty, Name = r.Name,
+                });
+        }
+        var args = new Dictionary<string, JsonElement>
+        {
+            ["items"] = JsonSerializer.SerializeToElement(wire, ProtocolJsonContext.Default.ListWalkInstancesItem),
+        };
+        var env = await Send(
+            PipeCommands.WalkInstances, args,
+            ProtocolJsonContext.Default.RpcEnvelopeWalkInstancesResult, ct).ConfigureAwait(false);
+        ThrowIfError(env.Error);
+        WalkInstancesResult result = env.Result ?? throw new PipeProtocolException("walkInstances returned no result");
+        if (!string.IsNullOrEmpty(result.Error))
+            throw new PipeProtocolException("walkInstances: " + result.Error);
+        return result.Results ?? (IReadOnlyList<WalkInstanceResult>)Array.Empty<WalkInstanceResult>();
     }
 
     /// <summary>
