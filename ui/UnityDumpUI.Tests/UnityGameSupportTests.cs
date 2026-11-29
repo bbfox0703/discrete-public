@@ -1,6 +1,6 @@
 // UnityGameSupportTests.cs — UnityGameEntry.IsSupported gate for Proxy Deploy.
 //
-// Phase 12e: Mono is supported on BOTH x64 and x86 (x86 backend + proxy ship
+// Mono is supported on BOTH x64 and x86 (x86 backend + proxy ship
 // in dist/x86/). IL2CPP is x64-only (no 32-bit IL2CPP backend), so an x86
 // IL2CPP game stays unsupported. Unknown bitness / no backend → unsupported.
 

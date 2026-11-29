@@ -36,7 +36,7 @@ public sealed class SceneEnumerator
     // whole VM on next Connect so the cache dies naturally).
     private string? _gameObjectTypeAddress;
 
-    // Phase 20e — the assembly name that actually held UnityEngine.GameObject
+    // The assembly name that actually held UnityEngine.GameObject
     // on this target. Unity 5.4+ split the monolithic UnityEngine.dll into
     // per-module DLLs (`UnityEngine.CoreModule`, `UnityEngine.PhysicsModule`,
     // …); legacy Unity 5.3- + a few 32-bit Mono builds still ship the
@@ -545,7 +545,7 @@ public sealed class SceneEnumerator
     /// cached address (Type instances are GC-rooted for the process
     /// lifetime once created).
     ///
-    /// <para>Phase 20e: probes the module-split FQN
+    /// <para>Probes the module-split FQN
     /// <c>"UnityEngine.GameObject, UnityEngine.CoreModule"</c> (Unity 5.4+)
     /// first, then falls back to the monolithic
     /// <c>"UnityEngine.GameObject, UnityEngine"</c> (Unity 5.3- + a few

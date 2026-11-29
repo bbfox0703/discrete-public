@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Phase 29g — capture a full managed-heap dump of the running DiscreteUI with
+  Capture a full managed-heap dump of the running DiscreteUI with
   dotnet-dump and print a `dumpheap -stat` type histogram (NO object cap, unlike
   dotnet-gcdump which truncates at 10,000,000 objects). Resolves the FieldIndex
   weight question the truncated gcdump left open.

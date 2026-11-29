@@ -98,7 +98,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     {
         var typeSet  = new HashSet<string>(CuratedSeedTypes, StringComparer.Ordinal);
         var classSet = new HashSet<string>(StringComparer.Ordinal);
-        // Phase 29g-2: walk Classes directly (field types + class FQNs are
+        // Walk Classes directly (field types + class FQNs are
         // both there) instead of FieldIndex.Values — autocomplete must NOT
         // force-build every loaded snapshot's FieldIndex.
         foreach (var env in _snapshot.Snapshots)
@@ -179,7 +179,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
         NavigateToInspectorRequested?.Invoke(this, match.InstanceAddress);
     }
 
-    /// <summary>Phase 29d-5: clipboard hook installed by MainWindow so
+    /// <summary>Clipboard hook installed by MainWindow so
     /// Core stays platform-free. Receives a single string to copy.</summary>
     public Func<string, Task>? CopyToClipboardAsync { get; set; }
 
@@ -313,14 +313,14 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             IsRunning = true;
             UpdateModeBanner(selected);
 
-            // Phase 29d-3: auto-enable StaticsOnly when sessions differ.
+            // Auto-enable StaticsOnly when sessions differ.
             bool anySessionMismatch = selected.Skip(1).Any(r =>
                 !string.Equals(r.Snapshot.GameSessionId,
                                selected[0].Snapshot.GameSessionId,
                                StringComparison.Ordinal));
             if (anySessionMismatch) StaticsOnly = true;
 
-            // Phase 29d-4: track which envelopes were already hydrated
+            // Track which envelopes were already hydrated
             // BEFORE this run so we can evict only the ones we ourselves
             // loaded. Snap that the user had open via the Snapshot tab
             // stays loaded after Run — feels less surprising. Real
@@ -328,7 +328,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             // is deferred to Phase 29e; in the meantime the advisory
             // banner below warns when N grows.
             var preloaded = new HashSet<SnapshotEnvelope>();
-            // Phase 29g-2: also track which snapshots already had a built
+            // Also track which snapshots already had a built
             // FieldIndex, so post-run we only release the ones WE built for
             // this query (and never the active diff A/B pair).
             var hadIndexBefore = new HashSet<SnapshotEnvelope>();
@@ -385,7 +385,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             Results.Clear();
             foreach (var m in matches) Results.Add(m);
 
-            // Phase 29d-4: post-run eviction. Drop only envelopes that
+            // Post-run eviction. Drop only envelopes that
             // weren't loaded before we started — keeps "user already
             // had it open" envelopes hot for re-diff, while not
             // permanently bloating RAM with snapshots we just hydrated

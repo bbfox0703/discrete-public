@@ -22,7 +22,7 @@
 // collisions surfaced as usual).
 //
 // Requires Layer B capture: each SnapshotArrayElement must carry its own
-// Fields[] (DLL arrayElementFields=true, Phase 29f-2). Elements without inner
+// Fields[] (DLL arrayElementFields=true). Elements without inner
 // fields — pre-Layer-B snapshots, primitive arrays, or element_class_error
 // slots — are skipped (they can't be keyed by an inner field).
 //

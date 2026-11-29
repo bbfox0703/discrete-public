@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 18 — find every overload of a method on a class, with signatures
+    Find every overload of a method on a class, with signatures
     and JIT/AOT native addresses.
 
 .DESCRIPTION

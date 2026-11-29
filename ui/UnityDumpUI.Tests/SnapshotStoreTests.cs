@@ -112,7 +112,7 @@ public class SnapshotStoreTests : IDisposable
         Assert.Equal(0, firstField.Offset);
     }
 
-    // ─── Phase 29f-1: Layer B array-element inner fields ──────────────
+    // ─── Layer B array-element inner fields ──────────────
 
     [Fact]
     public async Task SaveAndLoad_RoundTripsLayerBArrayElementInnerFields()
@@ -491,7 +491,7 @@ public class SnapshotStoreTests : IDisposable
         Assert.Contains("newer than this build supports", ex.Message);
     }
 
-    // ─── Phase 29c-6: Prune + Vacuum ──────────────────────────────────
+    // ─── Prune + Vacuum ──────────────────────────────────
 
     [Fact]
     public async Task PruneAsync_ThresholdZeroDisablesPruning()

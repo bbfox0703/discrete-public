@@ -94,7 +94,7 @@ Write-Host "Proc: $($proc.ProcessName) (PID $($proc.Id))" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------------------
 # Bitness detection — route through inject-x86.exe for WOW64 targets.
-# Phase 12d-5: the old x64-only guard refused to inject into 32-bit
+# The old x64-only guard refused to inject into 32-bit
 # processes. Now we shell out to the bundled x86 inject helper instead,
 # matching DiscreteUI's WindowsDllInjector behaviour. If the caller
 # passed -DllPath explicitly we honour it; otherwise auto-route to

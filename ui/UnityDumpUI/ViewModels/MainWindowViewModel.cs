@@ -101,11 +101,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SymbolFinder.SendToBrowserRequested += OnInspectorSendToBrowser;
         ValueSearch     = new ValueSearchViewModel(_backend, _logger, BulkGate);
         ValueSearch.NavigateToInspectorRequested += OnValueSearchNavigateToInspector;
-        // Phase 29b — Snapshot tab. Wraps snapshotBegin/Chunk/End RPCs,
+        // Snapshot tab. Wraps snapshotBegin/Chunk/End RPCs,
         // builds local in-memory envelope per capture, diffs two
         // snapshots into a flat row set. Same cross-tab handoff
         // contract as the other tabs (Inspector / Address Lookup).
-        // Phase 29c — also receives the UserSettingsStore so the
+        // Also receives the UserSettingsStore so the
         // per-game SQLite DB respects the user's custom directory /
         // auto-save / auto-prune preferences. Settings load is async
         // so we kick it off as fire-and-forget; until LoadAsync
@@ -117,16 +117,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Snapshot.NavigateToInspectorRequested     += OnSnapshotNavigateToInspector;
         Snapshot.NavigateToAddressLookupRequested += OnSnapshotNavigateToAddressLookup;
 
-        // Phase 29d — SPC Query tab. Shares the Snapshot tab's pool so
+        // SPC Query tab. Shares the Snapshot tab's pool so
         // saves / drops in one are visible to the other.
         SpcQuery = new SpcQueryViewModel(Snapshot, _logger);
         SpcQuery.NavigateToInspectorRequested += OnSpcNavigateToInspector;
-        // Phase 29e-2 — Class Pivot tab. Shares the same envelope pool;
+        // Class Pivot tab. Shares the same envelope pool;
         // answers the question SPC can't ("for class C, group instances
         // by key field value across N snaps, project value field").
         ClassPivot = new PivotViewModel(Snapshot, _logger);
         ClassPivot.NavigateToInspectorRequested += OnSpcNavigateToInspector;
-        // Phase 20b: Scene Explorer tab. SceneEnumerator wraps the
+        // Scene Explorer tab. SceneEnumerator wraps the
         // UnityEngine.Object.FindObjects* + Transform-walk recipe (first
         // prototyped in the now-retired unity_scene.lua); Phase 20-MT
         // keeps main-thread routing on every icall so the game stays
@@ -174,7 +174,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _aobMakerApp.AvailabilityChanged += OnAobMakerAppAvailabilityChanged;
         _ = _aobMakerApp.CheckAvailabilityAsync();
 
-        // Phase 17c — handoff from the Address Lookup tab back to the
+        // Handoff from the Address Lookup tab back to the
         // Inspector tab. The VM raises this when the user clicks
         // "Inspect this instance" with a found result; MainWindow's
         // code-behind hooks the event to switch tabs + push the address
@@ -197,7 +197,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
         };
 
-        // Phase 14a: react to involuntary pipe teardown (target game exited,
+        // React to involuntary pipe teardown (target game exited,
         // pipe closed). Marshals onto the UI thread because the event fires
         // from whichever pool thread happened to be doing the failing read.
         // Both connections subscribe — if EITHER drops we tear down once
@@ -307,7 +307,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         Inspector.ClearCommand.Execute(null);
         Inspector.ErrorMessage = null;
 
-        // Phase 17c: drop the address-lookup state too. Result block (if
+        // Drop the address-lookup state too. Result block (if
         // any) refers to a class pointer that the freshly-relaunched game
         // will have at a different address, so leaving it visible would
         // be misleading.
@@ -316,7 +316,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     public IProcessEnumerator ProcessEnumerator => _processes;
 
-    /// <summary>Phase 18c — exposed so the View can construct sub-VMs
+    /// <summary>Exposed so the View can construct sub-VMs
     /// (e.g. <c>MethodOverloadsViewModel</c>) without smuggling the adapter
     /// through Browser. Both the adapter and the logger are stable for the
     /// lifetime of the main window.</summary>
@@ -336,14 +336,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public LiveInspectionViewModel Inspector { get; }
 
     /// <summary>
-    /// Phase 17c — Address Lookup tab. Wraps the <c>whatIsAt</c> RPC; emits
+    /// Address Lookup tab. Wraps the <c>whatIsAt</c> RPC; emits
     /// <see cref="AddressLookupViewModel.InspectInstanceRequested"/> when the
     /// user clicks "Inspect this instance" with a found result.
     /// </summary>
     public AddressLookupViewModel AddressLookup { get; }
 
     /// <summary>
-    /// Phase 25 — cross-class symbol finder. Wraps `searchSymbols` so the
+    /// Cross-class symbol finder. Wraps `searchSymbols` so the
     /// user can hunt a field/method name across every class in an assembly
     /// without iterating the Classes list by hand. Shares
     /// <see cref="AssemblyBrowserViewModel.Assemblies"/> so the dropdown
@@ -352,7 +352,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public SymbolFinderViewModel SymbolFinder { get; }
 
     /// <summary>
-    /// Phase 27d — CE-style First Scan / Next Scan tab. Wraps the
+    /// CE-style First Scan / Next Scan tab. Wraps the
     /// beginValueScan / refineValueScan / endValueScan pipe RPCs so
     /// the user can iteratively narrow candidates by typed value with
     /// no class hint required.
@@ -369,7 +369,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         BulkGate.CurrentOperation is { } op ? $"{op} in progress…" : string.Empty;
 
     /// <summary>
-    /// Phase 29b — Snapshot &amp; Diff tab. Captures the running game's
+    /// Snapshot &amp; Diff tab. Captures the running game's
     /// managed state (statics + live instances + array elements) via
     /// the Phase 29a DLL RPCs and diffs two snapshots locally. "全抓"
     /// default scope per Phase 29 design — user doesn't have to pick a
@@ -378,7 +378,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public SnapshotViewModel Snapshot { get; }
 
     /// <summary>
-    /// Phase 29d — SPC Query tab. Cross-session multi-snapshot
+    /// SPC Query tab. Cross-session multi-snapshot
     /// constraint queries — given N snapshots + N per-snapshot
     /// predicates, find every field whose value sequence satisfies the
     /// chain. The killer use case: identify the 銀兩 GameStat by its
@@ -387,14 +387,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// </summary>
     public SpcQueryViewModel SpcQuery { get; }
 
-    /// <summary>Phase 29e-2 — Class Pivot tab. Same envelope pool as
+    /// <summary>Class Pivot tab. Same envelope pool as
     /// Snapshot + SPC tabs; pivot rows are keyed by a stable business
     /// field inside each instance rather than its managed address,
     /// which solves the cross-session matching problem SPC can't
     /// touch (instance addresses don't survive game launches).</summary>
     public PivotViewModel ClassPivot { get; }
 
-    /// <summary>Phase 29c — JSON-persisted user preferences (snapshot DB
+    /// <summary>JSON-persisted user preferences (snapshot DB
     /// directory override, auto-save toggle, auto-prune threshold).
     /// Surfaced here so the Settings dialog (29c-7) can bind to it.</summary>
     public UserSettingsStore SettingsStore { get; }
@@ -464,7 +464,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 20b — Scene Explorer tab. Filter-driven TreeView walking
+    /// Scene Explorer tab. Filter-driven TreeView walking
     /// Unity's authoritative scene graph via Object.FindObjects* +
     /// Transform.GetChild. All icalls main-thread-routed (Phase 20-MT)
     /// so even big scenes (40k+ GameObjects on BongoCat) don't freeze
@@ -478,7 +478,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public TeleportViewModel Teleport { get; }
 
     /// <summary>
-    /// Phase 22d — session-wide AOBMaker CE-plugin bridge. Inspector's
+    /// Session-wide AOBMaker CE-plugin bridge. Inspector's
     /// HEX/Disasm row buttons, MethodOverloads' "Send AA script to CE",
     /// and Tools→Inject Discrete Bridge all share this instance so a
     /// single pipe-client lifetime + log stream cover the whole session.
@@ -570,7 +570,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private bool _isBusy;
 
     /// <summary>
-    /// Phase 22d — mirrors <see cref="IAobMakerBridge.IsAvailable"/> for
+    /// Mirrors <see cref="IAobMakerBridge.IsAvailable"/> for
     /// data-binding. Updated on <see cref="IAobMakerBridge.AvailabilityChanged"/>
     /// transitions (false→true on first successful pipe contact, true→false
     /// when a request fails the connect / IO path). Surfaced in the
@@ -587,7 +587,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isAobMakerAppAvailable;
 
     /// <summary>
-    /// Phase 22d — status line for the bridge-inject pipeline. Updated
+    /// Status line for the bridge-inject pipeline. Updated
     /// per step ("Injecting unity_dump.lua (3/9)…") and on completion
     /// ("Bridge ready in CE — enable Load Discrete Bridge to activate")
     /// or failure ("Step 3/9 'Injecting unity_dump.lua' failed: …").
@@ -629,7 +629,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [RelayCommand] private void ToggleClassesPane()    => IsClassesPaneCollapsed    = !IsClassesPaneCollapsed;
 
     /// <summary>
-    /// Phase 14b: stripped/obfuscated metadata banner. Populated from
+    /// Stripped/obfuscated metadata banner. Populated from
     /// <c>getMetadataStats</c>'s <c>verdict</c> field; null when metadata
     /// is clean or the heuristic call failed.
     /// </summary>
@@ -878,7 +878,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
             Engine          = hs.Engine;
             Backend2        = hs.Backend;
-            // E-L10: prefer the DLL's explicit capability flag; fall back to
+            // Prefer the DLL's explicit capability flag; fall back to
             // backend name only when talking to an older DLL build.
             SupportsStableMethodSymbols = hs.StableModuleRelativeMethods
                 ?? string.Equals(hs.Backend, "IL2CPP", StringComparison.OrdinalIgnoreCase);
@@ -899,7 +899,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // GameBuildId the snapshot DB uses).
             Inspector.GameKey = string.IsNullOrEmpty(hs.GameBuildId) ? hs.GameModule : hs.GameBuildId;
 
-            // Phase 29b — mark snapshots from a different game build
+            // Mark snapshots from a different game build
             // as stale. User feedback: if I take a snapshot of 活俠傳,
             // disconnect (game hung), then connect to SaGa F2R, the
             // 活俠傳 snapshot is still in the dropdown but it's not
@@ -936,7 +936,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Browser.GamePointerSize       = hs.GamePointerSize ?? 0;
             AddressLookup.GamePointerSize = hs.GamePointerSize ?? 0;
 
-            // Phase 29c-3 — open (or switch to) the per-game SQLite DB.
+            // Open (or switch to) the per-game SQLite DB.
             // Lazy-loads metadata from disk into Snapshot.Snapshots so
             // the user sees their saved snapshots from previous sessions
             // immediately. Soft-fail — DB errors don't block the
@@ -946,7 +946,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 _ = InitSnapshotDbAndPivotAsync(hs.GameBuildId, hs.GameModule ?? "unknown");
             }
 
-            // Phase 8: kick off assembly fetch so the left pane populates
+            // Kick off assembly fetch so the left pane populates
             // without an extra click. Failures surface on Browser.ErrorMessage.
             _ = Browser.RefreshAssembliesCommand.ExecuteAsync(null);
 
@@ -954,7 +954,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // scope to "Assembly-CSharp" when present. Soft-fail.
             _ = Snapshot.LoadScopeAssembliesAsync();
 
-            // Phase 14b: opportunistic metadata-stats call so the user
+            // Opportunistic metadata-stats call so the user
             // sees a "stripped/obfuscated" banner up front rather than
             // discovering it through garbled class names. Soft-fail.
             _ = LoadMetadataStatsAsync();
@@ -988,7 +988,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Phase 29e-7 — open the per-game DB, then seed the Class
+    /// <summary>Open the per-game DB, then seed the Class
     /// Pivot tab's class / assembly autocomplete from its metadata (no
     /// blob hydrate) so the FQN box suggests names immediately. Both
     /// steps soft-fail independently; a DB error doesn't block the
@@ -1177,7 +1177,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             RunInBackgroundUnavailable = false;
             Scene.RunInBackgroundUnavailable = false;
 
-            // Phase 8: stale data is misleading — wipe the browser too.
+            // Stale data is misleading — wipe the browser too.
             Browser.Assemblies.Clear();
             Browser.FilteredAssemblies.Clear();
             Browser.Classes.Clear();
@@ -1189,7 +1189,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Browser.ParentChain      = string.Empty;
             Browser.ErrorMessage     = null;
 
-            // Phase 9: drop inspector state too.
+            // Drop inspector state too.
             Inspector.ClearCommand.Execute(null);
             Inspector.ErrorMessage = null;
 
@@ -1231,7 +1231,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
         }
 
-        // Phase 12d-5: cross-bitness routing. 32-bit Unity targets (WOW64)
+        // Cross-bitness routing. 32-bit Unity targets (WOW64)
         // need the x86 Mono DLL from dist/x86/; the WindowsDllInjector
         // then shells out to dist/x86/inject-x86.exe to do the actual
         // LoadLibraryW (the in-process x64 injector can't cleanly target
@@ -1287,7 +1287,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private bool CanInject() => !IsBusy && !IsConnected;
 
-    // ---------- Phase 12c: proxy install/uninstall ----------------------
+    // ---------- Proxy install/uninstall ----------------------
 
     /// <summary>
     /// View-supplied factory that opens the Proxy Deploy window non-modally.
@@ -1315,7 +1315,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 22d — reacts to AobMaker pipe availability transitions.
+    /// Reacts to AobMaker pipe availability transitions.
     /// Marshals to the UI thread because the bridge fires the event from
     /// whichever pool thread happened to be doing the connect (matches
     /// the OnPipeDisconnected pattern).
@@ -1364,7 +1364,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 22d — Tools menu "Inject Discrete Bridge into CE Table".
+    /// Tools menu "Inject Discrete Bridge into CE Table".
     /// Embeds the 7 bridge lua files into the currently-open CE table
     /// (via AOBMaker plugin's InjectTableFile) + creates the "Load
     /// Discrete Bridge" AA-script entry that loads them on enable.
@@ -1699,7 +1699,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 17c — handoff from the Address Lookup tab back to the
+    /// Handoff from the Address Lookup tab back to the
     /// Inspector tab. Loads the identified instance into the Inspector
     /// VM and switches the right-pane TabControl. The walk fires
     /// asynchronously via the Inspector's existing
@@ -1791,7 +1791,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 17c — Inspector "Find what's at this address" right-click
+    /// Inspector "Find what's at this address" right-click
     /// action. Pre-fills the Address Lookup tab's input with the queried
     /// row's effective address, runs the lookup, and switches tabs.
     /// </summary>
@@ -1803,7 +1803,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 25 — handoff from Symbol Finder row activation back to the
+    /// Handoff from Symbol Finder row activation back to the
     /// Browser. Picks the assembly + class the row points at, pre-fills
     /// the Fields/Methods filter with the member name so the row stands
     /// out, and switches the right-pane tab to Fields or Methods
@@ -1860,7 +1860,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 27d — Value Search → Inspector cross-tab handoff. Same plumbing
+    /// Value Search → Inspector cross-tab handoff. Same plumbing
     /// pattern as Phase 17c (Address Lookup → Inspector) and Phase 20c
     /// (Scene → Inspector): set the inspector's target to the row's class,
     /// focus on the instance address, switch tab.
@@ -1885,7 +1885,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Phase 29d-2 — SPC result row → Inspector handoff. SPC
+    /// <summary>SPC result row → Inspector handoff. SPC
     /// only carries the instance address (not the surrounding diff-row
     /// context) so the wire is just a string. Inspector lazy-resolves
     /// class context off the address via its existing flow.</summary>
@@ -1948,7 +1948,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 29b — Snapshot diff row → Address Lookup handoff. Fire-and-
+    /// Snapshot diff row → Address Lookup handoff. Fire-and-
     /// forget the prefill+lookup call; failures land in the lookup
     /// VM's own ErrorMessage so the user sees them in the right place.
     /// </summary>
@@ -1969,7 +1969,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Phase 20c — Scene → Inspector cross-tab handoff. SceneExplorer
+    /// Scene → Inspector cross-tab handoff. SceneExplorer
     /// fires this when the user right-clicks a tree row → "Inspect this
     /// GameObject". We set the inspector's target to UnityEngine.GameObject,
     /// drop the address in as `SelectedInstance`, and flip the tab.

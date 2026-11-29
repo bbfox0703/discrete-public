@@ -251,7 +251,7 @@ public class CallMethodAaScriptGeneratorTests
     [Fact]
     public void Build_StringArgWithNulFollowedByDigits_EmitsThreeDigitEscape()
     {
-        // E-L3: Lua \ddd reads up to 3 decimal digits, so "\0" + "12" must be
+        // Lua \ddd reads up to 3 decimal digits, so "\0" + "12" must be
         // escaped as \00012 (NUL + "12"), never \012 (form feed).
         string s = CallMethodAaScriptGenerator.Build(
             "asm", "", "C", "M", null, null,
@@ -269,7 +269,7 @@ public class CallMethodAaScriptGeneratorTests
     public void Build_NonFiniteFloatOrDouble_EmitsValidLuaDivisionExpression(
         string clrType, string raw, string expected)
     {
-        // E-L3: bare NaN/Infinity evaluate to nil in Lua; emit 0/0, 1/0, -1/0.
+        // Bare NaN/Infinity evaluate to nil in Lua; emit 0/0, 1/0, -1/0.
         string s = CallMethodAaScriptGenerator.Build(
             "asm", "", "C", "M", null, null,
             new[] { new CallMethodArg { TypeName = clrType, ValueText = raw } });
@@ -288,7 +288,7 @@ public class CallMethodAaScriptGeneratorTests
     public void Build_InvalidNumericOrBoolOrCharArg_ThrowsInsteadOfSilentlyEmittingZero(
         string clrType, string badRaw)
     {
-        // E-L3: unparseable scalar input must throw so MethodCallViewModel shows
+        // Unparseable scalar input must throw so MethodCallViewModel shows
         // an error rather than emitting a script that calls the method with 0.
         Assert.Throws<ArgumentException>(() => CallMethodAaScriptGenerator.Build(
             "asm", "", "C", "M", null, null,

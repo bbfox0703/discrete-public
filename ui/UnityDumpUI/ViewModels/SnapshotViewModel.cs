@@ -125,7 +125,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
     }
 
-    /// <summary>Phase 29c-3: open (or switch to) the per-game DB keyed
+    /// <summary>Open (or switch to) the per-game DB keyed
     /// by <paramref name="gameBuildId"/>. Reloads <see cref="Snapshots"/>
     /// from disk metadata only (lazy load — class blobs stay on disk
     /// until first diff selection touches them). Called by
@@ -184,7 +184,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             }
             RecomputeStaleFlags(gameBuildId, currentSessionId: null);
 
-            // Phase 29c-6: auto-prune on open so cross-session bloat
+            // Auto-prune on open so cross-session bloat
             // accumulated while the UI was closed gets reclaimed.
             await AutoPruneAndMaybeVacuumAsync(ct).ConfigureAwait(true);
 
@@ -204,7 +204,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         }
     }
 
-    /// <summary>Phase 29e-7 — distinct (assembly, class FQN) pairs from
+    /// <summary>Distinct (assembly, class FQN) pairs from
     /// the open per-game DB's metadata, with no blob hydration. Returns
     /// empty when no store is open. Soft-fails to empty on error. The
     /// Class Pivot tab uses this to seed its class / assembly
@@ -437,7 +437,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     {
         SnapshotStore store = _store!;   // null-checked by the caller
         // Decompress + deserialize + intern on a BACKGROUND thread: a streamed
-        // (Phase 30c) snapshot is metadata-only, so the first diff/pivot after
+        // snapshot is metadata-only, so the first diff/pivot after
         // capture reloads the whole ~280 MB blob set from disk — doing that
         // inline froze the UI ~10 s (live-smoke obs). LoadClassesAsync + Intern
         // are pure over their own data, so the worker fully builds the tree
@@ -445,13 +445,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
         var loaded = await Task.Run(async () =>
         {
             var classes = await store.LoadClassesAsync(id, ct).ConfigureAwait(false);
-            // Phase 29g-1: dedup metadata strings on the lazily-loaded tree too
+            // Dedup metadata strings on the lazily-loaded tree too
             // (each blob deserializes its own copies of "System.Int32" etc.).
             SnapshotInterner.Intern(classes);
             return classes;
         }, ct).ConfigureAwait(true);
         env.Classes.AddRange(loaded);
-        // Phase 29g-2: don't eager-build the FieldIndex on load — only Diff /
+        // Don't eager-build the FieldIndex on load — only Diff /
         // SPC / address-lookup need it, and they call EnsureFieldIndex on
         // demand. Pivot/ArrayPivot read Classes directly. Just refresh the
         // cheap cached count for the memory estimate + status line.
@@ -622,7 +622,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// no reason to artificially under-cap.</summary>
     [ObservableProperty] private int _arrayCap    = 256;
 
-    /// <summary>Phase 30a — total decoded-instance budget across ALL classes
+    /// <summary>Total decoded-instance budget across ALL classes
     /// (0 = unlimited; server hard-cap 2,000,000). The dominant speed/memory
     /// dial: decode time + memory scale with total decoded instances. The DLL
     /// decodes low-population classes first, so when this budget truncates it
@@ -642,7 +642,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// everything (useful for diagnostic / advanced workflows).</summary>
     [ObservableProperty] private bool _includeSystemAssemblies;
 
-    /// <summary>Phase 29f (Layer B) — capture each reference-type array
+    /// <summary>Capture each reference-type array
     /// element's own fields one level deep, so the Class Pivot tab can
     /// inner-pivot array elements by an inner field. OFF by default
     /// (multiplies capture size). On x64 it captures every reference array
@@ -982,7 +982,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     {
         StatusMessage = "Cancelling…";
         _cts?.Cancel();
-        // C-M1: also notify the DLL's cooperative ScanCancel flag so an
+        // Also notify the DLL's cooperative ScanCancel flag so an
         // in-flight snapshotBegin heap walk / decode stops immediately instead
         // of running to completion while the pipe waits for its reply.
         try { await _backend.CancelScanAsync().ConfigureAwait(true); }
@@ -1030,7 +1030,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         IsBusy = true; ErrorMessage = null;
         _bulkLease = _bulkGate?.TryEnter("Snapshot");
         _captureStartWorkingSet = GetWorkingSet();
-        // Phase 1 — heap walk + per-class decode + GC drain on the
+        // Heap walk + per-class decode + GC drain on the
         // server side. The elapsed-time DispatcherTimer updates the
         // visible status every 200ms so the user can see we're alive +
         // the current process memory + delta-from-start so they can
@@ -1057,7 +1057,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // 0 = unlimited (let the memory watchdog be the only backstop).
             int instBudget = InstanceDecodeBudget >= 0 ? InstanceDecodeBudget : 50000;
 
-            // Phase 29f (Layer B) — element inner-field capture opt-in.
+            // Element inner-field capture opt-in.
             string[]? elemTargets = null;
             if (!string.IsNullOrWhiteSpace(ArrayElementTargetsText))
             {
@@ -1116,11 +1116,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 return;
             }
 
-            // Phase 2 — stream pre-built class payloads in chunks. Each
+            // Stream pre-built class payloads in chunks. Each
             // snapshotChunk RPC is a pure JSON slice server-side (Phase
             // 29a-v2 design), so latency is dominated by IPC throughput,
             // not server work. Server caps at 200.
-            // Phase 30c — chunk size 25 (was 100). The transient mid-capture
+            // Chunk size 25 (was 100). The transient mid-capture
             // peak is bounded by the LARGEST single chunk's NormalizeDeduped
             // re-expansion, not by GC frequency (the ascending-population sort
             // places the biggest classes in the final chunks). A smaller chunk
@@ -1128,7 +1128,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // ~10 GB full-game-capture peak — at the cost of ~4x more
             // round-trips (cheap: each Chunk is a server-side JSON slice).
             const int kChunkSize = 25;
-            // Phase 30c — how often (in chunks) the streaming path forces a
+            // How often (in chunks) the streaming path forces a
             // compacting gen2 collect to bound the transient peak (see the loop).
             const int kStreamGcIntervalChunks = 8;
             int totalClasses = begin.TotalClasses;
@@ -1137,7 +1137,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 : 0;
             double beginElapsedSec = sw.Elapsed.TotalSeconds;
 
-            // Phase 30c — UI stream-to-disk. When AutoSave is ON and a store is
+            // UI stream-to-disk. When AutoSave is ON and a store is
             // open, write each chunk's classes straight to SQLite and DROP them
             // (don't accumulate the whole snapshot in memory) — the UI peak then
             // tracks one chunk, not the snapshot size. Diff/pivot/SPC/export
@@ -1177,7 +1177,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             bool chunkError = false;
             int cursor = 0;
             int chunkCount = 0;
-            // Phase 30b — IL2CPP streaming: decode now happens during the chunks,
+            // IL2CPP streaming: decode now happens during the chunks,
             // so the final decode stats / truncation / post-stream game memory
             // arrive on the last chunk's response (null/false otherwise). We
             // capture them here and prefer them over begin.* below; a non-
@@ -1235,7 +1235,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     capWriteMs += writeSw.ElapsedMilliseconds;
                     streamPayloadBytes += chunkBytes;
                     streamFieldValues  += chunkFvc;
-                    // Phase 30c — bound the transient peak. Each chunk's
+                    // Bound the transient peak. Each chunk's
                     // re-expanded SnapshotFieldEntry tree + the SmallestSize gzip
                     // buffers are large, short-lived LOH allocations; without an
                     // explicit gen2 collect no natural GC fires during the tight
@@ -1292,7 +1292,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             try { await _backend.SnapshotEndAsync(begin.SnapshotId, ct).ConfigureAwait(true); }
             catch { /* best effort */ }
 
-            // Phase 30c — a chunk error mid-stream leaves a partial on-disk row.
+            // A chunk error mid-stream leaves a partial on-disk row.
             // Drop it (the sentinel would otherwise be swept next open, but
             // delete now so the DB doesn't carry dead rows) and bail out of the
             // capture; the error message is already set.
@@ -1306,7 +1306,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 return;
             }
 
-            // Phase 30b — refresh the game-memory banner from the LAST chunk
+            // Refresh the game-memory banner from the LAST chunk
             // (streaming). For a streaming capture the post-decode growth only
             // shows up after the chunks ran, so the Begin response (pre-decode)
             // understated it. Non-streaming DLLs leave these null → no override.
@@ -1330,7 +1330,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
             if (stream)
             {
-                // Phase 30c — finalize the on-disk row (clears the in-progress
+                // Finalize the on-disk row (clears the in-progress
                 // sentinel) and build a metadata-only envelope: classes live on
                 // disk, hydrated on demand by EnsureLoadedAsync. No Intern, no
                 // FieldIndex, no SaveSnapshotAsync — it's already persisted.
@@ -1364,7 +1364,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             }
             else
             {
-                // Phase 29g-1: dedup the millions of duplicated metadata strings
+                // Dedup the millions of duplicated metadata strings
                 // (field Name/Type/From, class Assembly/Namespace/Name, ElementType)
                 // to one shared instance each before they're retained in the envelope.
                 SnapshotInterner.Intern(classes);
@@ -1382,7 +1382,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     TotalInstances = begin.TotalInstances,
                     Classes        = classes,
                 };
-                // Phase 29g-2: don't build the FieldIndex at capture — it was the
+                // Don't build the FieldIndex at capture — it was the
                 // #2 resident cost (12.2M SnapshotFieldValue + 432 MB dict arrays,
                 // all snapshots). Diff/SPC build it on demand via EnsureFieldIndex;
                 // here we only cache the cheap field-value count for the status
@@ -1390,7 +1390,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 env.RecomputeFieldValueCount();
                 fieldValueCountForStatus = env.FieldValueCount;
 
-                // Phase 29c-4: brand-new envelope is in-memory only until
+                // Brand-new envelope is in-memory only until
                 // user clicks 💾 (or AutoSaveSnapshots is ON, below).
                 env.IsDirty       = true;
                 env.ClassesLoaded = true;
@@ -1401,7 +1401,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 if (SelectedSnapshotA is null)      SelectedSnapshotA = env;
                 else if (SelectedSnapshotB is null) SelectedSnapshotB = env;
 
-                // Phase 29c-4: auto-save on capture if the user opted in via
+                // Auto-save on capture if the user opted in via
                 // Settings dialog. Reached only when streaming is OFF (no store
                 // OR AutoSave off → here AutoSave on + no store). Failure is
                 // non-fatal — envelope stays dirty. The AutoSave-on + store case
@@ -1423,7 +1423,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             string excluded = begin.ExcludedSystemAssemblies > 0
                 ? $", excluded {begin.ExcludedSystemAssemblies} system asm"
                 : string.Empty;
-            // Phase 30b — prefer the streaming (last-chunk) stats; fall back to
+            // Prefer the streaming (last-chunk) stats; fall back to
             // the Begin stats for a non-streaming (Mono / legacy) DLL.
             SnapshotDecodeStats? effDecodeStats = streamStats ?? begin.DecodeStats;
             string cacheNote = effDecodeStats is { } ds && (ds.ClassInfoCacheHits + ds.ClassInfoCacheMisses) > 0
@@ -1440,7 +1440,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // memory watchdog or the total-instance budget; with the ascending-
             // population plan sort the dropped classes are the high-population
             // ones (low-population game-state classes are kept).
-            // Phase 30b — truncation may be reported by Begin (non-streaming) OR
+            // Truncation may be reported by Begin (non-streaming) OR
             // by the last chunk (streaming). OR them so either path surfaces it.
             bool truncMem   = begin.TruncatedByMemory || streamTruncMem;
             bool truncCount = begin.TruncatedByCount  || streamTruncCount;
@@ -1472,7 +1472,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 $"begin={beginElapsedSec:F1}s fetch={capFetchMs}ms [expand={capExpandMs} read={capReadMs} parse={capParseMs} other={capFetchMs - capExpandMs - capReadMs - capParseMs}] " +
                 $"resp={capRespChars / (1024.0 * 1024.0):F1}MB{perfSplit}");
 
-            // Phase 29g-2b: a capture churns large transient LOH buffers (the
+            // A capture churns large transient LOH buffers (the
             // per-chunk pipe-read JSON byte[]/char[]). 29g-2 cut the rest of
             // capture's allocation enough that natural gen2 GCs fire rarely,
             // so those collectable buffers linger — live-smoke saw ~4.5 GB of
@@ -1509,7 +1509,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         }
     }
 
-    /// <summary>Phase 29c-5: classify a Diff pair into Live (same
+    /// <summary>Classify a Diff pair into Live (same
     /// session), CrossSession (same build, different session id), or
     /// CrossBuild (different game-build hash entirely). Drives the
     /// statics-only auto-filter + banner copy.</summary>
@@ -1545,7 +1545,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             return;
         }
 
-        // Phase 29c-3: lazy-load class blobs on demand. Phase 29g-2: the
+        // Lazy-load class blobs on demand. The
         // FieldIndex is no longer built at load — build it here (only for the
         // active A/B pair) via EnsureFieldIndex. EvictUnusedEnvelopes below
         // releases every other snapshot's index.
@@ -1563,7 +1563,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             return;
         }
 
-        // Phase 29c-5: pick session mode + apply statics-only auto-filter.
+        // Pick session mode + apply statics-only auto-filter.
         var sessionMode = ClassifySessionMode(a, b);
         bool staticsOnly = sessionMode != DiffSessionMode.Live
                            && !ForceIncludeInstancesCrossSession;
@@ -1641,7 +1641,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// re-hydrates on demand). Dirty/in-memory-only envelopes are NEVER
     /// unloaded — that would lose the user's unsaved snapshot — but their
     /// FieldIndex is a rebuildable cache, so it's released while
-    /// <see cref="SnapshotEnvelope.Classes"/> stays put (Phase 29g-2: the
+    /// <see cref="SnapshotEnvelope.Classes"/> stays put (the
     /// FieldIndex was the #2 resident cost, ~2.5-3 GB across snapshots).
     /// Returns the number of fully-evicted (unloaded) envelopes for the diff
     /// status line.</summary>
@@ -1738,7 +1738,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         StatusMessage = $"Snapshot {slotLabel} dropped (~{FormatMemory(freed)} freed). {Snapshots.Count:N0} remaining.";
     }
 
-    // ── Phase 29c-4: persistence commands ──────────────────────────────
+    // ── persistence commands ──────────────────────────────
 
     /// <summary>Snapshots present in the in-memory list that have NOT
     /// been persisted to disk yet. Caller (UI / app-close handler)
@@ -1878,7 +1878,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         if (hs.Contains("il2cpp")) return "il2cpp";
         if (hs.Contains("mono"))   return "mono";
 
-        // E-L10: fallback checks explicit IL2CPP module names BEFORE "mono" so
+        // Fallback checks explicit IL2CPP module names BEFORE "mono" so
         // an IL2CPP game whose path/module happens to contain "mono" isn't
         // misclassified as Mono.
         var m = (_currentGameModule ?? string.Empty).ToLowerInvariant();
@@ -2368,7 +2368,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 hits++;
                 continue;
             }
-            // Phase 30a-2: grab the computed value once (parses ValueRaw).
+            // Grab the computed value once (parses ValueRaw).
             if (f.Value is { } fv &&
                 (fv.ValueKind == JsonValueKind.Number ||
                  fv.ValueKind == JsonValueKind.String))
@@ -2399,7 +2399,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     {
         var hits = new List<(string, SnapshotFieldValue)>();
         if (env is null || !env.ClassesLoaded) return hits;
-        // Phase 29g-2: build the index on demand (the debug lookup runs after
+        // Build the index on demand (the debug lookup runs after
         // the user has selected/diffed A/B, so Classes are loaded).
         foreach (var kvp in env.EnsureFieldIndex())
         {
@@ -2646,14 +2646,14 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
     }
 
-    /// <summary>Phase 29b — flipped by MainWindowViewModel when the
+    /// <summary>Flipped by MainWindowViewModel when the
     /// current handshake's gameBuildId doesn't match this snapshot's
     /// gameBuildId (user reconnected to a different game). Visible in
     /// the snapshot dropdown via <see cref="DisplayName"/>.</summary>
     [ObservableProperty]
     private bool _isStale;
 
-    /// <summary>Phase 29g-2 — backing store for the lazily-built FieldIndex.
+    /// <summary>Backing store for the lazily-built FieldIndex.
     /// <c>null</c> until the first content consumer (Diff / SPC /
     /// address-lookup / field-stats) calls <see cref="EnsureFieldIndex"/>;
     /// released back to <c>null</c> by <see cref="ReleaseFieldIndex"/> /
@@ -2700,7 +2700,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         return _fieldIndex!;
     }
 
-    /// <summary>Phase 29g-2 — drop the built FieldIndex (its composite-key +
+    /// <summary>Drop the built FieldIndex (its composite-key +
     /// ValueDisplay strings, <see cref="SnapshotFieldValue"/> objects, and
     /// dictionary bucket array) but KEEP <see cref="Classes"/> so it can be
     /// rebuilt on demand without a disk reload. The cached
@@ -2804,7 +2804,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     /// false-positive instances can show offset=0 for multiple
     /// anonymous-type fields — and we want each row diffable).
     /// <para/>
-    /// Phase 29e-1b: array fields fan out — for any field whose
+    /// Array fields fan out — for any field whose
     /// <see cref="SnapshotFieldEntry.ArrayElements"/> has captured
     /// elements, we add N pseudo-rows keyed by <c>"…|{fieldName}[{i}]"</c>
     /// in addition to the existing summary row. SPC's per-snap value
@@ -2884,7 +2884,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         _fieldValueCount = map.Count;
     }
 
-    /// <summary>Phase 29g-2 — refresh the cached <see cref="FieldValueCount"/>
+    /// <summary>Refresh the cached <see cref="FieldValueCount"/>
     /// from the current <see cref="Classes"/>, used at capture + lazy-load
     /// (before any FieldIndex is built) so the status line +
     /// <see cref="EstimatedMemoryBytes"/> work without paying the index cost.</summary>
@@ -2912,7 +2912,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         static int ArrayElemCount(SnapshotFieldEntry f)
             => f.ArrayElements is { Count: > 0 } arr ? arr.Elements.Count : 0;
 
-        // Phase 31 — count inline value-type struct member pseudo-rows
+        // Count inline value-type struct member pseudo-rows
         // (recursively for nested structs), matching ExpandStructMembers.
         static int StructMemberCount(SnapshotFieldEntry f)
         {
@@ -2923,7 +2923,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
     }
 
-    /// <summary>Phase 29e-1b — fan out captured array elements as
+    /// <summary>Fan out captured array elements as
     /// pseudo-rows keyed by <c>"{fieldName}[{index}]"</c>. Uses the
     /// element's own Index field rather than list position so that
     /// any future sparse-capture mode (skip-null elements etc.) maps
@@ -2963,7 +2963,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
     }
 
-    /// <summary>Phase 31 — fan out captured inline value-type struct members
+    /// <summary>Fan out captured inline value-type struct members
     /// (Vector3 x/y/z, custom struct fields) as pseudo-rows keyed by
     /// <c>"{fieldName}.{memberName}"</c>, mirroring <see cref="ExpandArrayElements"/>.
     /// FieldOffset is the ABSOLUTE field offset (parent + member struct-relative
@@ -3017,7 +3017,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
     }
 
-    /// <summary>Phase 31 — flatten a field list to (dotted-name, leaf) pairs:
+    /// <summary>Flatten a field list to (dotted-name, leaf) pairs:
     /// every top-level field plus, recursively, each inline value-type struct
     /// member as <c>parent.member</c>. Lets the pivot / key-discovery engines
     /// score + select struct components (e.g. <c>_position.x</c>) the same way
@@ -3049,7 +3049,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
     }
 
-    /// <summary>Phase 31 — resolve a possibly-dotted field path
+    /// <summary>Resolve a possibly-dotted field path
     /// (<c>_position.x</c>) against a field list, descending into inline
     /// value-type struct members. Returns the rendered value, or null if any
     /// path segment is missing. A plain name resolves the top field.</summary>
@@ -3176,7 +3176,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
             return $"\"{f.StringValue}\"";
         if (!string.IsNullOrEmpty(f.Ptr))
             return $"ptr={f.Ptr}";
-        // Phase 31 — inline value-type struct (Vector3 etc.): render its
+        // Inline value-type struct (Vector3 etc.): render its
         // captured members as a tuple "(x, y, z)" so SPC / pivot / diff get a
         // meaningful comparable value instead of "(no value)". Checked before
         // the array branches (a struct field has Fields, never ArrayElements).

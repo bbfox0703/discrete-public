@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 29a — snapshotBegin / snapshotChunk / snapshotEnd smoke test.
+    SnapshotBegin / snapshotChunk / snapshotEnd smoke test.
 
 .DESCRIPTION
     Exercises the new "全抓" snapshot pipe RPCs end-to-end. The Phase

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 18a-3 — generate an AOB pattern from a method address.
+    Generate an AOB pattern from a method address.
 
 .DESCRIPTION
     Given an address (typically obtained from Test-FindMethodInstances.ps1),

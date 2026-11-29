@@ -3,9 +3,9 @@
 //! Strangler-style migration (see docs/rust-core.md): the C++ DLL stays the
 //! host, and self-contained pieces move here one at a time behind a C ABI.
 //!
-//! * Phase R0 — toolchain + FFI conventions (this crate's `ffi` module).
-//! * Phase R1 — the IL2CPP `global-metadata.dat` parser (`metadata`).
-//! * Phase R2 — pure algorithms: the AOB pattern builder (`aob`), the group
+//! * Toolchain + FFI conventions (this crate's `ffi` module).
+//! * The IL2CPP `global-metadata.dat` parser (`metadata`).
+//! * Pure algorithms: the AOB pattern builder (`aob`), the group
 //!   scan SDR matcher (`group_match`), the value-scan refine comparator
 //!   (`value`) and the IL2CPP static-field chain detector (`chain`, iced-x86).
 //!   Follow-up: the IL2CPP field-xref scan kernels (`xref`, sharing the

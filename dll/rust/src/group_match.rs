@@ -1,4 +1,4 @@
-//! Group-scan SDR matcher (Phase R2) — behaviourally identical port of the
+//! Group-scan SDR matcher — behaviourally identical port of the
 //! former header-only C++ in `dll/src/shared/GroupMatch.h` (removed when R2
 //! closed; git history, last in aae48d3).
 //!

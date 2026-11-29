@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Phase 29g — capture a managed-heap gcdump of the running DiscreteUI and
+  Capture a managed-heap gcdump of the running DiscreteUI and
   print a type-level retained-size breakdown of the memory suspects
   (System.String, Char[]/Byte[], Dictionary, SnapshotFieldValue,
   SnapshotFieldEntry, JsonDocument, ...).

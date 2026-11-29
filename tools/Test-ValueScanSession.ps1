@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Phase 27b — Begin / Refine / End session workflow smoke test.
+    Begin / Refine / End session workflow smoke test.
 
 .DESCRIPTION
     Exercises the CE-style First Scan + Next Scan loop:

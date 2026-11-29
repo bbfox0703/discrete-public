@@ -27,7 +27,7 @@ using UnityDumpUI.Core.Services.Export;
 namespace UnityDumpUI.ViewModels;
 
 /// <summary>
-/// Phase 19d-3 — which kind of editor control to render in the
+/// Which kind of editor control to render in the
 /// MethodCallWindow's Value column for a given parameter row.
 /// </summary>
 public enum MethodCallEditorKind
@@ -121,7 +121,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     public bool HasNoParams => Params.Count == 0;
 
     /// <summary>
-    /// Phase 22e — optional AOBMaker bridge. Wired post-construction
+    /// Optional AOBMaker bridge. Wired post-construction
     /// from the spawning site (MethodOverloadsWindow / MainWindow code-
     /// behind) so the existing 2 ctor call sites don't need to change
     /// signature. Bridge no-ops cleanly when AOBMaker / CE aren't running.
@@ -280,7 +280,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     private bool CanCall() => !IsBusy;
 
     /// <summary>
-    /// Phase 19d-3 — async post-construction hook. Probes every parameter
+    /// Async post-construction hook. Probes every parameter
     /// whose CLR type isn't a recognized primitive against <c>getEnumValues</c>
     /// so enum-typed params can flip from TextBox to ComboBox. Soft failures
     /// (class not found, class isn't an enum, Mono missing the required
@@ -405,7 +405,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
     };
 
     /// <summary>
-    /// Phase 22e — push the current MethodCallWindow inputs to CE's
+    /// Push the current MethodCallWindow inputs to CE's
     /// address list as an AA-script entry. End-user toggles the entry's
     /// checkbox to repeat the call. Generates the script via
     /// <see cref="CallMethodAaScriptGenerator"/> (which prepends the
@@ -690,7 +690,7 @@ public sealed partial class MethodCallParamRow : ObservableObject
         IsReference = !IsValueType(typeName);
         ValueText   = DefaultValueFor(typeName);
 
-        // Phase 19d-3: pick the matching editor up front for primitive
+        // Pick the matching editor up front for primitive
         // integer types. Enum-typed params start out as Text; the VM's
         // async enum probe flips them to Enum once getEnumValues lands.
         (NumericMinimum, NumericMaximum, EditorKind) = NumericRangeFor(typeName);
@@ -719,7 +719,7 @@ public sealed partial class MethodCallParamRow : ObservableObject
     [ObservableProperty]
     private bool _isNull;
 
-    // ---- Phase 19d-3 — smart-typed editor wiring -----------------------------
+    // ---- Smart-typed editor wiring -----------------------------
 
     /// <summary>Which control to render in the Value column for this row.</summary>
     [ObservableProperty]

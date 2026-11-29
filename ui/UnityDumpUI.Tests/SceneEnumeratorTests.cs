@@ -154,7 +154,7 @@ public class SceneEnumeratorTests
     [Fact]
     public async Task EnumerateGameObjects_CoreModuleNullThenMonolithic_FallsBackAndUsesMonolithicAssemblyDownstream()
     {
-        // Phase 20e — when Type.GetType("UnityEngine.GameObject,
+        // When Type.GetType("UnityEngine.GameObject,
         // UnityEngine.CoreModule") returns null (the legacy-Unity
         // monolithic case observed on 活俠傳 / Unity 2020.3.49f1 / Mono
         // x86), SceneEnumerator must fall back to

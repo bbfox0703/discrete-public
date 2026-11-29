@@ -106,13 +106,13 @@
   <sys:String x:Key="Inspector.NavigateHexTooltip">Open Cheat Engine's Memory View at this address (requires AOBMaker plugin)</sys:String>
   <sys:String x:Key="Inspector.NavigatePtrHexTooltip">Open Cheat Engine's Memory View at the address this pointer points to (requires AOBMaker plugin)</sys:String>
   <sys:String x:Key="Inspector.LookupAddressMenu">Find what's at this address…</sys:String>
-  <!-- Phase 21a — reverse-property lookup. Right-click any value-typed
+  <!-- Reverse-property lookup. Right-click any value-typed
        Inspector row to list this field's address + value across every live
        instance of the current target class. Bails with a soft error when
        the selected row crosses a pointer-traversal or collection-element
        ancestor (see InspectorFieldOffsetResolver). -->
   <sys:String x:Key="Inspector.ListFieldAcrossInstancesMenu">List this field across instances…</sys:String>
-  <!-- Phase 21b — Inspector field write-back. Right-click any value-typed
+  <!-- Inspector field write-back. Right-click any value-typed
        primitive leaf to overwrite its storage in the host process via the
        new setInstanceField RPC. Hidden / disabled for reference / value-
        struct / collection rows (those need GC-root marshaling, deferred). -->
@@ -121,7 +121,7 @@
   <!-- Snapshot capture window (capture config moved off the tab). -->
   <sys:String x:Key="Capture.Title">New snapshot — capture configuration</sys:String>
 
-  <!-- Phase 21b — Field write modal. -->
+  <!-- Field write modal. -->
   <sys:String x:Key="FieldWrite.Title">Write field value</sys:String>
   <sys:String x:Key="FieldWrite.FieldLabel">Field</sys:String>
   <sys:String x:Key="FieldWrite.TypeLabel">Type</sys:String>
@@ -132,7 +132,7 @@
   <sys:String x:Key="FieldWrite.CancelButton">Cancel</sys:String>
   <sys:String x:Key="FieldWrite.UnsupportedNote">This field's type isn't writable in v1. Reference types (System.String, object pointers), arrays/lists, and value-struct types like Vector3 are deferred to v2 — they need GC-root marshaling.</sys:String>
 
-  <!-- Phase 21a — Field-across-instances modal. -->
+  <!-- Field-across-instances modal. -->
   <sys:String x:Key="FieldAcross.Title">Field across live instances</sys:String>
   <sys:String x:Key="FieldAcross.HeaderLabel">Field</sys:String>
   <sys:String x:Key="FieldAcross.ClassLabel">Class</sys:String>
@@ -152,7 +152,7 @@
   <sys:String x:Key="FieldAcross.ValueFilterWatermark">substring match — e.g. 99, "Background", true</sys:String>
   <sys:String x:Key="FieldAcross.UnsupportedTitle">Reverse lookup not supported</sys:String>
 
-  <!-- Phase 28 — Field → Methods cross-reference (findFieldReferences modal). -->
+  <!-- Field → Methods cross-reference (findFieldReferences modal). -->
   <sys:String x:Key="FieldRefs.Title">Methods that touch this field</sys:String>
   <sys:String x:Key="FieldRefs.ClassLabel">Class</sys:String>
   <sys:String x:Key="FieldRefs.OffsetLabel">Offset</sys:String>
@@ -182,10 +182,10 @@
   <sys:String x:Key="Inspector.CallMethodOnInstanceMenu">Call method on this instance… (switch to Methods)</sys:String>
   <sys:String x:Key="Inspector.CopyInstanceAddressMenu">Copy address to clipboard</sys:String>
 
-  <!-- Phase 17c — Address Lookup tab (reverse address lookup; whatIsAt RPC). -->
+  <!-- Address Lookup tab (reverse address lookup; whatIsAt RPC). -->
   <sys:String x:Key="AddrLookup.Tab">Address Lookup</sys:String>
 
-  <!-- Phase 25 — cross-class symbol finder. -->
+  <!-- Cross-class symbol finder. -->
   <sys:String x:Key="SymbolFinder.Tab">Symbol Finder</sys:String>
   <sys:String x:Key="SymbolFinder.AssemblyLabel">Assembly</sys:String>
   <sys:String x:Key="SymbolFinder.SearchAllUserAssemblies">Search all user assemblies</sys:String>
@@ -208,7 +208,7 @@
   <sys:String x:Key="SymbolFinder.CopyClassMenu">Copy class name</sys:String>
   <sys:String x:Key="SymbolFinder.CopyMemberMenu">Copy member name</sys:String>
 
-  <!-- Phase 20b — Scene Explorer tab. -->
+  <!-- Scene Explorer tab. -->
   <sys:String x:Key="Scene.Tab">Scene</sys:String>
   <sys:String x:Key="Scene.PatternWatermark">name substring (leave empty for first N), e.g. Player</sys:String>
   <sys:String x:Key="Scene.LimitLabel">Limit</sys:String>
@@ -241,7 +241,7 @@
   <sys:String x:Key="AddrLookup.ScannedLabel">Scan:</sys:String>
   <sys:String x:Key="AddrLookup.InspectInstance">Inspect this instance</sys:String>
   <sys:String x:Key="AddrLookup.CopyInstance">Copy instance address</sys:String>
-  <!-- Phase 22e: push lookup result to CE's address list. -->
+  <!-- Push lookup result to CE's address list. -->
   <sys:String x:Key="AddrLookup.SendToCe">Send to CE Table…</sys:String>
   <sys:String x:Key="AddrLookup.SendToCeTooltip">Push the resolved instance pointer + field offsets to the open CE table as a parent AA-script entry plus child memory records. Requires "Load Discrete Bridge" enabled in CE.</sys:String>
   <sys:String x:Key="AddrLookup.NoResult">No managed instance found in the scanned window. Try raising the backward scan, or check the address is from a live heap-resident object.</sys:String>
@@ -256,7 +256,7 @@
   <sys:String x:Key="Conn.OpenLogFolder">📂 Open Logs</sys:String>
   <sys:String x:Key="Conn.ToolsMenu">Tools ▾</sys:String>
 
-  <!-- Phase 22d: Tools menu — AOBMaker-backed CT mutation entries. -->
+  <!-- Tools menu — AOBMaker-backed CT mutation entries. -->
   <sys:String x:Key="Tools.InjectDiscreteBridge">Inject Discrete Bridge into CE Table…</sys:String>
   <sys:String x:Key="Tools.InjectDiscreteBridgeTooltip">Push the core bridge (utils.lua + unity_dump.lua → inject the backend DLL + start the pipe) and a "Load Discrete Bridge" AA-script entry into the currently-open CE table via the AOBMaker plugin pipe. Other lua helpers are embedded automatically when you use a "Send to CE Table" / "Create AA" action. Cheat Engine must be running with the AOBMaker plugin loaded; an empty table is fine. Ship the backend DLLs (Discrete-Mono.dll / Discrete-IL2CPP.dll / Discrete-Mono-x86.dll) next to your .CT.</sys:String>
   <sys:String x:Key="Tools.AobMakerStatusLabel">AOBMaker DLL plugin:</sys:String>
@@ -278,7 +278,7 @@
   <sys:String x:Key="Tools.ExportIl2cppHeader">Export il2cpp.h (whole game)…</sys:String>
   <sys:String x:Key="Tools.ExportIl2cppHeaderTooltip">IL2CPP only. Walks every user assembly and emits one big C header (.h) with field layouts + offset comments for each class. Each class also gets a trailing comment block of method AOT addresses for the disassembler. Equivalent to Il2CppDumper's il2cpp.h, but with real method addresses inline (Il2CppDumper only emits RVAs in dump.cs). Can take several seconds on large games (Heroes / Songs of Silence: ~20-40s).</sys:String>
 
-  <!-- Proxy Deploy window (Phase 12c, redesigned to UE5CEDumper-style
+  <!-- Proxy Deploy window (redesigned to UE5CEDumper-style
        multi-select bulk panel). -->
   <sys:String x:Key="Deploy.Title">Proxy DLL Deploy</sys:String>
   <sys:String x:Key="Deploy.FilterWatermark">filter (name or path)…</sys:String>
@@ -326,7 +326,7 @@
   <sys:String x:Key="Handshake.Build">Build</sys:String>
   <sys:String x:Key="Handshake.Protocol">Protocol</sys:String>
 
-  <!-- Phase 18c / 19d — Methods grid context menu + Method Overloads modal. -->
+  <!-- Methods grid context menu + Method Overloads modal. -->
   <sys:String x:Key="Browser.MethodFindOverloadsMenu">Find overloads…</sys:String>
   <sys:String x:Key="Browser.MethodCallMethodMenu">Call method… (pick overload)</sys:String>
   <sys:String x:Key="Browser.MethodGotoAddressMenu">Go to method address in CE (JIT if needed)</sys:String>
@@ -362,7 +362,7 @@
   <sys:String x:Key="MethodOverloads.CreateMonoSymbolInCe">Push register to CE ★</sys:String>
   <sys:String x:Key="MethodOverloads.CreateMonoSymbolInCeTooltip">RECOMMENDED. Push the relaunch + update-safe signature-match register AA into CE's address list via AOBMaker. Re-resolves the real address each enable via CE's Active Mono features — works on Mono AND IL2CPP, no hardcoded address.</sys:String>
 
-  <!-- Phase 19d — Call Method dialog -->
+  <!-- Call Method dialog -->
   <sys:String x:Key="MethodCall.Title">Call method</sys:String>
   <sys:String x:Key="MethodCall.ClassLabel">Class</sys:String>
   <sys:String x:Key="MethodCall.MethodLabel">Method</sys:String>
@@ -379,7 +379,7 @@
   <sys:String x:Key="MethodCall.NoParams">(no parameters)</sys:String>
   <sys:String x:Key="MethodCall.CallButton">Call</sys:String>
   <sys:String x:Key="MethodCall.CloseButton">Close</sys:String>
-  <!-- Phase 22e: Send-to-CE button. Only visible when an AOBMaker bridge
+  <!-- Send-to-CE button. Only visible when an AOBMaker bridge
        is wired (i.e. CE is open with the plugin loaded). -->
   <sys:String x:Key="MethodCall.SendToCeButton">Send to CE Table…</sys:String>
   <sys:String x:Key="MethodCall.SendToCeTooltip">Push the current method-call inputs to the open CE table as an AA-script entry. End-user toggles the entry's checkbox to repeat the call. Requires "Load Discrete Bridge" enabled in CE.</sys:String>

@@ -1537,7 +1537,7 @@ public sealed class PlayerLocator
             try
             {
                 // aliveOnly drops destroyed Unity shells, sane drops torn
-                // objects (Phase 32) — both cut the heap-scan false positives
+                // objects — both cut the heap-scan false positives
                 // that would otherwise crash the get_transform probe. limit:5
                 // (one past the accept gate's upper bound) so a shared/NPC class
                 // with many instances reports count>4 and is rejected — the DLL

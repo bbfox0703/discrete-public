@@ -1,8 +1,8 @@
 // ExportCancellationAndBrowserChainTests.cs — regression tests for:
-//   * E-M1: CE XML (live + template) and CSX exporters must propagate
+//   * CE XML (live + template) and CSX exporters must propagate
 //           OperationCanceledException instead of swallowing it and returning
 //           truncated output; non-cancellation RPC faults still degrade gracefully.
-//   * E-M6: AssemblyBrowserViewModel must clear _currentChain immediately when
+//   * AssemblyBrowserViewModel must clear _currentChain immediately when
 //           SelectedClass changes and refuse CanExport until the matching class
 //           chain finishes loading.
 
@@ -139,7 +139,7 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
         },
     };
 
-    // ---- E-M1: Cancellation propagation across exporters ------------------
+    // ---- Cancellation propagation across exporters ------------------
 
     [Theory]
     [InlineData(nameof(ILiveExportSource.WalkInstanceAsync))]
@@ -278,7 +278,7 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
         Assert.Null(await adapter.GetKeepForegroundAsync(ct));
     }
 
-    // ---- E-M6: AssemblyBrowserViewModel stale _currentChain prevention ----
+    // ---- AssemblyBrowserViewModel stale _currentChain prevention ----
 
     [Fact]
     public void AssemblyBrowser_SwitchingSelectedClass_ClearsChainAndDisablesExportsUntilLoaded()
@@ -301,7 +301,7 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
         Assert.True(vm.ExportCsxCommand.CanExecute(null));
         Assert.True(vm.ExportSdkHeaderCommand.CanExecute(null));
 
-        // E-M6: switching to ClassB MUST clear _currentChain immediately and
+        // Switching to ClassB MUST clear _currentChain immediately and
         // disable every export command until ClassB's own getClassInfo finishes.
         vm.SelectedClass = new ClassItem("Game", "ClassB", 0x02000002);
         Assert.Equal(0, vm.CurrentChainCountForTest);

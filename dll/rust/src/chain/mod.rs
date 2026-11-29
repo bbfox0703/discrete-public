@@ -1,4 +1,4 @@
-//! IL2CPP static-field chain detector (Phase R2) — port of
+//! IL2CPP static-field chain detector — port of
 //! `dll/src/il2cpp/IL2CPPChainDetector.cpp`, with Zydis replaced by iced-x86.
 //!
 //! Recognises the 2-hop class-pointer indirection IL2CPP AOT code uses when it

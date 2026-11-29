@@ -57,7 +57,7 @@
 --   findOverloads(asm, ns, class, method, sigMatch?) -> { matches[], count }
 --       wraps findMethodInstances; useful to prep a signatureMatch.
 --
---   -- Phase 21b — Inspector field write-back (primitives + raw address).
+--   -- Inspector field write-back (primitives + raw address).
 --   setField(fieldAddr, wireType, value)                     -> result
 --   setInstanceField(instanceAddr, fieldOffset, wireType, value) -> result
 --       result = { ok, address, fieldOffset, fieldAddress, type, written, error, ... }
@@ -873,7 +873,7 @@ function prettyPrint(r)
     return r
 end
 
--- ---------- Phase 21b — Inspector field write-back ---------------------
+-- ---------- Inspector field write-back ---------------------
 --
 -- setField / setInstanceField wrap the new setInstanceField pipe RPC
 -- (spec: docs/pipe-protocol.md §"setInstanceField"). Inverse of the

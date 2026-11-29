@@ -170,7 +170,7 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
     private async Task InstallSelectedAsync()
     {
         ProxyKind kind = DefaultKindWinmm ? ProxyKind.Winmm : ProxyKind.Version;
-        // A-L17: Act ONLY on currently visible (FilteredGames) rows so hidden
+        // Act ONLY on currently visible (FilteredGames) rows so hidden
         // rows selected before changing the filter are never modified silently.
         await RunBulkAsync("Install", row => _installer
             .InstallAsync(row.ExePath, kind, default),
@@ -185,7 +185,7 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
         // fallback. After the version-stamping work most rows live in
         // DeployedCurrent / DeployedOutdated — earlier code checked only
         // ProxyDeployStatus.Deployed and silently skipped them all.
-        // A-L17: Scope selection-based bulk ops to visible FilteredGames rows.
+        // Scope selection-based bulk ops to visible FilteredGames rows.
         await RunBulkAsync("Uninstall", row => _installer
             .UninstallAsync(row.ExePath, default),
             row => row.IsSelected && IsDeployed(row),
@@ -245,8 +245,8 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
         {
             // Snapshot the row list before awaiting any IO so a concurrent
             // collection mutation can never throw InvalidOperationException
-            // mid-foreach (A-M10). Selection-driven ops snapshot FilteredGames
-            // so filter-hidden rows are never modified unexpectedly (A-L17).
+            // mid-foreach. Selection-driven ops snapshot FilteredGames
+            // so filter-hidden rows are never modified unexpectedly.
             var snapshot = useFiltered ? FilteredGames.ToList() : Games.ToList();
             foreach (ProxyGameRow row in snapshot)
             {
@@ -355,7 +355,7 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
             r.PropertyChanged -= OnRowPropertyChanged;
     }
 
-    /// <summary>A-L17: Cancel any active library scan and release row handlers.</summary>
+    /// <summary>Cancel any active library scan and release row handlers.</summary>
     public void Dispose()
     {
         CancellationTokenSource? cts = Interlocked.Exchange(ref _scanCts, null);

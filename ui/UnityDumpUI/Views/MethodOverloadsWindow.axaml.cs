@@ -63,7 +63,7 @@ public partial class MethodOverloadsWindow : Window
         };
 
     /// <summary>
-    /// Phase 19d — open the MethodCallWindow seeded from the right-clicked
+    /// Open the MethodCallWindow seeded from the right-clicked
     /// row. Constructs a MethodCallViewModel from the row's signature info
     /// (paramTypes / paramNames / returnType / isStatic) and shows it as a
     /// modal owned by this window.
@@ -81,7 +81,7 @@ public partial class MethodOverloadsWindow : Window
         // exists, prompting the user to refine.
         string sigMatch = string.IsNullOrEmpty(row.Signature) ? "()" : row.Signature;
 
-        // Phase 19d-2: pre-fill the Instance address textbox from
+        // Pre-fill the Instance address textbox from
         // DefaultInstanceAddress (typically the Inspector's currently-
         // selected instance, threaded in by MainWindow.axaml.cs when the
         // browser's selected class matches the inspector's target). Static
@@ -102,7 +102,7 @@ public partial class MethodOverloadsWindow : Window
             returnType:       row.ReturnType ?? "System.Void",
             isStatic:         row.IsStatic,
             defaultInstanceAddress: parentVm.DefaultInstanceAddress);
-        // Phase 22e: thread the same AOBMaker bridge through so the
+        // Thread the same AOBMaker bridge through so the
         // MethodCallWindow's "Send to CE Table" button reaches the
         // session-wide instance. Same-pipe-client lifetime as the
         // overloads window's own Create-AA command.

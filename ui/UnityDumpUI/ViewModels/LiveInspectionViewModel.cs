@@ -6,7 +6,7 @@
 //   3. SelectedInstance cascade              — walkInstance decodes top-level fields.
 //   4. AutoRefreshIntervalMs                 — re-walks at 250 ms / 1 s.
 //
-// Phase 11.5 (this revision): the field grid is now a *hierarchical* view.
+// The field grid is now a *hierarchical* view.
 // Pointer-to-class fields and array/List<T> fields can be expanded inline; the
 // children load lazily via walkInstance / walkArray and are inserted as
 // indented siblings underneath the parent. Replaces the separate "Array
@@ -17,7 +17,7 @@
 // effective address — pointer fields use the dereferenced child address,
 // array slots use the slot's data address, top-level rows use the instance
 // address. Both copy paths reuse CeXmlExporter.RenderAsync's live-data path
-// (Phase 10f), so the absolute-rooted output is identical to the right-click
+//, so the absolute-rooted output is identical to the right-click
 // "Copy CE XML" on the assembly browser.
 //
 // AOT mandate matches Phase 8: CommunityToolkit.Mvvm source-gen only, no
@@ -548,7 +548,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     [ObservableProperty] private int _instanceLimit = 256;
 
-    // Phase 32 — false-positive reduction for findInstances.
+    // False-positive reduction for findInstances.
     // AliveOnly drops destroyed Unity shells (m_CachedPtr == 0). FieldFilterJson
     // is the generic per-class predicate engine: a JSON array of
     // {offset,type,op,value} (e.g. [{"offset":1532,"type":"System.Int32",
@@ -2100,7 +2100,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         }
     }
 
-    /// <summary>Phase 29e-8 — tree-aware AOT-safe column sort. Avalonia's
+    /// <summary>Tree-aware AOT-safe column sort. Avalonia's
     /// built-in DataGrid sort is reflection-based (no-op under Native AOT)
     /// AND flat — it would scramble the parent/child adjacency that the
     /// expand/collapse machinery relies on. Instead we sort each sibling
@@ -2249,7 +2249,7 @@ public sealed class WalkedFieldActions
 /// </summary>
 public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldNode
 {
-    // Phase 21a — adapter for the offset resolver in Core. Cumulative-offset
+    // Adapter for the offset resolver in Core. Cumulative-offset
     // resolution needs a parent-chain walk; the resolver lives in Core (so it
     // can be unit-tested offline), and Core can't see this UI type — hence
     // the interface seam. ParentNode forwards to the existing Parent field
@@ -2371,7 +2371,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     [RelayCommand]
     private Task ToggleAsync() => _actions?.Toggle?.Invoke(this) ?? Task.CompletedTask;
 
-    // ---------- Per-row action commands (Phase 11.6) ---------------------
+    // ---------- Per-row action commands ---------------------
 
     /// <summary>True when the field has a readable storage address — drives
     /// the addr / HEX button IsEnabled bindings.</summary>

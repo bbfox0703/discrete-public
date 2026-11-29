@@ -267,7 +267,7 @@ public class BootstrapAaScriptGeneratorTests
     [Fact]
     public void Build_SmokeHandshake_UsesBoundedTimeoutPipeRpcRawUnderPcall()
     {
-        // E-M4: bootstrap smoke handshake must go through U.pipeRpcRaw with a
+        // Bootstrap smoke handshake must go through U.pipeRpcRaw with a
         // finite timeout (5000 ms) wrapped in pcall so a stalled DLL cannot freeze
         // CE's GUI thread on table load.
         string script = BootstrapAaScriptGenerator.Build();
@@ -280,7 +280,7 @@ public class BootstrapAaScriptGeneratorTests
     [Fact]
     public void Build_Disable_ChecksDiscreteShutdownReturnAndFlagsHadError()
     {
-        // E-L8: [DISABLE] must check pcall(discreteShutdown)'s ok and return value
+        // [DISABLE] must check pcall(discreteShutdown)'s ok and return value
         // and set _G.DISCRETE_HAD_ERROR = true on failure so Lua Engine stays open.
         string script = BootstrapAaScriptGenerator.Build();
         int disableIdx = script.IndexOf("[DISABLE]", StringComparison.Ordinal);

@@ -279,7 +279,7 @@ public static class PivotEngine
         return results;
     }
 
-    /// <summary>Phase 31 — render a key/value field name, supporting dotted
+    /// <summary>Render a key/value field name, supporting dotted
     /// struct-component paths (<c>_position.x</c>). Plain names use the fast
     /// per-instance top-level map; dotted names descend into struct members.
     /// Returns null when the field / member is absent.</summary>

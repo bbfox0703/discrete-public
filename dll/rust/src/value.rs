@@ -1,4 +1,4 @@
-//! Value-scan refine comparator (Phase R2) — behaviourally identical port of
+//! Value-scan refine comparator — behaviourally identical port of
 //! `dll/src/shared/ValueRefine.cpp` (`Discrete::ValueRefine::
 //! CompareCandidateForRefine`), the "Next Scan" filter shared by both
 //! backends' `scanFieldValue` and group-scan handlers.

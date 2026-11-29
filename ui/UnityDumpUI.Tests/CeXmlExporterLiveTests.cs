@@ -259,7 +259,7 @@ public class CeXmlExporterLiveTests
     [Fact]
     public async Task RenderLive_EngineInternalTypes_NotRecursed()
     {
-        // Phase 31-6 — a deep Copy-CE-XML walk must NOT recurse into Unity DOTS
+        // A deep Copy-CE-XML walk must NOT recurse into Unity DOTS
         // / native / pointer types (the recursion that exploded into the ECS
         // graph and CTD'd Core Keeper). They appear as watchable pointer leaves
         // but their children are never walked. Gameplay fields still recurse.
@@ -1050,7 +1050,7 @@ public class CeXmlExporterLiveTests
     [Fact]
     public async Task RenderLive_Dictionary_MissingPairIndex_FallsBackToPointerLeaf()
     {
-        // E-L11: older DLL responses without per-pair `index` must fall back to a
+        // Older DLL responses without per-pair `index` must fall back to a
         // pointer leaf rather than stacking every pair onto Entry[0].
         const string baseAddr = "0x000000000000B900";
         var live = new FakeLive();

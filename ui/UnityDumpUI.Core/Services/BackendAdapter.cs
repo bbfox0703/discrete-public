@@ -391,7 +391,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// Phase 28 — Field → Methods cross-reference. Inverse of
+    /// Field → Methods cross-reference. Inverse of
     /// <see cref="SearchSymbolsAsync(string,string,IReadOnlyList{string}?,int?,bool,CancellationToken)"/>:
     /// given the FQN of a Unity field, list every method that reads
     /// and/or writes it. Mono walks IL bytecode (exact, no false
@@ -549,7 +549,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     // -----------------------------------------------------------------------
-    // Phase 9 — live inspection.
+    // Live inspection.
     // -----------------------------------------------------------------------
 
     /// <summary>
@@ -569,7 +569,7 @@ public sealed class BackendAdapter : ILiveExportSource
             ["name"]      = Str(name),
         };
         if (limit is int l) args["limit"] = Int(l);
-        // Phase 32 — generic false-positive reduction. aliveOnly drops destroyed
+        // Generic false-positive reduction. aliveOnly drops destroyed
         // Unity shells (m_CachedPtr == 0); sane drops stale/torn objects (any
         // managed reference field holding garbage); fieldFilter is the per-class
         // predicate engine (a JSON array of {offset,type,op,value}). Parsing the
@@ -1005,7 +1005,7 @@ public sealed class BackendAdapter : ILiveExportSource
         JsonSerializer.SerializeToElement(value, ProtocolJsonContext.Default.Double);
 
     // -----------------------------------------------------------------------
-    // Phase 27 — Unity-aware value search.
+    // Unity-aware value search.
     // -----------------------------------------------------------------------
 
     /// <summary>
@@ -1059,7 +1059,7 @@ public sealed class BackendAdapter : ILiveExportSource
     /// free, so we prefer sending <c>cancelScan</c> on the already-open
     /// interactive <c>_pipe</c> (waiting briefly on its gate without tearing it
     /// down) — avoiding a short-lived extra connection and its server-side
-    /// disconnect GC hook (C-L8). Falls back to a short-lived connection in
+    /// disconnect GC hook. Falls back to a short-lived connection in
     /// single-pipe mode or if <c>_pipe</c> is busy/disconnected. Best-effort —
     /// failures are swallowed.</summary>
     public async Task CancelScanAsync(CancellationToken ct = default)
@@ -1256,7 +1256,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     // -----------------------------------------------------------------------
-    // Phase 29 — Snapshot & Diff.
+    // Snapshot & Diff.
     // -----------------------------------------------------------------------
 
     /// <summary>
@@ -1295,12 +1295,12 @@ public sealed class BackendAdapter : ILiveExportSource
         }
         if (instanceCap.HasValue) args["instanceCap"] = Int(instanceCap.Value);
         if (arrayCap.HasValue)    args["arrayCap"]    = Int(arrayCap.Value);
-        // Phase 30a — total decoded-instance budget (0 = unlimited). Bounds
+        // Total decoded-instance budget (0 = unlimited). Bounds
         // decode time + memory; the DLL sorts the plan low-population-first so
         // truncation drops high-population noise classes.
         if (instanceDecodeBudget.HasValue) args["instanceDecodeBudget"] = Int(instanceDecodeBudget.Value);
         if (includeSystemAssemblies) args["includeSystemAssemblies"] = Bool(true);
-        // Phase 29f (Layer B) — reference-array element inner-field capture.
+        // Reference-array element inner-field capture.
         if (arrayElementFields) args["arrayElementFields"] = Bool(true);
         if (elementFieldCap.HasValue) args["elementFieldCap"] = Int(elementFieldCap.Value);
         if (arrayElementTargets is { Count: > 0 })
@@ -1332,7 +1332,7 @@ public sealed class BackendAdapter : ILiveExportSource
         };
         if (limit.HasValue) args["limit"] = Int(limit.Value);
 
-        // C-L8: Capture per-call telemetry atomically inside PipeClient's
+        // Capture per-call telemetry atomically inside PipeClient's
         // single-flight gate rather than reading mutable instance properties
         // after the call returns (prevents interleaving races on shared pipes).
         var (env, telemetry) = await PipeFor(PipeCommands.SnapshotChunk).SendWithTelemetryAsync(
@@ -1343,7 +1343,7 @@ public sealed class BackendAdapter : ILiveExportSource
         result.ReadMs        = telemetry.ReadMs;
         result.ParseMs       = telemetry.ParseMs;
         result.ResponseChars = telemetry.ResponseChars;
-        // Phase 30a — re-expand the deduped wire (schema-once + per-instance value
+        // Re-expand the deduped wire (schema-once + per-instance value
         // arrays) back into the inline SnapshotFieldEntry model the rest of the UI
         // + SQLite expect. No-op for old (non-deduped) chunks.
         // Phase 30d telemetry — time the re-expansion so the capture summary can

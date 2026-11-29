@@ -19,7 +19,7 @@ public partial class MethodCallWindow : Window
     {
         DataContext = vm;
 
-        // Phase 19d-3: kick off async enum probes (one getEnumValues
+        // Kick off async enum probes (one getEnumValues
         // round-trip per non-primitive param) once the window is shown.
         // Failures are surfaced via the VM's logger; rows stay on TextBox.
         Opened += async (_, _) =>

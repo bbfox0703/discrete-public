@@ -146,7 +146,7 @@ public interface IAobMakerBridge
     Task<bool> NavigateDisassemblerAsync(string hexAddress, CancellationToken ct = default);
 
     /// <summary>
-    /// Phase 18c — push a complete AA script (ENABLE/DISABLE pair) into
+    /// Push a complete AA script (ENABLE/DISABLE pair) into
     /// CE's address list as a new memory record of type vtAutoAssembler.
     /// CE plugin runs <c>al.createMemoryRecord()</c> + sets
     /// <c>mr.Script = [==[…]==]</c> on a synchronize callback.
@@ -159,7 +159,7 @@ public interface IAobMakerBridge
                                    CancellationToken ct = default);
 
     /// <summary>
-    /// Phase 22a — push a primitive memory record (byte/word/dword/qword/
+    /// Push a primitive memory record (byte/word/dword/qword/
     /// single/double/string/byteArray/binary) into CE's address list.
     /// Used by Phase 21 field write-back exposure.
     /// </summary>
@@ -172,7 +172,7 @@ public interface IAobMakerBridge
                                        CancellationToken ct = default);
 
     /// <summary>
-    /// Phase 22a — push one parent AA script with N pointer-chain child
+    /// Push one parent AA script with N pointer-chain child
     /// memory records under it. Used for Phase 17 Address Lookup hand-off
     /// ("register the instance pointer + expose each field as a child
     /// dereference").
@@ -189,7 +189,7 @@ public interface IAobMakerBridge
                                               CancellationToken ct = default);
 
     /// <summary>
-    /// Phase 22a — embed a UTF-8 file into the currently-open CE table's
+    /// Embed a UTF-8 file into the currently-open CE table's
     /// <c>&lt;Files&gt;</c> section. The CE plugin internally runs
     /// <c>findTableFile</c> (delete-if-exists) → <c>createTableFile</c> →
     /// <c>Stream.copyFrom(createStringStream(content))</c> → <c>Stream.Size</c>

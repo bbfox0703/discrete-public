@@ -370,9 +370,9 @@ public class AobAaScriptGeneratorTests
     [Fact]
     public void Build_DisableLuaBlock_ResetsHadErrorFlag_AndBridgeGuardUsesError()
     {
-        // E-L1: [DISABLE] {$lua} must reset _G.DISCRETE_HAD_ERROR = false so a
+        // [DISABLE] {$lua} must reset _G.DISCRETE_HAD_ERROR = false so a
         // prior failed [ENABLE] does not keep CE's Lua Engine open on disable.
-        // E-L2: Mono JIT precondition failure must call error() so CE rejects
+        // Mono JIT precondition failure must call error() so CE rejects
         // ticking the checkbox enabled.
         string s = AobAaScriptGenerator.Build(new[] { MonoJitOverload() });
 

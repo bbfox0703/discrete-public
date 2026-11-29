@@ -124,7 +124,7 @@ try {
         }
     }
 
-    # ---- 8. findMethodInstances Mathf.Abs (Phase 18) ------------------
+    # ---- 8. findMethodInstances Mathf.Abs ------------------
     Section 'findMethodInstances UnityEngine.Mathf.Abs'
     $meth = Send-Cmd 'findMethodInstances' @{ assembly = 'UnityEngine.CoreModule'; namespace = 'UnityEngine'; name = 'Mathf'; method = 'Abs' }
     if ($meth.error) {
@@ -136,7 +136,7 @@ try {
         }
     }
 
-    # ---- 9. callMethod Mathf.Abs(int:-7) (Phase 19) -------------------
+    # ---- 9. callMethod Mathf.Abs(int:-7) -------------------
     Section 'callMethod UnityEngine.Mathf.Abs(System.Int32)'
     $call = Send-Cmd 'callMethod' @{
         assembly       = 'UnityEngine.CoreModule'

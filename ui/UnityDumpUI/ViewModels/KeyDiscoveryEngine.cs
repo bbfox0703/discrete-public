@@ -128,7 +128,7 @@ public static class KeyDiscoveryEngine
             foreach (var fields in FieldSetsOf(query, query.Snapshots[s]))
             {
                 instanceCount[s]++;
-                // Phase 31 — flatten so inline value-type struct components
+                // Flatten so inline value-type struct components
                 // (e.g. _position.x) are scored as key candidates too.
                 foreach (var (name, leaf) in SnapshotEnvelope.EnumerateFlatFields(fields))
                 {

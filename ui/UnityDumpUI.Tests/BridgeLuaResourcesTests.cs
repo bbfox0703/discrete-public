@@ -197,7 +197,7 @@ public class BridgeLuaResourcesTests
         Assert.Contains("reinitializeSymbolhandler", content);
         Assert.Contains("raw:match(\"([^\\\\/]+)$\")", content);
 
-        // E-L9: both public entry points reset DISCRETE_HAD_ERROR; teardown does not call _ensureDir
+        // Both public entry points reset DISCRETE_HAD_ERROR; teardown does not call _ensureDir
         int bootstrapIdx = content.IndexOf("function bootstrap()", StringComparison.Ordinal);
         int teardownIdx  = content.IndexOf("function teardown()",  StringComparison.Ordinal);
         Assert.True(bootstrapIdx >= 0 && teardownIdx > bootstrapIdx);
@@ -254,7 +254,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void UnityInvoke_ScalesRpcTimeout_WithMainThreadTimeoutMs()
     {
-        // E-M4: callMethod with main_thread=true must grant mainThreadTimeoutMs + headroom
+        // CallMethod with main_thread=true must grant mainThreadTimeoutMs + headroom
         // (and clamp main_thread_timeout_ms to [1, 60000]) so legitimate main-thread
         // waits don't spuriously time out on the Lua side while stalled games still abort.
         string content = BridgeLuaResources.Read("unity_invoke.lua");
@@ -268,7 +268,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void LuaErrorPaths_AlwaysUseUnconditionalErr_AndRejectAmbiguousSigFilter()
     {
-        // E-L8: per docs/lua-logging.md, errors must ALWAYS print (never DEBUG-gated
+        // Per docs/lua-logging.md, errors must ALWAYS print (never DEBUG-gated
         // warn) and set DISCRETE_HAD_ERROR. Verify both unity_dump.lua's
         // discreteShutdown failure and unity_symbols.lua's ambiguous sigFilter path.
         string dump = BridgeLuaResources.Read("unity_dump.lua");
@@ -286,7 +286,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void LuaJsonCodecs_HandleSurrogatePairs_ControlEscapes_AndNonFiniteNumbers()
     {
-        // E-L7: both unity_symbols.lua and unity_invoke.lua must decode UTF-16
+        // Both unity_symbols.lua and unity_invoke.lua must decode UTF-16
         // surrogate pairs into 4-byte UTF-8 (never CESU-8), escape backslashes/
         // control chars in outgoing requests, and encode NaN/Infinity as JSON null.
         foreach (string file in new[] { "unity_symbols.lua", "unity_invoke.lua" })

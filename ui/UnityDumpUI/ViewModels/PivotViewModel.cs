@@ -1510,7 +1510,7 @@ public sealed partial class PivotViewModel : ObservableObject
         RefreshKnownFieldNamesForClass();
     }
 
-    /// <summary>Phase 29e-7 — pull the distinct class / assembly list
+    /// <summary>Pull the distinct class / assembly list
     /// from the open per-game DB (no blob hydration) and refresh the
     /// autocomplete. Wired to run right after the DB opens on connect,
     /// so the Class FQN + Assembly boxes suggest names immediately —
@@ -1535,7 +1535,7 @@ public sealed partial class PivotViewModel : ObservableObject
                     if (!SnapshotEnvelope.ClassFqnEquals(fqn, ClassFqn)) continue;
                     if (c.Instances is not null)
                     {
-                        // Phase 31 — EnumerateFlatFields also surfaces inline
+                        // EnumerateFlatFields also surfaces inline
                         // struct components (_position.x) as pickable fields.
                         foreach (var inst in c.Instances)
                             foreach (var (name, _) in SnapshotEnvelope.EnumerateFlatFields(inst.Fields))

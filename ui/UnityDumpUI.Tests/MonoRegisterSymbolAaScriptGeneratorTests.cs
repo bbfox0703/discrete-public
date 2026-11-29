@@ -105,7 +105,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
         Assert.Contains("ss.destroy()", s);
         Assert.Contains("chunk()", s);
 
-        // Missing-file path must abort via error() (E-L2) so CE rejects enabling
+        // Missing-file path must abort via error() so CE rejects enabling
         // the entry instead of ticking the checkbox as enabled.
         Assert.Contains("error('[Discrete] mono_registersymbol_helpers.lua missing from CT", s);
         Assert.Contains("Inject Discrete Bridge", s);
@@ -118,7 +118,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
         var ov = MonoOverload(paramTypes: new[] { "System.Int32" });
         string s = MonoRegisterSymbolAaScriptGenerator.Build(new[] { ov });
 
-        // E-M5: exact positional call shape (symbol, ns, class, method, paramTypes).
+        // Exact positional call shape (symbol, ns, class, method, paramTypes).
         // The runtime JIT-resolves the real address at enable → relaunch-safe.
         // No hardcoded address; no unordered substring-bag BySignatureMatch.
         Assert.Contains(
@@ -137,7 +137,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
     [Fact]
     public void Build_SwappedAndRepeatedParamOverloads_PreserveExactOrderAndCount()
     {
-        // E-M5: overloads with identical token sets (Int32, String) vs
+        // Overloads with identical token sets (Int32, String) vs
         // (String, Int32) and repeated types (Int32) vs (Int32, Int32) are
         // unambiguously distinguished by discrete_mono_registerSymbolEx's exact
         // count + positional match.

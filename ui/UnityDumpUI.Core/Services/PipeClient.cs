@@ -8,7 +8,7 @@
 // correlates every response by `id` (mismatches tear down the connection so
 // subsequent callers reconnect cleanly instead of drifting out of sync).
 //
-// Phase 14a: surfaces pipe teardown to subscribers via the
+// Surfaces pipe teardown to subscribers via the
 // <see cref="Disconnected"/> event. When the target game exits, the next
 // SendAsync read returns null / throws IOException; the client catches it,
 // disposes streams, raises Disconnected, and rethrows as
@@ -26,7 +26,7 @@ using System.Threading.Tasks;
 
 namespace UnityDumpUI.Core.Services;
 
-/// <summary>C-L8: Per-call round-trip telemetry returned directly alongside
+/// <summary>Per-call round-trip telemetry returned directly alongside
 /// the RPC envelope so concurrent callers on a shared <see cref="PipeClient"/>
 /// never race on mutable instance properties.</summary>
 public readonly record struct RpcTelemetry(long ReadMs, long ParseMs, int ResponseChars);
@@ -184,7 +184,7 @@ public sealed class PipeClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// C-L8: Send a typed request and return both the parsed envelope and this
+    /// Send a typed request and return both the parsed envelope and this
     /// specific call's <see cref="RpcTelemetry"/> captured inside the
     /// single-flight <c>_gate</c>, avoiding any race with another caller
     /// interleaving before the properties are read.
@@ -302,7 +302,7 @@ public sealed class PipeClient : IAsyncDisposable
             {
                 throw new PipeProtocolException("Empty response envelope.");
             }
-            // C-M2: JSON-RPC allows `"id": null` on parse / framing / fallback
+            // JSON-RPC allows `"id": null` on parse / framing / fallback
             // error envelopes (e.g. -32700 / -32600 / -32603). Surface the
             // server's real error instead of treating null id as a mismatch.
             if (envelope.Id is null && envelope.Error is not null)
@@ -312,7 +312,7 @@ public sealed class PipeClient : IAsyncDisposable
             }
             if (envelope.Id != id)
             {
-                // C-M2: an out-of-sync response id means the stream is desynchronized;
+                // An out-of-sync response id means the stream is desynchronized;
                 // tear down the pipe and fire Disconnected so callers reconnect cleanly
                 // instead of failing every subsequent request with id mismatch.
                 string got = envelope.Id?.ToString() ?? "null";
@@ -359,7 +359,7 @@ public sealed class PipeClient : IAsyncDisposable
     /// Aborts the underlying <see cref="NamedPipeClientStream"/> BEFORE
     /// acquiring <c>_gate</c> so any in-flight <see cref="SendAsync"/> blocked
     /// on a stalled server handler wakes up immediately instead of deadlocking
-    /// Disconnect / app shutdown (C-M3).
+    /// Disconnect / app shutdown.
     /// </summary>
     public async Task DisconnectAsync()
     {

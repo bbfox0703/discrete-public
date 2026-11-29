@@ -112,7 +112,7 @@
               CanUserResizeColumns="True"
               CanUserSortColumns="True"
               GridLinesVisibility="Horizontal">
-      <!-- Phase 19d: right-click any row → "Call method…" opens the
+      <!-- Right-click any row → "Call method…" opens the
            MethodCallWindow seeded from that overload's signature. The
            CommandParameter is the row VM via $parent[DataGrid].SelectedItem
            (works because Avalonia's DataGrid auto-selects the right-clicked

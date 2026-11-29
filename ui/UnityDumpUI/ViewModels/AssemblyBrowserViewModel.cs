@@ -92,7 +92,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// </summary>
     public Func<IReadOnlyList<FieldRow>>? GetSelectedFieldRows { get; set; }
 
-    // ---------- Export options (Phase 10b) ------------------------------
+    // ---------- Export options ------------------------------
 
     [ObservableProperty] private int  _drilldownDepth       = 1;
     [ObservableProperty] private int  _arrayLimit           = 16;
@@ -290,7 +290,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     partial void OnSelectedClassChanged(ClassItem? value)
     {
-        // E-M6: drop any prior class's chain immediately and cancel in-flight
+        // Drop any prior class's chain immediately and cancel in-flight
         // detail loads so export commands disable until the newly selected
         // class actually finishes loading (never export the previous class).
         try { _detailCts?.Cancel(); } catch (ObjectDisposedException) { }
@@ -551,7 +551,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
     }
 
-    // ---------- Export (Phase 10) ----------------------------------------
+    // ---------- Export ----------------------------------------
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private Task ExportSdkHeaderAsync() =>
@@ -759,7 +759,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
     }
 
-    // E-M6: gate export on BOTH a selected class AND a matching loaded chain.
+    // Gate export on BOTH a selected class AND a matching loaded chain.
     // OnSelectedClassChanged clears _currentChain immediately and pings
     // CanExecuteChanged, so export commands stay disabled while a newly
     // selected class is loading or if its getClassInfo fails.

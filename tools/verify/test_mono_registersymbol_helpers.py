@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live Lua harness test for scripts/mono_registersymbol_helpers.lua (E-M5).
+"""Live Lua harness test for scripts/mono_registersymbol_helpers.lua.
 
 Executes the actual Lua script under a mocked Cheat Engine `mono_*` environment
 on Cheat Engine's own Lua 5.3 VM (ce_lua53_host.py) to verify:

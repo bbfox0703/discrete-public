@@ -252,7 +252,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
     private bool CanCopyInstanceAddr() => !string.IsNullOrEmpty(Result?.Instance);
 
     /// <summary>
-    /// Phase 22e — optional AOBMaker bridge. Wired post-construction by
+    /// Optional AOBMaker bridge. Wired post-construction by
     /// MainWindowViewModel (matches the
     /// <see cref="CopyToClipboardAsync"/> pattern). Bridge no-ops cleanly
     /// when AOBMaker / CE aren't running.
@@ -280,7 +280,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
     public int GamePointerSize { get; set; }
 
     /// <summary>
-    /// Phase 22e — push the current lookup result to CE's address list
+    /// Push the current lookup result to CE's address list
     /// as a parent AA-script (registers the instance pointer as a
     /// CE symbol) plus child memory records (one per resolved field
     /// at its offset). Generated via

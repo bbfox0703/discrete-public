@@ -1,12 +1,12 @@
 // ValueScanWireAndDtoContractTests.cs — C-M6 / C-M7 / C-M8 regression tests.
 //
 // Verifies:
-//   * C-M6: SearchSymbolsResult single-assembly truncated contract
+//   * SearchSymbolsResult single-assembly truncated contract
 //     (`truncated: true`, `truncated_assemblies: null`) vs multi-assembly.
-//   * C-M7: Result-level `error` deserialization on GetAssembliesResult and
+//   * Result-level `error` deserialization on GetAssembliesResult and
 //     ClassRangeStatsResult, and `truncated` deserialization on
 //     SnapshotClassEntry ("memory_budget" / "instance_budget").
-//   * C-M8: Lossless 64-bit Int64 / UInt64 (> 2^53) encoding via
+//   * Lossless 64-bit Int64 / UInt64 (> 2^53) encoding via
 //     ValueScanWireEncoder, fractional rejection for integer scans, and exact
 //     JSON integer emission on the wire for BeginValueScanAsync /
 //     RefineValueScanAsync / BeginGroupScanAsync.
@@ -65,7 +65,7 @@ public class ValueScanWireAndDtoContractTests
         return (new BackendAdapter(client), serverTask, server, client);
     }
 
-    // --- C-M6: SearchSymbols single-assembly vs multi-assembly truncation ---
+    // --- SearchSymbols single-assembly vs multi-assembly truncation ---
 
     [Fact]
     public async Task SearchSymbols_SingleAssemblyCapped_SetsTruncatedTrueAndOmitsTruncatedAssemblies()
@@ -99,7 +99,7 @@ public class ValueScanWireAndDtoContractTests
         }
     }
 
-    // --- C-M7: Handler-level error & SnapshotClassEntry.Truncated DTOs ---
+    // --- Handler-level error & SnapshotClassEntry.Truncated DTOs ---
 
     [Fact]
     public async Task GetAssemblies_ResultLevelError_SurfacesOnDto()
@@ -180,7 +180,7 @@ public class ValueScanWireAndDtoContractTests
         }
     }
 
-    // --- C-M8: Lossless 64-bit integer & strict non-truncating encoding ---
+    // --- Lossless 64-bit integer & strict non-truncating encoding ---
 
     [Fact]
     public void ValueScanWireEncoder_PreservesFull64BitIntAndUIntPrecision()
@@ -265,7 +265,7 @@ public class ValueScanWireAndDtoContractTests
         }
     }
 
-    // --- C-M4 / C-M5: Snapshot struct-array hex, unknown_element_layout, staleInstances ---
+    // --- Snapshot struct-array hex, unknown_element_layout, staleInstances ---
 
     [Fact]
     public async Task SnapshotChunk_CustomStructArrayHex_UnknownLayoutError_AndStaleInstances_RoundTrip()
@@ -363,7 +363,7 @@ public class ValueScanWireAndDtoContractTests
     [InlineData(false)]
     public async Task Handshake_DeserializesStableModuleRelativeMethodsCapability(bool flag)
     {
-        // E-L10: backend-agnostic capability flag on HandshakeResult.
+        // Backend-agnostic capability flag on HandshakeResult.
         CancellationToken ct = TestContext.Current.CancellationToken;
         string response = $$"""
         {

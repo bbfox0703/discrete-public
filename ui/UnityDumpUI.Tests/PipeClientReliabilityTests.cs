@@ -2,12 +2,12 @@
 //
 // Uses real in-process NamedPipeServerStream instances paired with PipeClient
 // to verify wire-level behavior end to end:
-//   * C-M2: `"id": null` error envelopes deserialize cleanly into `int? Id`
+//   * `"id": null` error envelopes deserialize cleanly into `int? Id`
 //     and throw PipeProtocolException carrying the server's real error code
 //     and message (NOT JsonException); malformed JSON wraps as
 //     PipeProtocolException; response id mismatches tear down the pipe and
 //     fire Disconnected so subsequent calls do not stay desynchronized.
-//   * C-M3: Per-request ReadTimeout tears down the pipe on stall, fires
+//   * Per-request ReadTimeout tears down the pipe on stall, fires
 //     Disconnected once, and throws PipeDisconnectedException; DisconnectAsync
 //     and DisposeAsync abort the underlying pipe before acquiring `_gate` so
 //     they never deadlock behind a stuck server handler.
@@ -216,7 +216,7 @@ public class PipeClientReliabilityTests
 
             await requestReceived.Task.WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(true);
 
-            // C-M3: DisconnectAsync must abort the underlying pipe before taking _gate,
+            // DisconnectAsync must abort the underlying pipe before taking _gate,
             // completing promptly instead of deadlocking behind the blocked ReadLineAsync.
             await client.DisconnectAsync().WaitAsync(TimeSpan.FromSeconds(5), ct).ConfigureAwait(true);
 

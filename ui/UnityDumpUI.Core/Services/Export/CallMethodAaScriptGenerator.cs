@@ -3,7 +3,7 @@
 // Wraps the user's filled-in MethodCallWindow inputs into an AA script
 // whose [ENABLE] block fires the corresponding callUnityMethod() through
 // scripts/unity_invoke.lua. Pushed into CE's address list via
-// IAobMakerBridge.CreateAAScriptAsync (Phase 22a). End-user just toggles
+// IAobMakerBridge.CreateAAScriptAsync. End-user just toggles
 // the entry's checkbox to repeat the call.
 //
 // Output shape:

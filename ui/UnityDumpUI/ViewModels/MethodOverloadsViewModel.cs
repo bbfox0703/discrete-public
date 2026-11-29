@@ -107,7 +107,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
     public bool   ShowSignatureMatchCopy => SupportsSignatureMatch && _experimentalEnabled;
 
     /// <summary>
-    /// Phase 22e — exposed so the spawning window (MethodOverloadsWindow)
+    /// Exposed so the spawning window (MethodOverloadsWindow)
     /// can thread the bridge through to a child MethodCallWindow. Same
     /// instance the local Create-AA command uses; null when the parent
     /// chose not to provide one (then SendToCeTable on the child stays
@@ -116,7 +116,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
     public IAobMakerBridge? AobMaker => _aobMaker;
 
     /// <summary>
-    /// Phase 19d-2 — sticky `this` address piped through from the caller
+    /// Sticky `this` address piped through from the caller
     /// (typically the Inspector's currently-selected instance, when its
     /// target class matches the one this overloads window is for). Threaded
     /// into <see cref="MethodCallViewModel"/> as the default

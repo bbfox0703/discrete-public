@@ -15,7 +15,7 @@
 --   --   if you don't want unused methods compiled into the address space.
 --   registerClassSymbols("Assembly-CSharp", "", "Player", {compileMethods=false})
 --
---   -- Phase 18: register every overload of a single method, with each
+--   -- Register every overload of a single method, with each
 --   -- one disambiguated by its parameter types:
 --   registerMethodOverloads("UnityEngine.CoreModule", "UnityEngine", "Vector3", "Set")
 --   -- Optional sigFilter narrows on the rendered signature substring:

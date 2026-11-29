@@ -279,7 +279,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(HasSession))]
     private string? _sessionId;
 
-    // C-M8: remember the concrete dataType of the active single session so
+    // Remember the concrete dataType of the active single session so
     // NextScanAsync encodes integer refine values losslessly even if the user
     // hasn't changed SelectedDataType (or changed it mid-session).
     private string _activeSessionDataType = "int32";
@@ -393,7 +393,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
                 // Aggregate "any numeric width" mode: encode per concrete width
                 // so 64-bit integers stay lossless and fractional inputs skip
-                // integer widths cleanly (C-M8).
+                // integer widths cleanly.
                 if (IsAggregateMode)
                 {
                     await RunAggregateFirstScanAsync(
@@ -509,7 +509,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         {
             if (ct.IsCancellationRequested) return;
 
-            // C-M8: encode per concrete width — skips widths where the input
+            // Encode per concrete width — skips widths where the input
             // doesn't fit (e.g. fractional "3.7" skips integer widths; huge
             // 64-bit timestamps skip 16/32-bit widths while preserving full
             // 64-bit precision for int64/uint64).

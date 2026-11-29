@@ -1,4 +1,4 @@
-//! IL2CPP field-xref scan kernels (Phase R2 follow-up) — port of
+//! IL2CPP field-xref scan kernels — port of
 //! `dll/src/il2cpp/IL2CPPFieldXrefScan.cpp`, with Zydis replaced by the
 //! chain detector's iced-x86 adapter (`crate::chain::decode`).
 //!

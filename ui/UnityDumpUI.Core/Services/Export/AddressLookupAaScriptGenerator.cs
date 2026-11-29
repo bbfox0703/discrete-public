@@ -1,7 +1,7 @@
 // AddressLookupAaScriptGenerator.cs — Phase 22e.
 //
 // Wraps a WhatIsAtResult into payloads for the AOBMaker plugin's
-// CreateAAScriptWithRecords command (Phase 22a). Pushed via
+// CreateAAScriptWithRecords command. Pushed via
 // IAobMakerBridge.CreateAAScriptWithRecordsAsync — the user clicks
 // "Send to CE Table" on a successful Address-Lookup result, the parent
 // AA script registers the instance pointer as a CE symbol, and child
@@ -113,7 +113,7 @@ public static class AddressLookupAaScriptGenerator
         string symbol  = $"DiscreteAt_{Sanitize(req.ClassName)}_{bareHex}";
 
         // ----- Parent AA script ----------------------------------------
-        // E-L2: pure {$asm} (alloc / registersymbol / dq) does not depend on
+        // Pure {$asm} (alloc / registersymbol / dq) does not depend on
         // the Lua bridge, so omit any bridge-loaded {$lua} check — works even
         // before "Load Discrete Bridge" is enabled and never pops Lua Engine.
         var sb = new StringBuilder(512);

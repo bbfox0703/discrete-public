@@ -35,7 +35,7 @@ public class AddressLookupAaScriptGeneratorTests
     [Fact]
     public void Build_ParentScript_IsPureAsm_WithoutRedundantBridgeGuard()
     {
-        // E-L2: AddressLookup only uses {$asm} alloc/registersymbol/dq, so it
+        // AddressLookup only uses {$asm} alloc/registersymbol/dq, so it
         // must not gate on the Lua bridge or emit an unnecessary {$lua} block.
         var p = AddressLookupAaScriptGenerator.Build(BasicReq());
 
@@ -211,7 +211,7 @@ public class AddressLookupAaScriptGeneratorTests
     [Fact]
     public void Build_DoesNotEmitLuaBlock_SoLuaEngineNeverPops()
     {
-        // E-L2: pure-{$asm} AA script runs no Lua, so it never opens CE's Lua
+        // Pure-{$asm} AA script runs no Lua, so it never opens CE's Lua
         // Engine and needs neither DISCRETE_HAD_ERROR reset nor close-tail.
         var p = AddressLookupAaScriptGenerator.Build(BasicReq());
 
@@ -247,7 +247,7 @@ public class AddressLookupAaScriptGeneratorTests
     public void Build_SystemStringField_DereferencesToFirstCharInCeOffsetOrder(
         int pointerSize, int expectedCharsOffset)
     {
-        // E-M2: managed System.String fields hold a pointer to the String object,
+        // Managed System.String fields hold a pointer to the String object,
         // not inline UTF-16 bytes. CE .CT / Offset[0..n-1] order puts the final
         // offset (_firstChar = 2*ptr + 4) at index 0 and the field offset at
         // index 1 so CE evaluates [[symbol] + f.Offset] + charsOffset.
@@ -296,7 +296,7 @@ public class AddressLookupAaScriptGeneratorTests
     public void Build_PointerSizedTypes_RespectPointerSize(
         string clrType, int pointerSize, CeValueType expected)
     {
-        // E-M2 / E-L4: x86 targets must map IntPtr/UIntPtr/reference fallback
+        // X86 targets must map IntPtr/UIntPtr/reference fallback
         // to 4-byte Dword instead of 8-byte Qword.
         var p = AddressLookupAaScriptGenerator.Build(BasicReq(
             field: new AddressLookupField

@@ -3,7 +3,7 @@
 // Builds the "Load Discrete Bridge" Auto-Assembler script that the
 // Phase 22d Tools-menu RelayCommand will push into CE via
 // AobMakerBridge.CreateAAScriptAsync (after the 7 InjectTableFile
-// calls from Phase 22b). End-users see a single checkbox in CE's
+// calls). End-users see a single checkbox in CE's
 // address list — toggling it loads the entire Discrete bridge.
 //
 // The generated [ENABLE] block:

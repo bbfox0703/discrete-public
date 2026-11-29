@@ -173,7 +173,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
             await vm2.EnsureLoadedAsync(reloaded, Ct);
             Assert.True(reloaded.ClassesLoaded);
             Assert.NotEmpty(reloaded.Classes);
-            // Phase 29g-2: the FieldIndex is lazy — not built on load. The
+            // The FieldIndex is lazy — not built on load. The
             // cheap field-value count is refreshed though, and the index
             // builds on demand from the round-tripped Classes.
             Assert.False(reloaded.FieldIndexBuilt);
@@ -454,7 +454,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         await vm.DiffAsync();
 
         // Dirty envelope MUST stay loaded — there's no DB row to reload
-        // from, dropping it would lose the user's work. Phase 29g-2: its
+        // from, dropping it would lose the user's work. Its
         // FieldIndex IS released (rebuildable cache), but Classes — the
         // unsaved data — are preserved so it can still be saved/rebuilt.
         Assert.Null(dirty.PersistedId);

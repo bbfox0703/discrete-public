@@ -168,7 +168,7 @@ public sealed class SnapshotStore : IAsyncDisposable
 
             bool freshSchema = await MigrateAsync(conn, gameBuildId, targetProcess, ct).ConfigureAwait(false);
 
-            // Phase 30c — sweep any streaming capture (payload_bytes < 0 sentinel)
+            // Sweep any streaming capture (payload_bytes < 0 sentinel)
             // that crashed/aborted before FinishStreamingSaveAsync ran. ON DELETE
             // CASCADE drops its orphan class rows. No-op on a fresh DB.
             await ExecuteAsync(conn, "DELETE FROM snapshots WHERE payload_bytes < 0;", ct).ConfigureAwait(false);
@@ -303,7 +303,7 @@ public sealed class SnapshotStore : IAsyncDisposable
         }
     }
 
-    // ─── Phase 30c — streaming save ────────────────────────────────────
+    // ─── streaming save ────────────────────────────────────
     //
     // The UI capture loop streams each snapshotChunk straight to disk instead
     // of accumulating the whole snapshot in memory: Begin (insert the metadata
@@ -617,7 +617,7 @@ public sealed class SnapshotStore : IAsyncDisposable
         }
     }
 
-    /// <summary>Phase 29c-6: enforce the size budget by deleting the
+    /// <summary>Enforce the size budget by deleting the
     /// oldest snapshots until total payload bytes fall at or under
     /// <paramref name="thresholdBytes"/>. Always leaves at least
     /// <paramref name="minRetain"/> snapshot(s) regardless of size, so
@@ -987,7 +987,7 @@ public readonly record struct PruneResult(int Removed, long FreedBytes);
 /// <summary>A class identity (assembly + FQN) read straight from the
 /// <c>snapshot_classes</c> metadata columns — no gzipped blob load.
 /// Powers the Class Pivot tab's class / assembly autocomplete before
-/// any snapshot is hydrated (Phase 29e-7).</summary>
+/// any snapshot is hydrated.</summary>
 public sealed class PersistedClassRef
 {
     public required string Assembly { get; init; }

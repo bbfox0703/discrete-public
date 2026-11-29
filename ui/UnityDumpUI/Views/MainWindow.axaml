@@ -120,7 +120,7 @@
         <Button Content="{StaticResource Conn.Disconnect}"
                 Command="{Binding DisconnectCommand}" />
 
-        <!-- Phase 12c (v2): proxy deploy is a dedicated multi-select panel.
+        <!-- Proxy deploy is a dedicated multi-select panel.
              Click opens ProxyDeployWindow non-modally so the user can keep
              it open while connecting / browsing in this window. -->
         <Button Content="{StaticResource Conn.ProxyDeploy}"
@@ -134,7 +134,7 @@
                 Click="OnOpenLogFolderClicked"
                 ToolTip.Tip="Open the log folder (%LOCALAPPDATA%\discrete\Logs) — UI logs under ui\, DLL logs under &lt;pid&gt;\." />
 
-        <!-- Phase 22d: Tools menu. Currently houses one entry (Inject
+        <!-- Tools menu. Currently houses one entry (Inject
              Discrete Bridge); future entries (Phase 22e per-feature
              "Send to CE Table" actions) will join here. The button
              stays clickable even when AOBMaker isn't reachable; the
@@ -212,7 +212,7 @@
                      Width="120" Height="6"
                      VerticalAlignment="Center" />
 
-        <!-- Phase 22d: AOBMaker pipe availability indicator. Subtle
+        <!-- AOBMaker pipe availability indicator. Subtle
              dot + label so the user can tell "Tools menu actions will
              reach CE" at a glance without clicking the menu first.
              Updated on every successful/failed AOBMaker request +
@@ -259,7 +259,7 @@
     </Grid>
     </Border>
 
-    <!-- Phase 22d: bridge inject status line. Appears only after the
+    <!-- Bridge inject status line. Appears only after the
          user has clicked Tools→Inject Discrete Bridge once this
          session. Stays put after success/failure so the user can read
          the outcome without timing pressure. Distinct from the
@@ -284,7 +284,7 @@
                  Foreground="#FFD9A406" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" />
     </Border>
 
-    <!-- Phase 14b: stripped/obfuscated metadata warning. Yellow strip
+    <!-- Stripped/obfuscated metadata warning. Yellow strip
          appears below the connection bar when getMetadataStats reports
          partial_strip / heavy_strip; cleared on disconnect. -->
     <Border DockPanel.Dock="Top"
@@ -772,7 +772,7 @@
                     <MenuItem Header="{StaticResource Browser.CopyFieldDeclaredInMenu}"
                               Click="OnCopyFieldDeclaredInClicked" />
                     <Separator />
-                    <!-- Phase 28 — same modal as Inspector + Symbol Finder. -->
+                    <!-- Same modal as Inspector + Symbol Finder. -->
                     <MenuItem Header="{StaticResource FieldRefs.FindMethodsMenu}"
                               Click="OnFindFieldReferencesFromFieldsTabClicked" />
                   </ContextMenu>
@@ -1048,7 +1048,7 @@
                           ToolTip.Tip="Re-run Find instances now with the current field filter (the filter applies during the heap scan)." />
                 </WrapPanel>
 
-                <!-- Phase 32 — field-filter row (generic per-class predicate). -->
+                <!-- Field-filter row (generic per-class predicate). -->
                 <WrapPanel>
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Field filter" VerticalAlignment="Center" Opacity="0.7" />
@@ -1162,7 +1162,7 @@
                   <ListBox ItemsSource="{Binding Inspector.Instances}"
                            SelectedItem="{Binding Inspector.SelectedInstance, Mode=TwoWay}"
                            x:DataType="vm:MainWindowViewModel">
-                    <!-- Phase 19d-2: right-click any instance → "Call method
+                    <!-- Right-click any instance → "Call method
                          on this instance…". Switches to the Methods tab and
                          remembers this instance so the subsequent
                          "Call method… (pick overload)" right-click on any
@@ -1213,7 +1213,7 @@
                            Text="{Binding Inspector.Filter, Mode=TwoWay}"
                            Margin="0,0,0,4" />
 
-                  <!-- Phase 11.5: hierarchical field grid. Sorting is OFF
+                  <!-- Hierarchical field grid. Sorting is OFF
                        because rows are positioned relative to their parent
                        (parent first, then indented children). Expand chevron
                        lives in the Name column; right-click any row to copy
@@ -1249,7 +1249,7 @@
                                   ToolTip.Tip="Root entry uses +offset (the field's offset within its parent) instead of an absolute address, so you can paste it directly under the parent struct in CE."
                                   Command="{Binding Inspector.CopyCeFieldNodeRelativeCommand}" />
                         <Separator />
-                        <!-- Phase 17c — Inspector right-click reverse address
+                        <!-- Inspector right-click reverse address
                              lookup. Pre-fills the Address Lookup tab's input
                              with the row's effective address (deref pointer
                              for pointer rows, storage address otherwise) and
@@ -1259,7 +1259,7 @@
                              through MainWindowViewModel. -->
                         <MenuItem Header="{StaticResource Inspector.LookupAddressMenu}"
                                   Click="OnLookupInspectorAddressClicked" />
-                        <!-- Phase 21a — Reverse-property lookup: given the
+                        <!-- Reverse-property lookup: given the
                              selected field, list its address + value across
                              every live instance of the inspector's target
                              class. Bails (with a soft MessageBox-style note)
@@ -1268,7 +1268,7 @@
                              InspectorFieldOffsetResolver. -->
                         <MenuItem Header="{StaticResource Inspector.ListFieldAcrossInstancesMenu}"
                                   Click="OnListFieldAcrossInstancesClicked" />
-                        <!-- Phase 28 — Field → Methods cross-reference. Same
+                        <!-- Field → Methods cross-reference. Same
                              code-behind handler shared with Symbol Finder
                              + Fields tab; opens FieldReferencesWindow modal
                              seeded with the row's class + field name +
@@ -1279,7 +1279,7 @@
                              is inherited from a parent). -->
                         <MenuItem Header="{StaticResource FieldRefs.FindMethodsMenu}"
                                   Click="OnFindFieldReferencesFromInspectorClicked" />
-                        <!-- Phase 21b — write-back. Code-behind reads the
+                        <!-- Write-back. Code-behind reads the
                              selected WalkedFieldNode and opens the
                              FieldWriteWindow modal seeded with field
                              name / type / address / current display. Modal
@@ -1352,7 +1352,7 @@
                       <DataGridTextColumn Header="{StaticResource Browser.ColDeclaredIn}" Width="160"
                                           Binding="{Binding DeclaredIn}"
                                           SortMemberPath="DeclaredIn" CanUserSort="True" />
-                      <!-- Phase 11.6: per-row action buttons. addr / ptr /
+                      <!-- Per-row action buttons. addr / ptr /
                            name copy the corresponding string to clipboard;
                            HEX hands the row's effective address to AOBMaker's
                            CE plugin (named pipe \\.\pipe\AOBMakerCEBridge)
@@ -1413,7 +1413,7 @@
                         CanUserSortColumns="True"
                         GridLinesVisibility="Horizontal">
                 <DataGrid.ContextMenu>
-                  <!-- Phase 18c / 19d / 19d-2: right-click any row →
+                  <!-- Right-click any row →
                        enumerate every overload of this method on the
                        selected class. Two paths:
                        • "Find overloads…" always opens the picker modal
@@ -1485,7 +1485,7 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 25 — Symbol Finder tab. Wraps the `searchSymbols`
+          <!-- Symbol Finder tab. Wraps the `searchSymbols`
                RPC so the user can hunt a field/method name across every
                class in an assembly with one keystroke. Replaces the
                historical "click each class in turn" loop. Row activation
@@ -1759,7 +1759,7 @@
                               Click="OnSymbolFinderNavigateMenu" />
                     <MenuItem Header="Send class to Browser"
                               Click="OnSymbolFinderSendToBrowserMenu" />
-                    <!-- Phase 28 — Field → Methods cross-reference. Same modal
+                    <!-- Field → Methods cross-reference. Same modal
                          as the Inspector + Browser Fields tab path. Menu item
                          shows for any row but the handler short-circuits with
                          a soft banner when the right-clicked row's Kind isn't
@@ -1809,7 +1809,7 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 17c — Address Lookup tab. Wraps the `whatIsAt` RPC:
+          <!-- Address Lookup tab. Wraps the `whatIsAt` RPC:
                paste any process address (typically from CE's *Find what
                writes / accesses* or pointer scan) and the backend walks
                back to identify the containing managed instance + class +
@@ -2016,7 +2016,7 @@
                                 Command="{Binding AddressLookup.InspectInstanceCommand}" />
                         <Button Content="{StaticResource AddrLookup.CopyInstance}"
                                 Command="{Binding AddressLookup.CopyInstanceAddrCommand}" />
-                        <!-- Phase 22e: push the lookup result (instance pointer
+                        <!-- Push the lookup result (instance pointer
                              + resolved field) to CE's address list as a
                              parent AA + child memory record. Hidden when the
                              session has no AOBMaker bridge. -->
@@ -2032,7 +2032,7 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 20b — Scene Explorer tab. Filter-driven TreeView
+          <!-- Scene Explorer tab. Filter-driven TreeView
                walking Unity's authoritative scene graph via
                Object.FindObjects* (Type) + Transform.GetChild (lazy
                per-node expand). All icalls main-thread-routed (Phase
@@ -2203,7 +2203,7 @@
           </TabItem>
 
 
-          <!-- Phase 27d — Value Search tab. CE-style First Scan / Next Scan
+          <!-- Value Search tab. CE-style First Scan / Next Scan
                via the beginValueScan / refineValueScan / endValueScan
                pipe RPCs. Inline (no separate axaml file) per the Symbol
                Finder / Scene Explorer convention. -->
@@ -2575,7 +2575,7 @@
             </DockPanel>
           </TabItem>
 
-          <!-- Phase 29b — Snapshot &amp; Diff tab. Default "全抓" capture
+          <!-- Snapshot &amp; Diff tab. Default "全抓" capture
                scope (every assembly the runtime reports) + diff between
                any two snapshots in memory. UI strategy C: synthetic-type
                filtering is local (checkbox), not DLL-side. -->
@@ -2713,7 +2713,7 @@
                 </WrapPanel>
               </Border>
 
-              <!-- Phase 29c-5: cross-session / cross-build banner. Kept as its
+              <!-- Cross-session / cross-build banner. Kept as its
                    own gated Border rather than folded into the status strip —
                    it is a warning with an actionable opt-out checkbox, and
                    merging would tint every ordinary status line amber. Empty
@@ -3193,7 +3193,7 @@
             </Grid>
           </TabItem>
 
-          <!-- Phase 29d — SPC Query tab. N snapshots × N predicates
+          <!-- SPC Query tab. N snapshots × N predicates
                killer use case: identify a field by its value SIGNATURE
                across multiple game sessions (e.g. 10160 → 9910 → 9410
                → 9410 across 4 sessions uniquely locates the 銀兩
@@ -3632,7 +3632,7 @@
             </Grid>
           </TabItem>
 
-          <!-- Phase 29e-2 — Class Pivot tab. SPC asks "for every
+          <!-- Class Pivot tab. SPC asks "for every
                field, does its value sequence match these predicates?"
                Pivot asks the inverse — "for class C, group instances
                by a key field (e.g. _propertyID), and show how a value

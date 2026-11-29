@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-// --- Phase R0: core -------------------------------------------------------
+// --- Core -------------------------------------------------------
 
 // Log categories passed to the sink. The C++ side maps these to
 // Discrete::MagicStrings::LogCategory*.
@@ -43,7 +43,7 @@ void dc_core_set_log_sink(dc_log_sink_fn sink);
 // ("discrete_core 0.1.0 (cargo)" when built by cargo outside CMake).
 const char* dc_core_version(void);
 
-// --- Phase R1: IL2CPP global-metadata.dat parser ---------------------------
+// --- IL2CPP global-metadata.dat parser ---------------------------
 //
 // Rust port of the former C++ Discrete::IL2CPP::Metadata::Parser. The C++
 // class (MetadataParser.h) is now a thin wrapper over these functions
@@ -177,7 +177,7 @@ size_t   dc_md_enumerate_images(const DcMetadata* md, DcImageDef* out, size_t ca
 int32_t  dc_md_find_image_containing_method(const DcMetadata* md, int32_t global_method_idx,
                                             DcImageDef* out);
 
-// --- Phase R2: shared SEH read shim ------------------------------------------
+// --- Shared SEH read shim ------------------------------------------
 //
 // Rust never dereferences foreign (game) memory. When a Rust module needs
 // bytes from the host process it calls back into C++, which copies them under
@@ -238,7 +238,7 @@ int32_t dc_aob_build_pattern_mode(const uint8_t* bytes, size_t len,
                                   size_t* candidates_out, size_t candidates_cap,
                                   DcAobResult* out);
 
-// --- Phase R2: GroupMatch SDR (port of shared/GroupMatch.h) ------------------
+// --- GroupMatch SDR (port of shared/GroupMatch.h) ------------------
 //
 // Slots in CSR form: slot s's leaf-index list is
 // leaves[offsets[s] .. offsets[s+1]), so `offsets` has n_slots + 1 entries
@@ -253,7 +253,7 @@ int32_t dc_gm_has_distinct_assignment(const size_t* offsets, const int32_t* leav
 int32_t dc_gm_resolve_assignment(const size_t* offsets, const int32_t* leaves,
                                  size_t n_slots, int32_t n_leaves, int32_t* out);
 
-// --- Phase R2: value-scan refine comparator (port of shared/ValueRefine.cpp) -
+// --- Value-scan refine comparator (port of shared/ValueRefine.cpp) -
 
 // dt = numeric Discrete::Memory::ValueDataType (Int8=0 .. Double=9); any other
 // value drops. scan_type is ASCII (ptr, len). cur / prev / arg_lo / arg_hi are
@@ -264,7 +264,7 @@ int32_t dc_value_refine_compare(int32_t dt, const uint8_t* scan_type, size_t sca
                                 const uint8_t* arg_lo, const uint8_t* arg_hi,
                                 double tolerance);
 
-// --- Phase R2: IL2CPP static-field chain detector -----------------------------
+// --- IL2CPP static-field chain detector -----------------------------
 // (port of il2cpp/IL2CPPChainDetector.cpp; Zydis -> iced-x86)
 
 typedef struct DcChainMatch {
@@ -311,7 +311,7 @@ int32_t dc_chain_result_cancelled(const DcChainResult* r);          // 0 / 1
 int32_t dc_chain_result_truncated(const DcChainResult* r);          // 0 / 1
 void    dc_chain_result_free(DcChainResult* r);                                    // NULL ok
 
-// --- Phase R2: IL2CPP field-xref scan kernels ---------------------------------
+// --- IL2CPP field-xref scan kernels ---------------------------------
 // (port of il2cpp/IL2CPPFieldXrefScan.cpp; Zydis -> iced-x86 via the chain
 // detector's decoder adapter.) The two pure loops behind IL2CPPFieldXref: the
 // caller passes its own arrays (copied by Rust before the call returns); code

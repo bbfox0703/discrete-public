@@ -101,7 +101,7 @@ try {
     Write-Host ("count       : {0}  (limit {1}, scan took {2:N0} ms)" -f `
         $r.count, $r.limit, $elapsed)
 
-    # Phase 32 — filter telemetry. Shows how many raw hits each layer dropped.
+    # Filter telemetry. Shows how many raw hits each layer dropped.
     if ($r.filter) {
         $f = $r.filter
         $lw = if ($null -ne $f.live_walk) { "  liveWalk=$($f.live_walk)" } else { '' }

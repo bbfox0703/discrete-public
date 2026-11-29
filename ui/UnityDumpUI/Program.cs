@@ -25,7 +25,7 @@ internal static class Program
                 return 1;
             }
 
-            // Phase 29c — initialise the SQLitePCLRaw provider so
+            // Initialise the SQLitePCLRaw provider so
             // Microsoft.Data.Sqlite finds the bundled native sqlite3
             // implementation. Idempotent; safe to call multiple times.
             // Must happen BEFORE any SnapshotStore.OpenAsync — putting it

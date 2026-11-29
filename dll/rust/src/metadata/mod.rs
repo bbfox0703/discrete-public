@@ -1,4 +1,4 @@
-//! IL2CPP `global-metadata.dat` parser (Phase R1).
+//! IL2CPP `global-metadata.dat` parser.
 //!
 //! A behaviour-identical Rust port of the C++
 //! `Discrete::IL2CPP::Metadata::Parser` (dll/src/il2cpp/MetadataParser.cpp +

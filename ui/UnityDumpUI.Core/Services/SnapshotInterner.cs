@@ -2,7 +2,7 @@ using System.Collections.Generic;
 
 namespace UnityDumpUI.Core.Services;
 
-/// <summary>Phase 29g-1 — per-snapshot string interning.
+/// <summary>Per-snapshot string interning.
 /// <para/>
 /// A freshly deserialized snapshot holds millions of <see cref="SnapshotFieldEntry"/>
 /// objects, each with its own distinct <c>string</c> instances for the field
@@ -60,7 +60,7 @@ public static class SnapshotInterner
         f.Name = P(pool, f.Name);
         f.Type = P(pool, f.Type);
         if (f.From is { } from) f.From = P(pool, from);
-        // Phase 30a-2: the compacted value text (ValueRaw) repeats heavily across
+        // The compacted value text (ValueRaw) repeats heavily across
         // instances (0 / 1 / true / false / common ints + floats), so dedup it
         // too — unlike the inherently-unique Ptr / Address / StringValue, which
         // we still leave alone.
@@ -68,7 +68,7 @@ public static class SnapshotInterner
         if (f.ArrayElements is { } arr)
         {
             if (arr.ElementType is { } et) arr.ElementType = P(pool, et);
-            // Layer B (Phase 29f): reference-array element inner fields nest one
+            // Layer B: reference-array element inner fields nest one
             // level — dedup their Name/Type/From against the same pool.
             foreach (var el in arr.Elements)
             {

@@ -19,19 +19,19 @@ namespace UnityDumpUI.Core.Services;
 /// behaves as if the user never set it.</summary>
 public sealed class UserSettings
 {
-    /// <summary>Phase 29c: override directory for per-game snapshot DBs.
+    /// <summary>Override directory for per-game snapshot DBs.
     /// <c>null</c> = use the platform default
     /// (<c>%LOCALAPPDATA%\discrete\snapshots\</c> on Windows).</summary>
     [JsonPropertyName("snapshot_db_directory")]
     public string? SnapshotDbDirectory { get; set; }
 
-    /// <summary>Phase 29c: auto-save every captured snapshot to disk
+    /// <summary>Auto-save every captured snapshot to disk
     /// without an explicit click. Default <c>false</c> — user opts in
     /// via Settings dialog so wide snaps don't fill the disk unexpectedly.</summary>
     [JsonPropertyName("auto_save_snapshots")]
     public bool AutoSaveSnapshots { get; set; }
 
-    /// <summary>Phase 29c: auto-prune threshold in bytes. When the
+    /// <summary>Auto-prune threshold in bytes. When the
     /// per-game DB exceeds this size, the oldest snapshots are deleted
     /// until under the threshold (always preserving at least 1).
     /// Default 200 MB. <c>0</c> = pruning disabled.

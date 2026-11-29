@@ -1,13 +1,13 @@
 // ProxyInstallerAndDeployViewModelTests.cs — A-M9 + A-M10 regression tests.
 //
 // Covers:
-//   * A-M9: WindowsProxyInstaller Detect/Install/Uninstall coexistence with
+//   * WindowsProxyInstaller Detect/Install/Uninstall coexistence with
 //     third-party proxy DLLs (ReShade/ENB/SpecialK version.dll or winmm.dll).
 //     Only Discrete-owned DLLs count toward ProxyInstallStatus.Kind and the
 //     mutex conflict check; foreign DLLs surface via ForeignProxyPresent,
 //     stay untouched on Install/Uninstall, and are never mistaken for an
 //     outdated Discrete install by UpdateAllDeployed.
-//   * A-M10: ProxyDeployViewModel gates Refresh on `!IsScanning && !IsBusy`,
+//   * ProxyDeployViewModel gates Refresh on `!IsScanning && !IsBusy`,
 //     gates bulk operations on `!IsBusy && !IsScanning`, and enumerates a
 //     snapshot (`Games.ToList()`) inside RunBulkAsync so concurrent mutations
 //     never throw InvalidOperationException.
@@ -296,7 +296,7 @@ public class ProxyInstallerAndDeployViewModelTests
         await enteredBulk.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)
             .ConfigureAwait(true);
 
-        // A-M10: Refresh must be disabled while bulk is running.
+        // Refresh must be disabled while bulk is running.
         Assert.True(vm.IsBusy);
         Assert.False(vm.CanRefresh);
         Assert.False(vm.RefreshCommand.CanExecute(null));
@@ -386,12 +386,12 @@ public class ProxyInstallerAndDeployViewModelTests
         Assert.Single(vm.FilteredGames);
         Assert.Contains("(1 hidden)", vm.SummaryText);
 
-        // A-L17: InstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
+        // InstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
         await vm.InstallSelectedCommand.ExecuteAsync(null).ConfigureAwait(true);
         var inst = Assert.Single(installer.InstallCalls);
         Assert.Equal(@"C:\Games\Alpha\Alpha.exe", inst.Exe);
 
-        // A-L17: UninstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
+        // UninstallSelected must ONLY touch AlphaGame (not hidden BetaGame).
         await vm.UninstallSelectedCommand.ExecuteAsync(null).ConfigureAwait(true);
         var uninst = Assert.Single(uninstalled);
         Assert.Equal(@"C:\Games\Alpha\Alpha.exe", uninst);
