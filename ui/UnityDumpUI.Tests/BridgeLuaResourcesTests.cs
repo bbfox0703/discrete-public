@@ -35,13 +35,13 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void LoadOrder_HasExpectedFiles_InDependencyOrder()
     {
-        // utils first (unity_dump requires it). Then the action-dependency
+        // utils first (unity_dump loads it). Then the action-dependency
         // helpers the Send-to-CE-Table / Create-AA actions embed on demand.
         // UI-only lua (dissect/scene/addrfind) is intentionally NOT here —
         // those features run over the pipe from DiscreteUI, never from a CT.
         Assert.Equal(new[]
         {
-            "utils.lua",
+            "discrete_utils.lua",
             "unity_dump.lua",
             "unity_invoke.lua",
             "unity_symbols.lua",
@@ -53,7 +53,7 @@ public class BridgeLuaResourcesTests
     public void CoreFiles_AreUtilsThenUnityDump()
     {
         // "Inject Discrete Bridge" embeds exactly these (DLL inject + pipe).
-        Assert.Equal(new[] { "utils.lua", "unity_dump.lua" }, BridgeLuaResources.CoreFiles);
+        Assert.Equal(new[] { "discrete_utils.lua", "unity_dump.lua" }, BridgeLuaResources.CoreFiles);
     }
 
     [Fact]
@@ -71,7 +71,7 @@ public class BridgeLuaResourcesTests
     }
 
     [Theory]
-    [InlineData("utils.lua")]
+    [InlineData("discrete_utils.lua")]
     [InlineData("unity_dump.lua")]
     [InlineData("unity_invoke.lua")]
     [InlineData("unity_symbols.lua")]
@@ -105,7 +105,7 @@ public class BridgeLuaResourcesTests
     }
 
     [Theory]
-    [InlineData("utils.lua")]
+    [InlineData("discrete_utils.lua")]
     [InlineData("unity_dump.lua")]
     [InlineData("unity_invoke.lua")]
     [InlineData("unity_symbols.lua")]
@@ -135,7 +135,7 @@ public class BridgeLuaResourcesTests
     {
         var pairs = BridgeLuaResources.ReadAll(BridgeLuaResources.CoreFiles);
         Assert.Equal(2, pairs.Count);
-        Assert.Equal("utils.lua",      pairs[0].FileName);
+        Assert.Equal("discrete_utils.lua",      pairs[0].FileName);
         Assert.Equal("unity_dump.lua", pairs[1].FileName);
     }
 
@@ -173,11 +173,11 @@ public class BridgeLuaResourcesTests
     }
 
     [Fact]
-    public void CeTableBootstrap_ChecksInjectDllAsBoolean_AndMatchesUtilsBackendDetection()
+    public void CeTableBootstrap_LeavesInjectionToUnityDump_AndMatchesUtilsBackendDetection()
     {
         // Pins scripts/ce_table_bootstrap.lua (Mode-B CT template):
-        // - Must NOT check `injectDLL(...) == nil` (CE returns boolean `false` on failure).
-        // - Must use basename extraction + full IL2CPP/Mono module list matching utils.lua.
+        // - Must not inject by itself: unity_dump.lua reports what injectDLL really did.
+        // - Must use basename extraction + full IL2CPP/Mono module list matching discrete_utils.lua.
         // - Must reset DISCRETE_HAD_ERROR on bootstrap() and teardown() entry.
         // - Must stay LF-only (pre-commit hook / CE TableFile safety).
         string? scriptsDir = FindScriptsDir();
@@ -187,10 +187,10 @@ public class BridgeLuaResourcesTests
         string content = File.ReadAllText(Path.Combine(scriptsDir!, "ce_table_bootstrap.lua"));
 
         Assert.DoesNotContain("\r", content);
-        Assert.DoesNotContain("injectDLL(dllPath) == nil", content);
-        Assert.Contains("if not injectDLL(dllPath) then", content);
+        Assert.DoesNotContain("injectDLL(", content);
+        Assert.Contains("DISCRETE_DLL_PATH", content);
 
-        // Backend detection parity with utils.lua M.detectBackend()
+        // Backend detection parity with discrete_utils.lua M.detectBackend()
         Assert.Contains("userassembly.dll", content);
         Assert.Contains("mono-2.0-sgen.dll", content);
         Assert.Contains("mono-2.0-boehm.dll", content);
@@ -230,7 +230,7 @@ public class BridgeLuaResourcesTests
     }
 
     [Theory]
-    [InlineData("utils.lua")]
+    [InlineData("discrete_utils.lua")]
     [InlineData("unity_symbols.lua")]
     [InlineData("unity_invoke.lua")]
     public void PipeRpcScripts_UseBoundedTimeout_ConnectToPipe_AndWorkerThreadPump(string fileName)

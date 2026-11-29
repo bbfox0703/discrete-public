@@ -735,6 +735,7 @@ function Run-Tests {
         $null = Run-RustTests
         return $false
     }
+    Build-LuaHost
     Write-Step 'Building + running tests'
     # `dotnet test` runs in MTP mode — enabled by the `test.runner` section in
     # ui/global.json. That runner config is read from the global.json found by
@@ -865,7 +866,23 @@ function Run-RustTests {
     return $true
 }
 
-# The CE Lua scripts' tests, on the installed Cheat Engine's own Lua VM. Their
+# The C# tests compile and run the generated scripts on the Lua host, and skip
+# without one. A host that cannot be built is reported by Run-LuaTests, which fails.
+function Build-LuaHost {
+    $py = Get-RepoPython
+    if ($py.Count -eq 0) { return }
+    Write-Step "Preparing the Lua host (Cheat Engine's own Lua VM)"
+    $pyArgs = @($py | Select-Object -Skip 1) + @((Join-Path $RepoRoot 'tools\verify\ce_lua53_host.py'), '--build-only')
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $py[0] @pyArgs | Out-Host; $code = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $prevEap }
+    if ($code -eq 3)     { Write-Warning 'No Cheat Engine install: the generated scripts are not compiled' }
+    elseif ($code -ne 0) { Write-Warning "ce_lua53_host.py --build-only failed (exit $code)" }
+}
+
+# The CE Lua scripts' tests, on the installed Cheat Engine's own Lua VM. The
+# generated AA scripts run on it too, in the C# tests (CeLuaVmTests). Their
 # exit code 2 is "no Cheat Engine here", which a CI runner is: skipped, and said.
 function Run-LuaTests {
     Write-Banner "CE Lua tests  |  Cheat Engine's own Lua VM"

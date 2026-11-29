@@ -59,8 +59,8 @@
          the physical Include path (scripts/ lives outside the project tree).
          Mirrors UE5CEDumper's HelperLuaResource pattern, scaled from 1 to 7
          files. -->
-    <EmbeddedResource Include="..\..\scripts\utils.lua">
-      <LogicalName>UnityDumpUI.Core.Resources.Bridge.utils.lua</LogicalName>
+    <EmbeddedResource Include="..\..\scripts\discrete_utils.lua">
+      <LogicalName>UnityDumpUI.Core.Resources.Bridge.discrete_utils.lua</LogicalName>
     </EmbeddedResource>
     <EmbeddedResource Include="..\..\scripts\unity_dump.lua">
       <LogicalName>UnityDumpUI.Core.Resources.Bridge.unity_dump.lua</LogicalName>

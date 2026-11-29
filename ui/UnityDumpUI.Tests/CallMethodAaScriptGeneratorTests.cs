@@ -35,14 +35,14 @@ public class CallMethodAaScriptGeneratorTests
 
         // Bridge-loaded guard: aborts via error() so CE rejects enabling
         // the checkbox instead of ticking it enabled on precondition failure.
-        Assert.Contains("if not _G.discrete_bridgeLoaded then", s);
+        Assert.Contains("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then", s);
         Assert.Contains("error('[Discrete] Enable \"Load Discrete Bridge\" first')", s);
         Assert.Contains("error('[Discrete] unity_invoke.lua missing from CT", s);
 
         // Action-driven: the AA self-loads its lua dependency from the CT
         // (the Send-to-CE-Table action embedded unity_invoke.lua), guarded on
-        // the callUnityMethod global so it loads once per table.
-        Assert.Contains("if _G.callUnityMethod == nil then", s);
+        // the file's text so each version of it loads once.
+        Assert.Contains("if _G.callUnityMethod == nil or _G.discrete_loadedFiles['unity_invoke.lua'] ~= code then", s);
         Assert.Contains("findTableFile('unity_invoke.lua')", s);
     }
 

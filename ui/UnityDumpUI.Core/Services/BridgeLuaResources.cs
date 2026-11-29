@@ -35,9 +35,8 @@ public static class BridgeLuaResources
     private const string ResourcePrefix = "UnityDumpUI.Core.Resources.Bridge.";
 
     /// <summary>
-    /// Embedded bridge lua filenames, in load order: utils.lua first because
-    /// <c>unity_dump.lua</c> calls <c>require 'utils'</c>; the rest are
-    /// independent. Order is also what <see cref="ReadAll"/> yields.
+    /// Embedded bridge lua filenames, in load order: discrete_utils.lua first because
+    /// <c>unity_dump.lua</c> loads it; the rest are independent. Order is also what <see cref="ReadAll"/> yields.
     /// <para>
     /// <c>mono_registersymbol_helpers.lua</c> is the DLL-free Mono symbol
     /// register helpers — bundled into the CT here so the
@@ -51,7 +50,7 @@ public static class BridgeLuaResources
     public static IReadOnlyList<string> LoadOrder { get; } = new[]
     {
         // Core — injected by "Inject Discrete Bridge" (DLL inject + pipe):
-        "utils.lua",
+        "discrete_utils.lua",
         "unity_dump.lua",
         // Action deps — embedded on demand by the Send-to-CE-Table / Create-AA
         // actions whose generated AA self-loads them (NOT injected by the
@@ -63,14 +62,13 @@ public static class BridgeLuaResources
 
     /// <summary>
     /// The only files "Inject Discrete Bridge" embeds + the bootstrap loads:
-    /// <c>utils.lua</c> (required by the bootstrap's
-    /// <c>package.preload['utils']</c> trick) + <c>unity_dump.lua</c> (injects
-    /// the backend DLL + starts the pipe). Everything else is an action dep
+    /// <c>discrete_utils.lua</c> (which unity_dump.lua loads out of the
+    /// table) + <c>unity_dump.lua</c> (injects the backend DLL + starts the pipe). Everything else is an action dep
     /// embedded on demand by the action that needs it. Listed in load order.
     /// </summary>
     public static IReadOnlyList<string> CoreFiles { get; } = new[]
     {
-        "utils.lua",
+        "discrete_utils.lua",
         "unity_dump.lua",
     };
 

@@ -11,10 +11,7 @@
 //   [ENABLE]
 //   {$lua}
 //   if syntaxcheck then return end
-//   if not _G.discrete_bridgeLoaded then
-//     _G.DISCRETE_HAD_ERROR = true
-//     error('[Discrete] Enable "Load Discrete Bridge" first')
-//   end
+//   <bridge guard: the bridge is up for the opened process>
 //   local args = {
 //     argInt32(7),
 //     argString('hello'),
@@ -30,9 +27,8 @@
 //   -- callMethod has no teardown — re-disable the entry to clear it from
 //   -- CE's "active scripts" view.
 //
-// Bridge-loaded guard: every generated [ENABLE] raises an error when
-// _G.discrete_bridgeLoaded is false (the bootstrap script sets it). error()
-// rather than print + return, because CE ticks an entry whose script returns.
+// The bridge guard (AaLuaLoader.AppendBridgeGuard) raises an error rather than
+// print + return, because CE ticks an entry whose script returns.
 
 using System;
 using System.Collections.Generic;
@@ -81,7 +77,7 @@ public static class CallMethodAaScriptGenerator
         sb.AppendLine("{$lua}");
         sb.AppendLine("if syntaxcheck then return end");
         // DLL / pipe must be up (Load Discrete Bridge enabled)…
-        AppendBridgeGuard(sb);
+        AaLuaLoader.AppendBridgeGuard(sb);
         // …then self-load our lua dependency from the CT (the Send-to-CE-Table
         // action embedded unity_invoke.lua alongside this entry).
         AaLuaLoader.AppendSelfLoad(sb, "unity_invoke.lua", "callUnityMethod");
@@ -102,10 +98,10 @@ public static class CallMethodAaScriptGenerator
         bool hasOpts           = hasSignatureMatch || hasInstance;
 
         sb.AppendLine("local r = callUnityMethod(");
-        sb.Append("  '").Append(EscapeSq(assembly)).Append("', '")
-                       .Append(EscapeSq(@namespace ?? string.Empty)).Append("', '")
-                       .Append(EscapeSq(className)).Append("', '")
-                       .Append(EscapeSq(methodName)).AppendLine("',");
+        sb.Append("  '").Append(LuaText.Quoted(assembly)).Append("', '")
+                       .Append(LuaText.Quoted(@namespace ?? string.Empty)).Append("', '")
+                       .Append(LuaText.Quoted(className)).Append("', '")
+                       .Append(LuaText.Quoted(methodName)).AppendLine("',");
         if (hasOpts)
         {
             sb.AppendLine("  args,");
@@ -113,13 +109,13 @@ public static class CallMethodAaScriptGenerator
             bool first = true;
             if (hasSignatureMatch)
             {
-                sb.Append("signatureMatch = '").Append(EscapeSq(signatureMatch!)).Append('\'');
+                sb.Append("signatureMatch = '").Append(LuaText.Quoted(signatureMatch!)).Append('\'');
                 first = false;
             }
             if (hasInstance)
             {
                 if (!first) sb.Append(", ");
-                sb.Append("instance = '").Append(EscapeSq(instanceAddress!)).Append('\'');
+                sb.Append("instance = '").Append(LuaText.Quoted(instanceAddress!)).Append('\'');
             }
             sb.AppendLine(" })");
         }
@@ -160,16 +156,6 @@ public static class CallMethodAaScriptGenerator
     }
 
     // ---------- Internals ----------------------------------------------
-
-    private static void AppendBridgeGuard(StringBuilder sb)
-    {
-        // error() makes CE reject enabling the entry when the bridge is
-        // not loaded (print + return would tick the checkbox as enabled).
-        sb.AppendLine("if not _G.discrete_bridgeLoaded then");
-        sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
-        sb.AppendLine("  error('[Discrete] Enable \"Load Discrete Bridge\" first')");
-        sb.AppendLine("end");
-    }
 
     /// <summary>
     /// Map one arg row to its <c>argTYPE(v)</c> Lua call. The arg
@@ -237,11 +223,11 @@ public static class CallMethodAaScriptGenerator
         case "System.String":
             // Empty input becomes "" — distinguish from null (which only
             // fires when IsNull is checked).
-            return $"argString('{EscapeSq(raw)}')";
+            return $"argString('{LuaText.Quoted(raw)}')";
 
         case "System.IntPtr":
         case "System.UIntPtr":
-            return $"argAddress('{EscapeSq(raw)}')";
+            return $"argAddress('{LuaText.Quoted(raw)}')";
         }
 
         // Unknown / non-primitive formal type. Same fallback as
@@ -249,7 +235,7 @@ public static class CallMethodAaScriptGenerator
         // otherwise treat as an address literal (typical for reference-type
         // params where the user pastes a findInstances address).
         if (string.IsNullOrWhiteSpace(raw)) return "argNull()";
-        return $"argAddress('{EscapeSq(raw)}')";
+        return $"argAddress('{LuaText.Quoted(raw)}')";
     }
 
     /// <summary>
@@ -282,30 +268,5 @@ public static class CallMethodAaScriptGenerator
             throw new ArgumentException($"Invalid {typeName} argument value: '{raw}'", nameof(raw));
         if (v > max) v = max;
         return v.ToString(inv);
-    }
-
-    /// <summary>
-    /// Escape a string for embedding inside a Lua single-quoted literal
-    /// (<c>'...'</c>). Conservative — backslash, single quote, CR, LF,
-    /// NUL (3-digit <c>\000</c> so adjacent digits don't merge into
-    /// <c>\012</c> etc.). Other bytes pass through.
-    /// </summary>
-    internal static string EscapeSq(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return string.Empty;
-        var sb = new StringBuilder(s.Length + 8);
-        foreach (char c in s)
-        {
-            switch (c)
-            {
-            case '\\': sb.Append("\\\\");  break;
-            case '\'': sb.Append("\\'");   break;
-            case '\n': sb.Append("\\n");   break;
-            case '\r': sb.Append("\\r");   break;
-            case '\0': sb.Append("\\000"); break;
-            default:   sb.Append(c);       break;
-            }
-        }
-        return sb.ToString();
     }
 }

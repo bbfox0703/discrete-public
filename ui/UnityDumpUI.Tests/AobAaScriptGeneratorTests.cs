@@ -79,12 +79,12 @@ public class AobAaScriptGeneratorTests
         string s = AobAaScriptGenerator.Build(new[] { MonoJitOverload(), Il2cppOverload() });
         string enable = s.Substring(0, s.IndexOf("[DISABLE]", StringComparison.Ordinal));
 
-        int guard = enable.IndexOf("if not _G.discrete_bridgeLoaded then", StringComparison.Ordinal);
+        int guard = enable.IndexOf("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then", StringComparison.Ordinal);
         int call  = enable.IndexOf("registered = registerMethodSymbol('Mathf_Abs_int32'", StringComparison.Ordinal);
         int fail  = enable.IndexOf("if not registered then", StringComparison.Ordinal);
         int undo  = enable.IndexOf("pcall(unregisterSymbol, 'Mathf_Abs_int32')", StringComparison.Ordinal);
         int err   = enable.IndexOf("error('[Discrete] a symbol could not be registered", StringComparison.Ordinal);
-        int defer = enable.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
+        int defer = enable.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
         Assert.True(guard >= 0 && guard < call && call < fail && fail < undo && undo < err && err < defer, s);
     }
 
@@ -109,15 +109,15 @@ public class AobAaScriptGeneratorTests
             s);
 
         // Action-driven: the Mono-JIT AA self-loads unity_symbols.lua from the
-        // CT (guarded on registerMethodSymbol) instead of relying on the
+        // CT (once per version of the file) instead of relying on the
         // bootstrap to pre-load it.
-        Assert.Contains("if _G.registerMethodSymbol == nil then", s);
+        Assert.Contains("if _G.registerMethodSymbol == nil or _G.discrete_loadedFiles['unity_symbols.lua'] ~= code then", s);
         Assert.Contains("findTableFile('unity_symbols.lua')", s);
 
         // Bridge-loaded guard required — without the bridge,
         // registerMethodSymbol is undefined and the entry would
         // silently no-op (worse: misleading "OK" status from CE).
-        Assert.Contains("if not _G.discrete_bridgeLoaded then", s);
+        Assert.Contains("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then", s);
         Assert.Contains("Load Discrete Bridge", s);
 
         // Trailing comment annotates "Mono JIT — resolved via bridge".
@@ -180,16 +180,20 @@ public class AobAaScriptGeneratorTests
     [Fact]
     public void Build_BridgeHelperBlock_PresentRegardlessOfModule()
     {
-        // The shared discrete_logScan helper at the top of [ENABLE]
-        // doesn't depend on which scan form is used — it just reads
-        // the registered symbol. Both paths should still wire it.
+        // The confirmation does not depend on which scan form is used — it just
+        // reads the registered symbol.
         string monoScript   = AobAaScriptGenerator.Build(new[] { MonoJitOverload() });
         string il2cppScript = AobAaScriptGenerator.Build(new[] { Il2cppOverload() });
 
         foreach (var script in new[] { monoScript, il2cppScript })
         {
-            Assert.Contains("if _G.discrete_logScan == nil then", script);
-            Assert.Contains("_G.discrete_logScan(\"Mathf_Abs_int32\")", script);
+            Assert.Contains("  logScan(\"Mathf_Abs_int32\")", script);
+            // A global helper would stay in CE's Lua state and serve the scripts of
+            // another version of this generator.
+            Assert.Contains("local function logScan(name)", script);
+            Assert.Contains("local function runAfterAsm(fn)", script);
+            Assert.DoesNotContain("discrete_logScan", script);
+            Assert.DoesNotContain("discrete_runAfterAsm", script);
         }
     }
 
@@ -198,20 +202,18 @@ public class AobAaScriptGeneratorTests
     {
         // Regression: CE runs {$lua} blocks during the assemble phase, BEFORE
         // the {$asm} aobscanmodule/registersymbol directives execute, so an
-        // inline `discrete_logScan` could not see the freshly-registered symbol
+        // inline `logScan` could not see the freshly-registered symbol
         // and printed "NOT FOUND (AOB scan failed)" even though the scan worked.
         // The confirmation must run inside a deferred one-shot timer.
         string s = AobAaScriptGenerator.Build(new[] { UniqueIl2cppOverload() });
 
-        // The deferral helper is defined idempotently.
-        Assert.Contains("if _G.discrete_runAfterAsm == nil then", s);
         Assert.Contains("createTimer(nil)", s);
 
         // The logScan call is wrapped in the deferred callback, not emitted
         // inline at the top level of the post-asm {$lua} block.
-        Assert.Contains("_G.discrete_runAfterAsm(function()", s);
-        int deferIdx = s.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
-        int logIdx   = s.IndexOf("_G.discrete_logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
+        Assert.Contains("runAfterAsm(function()", s);
+        int deferIdx = s.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
+        int logIdx   = s.IndexOf("  logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
         Assert.True(deferIdx >= 0 && logIdx > deferIdx,
             "logScan must appear inside the deferred runAfterAsm callback");
 
@@ -231,8 +233,8 @@ public class AobAaScriptGeneratorTests
         // deferred callback, not inline (where the anchor isn't resolvable yet).
         string s = AobAaScriptGenerator.Build(new[] { UniqueIl2cppOverload(injectionOffset: 5) });
 
-        int deferIdx  = s.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
-        int regIdx    = s.IndexOf("registerSymbol(\"Mathf_Abs_int32\", b + 5)", StringComparison.Ordinal);
+        int deferIdx  = s.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
+        int regIdx    = s.IndexOf("registerSymbol(\"Mathf_Abs_int32\", b + 5, true)", StringComparison.Ordinal);
         Assert.True(deferIdx >= 0 && regIdx > deferIdx,
             "offset registerSymbol must appear inside the deferred runAfterAsm callback");
     }
@@ -266,11 +268,11 @@ public class AobAaScriptGeneratorTests
         Assert.Contains("WARNING:", s);
         Assert.Contains("NOT guaranteed unique", s);
         Assert.DoesNotContain("verified unique", s);
-        // The warning sits immediately after the guard (before the helper comment).
+        // The warning sits immediately after the guard, before the scan.
         int guard   = s.IndexOf("if syntaxcheck then return end", StringComparison.Ordinal);
         int warning = s.IndexOf("WARNING:", StringComparison.Ordinal);
-        int helper  = s.IndexOf("discrete: AA helper", StringComparison.Ordinal);
-        Assert.True(guard < warning && warning < helper);
+        int scan    = s.IndexOf("{$asm}", StringComparison.Ordinal);
+        Assert.True(guard < warning && warning < scan);
     }
 
     [Fact]
@@ -297,7 +299,7 @@ public class AobAaScriptGeneratorTests
         Assert.Contains("aobscanmodule(Mathf_Abs_int32_aob, GameAssembly.dll,", s);
         Assert.Contains("registersymbol(Mathf_Abs_int32_aob)", s);
         Assert.Contains("getAddressSafe(\"Mathf_Abs_int32_aob\")", s);
-        Assert.Contains("registerSymbol(\"Mathf_Abs_int32\", b + 5)", s);
+        Assert.Contains("registerSymbol(\"Mathf_Abs_int32\", b + 5, true)", s);
         // DISABLE tears down both the anchor (asm) and the entry symbol (lua).
         Assert.Contains("unregistersymbol(Mathf_Abs_int32_aob)", s);
         Assert.Contains("pcall(unregisterSymbol, 'Mathf_Abs_int32')", s);
@@ -309,8 +311,8 @@ public class AobAaScriptGeneratorTests
         // docs/lua-logging.md: the first [ENABLE] {$lua} resets the shared flag
         // after the syntaxcheck guard. Because the AOB scan result isn't known
         // until AFTER the {$asm} pass, the close-tail lives at the END of the
-        // deferred discrete_runAfterAsm callback — NOT at the end of the
-        // synchronous block. discrete_logScan flags a NOT-FOUND so the window
+        // deferred runAfterAsm callback — NOT at the end of the
+        // synchronous block. logScan flags a NOT-FOUND so the window
         // stays up on a failed scan; its success line is DEBUG-gated.
         string s = AobAaScriptGenerator.Build(new[] { Il2cppOverload() });
 
@@ -325,8 +327,8 @@ public class AobAaScriptGeneratorTests
         // AFTER the logScan call and BEFORE the callback's closing "end)".
         Assert.Contains(
             "synchronize(function() local e = getLuaEngine(); if e then e.Close() end end)", s);
-        int deferIdx = s.IndexOf("_G.discrete_runAfterAsm(function()", StringComparison.Ordinal);
-        int logIdx   = s.IndexOf("_G.discrete_logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
+        int deferIdx = s.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
+        int logIdx   = s.IndexOf("  logScan(\"Mathf_Abs_int32\")", StringComparison.Ordinal);
         int closeIdx = s.IndexOf("if e then e.Close() end", StringComparison.Ordinal);
         int endIdx   = s.IndexOf("end)", closeIdx, StringComparison.Ordinal);
         Assert.True(deferIdx >= 0 && logIdx > deferIdx && closeIdx > logIdx && endIdx > closeIdx,

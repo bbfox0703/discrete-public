@@ -4,11 +4,8 @@
 // production overload (hooked to BridgeLuaResources.LoadOrder) +
 // the internal test-only overload (custom file lists).
 //
-// We deliberately do NOT spin up a Lua interpreter to evaluate the
-// script — the round-trip needs CE itself.
-// Here we only verify shape + substitution + idempotency
-// guards + the must-have lua API calls (findTableFile, package.preload,
-// load) appear in the right order and aren't accidentally typoed.
+// What the script does when it runs is tested on CE's own Lua VM, in
+// CeLuaVmTests. Here we only pin its shape.
 
 using System;
 using System.Linq;
@@ -33,38 +30,22 @@ public class BootstrapAaScriptGeneratorTests
     }
 
     [Fact]
-    public void Build_GuardsIdempotency_OnReEnable()
+    public void Build_FlagHoldsTheVerifiedProcess_AndIsClearedInBothBlocks()
     {
         string script = BootstrapAaScriptGenerator.Build();
-        // Bare-minimum: the early-return guard must be present in
-        // [ENABLE], and the flag must be cleared in [DISABLE].
-        Assert.Contains("if _G.discrete_bridgeLoaded then", script);
-        Assert.Contains("_G.discrete_bridgeLoaded = true",  script);
-        Assert.Contains("_G.discrete_bridgeLoaded = nil",   script);
+        Assert.Contains("_G.discrete_bridgeLoaded = outcome.pid", script);
+        Assert.DoesNotContain("_G.discrete_bridgeLoaded = true", script);
+        Assert.DoesNotContain("already loaded", script);
+        Assert.Equal(2, CountOccurrences(script, "_G.discrete_bridgeLoaded = nil"));
     }
 
     [Fact]
-    public void Build_PreloadsUtilsBeforeOtherFiles()
+    public void Build_UsesNoSharedModuleName()
     {
+        // `utils` in package.preload / package.loaded belongs to whoever took it first.
         string script = BootstrapAaScriptGenerator.Build();
-
-        // The preload trick is load-bearing: unity_dump.lua's
-        // `require 'utils'` would otherwise hit package.path (which
-        // doesn't include our table files) and fail.
-        Assert.Contains("package.preload['utils']", script);
-
-        // Preload must happen BEFORE the for-loop that runs each
-        // remaining file (otherwise unity_dump.lua's require would
-        // fail on the first iteration).
-        int preloadIdx = script.IndexOf("package.preload['utils']", StringComparison.Ordinal);
-        int loopIdx    = script.IndexOf("for _, name in ipairs(BRIDGE_FILES)", StringComparison.Ordinal);
-        Assert.True(preloadIdx > 0);
-        Assert.True(loopIdx    > 0);
-        Assert.True(preloadIdx < loopIdx);
-
-        // The loop skips utils.lua — otherwise we'd run the chunk twice
-        // (once for preload, once via the loop's load+exec).
-        Assert.Contains("if name ~= 'utils.lua' then", script);
+        Assert.DoesNotContain("package.", script);
+        Assert.DoesNotContain("require", script);
     }
 
     [Fact]
@@ -108,46 +89,21 @@ public class BootstrapAaScriptGeneratorTests
     public void Build_SubstitutesEntryDescriptionInLogLines()
     {
         string script = BootstrapAaScriptGenerator.Build();
-        // The description appears in 3 print() lines (success, soft-warn,
-        // teardown). Verify it actually got substituted (no stray
-        // __ENTRY_DESCRIPTION__ placeholder left behind).
+        // No stray __ENTRY_DESCRIPTION__ placeholder left behind.
         Assert.DoesNotContain("__ENTRY_DESCRIPTION__", script);
         Assert.DoesNotContain("__BRIDGE_FILES_LIST__", script);
         Assert.Contains(BootstrapAaScriptGenerator.EntryDescription, script);
     }
 
     [Fact]
-    public void Build_SmokeChecksDllViaPipeHandshake()
-    {
-        // The smoke at the end of [ENABLE] catches "DLL not injected /
-        // pipe not up" — the most common runtime failure on a fresh
-        // table. It is a pipe-based handshake — the path the bridge's
-        // registerMethodSymbol / callUnityMethod / whatIsAt take — and not
-        // U.callDLL('Discrete_GetBuildNumber', 'uint32'): that one (CE's
-        // executeCodeEx via remote thread in target) is finicky on Windows
-        // x64 and returns nil even when the DLL is fully loaded and every
-        // pipe RPC works, a "DLL not yet reachable" false negative.
-        string script = BootstrapAaScriptGenerator.Build();
-        Assert.Contains("\\\\.\\pipe\\DiscreteBfx",    script);
-        Assert.Contains("\"cmd\":\"handshake\"",        script);
-        Assert.Contains("\"build\"",                    script);
-        Assert.Contains("\"backend\"",                  script);
-        // Old failure-mode strings MUST be gone — they were the source
-        // of the false-negative noise.
-        Assert.DoesNotContain("Discrete_GetBuildNumber", script);
-        Assert.DoesNotContain("U.callDLL",                   script);
-        Assert.DoesNotContain("executeCodeEx",               script);
-    }
-
-    [Fact]
     public void Build_RejectsMissingUtilsInList()
     {
-        // The preload trick requires utils.lua. Without it, unity_dump.lua's
-        // require would silently fall through to package.path and fail —
-        // worth surfacing as a build-time error, not a runtime mystery.
+        // unity_dump.lua cannot start without it.
         var ex = Assert.Throws<ArgumentException>(
             () => BootstrapAaScriptGenerator.Build(new[] { "unity_dump.lua" }));
-        Assert.Contains("utils.lua", ex.Message);
+        Assert.Contains("discrete_utils.lua", ex.Message);
+        Assert.Throws<ArgumentException>(
+            () => BootstrapAaScriptGenerator.Build(new[] { "discrete_utils.lua" }));
     }
 
     [Fact]
@@ -162,9 +118,9 @@ public class BootstrapAaScriptGeneratorTests
     {
         // The test-only overload lets us verify substitution mechanics
         // without depending on the production LoadOrder shape.
-        string script = BootstrapAaScriptGenerator.Build(new[] { "utils.lua", "unity_dump.lua" });
+        string script = BootstrapAaScriptGenerator.Build(new[] { "discrete_utils.lua", "unity_dump.lua" });
 
-        Assert.Contains("'utils.lua'",      script);
+        Assert.Contains("'discrete_utils.lua'", script);
         Assert.Contains("'unity_dump.lua'", script);
         // Production-only files must NOT appear in this build.
         Assert.DoesNotContain("'unity_scene.lua'",  script);
@@ -200,7 +156,7 @@ public class BootstrapAaScriptGeneratorTests
     {
         // docs/lua-logging.md: both [ENABLE] and [DISABLE] {$lua} blocks reset
         // the shared did-anything-fail flag after the syntaxcheck guard and
-        // close CE's Lua Engine on a clean run. Smoke failures + missing
+        // close CE's Lua Engine on a clean run. Refusals + missing
         // discreteShutdown flag the error so the window stays up.
         string script = BootstrapAaScriptGenerator.Build();
 
@@ -214,13 +170,12 @@ public class BootstrapAaScriptGeneratorTests
         Assert.Equal(2, tailCount);
         Assert.Contains("if _G.DISCRETE_DEBUG ~= 1 and not _G.DISCRETE_HAD_ERROR then", script);
 
-        // Failure paths flag the error (pipe unreachable / handshake unparseable /
-        // discreteShutdown unavailable).
+        // Failure paths flag the error.
         Assert.Contains("_G.DISCRETE_HAD_ERROR = true", script);
 
         // Close-tail in [ENABLE] runs after the bridge-loaded flag is set.
         int enableTail = script.IndexOf("if e then e.Close() end", StringComparison.Ordinal);
-        int flagSet    = script.IndexOf("_G.discrete_bridgeLoaded = true", StringComparison.Ordinal);
+        int flagSet    = script.IndexOf("_G.discrete_bridgeLoaded = outcome.pid", StringComparison.Ordinal);
         Assert.True(flagSet >= 0 && enableTail > flagSet);
     }
 
@@ -257,19 +212,6 @@ public class BootstrapAaScriptGeneratorTests
     }
 
     [Fact]
-    public void Build_SmokeHandshake_UsesBoundedTimeoutPipeRpcRawUnderPcall()
-    {
-        // Bootstrap smoke handshake must go through U.pipeRpcRaw with a
-        // finite timeout (5000 ms) wrapped in pcall so a stalled DLL cannot freeze
-        // CE's GUI thread on table load.
-        string script = BootstrapAaScriptGenerator.Build();
-
-        Assert.Contains("pcall(require, 'utils')", script);
-        Assert.Contains("pcall(U.pipeRpcRaw,", script);
-        Assert.Contains(", 5000)", script);
-    }
-
-    [Fact]
     public void Build_Disable_ChecksDiscreteShutdownReturnAndFlagsHadError()
     {
         // [DISABLE] must check pcall(discreteShutdown)'s ok and return value
@@ -278,7 +220,7 @@ public class BootstrapAaScriptGeneratorTests
         int disableIdx = script.IndexOf("[DISABLE]", StringComparison.Ordinal);
         string disableBlock = script.Substring(disableIdx);
 
-        Assert.Contains("local ok, res = pcall(discreteShutdown)", disableBlock);
+        Assert.Contains("ok, res = pcall(discreteShutdown)", disableBlock);
         Assert.Contains("if not ok or res == false then", disableBlock);
         Assert.Contains("discreteShutdown() failed", disableBlock);
     }

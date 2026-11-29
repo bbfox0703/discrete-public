@@ -5,8 +5,7 @@
 // the one lua helper its generated AA needs (via InjectTableFile) and the AA
 // self-loads it at runtime — instead of relying on a global bootstrap to
 // pre-load every lua file. This factors the proven findTableFile + load +
-// chunk pattern (first used by MonoRegisterSymbolAaScriptGenerator) so every
-// generator emits the same robust, idempotent loader.
+// chunk pattern so every generator emits the same robust, idempotent loader.
 
 using System.Collections.Generic;
 using System.Text;
@@ -16,17 +15,19 @@ namespace UnityDumpUI.Core.Services.Export;
 internal static class AaLuaLoader
 {
     /// <summary>
-    /// Append a lua block that lazy-loads <paramref name="fileName"/> out of
-    /// the cheat table and runs it (defining its globals). Guarded on
-    /// <paramref name="sentinelGlobal"/> being nil so it loads once per CT
-    /// even across many AAs. A missing or unparsable file raises an error carrying a
-    /// clear instruction, so CE does not tick the entry (emit this near the top,
-    /// after the syntaxcheck guard).
+    /// Append a lua block that loads <paramref name="fileName"/> out of the cheat table
+    /// and runs it (defining its globals) unless the copy that ran last in this CE
+    /// session has the same text. CE's Lua state outlives a table and a re-embedded
+    /// file, so a helper that is already defined may be an older one. A missing file is
+    /// fatal only when its globals are missing too; an unparsable one always is. Both
+    /// raise an error carrying a clear instruction, so CE does not tick the entry (emit
+    /// this near the top, after the syntaxcheck guard).
     /// </summary>
     /// <param name="sb">Target builder (the [ENABLE] block being built).</param>
     /// <param name="fileName">CT table-file name, e.g. <c>unity_invoke.lua</c>.</param>
     /// <param name="sentinelGlobal">A global the file defines (e.g.
-    /// <c>callUnityMethod</c>); when already present the load is skipped.</param>
+    /// <c>callUnityMethod</c>).</param>
+    /// <param name="missingHint">What to do when the file is not in the table.</param>
     public static void AppendSelfLoad(
         StringBuilder sb,
         string fileName,
@@ -36,23 +37,51 @@ internal static class AaLuaLoader
         string hint = string.IsNullOrEmpty(missingHint)
             ? "re-run the DiscreteUI action that pushed this entry."
             : missingHint!;
-        sb.Append("if _G.").Append(sentinelGlobal).AppendLine(" == nil then");
-        sb.Append("  local f = findTableFile('").Append(fileName).AppendLine("')");
-        sb.AppendLine("  if not f then");
-        sb.AppendLine("    _G.DISCRETE_HAD_ERROR = true");
-        sb.Append("    error('[Discrete] ").Append(fileName)
-          .Append(" missing from CT — ").Append(hint).AppendLine("')");
-        sb.AppendLine("  end");
-        sb.AppendLine("  local ss = createStringStream()");
-        sb.AppendLine("  ss.copyFrom(f.Stream, f.Stream.Size)");
-        sb.Append("  local chunk, err = load(ss.DataString, '@").Append(fileName).AppendLine("')");
-        sb.AppendLine("  ss.destroy()");
-        sb.AppendLine("  if not chunk then");
-        sb.AppendLine("    _G.DISCRETE_HAD_ERROR = true");
-        sb.Append("    error('[Discrete] parse error in ").Append(fileName)
+        string file = LuaText.Quoted(fileName);
+        sb.AppendLine("do");
+        sb.Append("  local f = findTableFile('").Append(file).AppendLine("')");
+        sb.AppendLine("  if f then");
+        sb.AppendLine("    local ss = createStringStream()");
+        sb.AppendLine("    f.Stream.Position = 0");
+        sb.AppendLine("    ss.copyFrom(f.Stream, f.Stream.Size)");
+        sb.AppendLine("    local code = ss.DataString");
+        sb.AppendLine("    ss.destroy()");
+        sb.AppendLine("    _G.discrete_loadedFiles = _G.discrete_loadedFiles or {}");
+        sb.Append("    if _G.").Append(sentinelGlobal).Append(" == nil or _G.discrete_loadedFiles['")
+          .Append(file).AppendLine("'] ~= code then");
+        sb.Append("      local chunk, err = load(code, '@").Append(file).AppendLine("')");
+        sb.AppendLine("      if not chunk then");
+        sb.AppendLine("        _G.DISCRETE_HAD_ERROR = true");
+        sb.Append("        error('[Discrete] parse error in ").Append(file)
           .AppendLine(": ' .. tostring(err))");
+        sb.AppendLine("      end");
+        sb.AppendLine("      chunk()");
+        sb.Append("      _G.discrete_loadedFiles['").Append(file).AppendLine("'] = code");
+        sb.AppendLine("    end");
+        sb.Append("  elseif _G.").Append(sentinelGlobal).AppendLine(" == nil then");
+        sb.AppendLine("    _G.DISCRETE_HAD_ERROR = true");
+        sb.Append("    error('[Discrete] ").Append(file)
+          .Append(" missing from CT — ").Append(LuaText.Quoted(hint)).AppendLine("')");
         sb.AppendLine("  end");
-        sb.AppendLine("  chunk()");
+        sb.AppendLine("end");
+    }
+
+    /// <summary>
+    /// Emit the check that the bridge is up for the process CE has open now, raising an
+    /// error otherwise. The flag holds the process id the bridge was verified for: CE
+    /// unticks every entry without running [DISABLE] when it opens another process, so a
+    /// bare "loaded" would outlive the game. A bridge entry saved by an older DiscreteUI
+    /// sets <c>true</c>, which names no process and is accepted.
+    /// </summary>
+    /// <param name="sb">Target builder (the [ENABLE] block being built).</param>
+    /// <param name="reason">Optional clause appended to the message, in parentheses.</param>
+    public static void AppendBridgeGuard(StringBuilder sb, string? reason = null)
+    {
+        sb.AppendLine("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then");
+        sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
+        sb.Append("  error('[Discrete] Enable \"Load Discrete Bridge\" first");
+        if (!string.IsNullOrEmpty(reason)) sb.Append(" (").Append(LuaText.Quoted(reason)).Append(')');
+        sb.AppendLine("')");
         sb.AppendLine("end");
     }
 

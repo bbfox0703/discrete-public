@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Lua harness tests for the CE bridge scripts (utils / unity_invoke / unity_symbols).
+"""Lua harness tests for the CE bridge scripts (discrete_utils / unity_dump / unity_invoke /
+unity_symbols / ce_table_bootstrap).
 
     uv run python tools/verify/test_lua_bridge_scripts.py
 
@@ -15,7 +16,17 @@ Covers:
      signature filter is ambiguous.
   4. The RPC wait polls at 1 ms first and backs off to 20 ms, in all three files.
   5. unity_dump reports a pipe-name conflict as an error, waits out a short one, and
-     keeps quiet about it when the DLL cannot say.
+     keeps quiet about it when the DLL cannot say. It returns its outcome, and a
+     handshake that answers for another process is a failure.
+  6. JSON numbers survive a comma-decimal C locale, and cached state belongs to one
+     process.
+  7. A path is handed to injectDLL in the ANSI form or refused; the DLL is looked for
+     where it can be trusted to belong, and every place tried is reported.
+  8. What injectDLL returned is checked against the module list.
+  9. ce_table_bootstrap extracts and injects nothing when the DLL is mapped, and raises
+     when the bridge did not start.
+
+The generated AA scripts run on the same VM in CeLuaVmTests (C#).
 
 Exit code: 0 passed, 2 no Cheat Engine install (skipped), anything else failed.
 """
@@ -69,8 +80,7 @@ connectToPipe = function()
 end
 
 -- ---------------------------------------------------------------- 1. callDLL
-local U = dofile(dir .. "/utils.lua")
-package.loaded["utils"] = U
+local U = dofile(dir .. "/discrete_utils.lua")
 
 getAddress = function() return 0x1000 end
 for _, ret in ipairs({ "void", "bool", "int32", "uint64" }) do
@@ -93,6 +103,8 @@ executeCodeEx = function() return nil, "Execution timeout" end
 eq(discreteShutdown(), false, "discreteShutdown reports a timeout")
 executeCodeEx = function() return 0 end
 eq(discreteShutdown(), true, "discreteShutdown succeeds when the call ran")
+check(package.loaded["discrete_utils"] ~= nil and package.loaded["utils"] == nil,
+      "unity_dump registers its module under its own name")
 
 -- ---------------------------------------------------------------- 2. arguments
 dofile(dir .. "/unity_invoke.lua")
@@ -233,10 +245,13 @@ enumModules = function()
            { Name = "Discrete-IL2CPP.dll", Address = 0x20000 } }
 end
 local ADDR = { Discrete_StartPipe = 1, Discrete_GetBuildNumber = 2, Discrete_IsPipeListening = 3 }
+local HANDSHAKE = '{"id":0,"result":{"backend":"IL2CPP","build":1590,"commands":["handshake"],' ..
+                  '"game_module":"GameAssembly.dll","game_pointer_size":8}}'
 
 -- `answers` lists what Discrete_IsPipeListening returns, call by call.
-local startRet = 0
+local startRet, lastOutcome = 0, nil
 local function runDump(answers, hasExport, debug)
+  reply = HANDSHAKE
   local asked, slept, calls = 0, 0, {}
   printed, DISCRETE_HAD_ERROR, DISCRETE_DEBUG = {}, false, debug
   getAddress = function(n)
@@ -252,17 +267,22 @@ local function runDump(answers, hasExport, debug)
     return addr == 2 and 1590 or startRet
   end
   sleep = function(ms) slept = slept + ms end
-  dofile(dir .. "/unity_dump.lua")
+  lastOutcome = dofile(dir .. "/unity_dump.lua")
   sleep, DISCRETE_DEBUG = nil, nil
   return table.concat(printed, "\n"), asked, slept, calls
 end
 
 local text, asked, slept, order = runDump({ 1 }, true)
-eq(asked, 1, "a listening pipe is asked once")
+eq(asked, 2, "a listening pipe is asked before and after StartPipe")
 eq(DISCRETE_HAD_ERROR, false, "and no error is flagged")
 check(text:find("conflict", 1, true) == nil, "no conflict text")
-eq(order[1], 1, "StartPipe runs before the question")
-eq(order[#order], 3, "which is asked last")
+eq(order[1], 3, "asked first")
+eq(order[2], 1, "then StartPipe runs")
+eq(order[#order], 3, "and it is asked last")
+eq(lastOutcome.ok, true, "the outcome is ok")
+eq(lastOutcome.pid, 4242, "for the opened process")
+eq(lastOutcome.build, 1590, "with the DLL's build")
+eq(lastOutcome.started, false, "a pipe that was serving already was not started here")
 check(runDump({ 1 }, true, 1):find("Pipe ready", 1, true) ~= nil, "a debug run says the pipe is ready")
 
 text, asked, slept = runDump({ 0 }, true)
@@ -271,8 +291,11 @@ check(text:find("another process", 1, true) ~= nil, "and names the cause")
 check(text:find("DiscreteBfx", 1, true) ~= nil, "and the pipe")
 eq(DISCRETE_HAD_ERROR, true, "as an error, so the Lua Engine stays open")
 check(runDump({ 0 }, true, 1):find("Pipe ready", 1, true) == nil, "and no run claims the pipe is ready")
-eq(asked, 4, "after asking again a few times")
-check(slept <= 300 + 1000, "for about a second at most")
+eq(asked, 8, "after asking again a few times, before and after StartPipe")
+check(slept <= 300 + 2 * 1000, "for about a second at most each time")
+eq(lastOutcome.ok, false, "the outcome is a failure")
+eq(lastOutcome.started, false, "a server that waits for the name may be somebody else's")
+check(lastOutcome.reason:find("Pipe name conflict", 1, true) ~= nil, "with the reason")
 
 startRet = 1
 text = runDump({ 0 }, true)
@@ -282,13 +305,306 @@ eq(DISCRETE_HAD_ERROR, true, "as an error")
 startRet = 0
 
 text, asked = runDump({ 0, 0, 1 }, true)
-eq(asked, 3, "a name freed meanwhile ends the questions")
+eq(asked, 4, "a name freed meanwhile ends the questions")
 eq(DISCRETE_HAD_ERROR, false, "and is no error")
+eq(lastOutcome.started, false, "nor was that server started here")
+runDump({ 0, 0, 0, 0, 1 }, true)
+eq(lastOutcome.started, true, "a pipe that only answers after StartPipe was revived here")
 
 text, asked = runDump({ 0 }, false)
 eq(asked, 0, "an older DLL is not asked")
 eq(DISCRETE_HAD_ERROR, false, "and reports nothing new")
 check(runDump({ 0 }, false, 1):find("Pipe ready", 1, true) ~= nil, "it keeps its banner")
+eq(lastOutcome.started, false, "and nothing is claimed for it")
+
+getOpenedProcessID = function() return 0 end
+runDump({ 1 }, true)
+eq(lastOutcome.ok, false, "no process is a failed outcome")
+getOpenedProcessID = function() return 4242 end
+
+-- A handshake is only proof when it fits the opened process.
+targetIs64Bit = function() return true end
+local good = HANDSHAKE
+for what, bad in pairs({
+  ["pid"]             = (good:gsub('"build"', '"pid":17,"build"')),
+  ["pointer size"]    = (good:gsub("pointer_size\":8", 'pointer_size":4')),
+  ["backend"]         = (good:gsub("IL2CPP", "Mono")),
+  ["build"]           = (good:gsub("1590", "1500")),
+  ["game module"]     = (good:gsub("GameAssembly.dll", "Other.exe")),
+  ["no build"]        = (good:gsub('"build":1590,', "")),
+  ["error"]           = '{"id":0,"error":{"code":-32603,"message":"boom"}}',
+}) do
+  HANDSHAKE = bad
+  text = runDump({ 1 }, true)
+  eq(lastOutcome.ok, false, "handshake with another " .. what .. " is refused")
+  check(text:find("handshake failed", 1, true) ~= nil, "and reported")
+end
+HANDSHAKE = (good:gsub('"build"', '"pid":4242,"build"'):gsub("GameAssembly.dll", "gameassembly.DLL"))
+runDump({ 1 }, true)
+eq(lastOutcome.ok, true, "a matching pid and a module name in another case are fine")
+HANDSHAKE = (good:gsub("GameAssembly.dll", "\\\\u6f22.exe"))
+runDump({ 1 }, true)
+eq(lastOutcome.ok, true, "an escaped module name is not compared")
+HANDSHAKE, targetIs64Bit = good, nil
+
+-- ---------------------------------------------------------------- 6. locale, pid
+eq(pcall(callUnityMethod, "A", "N", "C", "M", {}), true, "the helpers are still loaded")
+local comma = os.setlocale("de-DE", "numeric") or os.setlocale("German", "numeric")
+if comma then
+  eq(tostring(0.5), "0,5", "the locale is in force")
+  eq(wire(argDouble(0.1)), "0.10000000000000001", "a double is written with a dot")
+  eq(wire(argFloat("1.5")), "1.5", "a numeric string is read with a dot")
+  check(not pcall(argFloat, "1,5"), "a comma is no decimal point")
+  check(not pcall(argFloat, "1,000"), "nor a thousands separator")
+  eq(wire(argDouble(-0.0)), "-0.0", "negative zero")
+  sent = {}
+  setField("0x10", "float", "2.5")
+  check(sent[1]:find('"value":2.5', 1, true) ~= nil, "setField")
+  reply = '{"id":1,"result":{"ok":true,"returnValue":-3.25e2}}'
+  eq(callUnityMethod("A", "N", "C", "M", {}).returnValue, -325.0, "a number is read with a dot")
+  reply = '{"id":1,"result":{"count":30.0e-1,"matches":[]}}'
+  printed, DISCRETE_DEBUG = {}, 1
+  registerMethodOverloads("A", "", "C", "M")
+  DISCRETE_DEBUG = nil
+  check(printed[1]:find("Registering 3 overload", 1, true) ~= nil, "unity_symbols reads one too: " .. printed[1])
+  os.setlocale("C", "numeric")
+end
+
+local asked6, pid6, backend6 = 0, 1, "Mono"
+local realConnect6 = connectToPipe
+connectToPipe = function()
+  local p
+  return {
+    writeString = function(line)
+      if line:find("handshake", 1, true) then
+        asked6 = asked6 + 1
+        reply = '{"id":1,"result":{"backend":"' .. backend6 .. '"}}'
+      else
+        reply = '{"id":1,"result":{"fields":[],"methods":[{"name":"M"}],"address":"0x10"}}'
+      end
+      p = realConnect6()
+      return p.writeString(line)
+    end,
+    readByte = function() return p.readByte() end,
+    destroy = function() end,
+  }
+end
+getOpenedProcessID = function() return pid6 end
+local function methods() return (select(2, registerClassSymbols("A", "N", "C"))) end
+eq(methods(), 1, "Mono: the method is compiled")
+eq(asked6, 1, "the backend is asked once")
+methods()
+eq(asked6, 1, "and remembered")
+pid6, backend6 = 2, "IL2CPP"
+eq(methods(), 0, "the next game is IL2CPP: nothing is compiled")
+eq(asked6, 2, "because it was asked again")
+connectToPipe = realConnect6
+getOpenedProcessID = function() return 4242 end
+
+-- ---------------------------------------------------------------- 7. paths
+-- An ANSI code page that holds "tool" as one byte and best-fits e-acute to e.
+local UTF, ANSI = "\229\183\165", "\164"
+UTF8ToAnsi = function(s) return (s:gsub(UTF, ANSI):gsub("\195\169", "e"):gsub("[\196-\255][\128-\191]+", "?")) end
+ansiToUTF8 = function(s) return (s:gsub(ANSI, UTF)) end
+local a, u = U.pathForms("C:\\plain\\x.dll")
+check(a == "C:\\plain\\x.dll" and u == a, "an ASCII path is itself in both")
+a, u = U.pathForms("C:\\" .. UTF)
+eq(a, "C:\\" .. ANSI, "the ANSI form")
+eq(u, "C:\\" .. UTF, "the UTF-8 form")
+a, u = U.pathForms("C:\\" .. ANSI, true)
+eq(a, "C:\\" .. ANSI, "C runtime bytes are ANSI already")
+eq(u, "C:\\" .. UTF, "and are shown as UTF-8")
+eq((U.pathForms("C:\\caf\195\169")), nil, "a best-fit conversion names another folder")
+eq((U.pathForms("C:\\\230\188\162")), nil, "a '?' names none")
+
+-- A small file system: io.open takes ANSI, fileExists takes UTF-8.
+local files, realOpen, realGetenv = {}, io.open, os.getenv
+io.open = function(path, mode)
+  local data = files[ansiToUTF8(path)]
+  if data == nil then return nil, "no such file" end
+  return { read = function() return data end, close = function() end, seek = function() return #data end,
+           write = function() end }
+end
+fileExists = function(path) return files[path] ~= nil end
+local env = { LOCALAPPDATA = "C:\\Users\\" .. ANSI .. "\\AppData\\Local" }
+os.getenv = function(n) return env[n] end
+getCheatEngineDir = function() return "C:\\CE\\" end
+local dialogs = { OpenDialog1 = { FileName = "" }, SaveDialog1 = { FileName = "" } }
+getMainForm = function() return dialogs end
+local APP = "C:\\Users\\" .. UTF .. "\\AppData\\Local\\discrete\\"
+local function found(backend)
+  local dll, report = U.findDll(backend or "IL2CPP")
+  return dll and dll.path, table.concat(report, "\n"), dll
+end
+local DLL = "Discrete-IL2CPP.dll"
+
+local path, report = found()
+eq(path, nil, "nothing anywhere")
+for _, place in ipairs({ "trainer folder", "folder of this script", "open table", "recorded by DiscreteUI",
+                         "C:\\CE\\discrete\\" .. DLL, "C:\\CE\\" .. DLL, APP .. DLL, "dll-dir.txt" }) do
+  check(report:find(place, 1, true) ~= nil, "the report names " .. place .. " in:\n" .. report)
+end
+
+files["C:\\CE\\" .. DLL] = "x"
+eq(found(), "C:\\CE\\" .. DLL, "CE's folder is searched")
+files["C:\\CE\\discrete\\" .. DLL] = "x"
+eq(found(), "C:\\CE\\discrete\\" .. DLL, "its discrete folder first")
+
+files["D:\\other\\" .. DLL], files["D:\\other\\other.CT"] = "x", "<CheatTable/>"
+dialogs.OpenDialog1.FileName = "D:\\other\\other.CT"
+path, report = found()
+eq(path, "C:\\CE\\discrete\\" .. DLL, "the folder of a table without the bridge is not used")
+check(report:find("does not carry the Discrete bridge", 1, true) ~= nil, "and the report says so")
+files["D:\\mine\\" .. DLL], files["D:\\mine\\mine.CT"] = "x", "<Files><unity_dump.lua/></Files>"
+dialogs.OpenDialog1.FileName = "D:\\mine\\mine.CT"
+eq(found(), "D:\\mine\\" .. DLL, "the folder of a table with the bridge is")
+dialogs.OpenDialog1.FileName, dialogs.SaveDialog1.FileName = "Game", "D:\\mine\\mine.CT"
+eq(found(), "D:\\mine\\" .. DLL, "an attach left a bare name in the Open dialog")
+dialogs.OpenDialog1.FileName, dialogs.SaveDialog1.FileName = "D:\\other\\other.CT", "D:\\mine\\mine.CT"
+path, report = found()
+eq(path, "C:\\CE\\discrete\\" .. DLL, "a last saved table that is not the open one is not used")
+check(report:find("is not the open table", 1, true) ~= nil, "and the report says so")
+
+files[APP .. "dll-dir.txt"] = "\239\187\191relative\\dir\r\nD:\\" .. UTF .. "\r\n"
+files["D:\\" .. UTF .. "\\" .. DLL] = "x"
+local dll
+path, report, dll = found()
+eq(path, "D:\\" .. UTF .. "\\" .. DLL, "DiscreteUI's folder is read as UTF-8 and goes before CE's")
+eq(dll.ansi, "D:\\" .. ANSI .. "\\" .. DLL, "with its ANSI form for injectDLL")
+dialogs.OpenDialog1.FileName = "D:\\mine\\mine.CT"
+eq(found(), "D:\\mine\\" .. DLL, "the open table's own folder goes before it")
+dialogs.OpenDialog1.FileName = "D:\\tr\\x.CETRAINER"
+files["D:\\tr\\x.CETRAINER"], files["D:\\tr\\" .. DLL] = "unity_dump", "x"
+eq(found(), "D:\\" .. UTF .. "\\" .. DLL, "a table that cannot be checked goes after it")
+files[APP .. "dll-dir.txt"] = nil
+eq(found(), "D:\\tr\\" .. DLL, "but before CE's folder")
+DISCRETE_DLL_PATH = "D:\\mine\\" .. DLL
+eq(found(), "D:\\mine\\" .. DLL, "an explicit path wins")
+DISCRETE_DLL_PATH = nil
+U.scriptDir = "E:\\" .. ANSI .. "\\"
+files["E:\\" .. UTF .. "\\" .. DLL] = "x"
+eq(found(), "E:\\" .. UTF .. "\\" .. DLL, "the script's own folder")
+U.scriptDir = "c:\\ce\\discrete\\"
+eq(found(), "D:\\tr\\" .. DLL, "unless it is CE's")
+U.scriptDir = nil
+
+targetIs64Bit = function() return false end
+files["C:\\CE\\discrete\\x86\\Discrete-Mono.dll"] = "x"
+eq(found("Mono"), "C:\\CE\\discrete\\x86\\Discrete-Mono.dll", "the x86 DLL of a dist folder")
+files["C:\\CE\\discrete\\Discrete-Mono-x86.dll"] = "x"
+eq(found("Mono"), "C:\\CE\\discrete\\Discrete-Mono-x86.dll", "and the renamed one")
+targetIs64Bit = nil
+
+-- ---------------------------------------------------------------- 8. injection
+local mapped, mapAfter, injectedWith = false, nil, nil
+local injectOk, injectWhy = true, nil
+injectDLL = function(p) injectedWith = p; mapAfter = mapAfter and clock + mapAfter; return injectOk, injectWhy end
+enumModules = function()
+  local mods = { { Name = "GameAssembly.dll", Address = 1 } }
+  if mapped or (mapAfter and clock >= mapAfter and injectedWith) then
+    mods[2] = { Name = "Discrete-IL2CPP.dll", Address = 2 }
+  end
+  return mods
+end
+sleep = function(ms) clock = clock + ms end
+local pipeUp = true
+connectToPipe = function(...)
+  if not pipeUp then clock = clock + 4000; return nil end
+  return realConnect6(...)
+end
+local function inject(opts)
+  mapped, mapAfter, injectedWith = opts.mapped or false, opts.after, nil
+  injectOk, injectWhy, pipeUp = opts.ok, opts.why, opts.pipe or false
+  reply = HANDSHAKE
+  local began = clock
+  local ok8, detail = U.injectDll(opts.dll or { path = "D:\\" .. UTF, ansi = "D:\\" .. ANSI }, { backend = "IL2CPP" })
+  local lines = type(detail) == "table" and table.concat(detail, "\n") or tostring(detail)
+  return ok8, lines, clock - began
+end
+local ok8, lines, took = inject({ ok = true, after = 0 })
+eq(ok8, true, "a normal injection")
+eq(injectedWith, "D:\\" .. ANSI, "injectDLL gets the ANSI bytes")
+ok8, lines = inject({ ok = false, why = "timeout", after = 1500 })
+eq(ok8, true, "false, but the module appears")
+check(lines:find("is loaded although injectDLL returned false (timeout)", 1, true) ~= nil, "says what happened")
+ok8, lines, took = inject({ ok = false, why = "denied" })
+eq(ok8, false, "false and absent")
+check(lines:find("denied", 1, true) ~= nil and lines:find("D:\\" .. UTF, 1, true) ~= nil, "names reason and path")
+check(took <= 6000, "after a bounded wait, took " .. took)
+ok8, lines = inject({ ok = true })
+eq(ok8, false, "true and absent, no pipe")
+check(lines:find("module list", 1, true) ~= nil and lines:find("Always force load modules", 1, true) ~= nil,
+      "both explanations")
+eq(rawget(_G, "discrete_manualMappedPid"), nil, "which does not settle it")
+ok8, lines = inject({ ok = true, pipe = true })
+eq(ok8, false, "true and absent, and the pipe answers as this game")
+check(lines:find("mapped the DLL by hand", 1, true) ~= nil, "is a manual map")
+ok8, lines = inject({ ok = true, after = 0 })
+eq(ok8, false, "a second copy is refused")
+eq(injectedWith, nil, "without calling injectDLL")
+getOpenedProcessID = function() return 4243 end
+eq((inject({ ok = true, after = 0 })), true, "in that process only")
+getOpenedProcessID = function() return 4242 end
+discrete_manualMappedPid = nil
+ok8, lines = inject({ ok = true, dll = { path = "D:\\caf\195\169.dll", ansi = nil } })
+eq(ok8, false, "a path without an ANSI form is refused")
+eq(injectedWith, nil, "before injectDLL")
+check(lines:find("LoadLibraryA", 1, true) ~= nil and lines:find("DiscreteUI", 1, true) ~= nil, "with reason and advice")
+
+-- unity_dump reports every place when there is no DLL.
+files, mapped, mapAfter = {}, false, nil
+io.open, os.getenv = realOpen, realGetenv
+local realFind = U.findDll
+text = runDump({ 1 }, true)
+eq(lastOutcome.ok, false, "no DLL is a failure")
+check(text:find("Places tried", 1, true) ~= nil and text:find("C:\\CE\\discrete\\" .. DLL, 1, true) ~= nil,
+      "that lists the places")
+eq(injectedWith, nil, "and injects nothing")
+
+-- ---------------------------------------------------------------- 9. Mode B bootstrap
+dofile(dir .. "/ce_table_bootstrap.lua")
+local saved, blobs = {}, { ["discrete_utils.lua"] = 1, ["unity_dump.lua"] = 1, ["Discrete-IL2CPP.dll"] = 1 }
+findTableFile = function(name)
+  if not blobs[name] then return nil end
+  return { saveToFile = function(p) saved[name] = p end }
+end
+local probe = { write = function() end, close = function() end, seek = function() return 10 end }
+io.open = function() return probe end
+local realRemove, realDofile = os.remove, dofile
+os.remove = function() end
+env.TEMP = "C:\\" .. ANSI
+os.getenv = function(n) return env[n] end
+local dumpOutcome, sawDll, ranDump
+dofile = function(p) ranDump = p; sawDll = rawget(_G, "DISCRETE_DLL_PATH"); return dumpOutcome end
+-- FILES_TO_EXTRACT is the part a publisher edits: embed the DLL.
+for i = 1, 20 do
+  local n, v = debug.getupvalue(bootstrap, i)
+  if n == "FILES_TO_EXTRACT" then v["Discrete-IL2CPP.dll"] = { kind = "dll-il2cpp-x64" } end
+end
+local function boot(outcome, isMapped)
+  saved, ranDump, sawDll, dumpOutcome, mapped = {}, nil, nil, outcome, isMapped
+  return pcall(bootstrap)
+end
+local ok9, e9 = boot({ ok = true }, false)
+check(ok9, "bootstrap: " .. tostring(e9))
+check(saved["Discrete-IL2CPP.dll"] ~= nil, "the DLL is extracted")
+eq(saved["Discrete-IL2CPP.dll"], "C:\\" .. UTF .. "\\Discrete_Dumper\\default-table\\Discrete-IL2CPP.dll",
+   "CE writes it through a UTF-8 path")
+eq(sawDll, saved["Discrete-IL2CPP.dll"], "unity_dump is told which DLL")
+check(ranDump:find("unity_dump.lua", 1, true) ~= nil, "and runs")
+eq(rawget(_G, "DISCRETE_DLL_PATH"), nil, "the hint does not outlive the run")
+ok9 = boot({ ok = true }, true)
+check(ok9, "bootstrap with a mapped DLL")
+eq(saved["Discrete-IL2CPP.dll"], nil, "does not touch the locked file")
+check(saved["unity_dump.lua"] ~= nil, "but refreshes the scripts")
+ok9, e9 = boot({ ok = false, reason = "no luck" }, false)
+check(not ok9 and tostring(e9):find("no luck", 1, true), "a failed bridge raises with its reason")
+eq(DISCRETE_HAD_ERROR, true, "and is flagged")
+eq(boot(nil, false), false, "so does an old unity_dump.lua")
+blobs["Discrete-IL2CPP.dll"] = nil
+eq(boot({ ok = true }, false), false, "a missing embedded DLL raises")
+eq(boot({ ok = true }, true), true, "unless it is not needed")
+io.open, os.getenv, os.remove, dofile = realOpen, realGetenv, realRemove, realDofile
 
 out(string.format("OK: %d Lua checks passed", passed))
 '''
@@ -307,7 +623,7 @@ def main() -> int:
     try:
         proc = subprocess.run(
             [str(lua_bin), str(harness_path), (REPO_ROOT / "scripts").as_posix()],
-            capture_output=True, text=True, encoding="utf-8", check=False,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
         )
         if proc.stdout:
             print(proc.stdout.strip())

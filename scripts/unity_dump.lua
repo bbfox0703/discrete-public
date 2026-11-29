@@ -5,7 +5,8 @@
 --
 -- How to use:
 --   1. Drop Discrete-Mono.dll + Discrete-IL2CPP.dll into
---      <CE-install>/discrete/  (alongside CE.exe).
+--      <CE-install>/discrete/  (alongside CE.exe), or run DiscreteUI.exe
+--      once: it records where its own copies are.
 --   2. In CE: File → Open Process → pick the Unity game.
 --   3. Table → Show Cheat Table Lua Script (or Ctrl+Alt+L) → paste the
 --      contents of this file → Execute Script.
@@ -15,84 +16,104 @@
 --   [Discrete] Backend: IL2CPP — DLL injected (build 99)
 --   [Discrete] Pipe ready: \\.\pipe\DiscreteBfx
 -- or, when another process owns that name, an error naming the conflict.
+--
+-- The chunk RETURNS its outcome, for a caller that has to refuse a failed run:
+--   { ok = bool, reason = string|nil, pid = int, backend = string|nil,
+--     build = int|nil, started = bool }
+-- `started` is true when this run brought the pipe up (it injected the DLL or
+-- revived a dormant one), and stays true when a later step failed.
 
--- Resolve sibling utils.lua. CE's package.path doesn't include the
--- script directory by default, so we have to teach it. Try (in order):
---   1. debug.getinfo — Lua's own "where is the running file?" query.
---      This is the only one that survives `dofile([[…]])` invocations.
---   2. <CE-install>/discrete/  — the documented install layout.
---   3. The CE-form's SaveDialog1.FileName (only populated when the user
---      manually opened the script via the editor, not via dofile()).
-local function discoverScriptDir()
-    -- (1) debug.getinfo: source is "@<absolute path>" when loaded from
-    --     a file. Falls back to nil for inlined chunks.
-    local src = debug and debug.getinfo and debug.getinfo(1, "S")
-    if src and src.source and src.source:sub(1, 1) == "@" then
-        local p = src.source:sub(2)
-        local d = p:match("(.*[\\/])")
-        if d and #d > 0 then return d end
-    end
-    -- (2) Standard install layout.
-    if getCheatEngineDir then
-        local d = getCheatEngineDir() .. "discrete\\"
-        return d
-    end
-    -- (3) Editor-opened path.
-    if getMainForm and getMainForm() and getMainForm().SaveDialog1 then
-        local p = getMainForm().SaveDialog1.FileName or ""
-        local d = p:match("(.*[\\/])")
-        if d and #d > 0 then return d end
-    end
-    return nil
+-- discrete_utils.lua belongs to this file, so it is loaded from beside it: the
+-- folder this chunk was loaded from, or the cheat table it came out of. Never
+-- through require: CE's Lua state outlives a table, and package.loaded would hand
+-- back the copy some earlier table brought along.
+local UTILS = "discrete_utils.lua"
+
+-- The chunk's own folder (the C runtime's encoding), or nil when it has no file:
+-- pasted into the Lua Engine, or loaded out of a table under a bare name.
+local function scriptDirectory()
+    local src = debug and debug.getinfo and debug.getinfo(1, "S").source
+    if type(src) ~= "string" or src:sub(1, 1) ~= "@" then return nil end
+    return src:sub(2):match("(.*[\\/])")
 end
 
-local thisDir = discoverScriptDir()
-if thisDir then
-    package.path = thisDir .. "?.lua;" .. package.path
+local function utilsFromFile(dir)
+    if dir == nil then return nil end
+    local path = dir .. UTILS
+    local f = io.open(path, "rb")
+    if f == nil then return nil, "no file " .. path end
+    f:close()
+    return loadfile(path)
 end
 
-local ok, U = pcall(require, "utils")
-if not ok then
-    print("[Discrete] FATAL: utils.lua not found alongside this script")
-    print("[Discrete]   tried path: " .. tostring(thisDir) .. "utils.lua")
-    print("[Discrete]   require error: " .. tostring(U))
-    return
+local function utilsFromTable()
+    if type(findTableFile) ~= "function" then return nil, "no cheat table" end
+    local f = findTableFile(UTILS)
+    if f == nil then return nil, "no table file " .. UTILS end
+    local ss = createStringStream()
+    f.Stream.Position = 0
+    ss.copyFrom(f.Stream, f.Stream.Size)
+    local code = ss.DataString
+    ss.destroy()
+    return load(code, "@" .. UTILS)
 end
 
--- ============================================================
--- Module lookup + unload helpers (Tier 1 dormant / Tier 2 unmap)
--- ============================================================
+local function ceDiscreteDir()
+    if type(getCheatEngineDir) ~= "function" then return nil end
+    local dir = getCheatEngineDir() .. "discrete\\"
+    if not dir:find("[\128-\255]") then return dir end
+    local ok, ansi = pcall(UTF8ToAnsi, dir)     -- io.open reads the ANSI code page
+    return ok and ansi or dir
+end
 
---- Find the base address (== HMODULE) of our injected backend DLL in the
---- target. Matches any Discrete-*.dll variant (Mono / IL2CPP / Mono-x86).
---- Returns base, name — or nil when the DLL isn't currently mapped.
-local function findDiscreteModule()
-    if enumModules == nil then return nil end
-    local mods = enumModules()
-    if not mods then return nil end
-    for _, m in ipairs(mods) do
-        local raw  = m.Name or m.name or ""
-        local base = (raw:match("([^\\/]+)$") or raw):lower()
-        if base:match("^discrete%-.*%.dll$") then
-            return (m.Address or m.address), raw
+local thisDir = scriptDirectory()
+
+local function loadUtils()
+    local sources = { function() return utilsFromFile(thisDir) end, utilsFromTable,
+                      function() return utilsFromFile(ceDiscreteDir()) end }
+    local problems = {}
+    for _, source in ipairs(sources) do
+        local chunk, why = source()
+        if chunk ~= nil then
+            local ok, m = pcall(chunk)
+            if ok and type(m) == "table" then return m end
+            why = tostring(m)
         end
+        if why ~= nil then problems[#problems + 1] = why end
     end
-    return nil
+    return nil, problems
 end
+
+local U, loadProblems = loadUtils()
+if U == nil then
+    rawset(_G, "DISCRETE_HAD_ERROR", true)
+    print("[Discrete] FATAL: " .. UTILS .. " not found alongside this script")
+    for _, p in ipairs(loadProblems) do print("[Discrete]   " .. tostring(p)) end
+    return { ok = false, reason = UTILS .. " not found", started = false }
+end
+U.scriptDir = thisDir
+package.loaded["discrete_utils"] = U
+
+-- ============================================================
+-- Teardown
+-- ============================================================
 
 --- Stop the DLL's pipe server + remove its runtime_invoke hook so the DLL
---- goes dormant. It STAYS mapped; re-enabling the bridge restarts the pipe
---- (main() detects the mapped module and just calls StartPipe). This is the
---- ONLY teardown we expose: a full FreeLibrary unload of a DLL that hooks
---- the per-frame runtime_invoke can't be made crash-safe (the game main
---- thread is almost always inside the detour at unmap time), so we don't.
---- Discrete_Shutdown internally stops + joins the pipe thread and removes
---- the MinHook detour, so one call is the whole teardown. Idempotent.
+--- goes dormant, whoever started it. It STAYS mapped; re-enabling the bridge
+--- restarts the pipe (main() detects the mapped module and just calls
+--- StartPipe). This is the ONLY teardown we expose: a full FreeLibrary unload
+--- of a DLL that hooks the per-frame runtime_invoke can't be made crash-safe
+--- (the game main thread is almost always inside the detour at unmap time), so
+--- we don't. Discrete_Shutdown internally stops + joins the pipe thread and
+--- removes the MinHook detour, so one call is the whole teardown. Idempotent.
 function discreteShutdown()
     local ok, err = pcall(function()
         U.callDLL("Discrete_Shutdown", "void")
     end)
     if ok then
+        local pid = getOpenedProcessID and getOpenedProcessID() or 0
+        if rawget(_G, "discrete_bridgeOwner") == pid then rawset(_G, "discrete_bridgeOwner", nil) end
+        if rawget(_G, "discrete_bridgeLoaded") == pid then rawset(_G, "discrete_bridgeLoaded", nil) end
         U.log("DLL shut down — pipe stopped, hooks removed (still mapped).")
         return true
     end
@@ -118,107 +139,103 @@ local function pipeIsOurs()
     return false
 end
 
+-- CE resolves the DLL's exports only after it scanned the module; before that
+-- getAddress returns garbage (often 0 or stale) and executeCodeEx returns nil.
+local function refreshSymbols()
+    if reinitializeSymbolhandler ~= nil then
+        pcall(reinitializeSymbolhandler)
+    end
+end
+
+local outcome = { ok = false, started = false }
+
+-- Report a failure, all lines of it; the first becomes outcome.reason.
+local function fail(first, ...)
+    outcome.reason = outcome.reason or first
+    U.err("%s", first)
+    for _, line in ipairs({ ... }) do U.err("%s", line) end
+end
+
+local function reportNoBackend()
+    fail("No Unity backend detected.",
+         "Looked for: GameAssembly.dll / UserAssembly.dll (IL2CPP),",
+         "            mono-2.0-bdwgc.dll / mono-2.0-sgen.dll / mono-2.0-boehm.dll / mono.dll (Mono).",
+         "Wait for the game to finish loading, then re-run.")
+    -- Diagnostic: dump every module CE *did* see so we can spot the
+    -- real Unity DLL name (or confirm enumeration came back empty).
+    if enumModules == nil then return end
+    local mods = enumModules() or {}
+    U.err("enumModules() returned %d entries. Suspect candidates:", #mods)
+    local hits = 0
+    for _, m in ipairs(mods) do
+        local raw = m.Name or m.name or ""
+        local low = raw:lower()
+        if low:find("mono") or low:find("il2cpp")
+           or low:find("unity") or low:find("assembly") then
+            print(string.format("  %s", raw))
+            hits = hits + 1
+        end
+    end
+    if hits == 0 then
+        U.err("(no module names contained mono/il2cpp/unity/assembly —")
+        U.err(" enumeration likely returned the wrong process or is empty)")
+    end
+end
+
 local function main()
     -- 1. Sanity: a process must be open in CE for any of this to work.
     local pid = getOpenedProcessID and getOpenedProcessID() or 0
+    outcome.pid = pid
     if pid == 0 then
-        U.err("No process attached. File → Open Process first.")
-        return
+        return fail("No process attached. File → Open Process first.")
     end
     U.log("Attached PID: %d", pid)
 
     -- 2. Detect backend by inspecting loaded modules.
     local backend = U.detectBackend()
-    if backend == nil then
-        U.err("No Unity backend detected.")
-        U.err("Looked for: GameAssembly.dll / UserAssembly.dll (IL2CPP),")
-        U.err("            mono-2.0-bdwgc.dll / mono-2.0-sgen.dll / mono-2.0-boehm.dll / mono.dll (Mono).")
-        U.err("Wait for the game to finish loading, then re-run.")
-        -- Diagnostic: dump every module CE *did* see so we can spot the
-        -- real Unity DLL name (or confirm enumeration came back empty).
-        if enumModules ~= nil then
-            local mods = enumModules() or {}
-            U.err("enumModules() returned %d entries. Suspect candidates:", #mods)
-            local hits = 0
-            for _, m in ipairs(mods) do
-                local raw = m.Name or m.name or ""
-                local low = raw:lower()
-                if low:find("mono") or low:find("il2cpp")
-                   or low:find("unity") or low:find("assembly") then
-                    print(string.format("  %s", raw))
-                    hits = hits + 1
-                end
-            end
-            if hits == 0 then
-                U.err("(no module names contained mono/il2cpp/unity/assembly —")
-                U.err(" enumeration likely returned the wrong process or is empty)")
-            end
-        end
-        return
-    end
+    if backend == nil then return reportNoBackend() end
+    outcome.backend = backend
     U.log("Backend detected: %s", backend)
 
     -- 3. Inject the matching DLL into the *target* process — UNLESS it's
-    --    already mapped (a previous [ENABLE], or DiscreteUI injected it).
+    --    already mapped (a previous [ENABLE], DiscreteUI, or a proxy).
     --    Re-injecting just bumps the refcount and complicates a later
     --    unload, so when the module is present we skip injection and fall
     --    through to StartPipe (step 4), which revives a dormant pipe after
-    --    a Tier-1 discreteShutdown(). This makes enable/disable reversible
+    --    a discreteShutdown(). This makes enable/disable reversible
     --    without leaking refcounts.
-    local mappedBase, mappedName = findDiscreteModule()
+    local mappedBase, mappedName = U.findDiscreteModule()
+    local wasServing = nil
     if mappedBase ~= nil then
         U.log("DLL already mapped (%s) — skipping inject, (re)starting pipe.", mappedName or "?")
+        refreshSymbols()
+        wasServing = pipeIsOurs()
     else
-        local dll = U.dllPath(backend)
-        U.log("DLL path: %s", dll)
-
-        if injectDLL ~= nil then
-            -- celua.txt:581 — "Injects a dll ... and returns true on success",
-            -- i.e. it returns **false** when the file is missing or injection
-            -- fails, NOT nil. An `== nil` test therefore let every failure
-            -- through, and main() went on to print "DLL injected" and
-            -- "Pipe ready" having done neither — the only hint being a
-            -- DEBUG-gated WARN about StartPipe. Verified on CE 7.7:
-            -- injectDLL("<missing>.dll") -> false (boolean).
-            local ok = injectDLL(dll)
-            if not ok then
-                U.err("injectDLL failed (returned %s) — DLL not found or injection refused.",
-                      tostring(ok))
-                U.err("Looked for: %s", tostring(dll))
-                U.err("Put the backend DLL beside your .CT (or in <CE>\\discrete\\).")
-                U.err("Check %%LOCALAPPDATA%%\\discrete\\Logs\\<pid>\\init\\current.log")
-                return
-            end
-        elseif loadLibrary ~= nil then
-            local handle = loadLibrary(dll)
-            if handle == nil or handle == 0 then
-                U.err("loadLibrary returned NULL — DLL not found or LoadLibraryW failed.")
-                U.err("Check %%LOCALAPPDATA%%\\discrete\\Logs\\<pid>\\init\\current.log")
-                return
-            end
-        else
-            U.err("Neither injectDLL nor loadLibrary is available in this CE build.")
+        local dll, report = U.findDll(backend)
+        if dll == nil then
+            fail("The Discrete backend DLL for this game was not found. Places tried:",
+                 table.unpack(report))
+            fail("Put the DLL beside your .CT or in <CE>\\discrete\\, or run DiscreteUI once.")
             return
         end
+        U.log("DLL path: %s (%s)", dll.path, dll.label)
+
+        local injected, detail = U.injectDll(dll, { backend = backend })
+        if not injected then return fail(table.unpack(detail)) end
+        if detail then U.warn("%s", detail) end
+        outcome.started = true
     end
 
     -- DllMain auto-runs Discrete_Init + Discrete_StartPipe, so the
     -- pipe is usually up by the time injectDLL returns. Give it a beat
     -- to settle and to flush the init log line.
     if sleep then sleep(300) end
+    refreshSymbols()
 
-    -- Force CE to re-scan symbols so getAddress() can resolve the freshly-
-    -- injected DLL's exports. Without this, getAddress returns garbage
-    -- (often 0 or stale), executeCodeEx then returns nil, and downstream
-    -- formatters (e.g. "%d") crash on the nil return value.
-    if reinitializeSymbolhandler ~= nil then
-        pcall(reinitializeSymbolhandler)
-    end
-
-    -- 4. Optional: explicitly call StartPipe + GetBuildNumber. These are
-    --    pure nice-to-haves — DllMain has already started the pipe — so
-    --    we treat any failure (e.g. CE can't resolve the export) as a
-    --    soft warn rather than aborting the script.
+    -- 4. Explicitly call StartPipe + GetBuildNumber. Both are nice-to-haves —
+    --    DllMain has already started the pipe, and CE's executeCodeEx sometimes
+    --    cannot run an export that works — so a failed call is a soft warn and
+    --    step 6 decides.
     local startRet
     local ok2, err = pcall(function()
         startRet = U.callDLL("Discrete_StartPipe", "int32")
@@ -230,32 +247,41 @@ local function main()
         U.warn("Skipping explicit StartPipe call: %s", tostring(err))
     end
 
-    -- 5. Report build number for cross-checking with the UI handshake.
     local buildOk, build = pcall(function()
         return U.callDLL("Discrete_GetBuildNumber", "uint32")
     end)
     if buildOk and type(build) == "number" then
+        outcome.build = build
         U.log("Backend: %s — DLL injected (build %d)", backend, build)
     else
         U.log("Backend: %s — DLL injected (build unknown — symbol not yet resolvable)", backend)
     end
 
-    -- 6. Does the pipe name really lead to this game? false = another process owns
+    -- 5. Does the pipe name really lead to this game? false = another process owns
     --    it, nil = this DLL is too old to say. The DLL keeps trying on its own.
     local ours = pipeIsOurs()
     if ours == false and startRet ~= 0 then
         -- The server is not running here, so no conflict explains the silence.
-        U.err("The pipe server did not start (Discrete_StartPipe returned %s).", tostring(startRet))
-        U.err("Check %%LOCALAPPDATA%%\\discrete\\Logs\\<pid>\\init\\current.log, then restart the game and re-run.")
-        return
+        return fail(string.format("The pipe server did not start (Discrete_StartPipe returned %s).",
+                                  tostring(startRet)),
+                    "Check %LOCALAPPDATA%\\discrete\\Logs\\<pid>\\init\\current.log, then restart the game and re-run.")
     end
     if ours == false then
-        U.err("Pipe name conflict: \\\\.\\pipe\\DiscreteBfx belongs to another process " ..
-              "(another game with Discrete loaded, or a previous run still exiting).")
-        U.err("Close that process; this game takes the name over by itself. Until then " ..
-              "DiscreteUI and the CE scripts talk to the OTHER process.")
-        return
+        return fail("Pipe name conflict: \\\\.\\pipe\\DiscreteBfx belongs to another process " ..
+                    "(another game with Discrete loaded, or a previous run still exiting).",
+                    "Close that process; this game takes the name over by itself. Until then " ..
+                    "DiscreteUI and the CE scripts talk to the OTHER process.")
     end
+    if ours and wasServing == false then outcome.started = true end
+
+    -- 6. And does it answer as this game?
+    local answered, detail = U.verifyHandshake({ backend = backend, build = outcome.build })
+    if not answered then
+        return fail("Pipe handshake failed: " .. tostring(detail),
+                    "If the DLL was only just loaded, wait a moment and try again.")
+    end
+    outcome.build = detail.build
+    outcome.ok = true
     U.log("Pipe ready: \\\\.\\pipe\\DiscreteBfx")
     U.log("Launch DiscreteUI.exe and click Connect.")
 end
@@ -270,4 +296,9 @@ end
 -- it stops covering CE's main window; any error (thrown, or the non-throwing
 -- U.err()+return paths in main() like "no process attached") leaves the window
 -- open with the message visible. Set DISCRETE_DEBUG = 1 to see the banners.
-U.guard(main)
+local ranClean, thrown = U.guard(main)
+if not ranClean then
+    outcome.ok = false
+    outcome.reason = outcome.reason or tostring(thrown)
+end
+return outcome

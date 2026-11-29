@@ -639,8 +639,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
             taken.Add(sym);
             symbols.Add(sym);
             sb.Append("registerSymbol(\"").Append(sym).Append("\", 0x")
-              .Append(ParseAddrAsHex(row.Address)).Append(")  -- ")
-              .Append(ClassName).Append('.').Append(MethodName).AppendLine(row.SignatureLabel);
+              .Append(ParseAddrAsHex(row.Address)).Append(", true)  -- ")
+              .AppendLine(LuaText.Comment($"{ClassName}.{MethodName}{row.SignatureLabel}"));
         }
         sb.AppendLine();
         sb.AppendLine("[DISABLE]");

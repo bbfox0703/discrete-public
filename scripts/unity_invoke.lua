@@ -101,6 +101,27 @@ local function emit(fmt, ...) print(string.format(TAG .. " " .. fmt, ...)) end
 -- callMethod / findMethodInstances emit: top-level objects with string
 -- keys, primitive / nested object / array values, basic escapes.
 
+-- Numbers are written and read with a dot whatever C numeric locale another
+-- script of this CE session has set: string.format and tonumber both follow it.
+local function localePoint()
+    return string.format("%.1f", 0.5):match("^0(.-)5$") or "."
+end
+local function formatFloat(v)
+    local s, dp = string.format("%.17g", v), localePoint()
+    local i, j = s:find(dp, 1, true)
+    if dp ~= "." and i then s = s:sub(1, i - 1) .. "." .. s:sub(j + 1) end
+    return s
+end
+-- Text that already holds a decimal point other than the dot is no number, so
+-- "1,000" is never 1.
+local function parseNumber(v)
+    if type(v) ~= "string" then return tonumber(v) end
+    local dp = localePoint()
+    if dp == "." then return tonumber(v) end
+    if v:find(dp, 1, true) then return nil end
+    return tonumber(v) or tonumber((v:gsub("%.", function() return dp end)))
+end
+
 local function parseValue(s, i)
     local c = s:sub(i, i)
     if c == '"' then
@@ -189,7 +210,7 @@ local function parseValue(s, i)
     else
         local m = s:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", i)
         if m == nil then error("bad value at " .. i) end
-        return tonumber(m), i + #m
+        return parseNumber(m), i + #m
     end
 end
 
@@ -241,7 +262,7 @@ local function numberToJson(v)
     if v == math.floor(v) and math.abs(v) < 1e15 then
         return string.format("%d", v)
     end
-    return string.format("%.17g", v)
+    return formatFloat(v)
 end
 
 -- Detect "array-shaped" Lua tables: 1..#t with no string keys. Empty
@@ -560,7 +581,7 @@ end
 
 -- JSON has no NaN / Infinity; the DLL reads these tags for float / double args.
 local function floatValue(v, label)
-    local n = tonumber(v)
+    local n = parseNumber(v)
     if n == nil then
         error(TAG .. " " .. label .. ": expected a number, got " .. tostring(v))
     end
@@ -967,7 +988,7 @@ local function _wireValueFor(wireType, v)
     or t == "double" or t == "system.double" then
         if type(v) ~= "number" then
             -- Tolerate a numeric string ("999"). Reject anything else.
-            local n = tonumber(v)
+            local n = parseNumber(v)
             if n == nil then
                 error(TAG .. " setField: value for " .. wireType .. " must be a number, got " .. type(v))
             end

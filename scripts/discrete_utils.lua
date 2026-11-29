@@ -1,10 +1,11 @@
 -- ============================================================
--- utils.lua — helper utilities for Discrete CE Lua scripts
+-- discrete_utils.lua — helper utilities for Discrete CE Lua scripts
 -- ============================================================
 --
--- Loaded by `unity_dump.lua` etc. via `require 'utils'`. Mirrors the
--- pattern used by the UE5CEDumper sibling project so anyone familiar
--- with that repo recognises the verbs.
+-- unity_dump.lua loads this from beside itself (folder or cheat table) on every
+-- run and registers it as package.loaded['discrete_utils'], so a script that runs
+-- later can `require 'discrete_utils'`. CE keeps one Lua state for the whole
+-- session: a plain `utils` name there belongs to whoever took it first.
 
 local M = {}
 
@@ -440,111 +441,379 @@ function M.detectBackend()
     return nil
 end
 
+-- ---------- Path encodings ---------------------------------------------
+--
+-- CE's Lua speaks two encodings. GUI text, the file dialogs, getCheatEngineDir
+-- and fileExists are UTF-8. Lua's own io.* and os.getenv are the C runtime's, so
+-- they read and return the ANSI code page, and injectDLL hands its string to
+-- LoadLibraryA in the target, which reads the ANSI code page too.
+
+--- One path in both encodings: `ansi, utf8`. Pass fromAnsi when the bytes came
+--- from the C runtime (os.getenv, debug.getinfo of a dofile'd chunk).
+--- `ansi` is nil when the code page cannot hold the path: the bytes must convert
+--- back to the same text, or they would name another folder (best fit turns an
+--- accented letter into a plain one) or none at all ('?').
+function M.pathForms(p, fromAnsi)
+    if type(p) ~= "string" or p == "" then return nil, nil end
+    if not p:find("[\128-\255]") then return p, p end
+    if fromAnsi then
+        local ok, u = pcall(ansiToUTF8, p)
+        if ok and type(u) == "string" and u ~= "" then return p, u end
+        return p, p
+    end
+    local ok, a = pcall(UTF8ToAnsi, p)
+    if not ok or type(a) ~= "string" or a == "" then return nil, p end
+    local okBack, back = pcall(ansiToUTF8, a)
+    if not okBack or back ~= p then return nil, p end
+    return a, p
+end
+
+--- Does a file exist at this UTF-8 path?
+function M.fileExists(path)
+    local ansi = M.pathForms(path)
+    if ansi ~= nil then
+        local f = io.open(ansi, "rb")
+        if f ~= nil then f:close(); return true end
+    end
+    local ceExists = rawget(_G, "fileExists")
+    if type(ceExists) ~= "function" then return false end
+    local ok, hit = pcall(ceExists, path)
+    return ok and hit == true
+end
+
+--- The whole file at this UTF-8 path, or nil.
+local function _readFile(path)
+    local ansi = M.pathForms(path)
+    if ansi == nil then return nil end
+    local f = io.open(ansi, "rb")
+    if f == nil then return nil end
+    local data = f:read("*a")
+    f:close()
+    return data
+end
+
 -- ---------- DLL location ----------------------------------------------
 
---- Pick the on-disk DLL *file name* for a backend + the target's bitness.
---- The x86 Mono build ships as Discrete-Mono-x86.dll (renamed from the
---- x64 build's Discrete-Mono.dll) so both can sit in one folder beside the
---- .CT without colliding. IL2CPP has no 32-bit build, so it's always x64.
-local function _dllName(backend)
-    if backend == "IL2CPP" then
-        return "Discrete-IL2CPP.dll"  -- x64 only — no shipping 32-bit IL2CPP
-    end
+-- File under %LOCALAPPDATA%\discrete that DiscreteUI writes at startup: the
+-- folder its own backend DLLs are in, UTF-8, an absolute path on its own line.
+local kBreadcrumbFile = "dll-dir.txt"
+
+--- Set by a script that is loaded from disk: its own folder, in the C runtime's
+--- encoding. nil for a chunk that came out of a table.
+M.scriptDir = nil
+
+--- File names that hold the DLL for a backend, relative to a searched folder.
+--- The x86 Mono build is Discrete-Mono-x86.dll beside a .CT (so it does not
+--- collide with the x64 one) and x86\Discrete-Mono.dll in a dist folder.
+local function _dllNames(backend)
     -- CE's bitness query is `targetIs64Bit()`; there is no `is32bitProcess`.
     -- (`targetIsX86()` is the architecture family — true for x64 too — so it
     -- cannot answer this.) Missing query = very old CE: assume x64.
     local x86 = (targetIs64Bit and not targetIs64Bit()) or false
     if backend == "Mono" and x86 then
-        return "Discrete-Mono-x86.dll"
+        return { "Discrete-Mono-x86.dll", "x86\\Discrete-Mono.dll" }
     end
-    return "Discrete-" .. backend .. ".dll"  -- Discrete-Mono.dll (x64)
+    return { "Discrete-" .. backend .. ".dll" }
 end
 
 --- Directory of a file path (keeps the trailing slash), or nil.
 local function _dirOf(path)
-    if not path or #path == 0 then return nil end
+    if type(path) ~= "string" then return nil end
     return path:match("(.*[\\/])")
 end
 
---- Candidate directories to search for the backend DLL, in priority order.
---- Per the "DLL beside the .CT" distribution model, the table's own folder
---- comes FIRST. CE doesn't expose the loaded table path directly, so we
---- approximate it from the Open/Save dialog file names + TrainerOrigin
---- (these hold the last .CT path), then fall back to CE-install locations.
---- We verify each with fileExists rather than trusting any single one —
---- CE dialog paths can be stale (cached from a previous session).
-local function _dllCandidateDirs()
-    local dirs = {}
-    local seen = {}
-    local function add(d)
-        if d and #d > 0 and not seen[d] then
-            seen[d] = true
-            dirs[#dirs + 1] = d
+--- The table file one of CE's dialogs names, or nil. A dialog holds the last
+--- table opened or saved, or just the process name after an attach.
+local function _dialogTable(dialog)
+    local path = nil
+    pcall(function() path = getMainForm()[dialog].FileName end)
+    if type(path) ~= "string" or _dirOf(path) == nil then return nil end
+    local low = path:lower()
+    if low:find("%.ct$") or low:find("%.cetrainer$") then return path end
+    return nil
+end
+
+-- The places to look in, most trustworthy first. A slot without `dir` is kept
+-- too, so the report can say why that place was not searched.
+--
+-- CE cannot say which file the open table came from; its dialogs keep the last
+-- table of the session, which may be another game's. So a table's folder counts
+-- only when the file there carries this bridge, and one that cannot be read
+-- ranks below the folder DiscreteUI recorded.
+local function _dllSlots()
+    local slots, seen = {}, {}
+    local function add(label, dir, note, fromAnsi)
+        if type(dir) == "string" and dir ~= "" then
+            local _, u8 = M.pathForms(dir, fromAnsi)
+            if not u8:find("[\\/]$") then u8 = u8 .. "\\" end
+            local key = u8:lower():gsub("/", "\\")
+            if not seen[key] then
+                seen[key] = true
+                slots[#slots + 1] = { label = label, dir = u8 }
+                return
+            end
+            note = "same folder as a place above"
         end
+        slots[#slots + 1] = { label = label, note = note }
     end
 
-    -- 1. The .CT's folder (best guess at "beside the table"): CE dialog
-    --    FileNames + trainer origin. Order: Save, Open, Trainer.
-    if getMainForm and getMainForm() then
-        local mf = getMainForm()
-        if mf.SaveDialog1 then add(_dirOf(mf.SaveDialog1.FileName)) end
-        if mf.OpenDialog1 then add(_dirOf(mf.OpenDialog1.FileName)) end
-    end
-    if TrainerOrigin and #TrainerOrigin > 0 then
-        add(_dirOf(TrainerOrigin))
-    end
-
-    -- 2. CE install dir + its discrete\ subfolder (legacy convention).
+    local ceDir = ""
     if getCheatEngineDir then
-        local ce = getCheatEngineDir()
-        add(ce .. "discrete\\")
-        add(ce)
+        local ok, d = pcall(getCheatEngineDir)
+        if ok and type(d) == "string" then ceDir = d end
     end
 
-    -- 3. Known app-data drop location (current name first, then the
-    --    pre-2026-11 folder in case the UI has not migrated it yet).
-    local appData = os.getenv("LOCALAPPDATA")
-    if appData and #appData > 0 then
-        add(appData .. "\\discrete\\")
-        add(appData .. "\\Discrete_Dumper\\")
+    add("trainer folder", _dirOf(rawget(_G, "TrainerOrigin")), "CE was not started by a trainer")
+
+    -- A script inside CE's own folder says nothing a later slot does not.
+    local scriptDir = M.scriptDir
+    local _, scriptU8 = M.pathForms(scriptDir, true)
+    if scriptU8 and ceDir ~= "" and scriptU8:lower():sub(1, #ceDir) == ceDir:lower() then
+        scriptDir = nil
     end
+    add("folder of this script", scriptDir, "not run from a file of its own", true)
 
-    return dirs
-end
-
---- Resolve the on-disk path to the backend DLL for the current target.
---- Searches the .CT folder first (then CE-install / app-data), picking the
---- first directory that actually contains the right-bitness DLL. Falls back
---- to the bare file name (PATH / cwd) when nothing resolves.
-function M.dllPath(backend)
-    local dllName = _dllName(backend)
-    local dirs    = _dllCandidateDirs()
-
-    for _, dir in ipairs(dirs) do
-        local p = dir .. dllName
-        if fileExists and fileExists(p) then
-            return p
+    local opened, saved = _dialogTable("OpenDialog1"), _dialogTable("SaveDialog1")
+    local tablePath = opened or saved
+    local unchecked = nil
+    if tablePath == nil then
+        add("folder of the open table", nil, "CE does not name a table file")
+    else
+        local text = _readFile(tablePath)
+        if text == nil or tablePath:lower():find("%.cetrainer$") then
+            unchecked = _dirOf(tablePath)
+            add("folder of the open table", nil, "could not check " .. tablePath .. ", see below")
+        elseif text:find("unity_dump", 1, true) then
+            add("folder of the open table", _dirOf(tablePath))
+        else
+            add("folder of the open table", nil, tablePath .. " does not carry the Discrete bridge")
+        end
+        if opened and saved and _dirOf(opened) ~= _dirOf(saved) then
+            add("folder of the last saved table", nil, saved .. " is not the open table")
         end
     end
 
-    -- Nothing matched (or fileExists unavailable on an old CE build).
-    -- Prefer the highest-priority candidate dir so the .CT folder still
-    -- wins; otherwise relies on PATH / cwd.
-    if #dirs > 0 then
-        return dirs[1] .. dllName
+    local appData = os.getenv("LOCALAPPDATA")
+    if appData == nil or appData == "" then
+        add("folder recorded by DiscreteUI", nil, "LOCALAPPDATA is not set")
+    else
+        local _, appU8 = M.pathForms(appData, true)
+        local file = appU8 .. "\\discrete\\" .. kBreadcrumbFile
+        local crumb = (_readFile(file) or ""):gsub("^\239\187\191", "")
+        local any = false
+        for line in crumb:gmatch("[^\r\n]+") do
+            local dir = line:match("^%s*(.-)%s*$")
+            if dir:find("^%a:[\\/]") or dir:find("^\\\\") then
+                add("folder recorded by DiscreteUI", dir)
+                any = true
+            end
+        end
+        if not any then
+            add("folder recorded by DiscreteUI", nil, file .. " is missing or names no folder")
+        end
     end
-    return dllName
+
+    if unchecked then add("folder of the open table (not checked)", unchecked) end
+
+    if ceDir ~= "" then
+        add("Cheat Engine folder, discrete\\", ceDir .. "discrete\\")
+        add("Cheat Engine folder", ceDir)
+    end
+    if appData and appData ~= "" then
+        add("app-data folder", appData .. "\\discrete\\", nil, true)
+        add("legacy app-data folder", appData .. "\\Discrete_Dumper\\", nil, true)
+    end
+    return slots
 end
 
--- ---------- File existence (CE doesn't always expose this) ------------
-
-if fileExists == nil then
-    function fileExists(p)
-        local f = io.open(p, "rb")
-        if f == nil then return false end
-        f:close()
-        return true
+--- Find the backend DLL for the current target. Returns
+--- `{ path = utf8, ansi = string|nil, label }, report`, or `nil, report`. The
+--- report has a line per place, searched or not.
+--- A global DISCRETE_DLL_PATH (a UTF-8 path) is taken before any place.
+function M.findDll(backend)
+    local report = {}
+    local explicit = rawget(_G, "DISCRETE_DLL_PATH")
+    if type(explicit) == "string" and explicit ~= "" then
+        if M.fileExists(explicit) then
+            report[1] = "DISCRETE_DLL_PATH: " .. explicit
+            return { path = explicit, ansi = (M.pathForms(explicit)), label = "DISCRETE_DLL_PATH" }, report
+        end
+        report[1] = "DISCRETE_DLL_PATH: no file at " .. explicit
     end
+    local names = _dllNames(backend)
+    for _, slot in ipairs(_dllSlots()) do
+        if slot.dir == nil then
+            report[#report + 1] = slot.label .. ": not searched (" .. tostring(slot.note) .. ")"
+        else
+            for _, name in ipairs(names) do
+                local path = slot.dir .. name
+                if M.fileExists(path) then
+                    report[#report + 1] = slot.label .. ": " .. path
+                    return { path = path, ansi = (M.pathForms(path)), label = slot.label }, report
+                end
+                report[#report + 1] = slot.label .. ": no file at " .. path
+            end
+        end
+    end
+    return nil, report
+end
+
+-- ---------- Injection ---------------------------------------------------
+
+--- `base, name` of the Discrete backend DLL in the target (any variant), or nil.
+function M.findDiscreteModule()
+    if enumModules == nil then return nil end
+    local mods = enumModules()
+    if not mods then return nil end
+    for _, m in ipairs(mods) do
+        local raw  = m.Name or m.name or ""
+        local base = (raw:match("([^\\/]+)$") or raw):lower()
+        if base:match("^discrete%-.*%.dll$") then
+            return (m.Address or m.address), raw
+        end
+    end
+    return nil
+end
+
+-- How long a module may take to show up after injectDLL returned. A "false" can
+-- mean that CE stopped waiting for a loader that is still running.
+local kModuleWaitOkMs   = 2000
+local kModuleWaitFailMs = 5000
+
+local function _waitForModule(budgetMs)
+    local start, slept = _nowMs(), 0
+    while true do
+        local base, name = M.findDiscreteModule()
+        if base ~= nil then return base, name end
+        if type(sleep) ~= "function" or slept >= budgetMs
+           or _elapsedMs(start, slept) >= budgetMs then return nil end
+        sleep(100)
+        slept = slept + 100
+        M.pump()
+    end
+end
+
+--- Inject a DLL found by findDll and report what is true afterwards: `true, note`
+--- when the module is in the target's list, else `false, lines`.
+--- injectDLL's own result does not say that. It is false when CE gave up on a load
+--- that then finished, and true when CE mapped the image by hand ("Always force
+--- load modules", or its fallback), which the module list never shows.
+function M.injectDll(dll, expect)
+    if injectDLL == nil then
+        return false, { "injectDLL is not available in this CE build." }
+    end
+    if dll.ansi == nil then
+        return false, {
+            "Cheat Engine cannot load " .. dll.path,
+            "injectDLL passes the path to LoadLibraryA, and the Windows ANSI code page cannot hold it.",
+            "Move the DLL to a folder with a plain English path, or inject with DiscreteUI " ..
+            "(Pick & inject), which does not go through Cheat Engine.",
+        }
+    end
+    local pid = getOpenedProcessID and getOpenedProcessID() or 0
+    if pid ~= 0 and rawget(_G, "discrete_manualMappedPid") == pid then
+        return false, {
+            "Cheat Engine mapped the DLL into this process by hand earlier; a second copy would break it.",
+            "Untick Settings -> \"Always force load modules\", restart the game, then try again.",
+        }
+    end
+
+    local ok, why = injectDLL(dll.ansi)
+    if enumModules == nil then
+        if ok then return true end
+        return false, { "injectDLL failed: " .. tostring(why or ok) }
+    end
+
+    local base, name = _waitForModule(ok and kModuleWaitOkMs or kModuleWaitFailMs)
+    if base ~= nil then
+        if ok then return true end
+        return true, string.format("%s is loaded although injectDLL returned %s (%s)",
+                                   tostring(name), tostring(ok), tostring(why))
+    end
+    if not ok then
+        return false, {
+            "injectDLL failed (" .. tostring(why or ok) .. ") and the DLL is not in the process.",
+            "Tried: " .. dll.path,
+            "Usual causes: the process is gone or protected, or CE must run as administrator.",
+            "Check %LOCALAPPDATA%\\discrete\\Logs\\<pid>\\init\\current.log",
+        }
+    end
+    -- A hand-mapped copy runs its DllMain and opens the pipe, so an answer that
+    -- fits this game tells it apart from a load that failed.
+    if M.verifyHandshake(expect or {}) then
+        rawset(_G, "discrete_manualMappedPid", pid)
+        return false, {
+            "Cheat Engine mapped the DLL by hand instead of loading it: it is not in the module list.",
+            "Such a copy cannot handle exceptions, so the game is likely to crash.",
+            "Untick Settings -> \"Always force load modules\", restart the game, then try again.",
+        }
+    end
+    return false, {
+        "injectDLL reported success, but the DLL is not in the process's module list.",
+        "Either the load failed (protection software, CE not running as administrator), or CE mapped " ..
+        "it by hand (Settings -> \"Always force load modules\").",
+        "Tried: " .. dll.path,
+        "Untick that setting if it is on, restart the game, then try again.",
+    }
+end
+
+-- ---------- Is the pipe this game's? --------------------------------------
+
+local kHandshakeTimeoutMs = 5000
+
+-- Is an executable of this name loaded in the opened process? nil = unknown.
+local function _hasModule(exe)
+    if enumModules == nil then return nil end
+    local ok, mods = pcall(enumModules)
+    if not ok or type(mods) ~= "table" or #mods == 0 then return nil end
+    for _, m in ipairs(mods) do
+        local raw = m.Name or m.name or ""
+        if (raw:match("([^\\/]+)$") or raw):lower() == exe:lower() then return true end
+    end
+    return false
+end
+
+--- Ask the pipe who it is and compare the answer with the opened process.
+--- `expect`: { backend = "Mono"|"IL2CPP"|nil, build = integer|nil }.
+--- Returns `true, { build, backend }` or `false, reason`. The pipe name is global,
+--- so an answer alone proves nothing: it may come from another game.
+function M.verifyHandshake(expect)
+    local resp, why = M.pipeRpcRaw('{"id":0,"cmd":"handshake","args":{}}', kHandshakeTimeoutMs)
+    if resp == nil then return false, "the pipe does not answer (" .. tostring(why) .. ")" end
+    local function int(key)
+        return math.tointeger(tonumber(resp:match('"' .. key .. '"%s*:%s*(%d+)')))
+    end
+    local build   = int("build")
+    local backend = resp:match('"backend"%s*:%s*"([^"]+)"')
+    if build == nil or backend == nil then
+        return false, "unexpected handshake answer: " .. resp:sub(1, 200)
+    end
+
+    local function other(what, got, want)
+        return false, string.format("the pipe answers for another process (%s is %s there, %s here)",
+                                    what, tostring(got), tostring(want))
+    end
+    local pid = getOpenedProcessID and getOpenedProcessID() or 0
+    local itsPid = int("pid")
+    if itsPid ~= nil and itsPid ~= pid then return other("the process id", itsPid, pid) end
+    local ptr = int("game_pointer_size")
+    if ptr ~= nil and targetIs64Bit then
+        local want = targetIs64Bit() and 8 or 4
+        if ptr ~= want then return other("the pointer size", ptr, want) end
+    end
+    if expect.backend ~= nil and backend ~= expect.backend
+       and (backend == "Mono" or backend == "IL2CPP") then
+        return other("the backend", backend, expect.backend)
+    end
+    if expect.build ~= nil and build ~= expect.build then
+        return other("the DLL build", build, expect.build)
+    end
+    -- A JSON escape or a non-ASCII name is spelled differently by the two sides.
+    local exe = resp:match('"game_module"%s*:%s*"([^"]+)"')
+    if exe ~= nil and not exe:find("[\\\128-\255]") and _hasModule(exe) == false then
+        return false, "the pipe answers for another process (" .. exe .. ")"
+    end
+    return true, { build = build, backend = backend }
 end
 
 return M

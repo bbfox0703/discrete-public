@@ -19,7 +19,7 @@ How to embed files in your .CT
      (whichever backend your target game uses; embed BOTH if your .CT
       targets a multi-backend game like Farthest Frontier)
 
-     utils.lua
+     discrete_utils.lua
      unity_dump.lua            (the bridge itself — see note below: it runs
                                 on dofile(), there is no inject() to call)
 
@@ -44,15 +44,16 @@ What this script does on table-activate
 ================================================================
 
   1. Decide TEMP target dir = %TEMP%\Discrete_Dumper\<table-id>\
-  2. Extract each embedded table file to that dir
-  3. Detect the target process's backend (Mono / IL2CPP)
-  4. Pick the matching backend DLL from the extracted files
-  5. injectDLL() the backend DLL into the game
-  6. Wait for the pipe to come up (~0.5 s)
-  7. dofile() the lua bridges. unity_dump.lua does its work AT LOAD TIME
-     (it ends with `U.guard(main)`) — there is no inject() to call
-     afterwards; calling one gives "attempt to call a nil value". The
-     helper bridges do define globals (getName(addr) etc.)
+  2. Detect the target process's backend (Mono / IL2CPP) + bitness
+  3. Extract the embedded Lua files, and the matching backend DLL unless
+     the game has one loaded already (its file would be locked)
+  4. dofile() unity_dump.lua, which injects that DLL, starts the pipe and
+     checks that the pipe answers for this game. It does its work AT LOAD
+     TIME and returns the outcome — there is no inject() to call
+     afterwards; calling one gives "attempt to call a nil value"
+  5. dofile() the helper bridges, which define globals (callUnityMethod etc.)
+
+A step that fails raises an error, so CE does not tick the entry.
 
 ================================================================
 ]]--
@@ -70,8 +71,8 @@ local TABLE_ID = "default-table"
 --   kind = "dll-il2cpp-x64" → 64-bit IL2CPP backend
 --   kind = "lua-main"       → The main bridge (must be unity_dump.lua). NOTE: it
 --                             has NO inject() function — dofile()ing it runs the
---                             whole thing via U.guard(main).
---   kind = "lua-utils"      → Shared utilities (utils.lua) — needed by every bridge
+--                             whole thing and returns the outcome.
+--   kind = "lua-utils"      → Shared utilities (discrete_utils.lua) — needed by unity_dump.lua
 --   kind = "lua-helper"     → Other optional bridges (unity_invoke / unity_symbols / etc.)
 local FILES_TO_EXTRACT = {
     -- ----- Backend DLLs (embed only the ones your target needs) ----
@@ -80,8 +81,8 @@ local FILES_TO_EXTRACT = {
     -- ["Discrete-Mono-x86.dll"]  = { kind = "dll-mono-x86"   },
 
     -- ----- Required Lua --------------------------------------------
-    ["utils.lua"]      = { kind = "lua-utils" },
-    ["unity_dump.lua"] = { kind = "lua-main"  },
+    ["discrete_utils.lua"] = { kind = "lua-utils" },
+    ["unity_dump.lua"]     = { kind = "lua-main"  },
 
     -- ----- Optional Lua (uncomment as needed) ----------------------
     -- ["unity_invoke.lua"]               = { kind = "lua-helper" },
@@ -153,6 +154,14 @@ local function _ensureDir(dir, parent)
     os.execute('mkdir "' .. dir .. '" 2>nul')
 end
 
+-- os.getenv, io.* and os.execute use the ANSI code page; CE's own file API and
+-- the DISCRETE_DLL_PATH global are UTF-8.
+local function _utf8(ansiPath)
+    if not ansiPath:find("[\128-\255]") then return ansiPath end
+    local ok, u = pcall(ansiToUTF8, ansiPath)
+    return (ok and type(u) == "string" and u ~= "") and u or ansiPath
+end
+
 local function _extractOne(tableFileName, outPath)
     local tf = findTableFile(tableFileName)
     if tf == nil then
@@ -170,7 +179,7 @@ local function _extractOne(tableFileName, outPath)
     --
     -- Route 1 is TableFile.saveToFile (celua.txt: "saveToFile(filename)"): CE
     -- writes the blob itself, so there is no read, no bytetable and no chunking.
-    local okSave = pcall(function() return tf.saveToFile(outPath) end)
+    local okSave = pcall(function() return tf.saveToFile(_utf8(outPath)) end)
     if okSave then
         local chk = io.open(outPath, "rb")
         if chk then
@@ -216,7 +225,7 @@ local function _detectBackendInTarget()
         return nil, "no opened process — open the game first"
     end
 
-    -- Known module names per backend, kept in sync with utils.lua M.detectBackend().
+    -- Known module names per backend, kept in sync with discrete_utils.lua M.detectBackend().
     local IL2CPP_NAMES = {
         ["gameassembly.dll"] = true,
         ["userassembly.dll"] = true,
@@ -266,84 +275,84 @@ local function _is32bit()
     return false
 end
 
+-- Name of the Discrete backend DLL the game has loaded (by an earlier
+-- activation, DiscreteUI or a proxy DLL), or nil.
+local function _mappedDll()
+    if enumModules == nil then return nil end
+    for _, m in ipairs(enumModules() or {}) do
+        local raw  = m.Name or m.name or ""
+        local base = (raw:match("([^\\/]+)$") or raw):lower()
+        if base:match("^discrete%-.*%.dll$") then return raw end
+    end
+    return nil
+end
+
+local function _dllKind(backend, x86)
+    if backend == "IL2CPP" and x86 then
+        error("[bootstrap] target is 32-bit IL2CPP — not supported (no shipping IL2CPP target is x86 in modern Unity)")
+    end
+    if backend == "IL2CPP" then return "dll-il2cpp-x64" end
+    return x86 and "dll-mono-x86" or "dll-mono-x64"
+end
+
 --- Public entry point. Call from your CT's [ENABLE] script.
 function bootstrap()
     rawset(_G, "DISCRETE_HAD_ERROR", false)
+
+    -- 1. Detect backend + bitness.
+    local backend, err = _detectBackendInTarget()
+    if not backend then error("[bootstrap] backend detect failed: " .. tostring(err)) end
+    local x86 = _is32bit()
+    _msg("target = %s %s", backend, x86 and "x86" or "x64")
+    local dllKind = _dllKind(backend, x86)
+
+    -- 2. Extract the Lua files, and this target's DLL when it is needed.
     local extractDir, parentDir = _extractDirPath()
     _ensureDir(extractDir, parentDir)
     _msg("extract dir = %s", extractDir)
+    local mapped = _mappedDll()
+    if mapped then _msg("%s is loaded already; its DLL is neither extracted nor injected", mapped) end
 
-    -- 1. Extract every embedded file. Capture per-kind paths so we
-    -- can pick the right DLL after backend / bitness detection.
     local extracted = {}  -- kind → absolute path
     for tableName, meta in pairs(FILES_TO_EXTRACT) do
-        local outPath = extractDir .. tableName
-        _extractOne(tableName, outPath)
-        extracted[meta.kind] = extracted[meta.kind] or {}
-        table.insert(extracted[meta.kind], outPath)
-        _msg("extracted %s → %s", tableName, outPath)
+        local isDll = meta.kind:sub(1, 4) == "dll-"
+        if not isDll or (meta.kind == dllKind and not mapped) then
+            local outPath = extractDir .. tableName
+            _extractOne(tableName, outPath)
+            extracted[meta.kind] = extracted[meta.kind] or {}
+            table.insert(extracted[meta.kind], outPath)
+            _msg("extracted %s → %s", tableName, outPath)
+        end
     end
-
-    -- 2. Detect backend + bitness, pick matching DLL.
-    local backend, err = _detectBackendInTarget()
-    if not backend then error("[bootstrap] backend detect failed: " .. tostring(err)) end
-    _msg("target backend = %s", backend)
-
-    local x86 = _is32bit()
-    _msg("target bitness = %s", x86 and "x86" or "x64")
-
-    local dllKind
-    if backend == "Mono"   and x86 then dllKind = "dll-mono-x86"
-    elseif backend == "Mono"               then dllKind = "dll-mono-x64"
-    elseif backend == "IL2CPP" and not x86 then dllKind = "dll-il2cpp-x64"
-    elseif backend == "IL2CPP" and x86 then
-        error("[bootstrap] target is 32-bit IL2CPP — not supported (no shipping IL2CPP target is x86 in modern Unity)")
-    end
-    local dllPaths = extracted[dllKind] or {}
-    if #dllPaths == 0 then
+    local dllPath = (extracted[dllKind] or {})[1]
+    if not mapped and dllPath == nil then
         error("[bootstrap] no embedded " .. dllKind
               .. " — embed the matching DLL via Table menu → Add file…")
     end
-    local dllPath = dllPaths[1]
-    _msg("injecting %s", dllPath)
+    if #(extracted["lua-utils"] or {}) == 0 or #(extracted["lua-main"] or {}) == 0 then
+        error("[bootstrap] embed discrete_utils.lua and unity_dump.lua — they inject the DLL and start the pipe")
+    end
 
-    -- 3. Inject the backend DLL.
-    -- ⚠️ CE's injectDLL returns boolean `false` on failure (NOT `nil`,
-    -- per celua.txt and CLAUDE.md §Cheat Engine) — `== nil` silently misses
-    -- every failed injection.
-    if injectDLL ~= nil then
-        if not injectDLL(dllPath) then
-            error("[bootstrap] injectDLL failed (returned false/nil) — check %LOCALAPPDATA%\\discrete\\Logs\\<pid>\\init\\current.log")
-        end
-    elseif loadLibrary ~= nil then
-        local h = loadLibrary(dllPath)
-        if h == nil or h == 0 then
-            error("[bootstrap] loadLibrary returned NULL — check %LOCALAPPDATA%\\discrete\\Logs\\<pid>\\init\\current.log")
-        end
-    else
-        error("[bootstrap] neither injectDLL nor loadLibrary available in this CE build")
+    -- 3. unity_dump.lua loads discrete_utils.lua from beside itself, injects the
+    --    DLL named here and reports what happened.
+    local before = rawget(_G, "DISCRETE_DLL_PATH")
+    rawset(_G, "DISCRETE_DLL_PATH", dllPath and _utf8(dllPath) or nil)
+    local ran, outcome = pcall(dofile, extracted["lua-main"][1])
+    rawset(_G, "DISCRETE_DLL_PATH", before)
+    if not ran then error("[bootstrap] unity_dump.lua failed: " .. tostring(outcome)) end
+    if type(outcome) ~= "table" or not outcome.ok then
+        rawset(_G, "DISCRETE_HAD_ERROR", true)
+        error("[bootstrap] the bridge did not start: "
+              .. tostring(type(outcome) == "table" and outcome.reason or "unity_dump.lua is out of date"))
     end
-    if sleep then sleep(300) end  -- pipe-server thread spin-up budget
-    _msg("DLL loaded; pipe should be live at \\\\.\\pipe\\DiscreteBfx")
 
-    -- 4. Make the Lua bridges available. utils MUST load first so the
-    -- other bridges can `require 'utils'` (or read M.* globals).
-    local utilsPaths = extracted["lua-utils"] or {}
-    if #utilsPaths > 0 then
-        package.path = extractDir .. "?.lua;" .. package.path
-        dofile(utilsPaths[1])
-    end
-    for _, p in ipairs(extracted["lua-main"] or {}) do
-        dofile(p)
-        _msg("loaded lua-main %s", p)
-    end
+    -- 4. The optional bridges.
     for _, p in ipairs(extracted["lua-helper"] or {}) do
         dofile(p)
         _msg("loaded lua-helper %s", p)
     end
 
-    _msg("bootstrap done — unity_dump already injected + started the pipe on load; "
-         .. "use getName(addr) etc. from your AA-script Lua blocks")
+    _msg("bootstrap done — use callUnityMethod etc. from your AA-script Lua blocks")
     _closeLuaEngineIfQuiet()
 end
 

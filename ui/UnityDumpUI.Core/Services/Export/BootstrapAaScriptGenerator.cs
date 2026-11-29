@@ -7,34 +7,26 @@
 // address list — toggling it loads the entire Discrete bridge.
 //
 // The generated [ENABLE] block:
-//   1. Idempotency guard: returns early if _G.discrete_bridgeLoaded is set.
-//   2. Pulls each embedded file out of the CT via findTableFile +
-//      Stream.copyFrom (the canonical CE pattern; see
-//      autorun/java.lua line 537-541 in CE's repo). Stream.DataString
-//      gives us the raw UTF-8 we wrote in InjectTableFile.
-//   3. Pre-populates package.preload['utils'] with utils.lua's chunk
-//      BEFORE loading unity_dump.lua. Without this, unity_dump.lua's
-//      `require 'utils'` (line 55) fails because the CT context has
-//      no filesystem package.path — CE's package.path doesn't include
-//      our table files.
-//   4. Loads unity_dump.lua. Its top-level main() runs backend
-//      detection + DLL injection + StartPipe automatically. We do
-//      NOT pre-validate the DLL pipe — unity_dump's error messages
-//      ("No process attached. File → Open Process first." etc.) are
-//      better than anything we'd write here.
-//   5. Loads the standalone bridge modules in the list (no
-//      inter-module dependencies).
-//   6. Smoke-tests Discrete_GetBuildNumber — confirms the DLL is
-//      actually injected and CE's symbolhandler has scanned it.
-//      Failure here is a soft warn (the bridge can still be useful
-//      for some operations even if symbolhandler is lagging).
-//   7. Sets _G.discrete_bridgeLoaded so re-enabling the entry no-ops.
+//   1. Reads each embedded file out of the CT via findTableFile +
+//      Stream.copyFrom (the canonical CE pattern). A missing or unparsable
+//      file refuses the enable.
+//   2. Runs unity_dump.lua, which loads discrete_utils.lua from the table,
+//      detects the backend, injects the DLL unless it is mapped, starts the
+//      pipe, checks that the pipe answers for THIS game, and returns its
+//      outcome.
+//   3. Raises an error for a failed outcome, so CE does not tick the entry.
+//   4. Sets _G.discrete_bridgeLoaded to the process id it verified. Every
+//      enable runs the whole of it again: CE unticks all entries without
+//      running [DISABLE] when it opens another process, so a remembered
+//      "already loaded" proves nothing.
 //
-// The generated [DISABLE] block performs a dormant teardown: it calls
-// discreteShutdown() (defined by unity_dump.lua) to stop the DLL's pipe
-// server + remove its runtime_invoke hook, leaving the DLL dormant but
-// still mapped, then clears the global flag so the next [ENABLE] re-runs
-// (which restarts the pipe without re-injecting). There is intentionally
+// The generated [DISABLE] block undoes only what this entry started:
+// _G.discrete_bridgeOwner holds the process id whose pipe the entry brought up
+// (it injected the DLL or revived a dormant one). For that process it calls
+// discreteShutdown() (defined by unity_dump.lua), which stops the DLL's pipe
+// server + removes its runtime_invoke hook, leaving the DLL dormant but still
+// mapped. A DLL that DiscreteUI or a proxy brought along is left alone;
+// discreteShutdown() from the Lua Engine stops that one. There is intentionally
 // NO full-FreeLibrary "unload" entry: unmapping a DLL that hooks the
 // per-frame runtime_invoke can't be made crash-safe, so dormant is the
 // only teardown we expose.
@@ -74,7 +66,7 @@ public static class BootstrapAaScriptGenerator
     /// Build with a caller-supplied file list — used by the feature-picker
     /// flow to emit a bootstrap that loads only the selected subset (the
     /// output of <see cref="BridgeLuaResources.ResolveFiles"/>). The list
-    /// MUST contain <c>utils.lua</c> (the preload trick depends on it);
+    /// MUST contain <c>discrete_utils.lua</c> and <c>unity_dump.lua</c>;
     /// <see cref="BridgeLuaResources.CoreFiles"/> guarantees this.
     /// </summary>
     public static string Build(IReadOnlyList<string> fileNames)
@@ -82,23 +74,19 @@ public static class BootstrapAaScriptGenerator
         if (fileNames is null || fileNames.Count == 0)
             throw new ArgumentException("fileNames must contain at least one file", nameof(fileNames));
 
-        // utils.lua MUST be present — the preload trick depends on it.
-        // (unity_dump.lua, which requires it, may or may
-        // not be in the list.)
-        if (!fileNames.Contains("utils.lua", StringComparer.Ordinal))
-            throw new ArgumentException(
-                "fileNames must contain 'utils.lua' — bootstrap pre-populates package.preload[utils] from it",
-                nameof(fileNames));
+        foreach (string required in new[] { "discrete_utils.lua", "unity_dump.lua" })
+        {
+            if (!fileNames.Contains(required, StringComparer.Ordinal))
+                throw new ArgumentException($"fileNames must contain '{required}'", nameof(fileNames));
+        }
 
-        // Build the Lua list literal: { 'utils.lua', 'unity_dump.lua', ... }.
-        // We single-quote each name (no embedded quotes possible — we
-        // control the source list, and the production list is .lua names).
+        // Build the Lua list literal: { 'discrete_utils.lua', 'unity_dump.lua', ... }.
         var listLua = new StringBuilder();
         listLua.Append("{ ");
         for (int i = 0; i < fileNames.Count; ++i)
         {
             if (i > 0) listLua.Append(", ");
-            listLua.Append('\'').Append(fileNames[i]).Append('\'');
+            listLua.Append('\'').Append(LuaText.Quoted(fileNames[i])).Append('\'');
         }
         listLua.Append(" }");
 
@@ -108,9 +96,7 @@ public static class BootstrapAaScriptGenerator
     }
 
     // The AA script template. Placeholders:
-    //   __BRIDGE_FILES_LIST__   — Lua list literal of filenames to load
-    //                             (utils.lua FIRST so the preload trick
-    //                             works for unity_dump.lua's require).
+    //   __BRIDGE_FILES_LIST__   — Lua list literal of filenames to load.
     //   __ENTRY_DESCRIPTION__   — used in log lines for self-identification.
     //
     // Kept as a verbatim string (@"…") so the lua reads the same in
@@ -122,118 +108,59 @@ if syntaxcheck then return end
 -- run (docs/lua-logging.md). Any failure path sets it true again.
 _G.DISCRETE_HAD_ERROR = false
 
--- Idempotency: re-enabling the entry should be a no-op until the user
--- explicitly disables it. CE doesn't unload lua chunks once they've
--- run, so the second [ENABLE] would otherwise duplicate every global
--- symbol unity_dump.lua + friends create. This is a benign no-op, not a
--- failure — gate its notice behind DEBUG so a quiet re-enable doesn't pop
--- CE's Lua Engine over its main window.
-if _G.discrete_bridgeLoaded then
-  if _G.DISCRETE_DEBUG == 1 then
-    print('[Discrete] __ENTRY_DESCRIPTION__: already loaded (toggle DISABLE then re-enable to reload)')
-  end
-  return
-end
+-- What an earlier run recorded counts only for its own process: CE unticks every
+-- entry WITHOUT running [DISABLE] when it opens another one.
+_G.discrete_bridgeLoaded = nil
+if _G.discrete_bridgeOwner ~= getOpenedProcessID() then _G.discrete_bridgeOwner = nil end
 
 local BRIDGE_FILES = __BRIDGE_FILES_LIST__
 
--- Read one CT-embedded file as a string, return a parsed-but-not-yet-
--- executed chunk. Errors are fatal — BRIDGE_FILES only lists files the
--- installer actually embedded (the feature-picker subset), so any name
--- here that findTableFile can't resolve means the CT is corrupt/stale;
--- bail the whole [ENABLE].
+-- An error makes CE refuse the tick and keeps the Lua Engine open.
+local function refuse(why)
+  _G.DISCRETE_HAD_ERROR = true
+  error('[Discrete] __ENTRY_DESCRIPTION__: ' .. tostring(why), 0)
+end
+
+-- Read one CT-embedded file and return it as a parsed-but-not-yet-executed chunk.
 local function loadEmbeddedChunk(name)
   local f = findTableFile(name)
   if not f then
-    error('[Discrete] missing embedded file: ' .. name ..
-          ' — re-run ""Inject Discrete Bridge into CE Table"" from DiscreteUI')
+    refuse('missing embedded file ' .. name ..
+           ' -- re-run ""Inject Discrete Bridge into CE Table"" from DiscreteUI')
   end
   local ss = createStringStream()
+  f.Stream.Position = 0
   ss.copyFrom(f.Stream, f.Stream.Size)
   local code = ss.DataString
   ss.destroy()
   local fn, err = load(code, '@' .. name)
-  if not fn then
-    error('[Discrete] parse error in ' .. name .. ': ' .. tostring(err))
-  end
+  if not fn then refuse('parse error in ' .. name .. ': ' .. tostring(err)) end
   return fn
 end
 
--- Pre-populate package.preload['utils'] BEFORE running unity_dump.lua.
--- unity_dump.lua line 55 does `require 'utils'`; without this preload
--- entry, require would fall back to package.path which doesn't include
--- our CT table files. With it, require evaluates the chunk we already
--- have in hand and caches the returned module.
-local utilsChunk = loadEmbeddedChunk('utils.lua')
-package.preload['utils'] = utilsChunk
-
--- Load each remaining file. Skip utils.lua (already preloaded). Skip any
--- file that isn't actually embedded — useful in tests with shorter
--- file lists, harmless in production.
+-- unity_dump.lua runs the whole bridge start and returns its outcome. It loads
+-- discrete_utils.lua out of the table itself, so that file is only checked here.
+local outcome
 for _, name in ipairs(BRIDGE_FILES) do
-  if name ~= 'utils.lua' then
-    -- unity_dump.lua's main() runs at top-level — backend detection,
-    -- DLL injection, StartPipe all happen on this call. Subsequent
-    -- bridge files are pure module definitions (function declarations
-    -- that go straight into _G).
-    local chunk = loadEmbeddedChunk(name)
+  local chunk = loadEmbeddedChunk(name)
+  if name == 'unity_dump.lua' then
+    outcome = chunk()
+    if type(outcome) ~= 'table' then refuse('unity_dump.lua in this table is out of date') end
+    -- Remembered even for a run that fails later: the pipe it started is up.
+    if outcome.started then _G.discrete_bridgeOwner = outcome.pid end
+    if not outcome.ok then refuse(outcome.reason) end
+  elseif name ~= 'discrete_utils.lua' then
     chunk()
   end
 end
 
--- Smoke: confirm the DLL pipe (\\.\pipe\DiscreteBfx) is reachable with a
--- bounded 5 s timeout via utils.pipeRpcRaw (E-M4 — uses CE's connectToPipe
--- overlapped timeout + createThread/pump so a stalled DLL never freezes CE's
--- GUI thread). Wrapped in pcall so any error flags DISCRETE_HAD_ERROR cleanly.
-local okU, U = pcall(require, 'utils')
-local resp, pipeErr = nil, nil
-if okU and type(U) == 'table' and type(U.pipeRpcRaw) == 'function' then
-  local okCall, r, e = pcall(U.pipeRpcRaw, '{""id"":0,""cmd"":""handshake"",""args"":{}}', 5000)
-  if okCall then
-    resp, pipeErr = r, e
-  else
-    pipeErr = tostring(r)
-  end
-else
-  -- Fallback when an older embedded utils.lua lacks pipeRpcRaw.
-  local pipe = io.open([[\\.\pipe\DiscreteBfx]], 'r+b')
-  if pipe then
-    pipe:write('{""id"":0,""cmd"":""handshake"",""args"":{}}\n'); pipe:flush()
-    resp = pipe:read('*l'); pipe:close()
-  else
-    pipeErr = 'pipe unreachable'
-  end
-end
-if resp then
-  -- Cheap field extraction — full JSON parser is overkill for two ints
-  -- and a string. The handshake response is small + well-formed; the
-  -- field shapes are stable per pipe-protocol.md.
-  local build   = resp:match('""build""%s*:%s*(%d+)')
-  local backend = resp:match('""backend""%s*:%s*""([^""]+)""')
-  if build and backend then
-    -- Success is progress output — gate behind DEBUG so a clean load stays
-    -- quiet and the close-tail below can dismiss the Lua Engine.
-    if _G.DISCRETE_DEBUG == 1 then
-      print(string.format('[Discrete] __ENTRY_DESCRIPTION__: ready — %s / DLL build %s',
-                          backend, build))
-    end
-  else
-    -- Handshake failed to parse — an error: flag it (keeps the window up) and
-    -- always print so the user sees it.
-    _G.DISCRETE_HAD_ERROR = true
-    print('[Discrete] __ENTRY_DESCRIPTION__: bridge loaded, handshake response unparseable: '
-          .. tostring(resp))
-  end
-else
-  -- Pipe unreachable or timed out — an error: flag it + always print.
-  _G.DISCRETE_HAD_ERROR = true
-  print('[Discrete] __ENTRY_DESCRIPTION__: lua loaded, but DLL pipe handshake failed ('
-        .. tostring(pipeErr or 'unreachable') .. ').')
-  print('[Discrete]   If you ran this before DiscreteUI injected the DLL,')
-  print('[Discrete]   wait a moment then disable + re-enable this entry.')
-end
+_G.discrete_bridgeLoaded = outcome.pid
 
-_G.discrete_bridgeLoaded = true
+-- Success is progress output: gated behind DEBUG so a clean load stays quiet.
+if _G.DISCRETE_DEBUG == 1 then
+  print(string.format('[Discrete] __ENTRY_DESCRIPTION__: ready -- %s / DLL build %s',
+                      tostring(outcome.backend), tostring(outcome.build)))
+end
 
 -- Close CE's Lua Engine on a clean run so it stops covering CE (docs/lua-logging.md).
 if _G.DISCRETE_DEBUG ~= 1 and not _G.DISCRETE_HAD_ERROR then
@@ -246,30 +173,28 @@ if syntaxcheck then return end
 -- Reset the shared did-anything-fail flag so the close-tail below judges THIS
 -- run (docs/lua-logging.md).
 _G.DISCRETE_HAD_ERROR = false
--- Teardown: stop the DLL's pipe server + remove its runtime_invoke hook
--- so it goes dormant. The DLL stays MAPPED — this is intentional, and the
--- only teardown we offer: a full FreeLibrary unload of a DLL that hooks
--- the per-frame runtime_invoke can't be made crash-safe, so we don't.
--- Re-enabling re-runs the loader; unity_dump.lua's main() sees the module
--- already mapped, skips re-injection, and just restarts the pipe.
--- discreteShutdown() is defined by unity_dump.lua (core), so it's present
--- whenever the bridge loaded.
-if type(discreteShutdown) == 'function' then
-  local ok, res = pcall(discreteShutdown)
+_G.discrete_bridgeLoaded = nil
+local owner = _G.discrete_bridgeOwner
+if owner ~= nil and owner == getOpenedProcessID() then
+  -- This entry brought the pipe up in this process, so it takes it down again:
+  -- the DLL stays MAPPED but dormant (a full FreeLibrary unload of a DLL that
+  -- hooks the per-frame runtime_invoke can't be made crash-safe). Re-enabling
+  -- restarts the pipe without injecting again.
+  local ok, res = false, 'discreteShutdown() is not defined'
+  if type(discreteShutdown) == 'function' then ok, res = pcall(discreteShutdown) end
   if not ok or res == false then
     _G.DISCRETE_HAD_ERROR = true
-    print('[Discrete] __ENTRY_DESCRIPTION__: discreteShutdown() failed — '
+    print('[Discrete] __ENTRY_DESCRIPTION__: discreteShutdown() failed -- '
           .. tostring(ok and 'DLL teardown returned false' or res))
+  else
+    _G.discrete_bridgeOwner = nil
+    if _G.DISCRETE_DEBUG == 1 then
+      print('[Discrete] __ENTRY_DESCRIPTION__: teardown -- pipe stopped, ready for reload')
+    end
   end
-else
-  -- Missing discreteShutdown is a failure worth surfacing: flag it + print.
-  _G.DISCRETE_HAD_ERROR = true
-  print('[Discrete] __ENTRY_DESCRIPTION__: discreteShutdown() unavailable — DLL left running')
-end
-_G.discrete_bridgeLoaded = nil
--- Teardown progress is gated so a clean disable stays quiet.
-if _G.DISCRETE_DEBUG == 1 then
-  print('[Discrete] __ENTRY_DESCRIPTION__: teardown — pipe stopped, ready for reload')
+elseif _G.DISCRETE_DEBUG == 1 then
+  print('[Discrete] __ENTRY_DESCRIPTION__: the pipe was not started by this entry and keeps running; '
+        .. 'discreteShutdown() stops it')
 end
 
 -- Close CE's Lua Engine on a clean run so it stops covering CE (docs/lua-logging.md).

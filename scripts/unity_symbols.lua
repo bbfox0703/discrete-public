@@ -93,6 +93,27 @@ local function escapeStr(s)
     return '"' .. out .. '"'
 end
 
+-- Numbers are written and read with a dot whatever C numeric locale another
+-- script of this CE session has set: string.format and tonumber both follow it.
+local function localePoint()
+    return string.format("%.1f", 0.5):match("^0(.-)5$") or "."
+end
+local function formatFloat(v)
+    local s, dp = string.format("%.17g", v), localePoint()
+    local i, j = s:find(dp, 1, true)
+    if dp ~= "." and i then s = s:sub(1, i - 1) .. "." .. s:sub(j + 1) end
+    return s
+end
+-- Text that already holds a decimal point other than the dot is no number, so
+-- "1,000" is never 1.
+local function parseNumber(v)
+    if type(v) ~= "string" then return tonumber(v) end
+    local dp = localePoint()
+    if dp == "." then return tonumber(v) end
+    if v:find(dp, 1, true) then return nil end
+    return tonumber(v) or tonumber((v:gsub("%.", function() return dp end)))
+end
+
 -- Full JSON value parser with proper escape decoding (\n/\r/\t/\b/\f/
 -- \uXXXX including UTF-16 surrogate pairs to valid UTF-8) and strict error
 -- reporting on malformed tokens instead of `#m` on nil.
@@ -180,7 +201,7 @@ local function parseValue(s, i)
     else
         local m = s:match("^%-?%d+%.?%d*[eE]?[%+%-]?%d*", i)
         if m == nil then error("bad value at " .. tostring(i)) end
-        return tonumber(m), i + #m
+        return parseNumber(m), i + #m
     end
 end
 
@@ -352,7 +373,7 @@ local function rpc(cmd, args, timeoutMs)
             elseif v ~= v or v == math.huge or v == -math.huge then
                 error(TAG .. " rpc(" .. tostring(cmd) .. "): '" .. tostring(k) ..
                       "' is a non-finite number")
-            else val = string.format("%.17g", v) end
+            else val = formatFloat(v) end
         elseif type(v) == "boolean" then
             val = v and "true" or "false"
         else
@@ -376,15 +397,18 @@ end
 
 -- ---------- Symbol registration ---------------------------------------
 
--- Backend cache — handshake is cheap but we only need to ask once per
--- session; subsequent registerClassSymbols calls reuse the value.
-local cachedBackend = nil
+-- Backend per opened process: this chunk outlives a game, and the next one may
+-- use the other backend. An answer without a backend is asked for again.
+local cachedBackend = {}
 
 local function detectBackend()
-    if cachedBackend ~= nil then return cachedBackend end
+    local pid = getOpenedProcessID and getOpenedProcessID() or 0
+    if cachedBackend[pid] ~= nil then return cachedBackend[pid] end
     local hs = rpc("handshake", {})
-    cachedBackend = (hs.result and hs.result.backend) or "?"
-    return cachedBackend
+    local backend = hs.result and hs.result.backend
+    if backend == nil then return "?" end
+    cachedBackend = { [pid] = backend }
+    return backend
 end
 
 --- Register CE symbols for every static field and method of the given
