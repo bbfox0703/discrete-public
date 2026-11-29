@@ -1350,12 +1350,16 @@ to `[A-Za-z0-9_]`.
 
 ### `getMethodAobPattern`
 
-Backend-agnostic. Walks N bytes through a minimal x64 length disassembler
-with conservative wildcarding: rel8/rel32 immediates (CALL/JMP/Jcc/LOOPxx)
-and RIP-relative ModRM disp32 → `??`. Unknown opcode → fall through with
-literal bytes (the AOB stays valid, just less version-stable across game
-patches). False positives (over-wildcarding) cause symbol ambiguity and are
-the failure mode we avoid.
+Backend-agnostic. Walks N bytes through a minimal length disassembler, in the
+host's ISA mode (64-bit, or 32-bit in an x86 Mono game), with conservative
+wildcarding: rel8/rel32 immediates (CALL/JMP/Jcc/LOOPxx) and RIP-relative ModRM
+disp32 → `??`. In 32-bit mode, absolute disp32 / moffs32 operands → `??` too, and
+so is a 4-byte operand that may be an address (`push imm32`, `mov reg, imm32`,
+`mov [mem], imm32`, ADD / SUB / CMP imm32, `[reg + disp32]`) when its value points
+into readable memory at the time of the call; bit masks and other constants stay
+literal. Unknown opcode → fall through with literal bytes (the AOB stays valid,
+just less version-stable across game patches). False positives
+(over-wildcarding) cause symbol ambiguity and are the failure mode we avoid.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
@@ -1376,7 +1380,8 @@ the failure mode we avoid.
 //     "instructions": 17,
 //     "wildcards":    8,
 //     "relBranches":  2,                             // CALL/JMP/Jcc immediates wildcarded
-//     "ripRel":       0                              // RIP-relative disp32 fields wildcarded
+//     "ripRel":       0,                             // RIP-relative disp32 fields wildcarded (64-bit)
+//     "absAddr":      0                              // absolute-address operands wildcarded (32-bit)
 //   },
 //   "decoderBailed": false,
 //   "bailedAt":      0                               // present only when decoderBailed == true

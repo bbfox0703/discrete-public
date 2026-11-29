@@ -1,21 +1,22 @@
-// AobPattern.h — Phase 18a-3 minimal x64 length disassembler + AOB pattern
-// builder. Reads N bytes via Memory::SafeReadBytes, walks them instruction
-// by instruction, and emits a Cheat-Engine-style AOB pattern string with
-// rel8/rel32 immediates and RIP-relative ModRM disp32 fields wildcarded.
+// AobPattern.h — minimal x86 length disassembler + AOB pattern builder. Walks a
+// caller-owned copy of some code bytes instruction by instruction and emits a
+// Cheat-Engine-style AOB pattern string in which every operand that moves with
+// the code or between runs is wildcarded: rel8/rel32 branch immediates,
+// RIP-relative disp32 fields (64-bit) and absolute addresses (32-bit).
 //
-// We deliberately don't pull in Zydis — for 32-byte method prologues, the
-// instruction subset we need to recognise is small (PUSH/POP, MOV with stack
-// offsets, SUB/ADD RSP, LEA, CALL/JMP/Jcc). Conservative wildcarding is the
-// invariant: when the decoder hits an opcode it doesn't recognise, it
-// emits the remaining bytes as literal hex (no wildcards). False negatives
-// (less wildcarding) just make the AOB more brittle across game patches —
-// users regenerate. False positives (over-wildcarding) would match multiple
-// regions in the binary and produce ambiguous symbols, which is the failure
-// mode we must avoid.
+// A full disassembler is not pulled in: for method prologues the instruction
+// subset to recognise is small (PUSH/POP, MOV with stack offsets, SUB/ADD RSP,
+// LEA, CALL/JMP/Jcc). Conservative wildcarding is the invariant: when the
+// decoder hits an opcode it doesn't recognise, it emits the remaining bytes as
+// literal hex (no wildcards). False negatives (less wildcarding) make the AOB
+// more brittle across game patches; users regenerate. False positives
+// (over-wildcarding) match multiple regions in the binary and produce ambiguous
+// symbols.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,8 @@ struct PatternResult {
     std::size_t         length = 0;     // bytes the pattern actually covers
     std::size_t         instructionCount = 0;
     std::size_t         relBranchCount   = 0;  // CALL/JMP/Jcc relative immediates wildcarded
-    std::size_t         ripRelCount      = 0;  // RIP-relative ModRM disp32 wildcarded
+    std::size_t         ripRelCount      = 0;  // RIP-relative ModRM disp32 wildcarded (64-bit)
+    std::size_t         absAddrCount     = 0;  // absolute-address operands wildcarded (32-bit)
     bool                decoderBailed = false; // hit unknown opcode mid-stream
     std::size_t         bailedAt = 0;          // byte offset where decoder gave up (only valid when bailed)
 
@@ -45,17 +47,45 @@ struct PatternResult {
 // unconditional JMP. A caller asks for N bytes from a function entry as an upper
 // bound, but a short function ends well before N, and the bytes after it are
 // padding, JIT bookkeeping or the next function — none of which belong in a
-// signature for THIS function. Measured before this existed: a 24-byte Mono getter
-// asked for 48 bytes produced a pattern whose tail was
-// `C3 01 04 01 00 04 02 00 00 …`, and those trailing zeros matched 223 places in
-// 308 MB of executable memory. Padding also moves between runs, so signing it
-// makes the pattern fail later for no benefit.
+// signature for THIS function: they match elsewhere (zeros especially) and move
+// between runs.
 //
 // Pass false for `stopAtTerminal` to get exactly `len` bytes regardless.
-// `bitness` defaults to the active DLL's pointer width (32 on x86 Mono,
-// 64 on x64 Mono/IL2CPP) so 32-bit JIT code is decoded in x86 mode (D-H1).
+// `bitness` defaults to the active DLL's pointer width, which is the mode the
+// host's code runs in.
+//
+// `isAddress` (32-bit mode) decides whether the value of a 4-byte operand is an
+// address in the host process; such an operand is wildcarded, because a JITted
+// method that embeds a heap pointer embeds another one in the next run. Null
+// leaves every such operand literal.
+using AddressPredicate = bool (*)(std::uintptr_t value) noexcept;
+
 PatternResult BuildPattern(const std::uint8_t* bytes, std::size_t len,
                            bool stopAtTerminal = true,
-                           std::uint32_t bitness = static_cast<std::uint32_t>(sizeof(void*) * 8));
+                           std::uint32_t bitness = static_cast<std::uint32_t>(sizeof(void*) * 8),
+                           AddressPredicate isAddress = nullptr);
+
+// Wildcards the 4-byte operands of `r` at `offsets` whose value `isAddress`
+// accepts, in the mask, the pattern text and absAddrCount. An offset that does
+// not leave four bytes inside the pattern is ignored.
+inline void WildcardAddressOperands(PatternResult& r, const std::size_t* offsets,
+                                    std::size_t count, AddressPredicate isAddress) {
+    constexpr std::size_t kOperandSize = sizeof(std::uint32_t);
+    if (isAddress == nullptr) return;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t at = offsets[i];
+        if (r.length < kOperandSize || at > r.length - kOperandSize) continue;
+        std::uint32_t value = 0;
+        std::memcpy(&value, r.bytes.data() + at, sizeof(value));
+        if (!isAddress(static_cast<std::uintptr_t>(value))) continue;
+        for (std::size_t b = at; b < at + kOperandSize; ++b) {
+            r.wildcardMask[b] = true;
+            // Every byte is two characters plus a separating space.
+            r.pattern[b * 3]     = '?';
+            r.pattern[b * 3 + 1] = '?';
+        }
+        ++r.absAddrCount;
+    }
+}
 
 }  // namespace Discrete::Aob

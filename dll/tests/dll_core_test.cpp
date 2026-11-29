@@ -13,6 +13,7 @@
 //   * B-H1 — MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
 
 #include "AddressBounds.h"
+#include "AobPattern.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
 #include "GroupScanSession.h"
@@ -20,6 +21,7 @@
 #include "MainThreadDispatcher.h"
 #include "ManagedLayout.h"
 #include "Memory.h"
+#include "../il2cpp/MetadataLoadGate.h"
 #include "MethodInvokeValidation.h"
 #include "MethodSignatureFormat.h"
 #include "MethodTokenIndex.h"
@@ -2846,6 +2848,91 @@ void Test_AL11_LoggerAtomicAppendAndConcurrentRename() {
 
 }  // namespace
 
+// ============================================================================
+// Address operands of a 32-bit AOB pattern: the caller's memory query decides
+// which 4-byte operands are wildcarded.
+// ============================================================================
+void Test_DR1_AobAddressOperands() {
+    using Discrete::Aob::PatternResult;
+    using Discrete::Aob::WildcardAddressOperands;
+
+    // push imm32; mov eax, imm32; ret
+    const std::uint8_t code[] = {0x68, 0x10, 0x20, 0x30, 0x04, 0xB8, 0x05, 0x00, 0x00, 0x00, 0xC3};
+    const auto build = [&code] {
+        PatternResult r;
+        r.length = sizeof(code);
+        r.bytes.assign(code, code + sizeof(code));
+        r.wildcardMask.assign(sizeof(code), false);
+        r.pattern = "68 10 20 30 04 B8 05 00 00 00 C3";
+        return r;
+    };
+    const std::size_t offsets[] = {1, 6};
+
+    // Only the operand the predicate accepts is wildcarded.
+    {
+        PatternResult r = build();
+        WildcardAddressOperands(r, offsets, 2,
+                                [](std::uintptr_t v) noexcept { return v == 0x04302010u; });
+        CHECK(r.pattern == "68 ?? ?? ?? ?? B8 05 00 00 00 C3");
+        CHECK(r.absAddrCount == 1);
+        for (std::size_t i = 0; i < r.wildcardMask.size(); ++i) {
+            CHECK(r.wildcardMask[i] == (i >= 1 && i <= 4));
+        }
+        CHECK(r.bytes[1] == 0x10);  // the raw bytes stay literal
+    }
+    // A real memory query: an address of this process is taken, a small constant is not.
+    {
+        PatternResult r = build();
+        static int target = 0;
+        const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(&target);
+        const std::uint32_t low = static_cast<std::uint32_t>(addr);
+        std::memcpy(r.bytes.data() + 1, &low, sizeof(low));
+        WildcardAddressOperands(r, offsets, 2, [](std::uintptr_t v) noexcept {
+            return Discrete::Memory::IsReadable(reinterpret_cast<const void*>(v), 1);
+        });
+        CHECK(!r.wildcardMask[6]);
+        // The operand is 4 bytes, so a 64-bit address does not survive in it.
+        if (sizeof(void*) == 4) CHECK(r.wildcardMask[1] && r.absAddrCount == 1);
+    }
+    // Out-of-range positions and a null predicate change nothing.
+    {
+        PatternResult r = build();
+        const std::size_t bad[] = {8, 11, static_cast<std::size_t>(-1)};
+        WildcardAddressOperands(r, bad, 3, [](std::uintptr_t) noexcept { return true; });
+        WildcardAddressOperands(r, offsets, 2, nullptr);
+        CHECK(r.pattern == build().pattern);
+        CHECK(r.absAddrCount == 0);
+        // The last four bytes are in range.
+        const std::size_t last[] = {7};
+        WildcardAddressOperands(r, last, 1, [](std::uintptr_t) noexcept { return true; });
+        CHECK(r.pattern == "68 10 20 30 04 B8 05 ?? ?? ?? ??");
+    }
+}
+
+// ============================================================================
+// global-metadata.dat load retries: a rejected file is final, anything else is
+// retried at most once per interval.
+// ============================================================================
+void Test_DR5_MetadataLoadGate() {
+    using Discrete::IL2CPP::Metadata::LoadGate;
+    constexpr std::uint64_t kInterval = LoadGate::kRetryIntervalMs;
+
+    LoadGate transient;
+    CHECK(transient.ShouldTry(0));
+    transient.NoteFailure(/*fileRead=*/false, 1000);
+    CHECK(!transient.ShouldTry(1000));
+    CHECK(!transient.ShouldTry(1000 + kInterval - 1));
+    CHECK(transient.ShouldTry(1000 + kInterval));
+    // The file was readable on a later attempt, and rejected.
+    transient.NoteFailure(/*fileRead=*/true, 1000 + kInterval);
+    CHECK(!transient.ShouldTry(1000 + 100 * kInterval));
+
+    LoadGate rejected;
+    rejected.NoteFailure(/*fileRead=*/true, 0);
+    CHECK(!rejected.ShouldTry(0));
+    CHECK(!rejected.ShouldTry(std::numeric_limits<std::uint64_t>::max()));
+}
+
 int main() {
     Test_CH1_NormalizeFieldOffset();
     Test_CH2_ResolveArrayElementLayout();
@@ -2874,6 +2961,8 @@ int main() {
     Test_BL1_BL5_RetryThrottleAndPageFallback();
     Test_BL10_BL11_MethodSignatureAndScanRange();
     Test_AL11_LoggerAtomicAppendAndConcurrentRename();
+    Test_DR1_AobAddressOperands();
+    Test_DR5_MetadataLoadGate();
 
     const char* arch = (sizeof(void*) == 4) ? "x86" : "x64";
     if (g_failures == 0) {

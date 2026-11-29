@@ -3261,12 +3261,12 @@ void RegisterCoreHandlers() {
     };
 
     // ----------------------------------------------------------------------
-    // Phase 18a-3 — backend-agnostic AOB pattern generator. Reads N bytes
-    // (default 32, capped 128) from the supplied address, walks them with a
-    // minimal x64 length disassembler, returns a CE-style pattern string
-    // with rel8/rel32 immediates and RIP-relative ModRM disp32 fields
-    // wildcarded. Also resolves the containing module name + offset so the
-    // UI can emit `aobscanmodule(name, GameAssembly.dll, ...)` directly.
+    // Backend-agnostic AOB pattern generator. Reads N bytes (default 32,
+    // capped 128) from the supplied address, walks them with a minimal length
+    // disassembler in the host's own ISA mode, returns a CE-style pattern
+    // string with the operands that move wildcarded (see AobPattern.h). Also
+    // resolves the containing module name + offset so the UI can emit
+    // `aobscanmodule(name, GameAssembly.dll, ...)` directly.
     // ----------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdGetMethodAobPattern,
         [parseAddr, bytesToHex, formatHex](const json& args) -> json {
@@ -3296,7 +3296,14 @@ void RegisterCoreHandlers() {
         // pattern never includes padding, JIT bookkeeping or the next function.
         // Callers that really want the raw window can pass stopAtTerminal:false.
         const bool stopAtTerminal = args.value("stopAtTerminal", true);
-        auto pr = Aob::BuildPattern(buf.data(), buf.size(), stopAtTerminal);
+        // 32-bit code embeds absolute addresses as plain immediates; a value
+        // that points into readable memory is taken for one.
+        auto pr = Aob::BuildPattern(
+            buf.data(), buf.size(), stopAtTerminal,
+            static_cast<std::uint32_t>(sizeof(void*) * 8),
+            [](std::uintptr_t value) noexcept {
+                return Memory::IsReadable(reinterpret_cast<const void*>(value), 1);
+            });
 
         // Resolve containing module — needed for the AA script's
         // aobscanmodule(name, MODULE, AOB) form.
@@ -3339,6 +3346,7 @@ void RegisterCoreHandlers() {
                 {"wildcards",    wildcards},
                 {"relBranches",  pr.relBranchCount},
                 {"ripRel",       pr.ripRelCount},
+                {"absAddr",      pr.absAddrCount},
             }},
             {"decoderBailed", pr.decoderBailed},
             // What was actually signed, vs what the caller asked for.
@@ -3354,11 +3362,9 @@ void RegisterCoreHandlers() {
         // rather than letting a caller paste a 24-byte pattern into CE and wonder
         // why it reports hundreds of hits. (The AOBMaker app's job is to find a
         // genuinely unique AOB; this handler only signs the prologue.)
-        // Thresholds are deliberately generous: measured on Core Keeper, a
-        // trimmed 24-byte getter prologue still matched 136 places in 308 MB of
-        // executable memory, because such getters are byte-identical across
-        // classes. The DLL cannot actually know the match count without scanning,
-        // so this states the facts and the risk rather than predicting uniqueness.
+        // Thresholds are deliberately generous. The DLL cannot know the match
+        // count without scanning, so this states the facts and the risk rather
+        // than predicting uniqueness.
         std::size_t literalBytes = pr.length - wildcards;
         if (pr.length < 32 || literalBytes < 24) {
             result["uniquenessWarning"] =

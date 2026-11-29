@@ -34,7 +34,7 @@ pub mod metadata;
 pub mod value;
 pub mod xref;
 
-// D-M2: Compile-time C ABI layout checks for EVERY #[repr(C)] struct in
+// Compile-time C ABI layout checks for every #[repr(C)] struct in
 // `include/discrete_core.h`, pinned identically on x64 and x86 (mirrored by
 // `static_assert` in `dll/src/shared/RustCore.cpp`). Any field addition,
 // reordering, or padding drift fails the build immediately.
@@ -102,16 +102,18 @@ const _: () = {
         assert!(offset_of!(DcFieldDefault, data_index) == 8);
         assert!(offset_of!(DcFieldDefault, data) == 16);
 
-        assert!(size_of::<DcAobResult>() == 64 && align_of::<DcAobResult>() == 8);
+        assert!(size_of::<DcAobResult>() == 80 && align_of::<DcAobResult>() == 8);
         assert!(offset_of!(DcAobResult, length) == 0);
         assert!(offset_of!(DcAobResult, instruction_count) == 8);
         assert!(offset_of!(DcAobResult, rel_branch_count) == 16);
         assert!(offset_of!(DcAobResult, rip_rel_count) == 24);
-        assert!(offset_of!(DcAobResult, bailed_at) == 32);
-        assert!(offset_of!(DcAobResult, requested_length) == 40);
-        assert!(offset_of!(DcAobResult, pattern_len) == 48);
-        assert!(offset_of!(DcAobResult, decoder_bailed) == 56);
-        assert!(offset_of!(DcAobResult, stopped_at_terminal) == 57);
+        assert!(offset_of!(DcAobResult, abs_addr_count) == 32);
+        assert!(offset_of!(DcAobResult, addr_candidate_count) == 40);
+        assert!(offset_of!(DcAobResult, bailed_at) == 48);
+        assert!(offset_of!(DcAobResult, requested_length) == 56);
+        assert!(offset_of!(DcAobResult, pattern_len) == 64);
+        assert!(offset_of!(DcAobResult, decoder_bailed) == 72);
+        assert!(offset_of!(DcAobResult, stopped_at_terminal) == 73);
 
         assert!(size_of::<DcChainMatch>() == 24 && align_of::<DcChainMatch>() == 8);
         assert!(offset_of!(DcChainMatch, hit_ip) == 0);
@@ -196,16 +198,18 @@ const _: () = {
         assert!(offset_of!(DcFieldDefault, data_index) == 8);
         assert!(offset_of!(DcFieldDefault, data) == 12);
 
-        assert!(size_of::<DcAobResult>() == 32 && align_of::<DcAobResult>() == 4);
+        assert!(size_of::<DcAobResult>() == 40 && align_of::<DcAobResult>() == 4);
         assert!(offset_of!(DcAobResult, length) == 0);
         assert!(offset_of!(DcAobResult, instruction_count) == 4);
         assert!(offset_of!(DcAobResult, rel_branch_count) == 8);
         assert!(offset_of!(DcAobResult, rip_rel_count) == 12);
-        assert!(offset_of!(DcAobResult, bailed_at) == 16);
-        assert!(offset_of!(DcAobResult, requested_length) == 20);
-        assert!(offset_of!(DcAobResult, pattern_len) == 24);
-        assert!(offset_of!(DcAobResult, decoder_bailed) == 28);
-        assert!(offset_of!(DcAobResult, stopped_at_terminal) == 29);
+        assert!(offset_of!(DcAobResult, abs_addr_count) == 16);
+        assert!(offset_of!(DcAobResult, addr_candidate_count) == 20);
+        assert!(offset_of!(DcAobResult, bailed_at) == 24);
+        assert!(offset_of!(DcAobResult, requested_length) == 28);
+        assert!(offset_of!(DcAobResult, pattern_len) == 32);
+        assert!(offset_of!(DcAobResult, decoder_bailed) == 36);
+        assert!(offset_of!(DcAobResult, stopped_at_terminal) == 37);
 
         assert!(size_of::<DcChainMatch>() == 12 && align_of::<DcChainMatch>() == 4);
         assert!(offset_of!(DcChainMatch, hit_ip) == 0);

@@ -1,20 +1,12 @@
-// AobPatternRs.cpp — Phase R2. Implements Discrete::Aob::BuildPattern
-// (AobPattern.h) over the Rust port in dll/rust/src/aob.rs (C ABI:
-// dc_aob_build_pattern in dll/rust/include/discrete_core.h), so callers keep
-// the existing API.
+// AobPatternRs.cpp — implements Discrete::Aob::BuildPattern (AobPattern.h) over
+// dll/rust/src/aob.rs (C ABI: dc_aob_build_pattern_mode in
+// dll/rust/include/discrete_core.h).
 //
-// The legacy C++ decoder (AobPattern.cpp) was removed when R2 closed; it is
-// in git history (last in aae48d3). This file holds no decoding logic: it sizes the output buffers, makes one call and
-// copies the result into PatternResult exactly as the legacy code filled it:
-//   * pattern       — the Rust pattern bytes (uppercase hex / "??", spaces);
-//   * bytes         — input[0 .. length), i.e. trimmed like the legacy resize;
-//   * wildcardMask  — mask[0 .. length) as bool;
-//   * length / requestedLength / counters / decoderBailed / bailedAt /
-//     stoppedAtTerminal — copied field for field.
-//
-// `bytes` is the caller's buffer (ExportAPI copies it out of the game with
-// Memory::SafeReadBytes first); the Rust side reads it as a plain slice and
-// never touches game memory.
+// This file holds no decoding logic: it sizes the output buffers, makes one
+// call, copies the result into PatternResult and asks the caller's predicate
+// about the operands Rust reports as possible addresses (a process memory query,
+// which the Rust side never makes). `bytes` is the caller's own buffer; the Rust
+// side reads it as a plain slice and never touches game memory.
 
 #include "AobPattern.h"
 
@@ -26,16 +18,11 @@ namespace Discrete::Aob {
 
 namespace {
 
-// What BuildPattern returns if dc_aob_build_pattern reports failure. That
-// only happens on an internal Rust panic or an undersized buffer, neither of
-// which this file can cause, so it should never run. The answer chosen is
-// the legacy decoder's own conservative bail-out applied at offset 0: the
-// whole window as literal hex, nothing wildcarded, decoderBailed = true,
-// bailedAt = 0. A literal pattern is never over-wildcarded (the failure mode
-// the design must avoid), keeps the full requested window, and tells callers
-// that look at decoderBailed that no decoding happened. It is exactly what
-// the legacy code produces for a window whose first instruction it cannot
-// decode.
+// What BuildPattern returns if the Rust call reports failure, which takes an
+// internal panic or an undersized buffer. The whole window as literal hex with
+// decoderBailed = true at offset 0 is the conservative answer: a literal pattern
+// is never over-wildcarded, and decoderBailed tells the caller that nothing was
+// decoded.
 PatternResult LiteralFallback(const std::uint8_t* bytes, std::size_t len) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     PatternResult r;
@@ -58,21 +45,25 @@ PatternResult LiteralFallback(const std::uint8_t* bytes, std::size_t len) {
 
 PatternResult BuildPattern(const std::uint8_t* bytes, std::size_t len,
                            bool stopAtTerminal,
-                           std::uint32_t bitness) {
-    // Contract sizes: pattern >= 3*len bytes, mask >= len bytes.
+                           std::uint32_t bitness,
+                           AddressPredicate isAddress) {
+    // Contract sizes: pattern >= 3*len bytes, mask >= len, candidates >= len/5.
     std::string               pattern(len * 3, '\0');
     std::vector<std::uint8_t> mask(len, 0);
+    std::vector<std::size_t>  candidates(len / 5, 0);
     DcAobResult               out{};
 
     const std::int32_t ok = dc_aob_build_pattern_mode(
         bytes, len, stopAtTerminal ? 1 : 0, bitness,
         pattern.data(), pattern.size(),
         mask.data(), mask.size(),
+        candidates.data(), candidates.size(),
         &out);
 
     // The bound checks only guard against a contract violation on the Rust
     // side; with ok == 1 they always hold.
-    if (ok != 1 || out.length > len || out.pattern_len > pattern.size()) {
+    if (ok != 1 || out.length > len || out.pattern_len > pattern.size() ||
+        out.addr_candidate_count > candidates.size()) {
         return LiteralFallback(bytes, len);
     }
 
@@ -88,10 +79,12 @@ PatternResult BuildPattern(const std::uint8_t* bytes, std::size_t len,
     r.instructionCount  = out.instruction_count;
     r.relBranchCount    = out.rel_branch_count;
     r.ripRelCount       = out.rip_rel_count;
+    r.absAddrCount      = out.abs_addr_count;
     r.decoderBailed     = (out.decoder_bailed != 0);
     r.bailedAt          = out.bailed_at;
     r.stoppedAtTerminal = (out.stopped_at_terminal != 0);
     r.requestedLength   = out.requested_length;
+    WildcardAddressOperands(r, candidates.data(), out.addr_candidate_count, isAddress);
     return r;
 }
 

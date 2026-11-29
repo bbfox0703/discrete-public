@@ -186,18 +186,20 @@ int32_t  dc_md_find_image_containing_method(const DcMetadata* md, int32_t global
 // unspecified). `ctx` is passed through untouched.
 typedef int32_t (*dc_read_fn)(void* ctx, uintptr_t addr, uint8_t* dst, size_t len);
 
-// Optional cooperative cancellation callback (D-L6). Polled by long Rust scans
+// Optional cooperative cancellation callback. Polled by long Rust scans
 // at chunk / method boundaries; non-zero stops the scan early and marks the
 // returned handle as cancelled.
 typedef int32_t (*dc_cancel_fn)(void* ctx);
 
-// --- Phase R2: AOB pattern builder (port of shared/AobPattern.cpp) -----------
+// --- AOB pattern builder -----------------------------------------------------
 
 typedef struct DcAobResult {
     size_t  length;               // bytes the pattern covers (after terminal trim)
     size_t  instruction_count;
     size_t  rel_branch_count;     // CALL/JMP/Jcc relative immediates wildcarded
-    size_t  rip_rel_count;        // RIP-relative ModRM disp32 wildcarded
+    size_t  rip_rel_count;        // RIP-relative ModRM disp32 wildcarded (64-bit mode)
+    size_t  abs_addr_count;       // absolute disp32 / moffs32 wildcarded (32-bit mode)
+    size_t  addr_candidate_count; // entries written to candidates_out
     size_t  bailed_at;            // valid when decoder_bailed
     size_t  requested_length;     // the `len` passed in
     size_t  pattern_len;          // bytes written to pattern_out
@@ -219,12 +221,21 @@ int32_t dc_aob_build_pattern(const uint8_t* bytes, size_t len, int32_t stop_at_t
 
 // Same as dc_aob_build_pattern with an explicit ISA mode (`bitness`: 32 for x86
 // protected mode, 64 for x86-64 long mode; any other value zeroes *out and
-// returns 0). Used by the x86 Mono DLL so 0x40..0x4F decode as INC/DEC r32 and
-// 0xA0..0xA3 / SIB base=5 decode with 32-bit absolute addresses (D-H1).
+// returns 0). In 32-bit mode 0x40..0x4F decode as INC/DEC r32, and 0xA0..0xA3,
+// mod=00 rm=101 and SIB base=101 are absolute addresses, wildcarded.
+//
+// candidates_out (32-bit mode) receives the ascending byte offsets of the
+// 4-byte operands that were left literal but may hold an absolute address
+// (`push imm32`, `mov r32, imm32`, `mov eax, [ecx + disp32]`, ...). The caller
+// decides from the operand's value whether it is one, because that takes a look
+// at the process memory map. It needs len / 5 entries, which always holds the
+// full list; a smaller capacity returns 0. In 64-bit mode there are none, and it
+// may be NULL with capacity 0.
 int32_t dc_aob_build_pattern_mode(const uint8_t* bytes, size_t len,
                                   int32_t stop_at_terminal, uint32_t bitness,
                                   char* pattern_out, size_t pattern_cap,
                                   uint8_t* mask_out, size_t mask_cap,
+                                  size_t* candidates_out, size_t candidates_cap,
                                   DcAobResult* out);
 
 // --- Phase R2: GroupMatch SDR (port of shared/GroupMatch.h) ------------------
