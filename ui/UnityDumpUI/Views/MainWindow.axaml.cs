@@ -517,10 +517,9 @@ public partial class MainWindow : Window
         // (docs/aot-pitfalls.md §4.5 "three-layer trap").
         this.FindControl<DataGrid>("SnapshotDiffGrid")?
             .WireSortComparers(SnapshotDiffSortComparers);
-        // Fold the rest of the sortable grids onto the same
+        // The other sortable grids use the same
         // CustomSortComparer mechanism (keeps the native arrow glyph +
-        // direction toggle; AOT-safe). Replaces the parallel Sorting-event
-        // approach 29e-5/6 briefly used.
+        // direction toggle; AOT-safe).
         this.FindControl<DataGrid>("ValueSearchGrid")?
             .WireSortComparers(ValueSearchSortComparers);
         this.FindControl<DataGrid>("SymbolFinderResultsGrid")?
@@ -528,9 +527,9 @@ public partial class MainWindow : Window
         this.FindControl<DataGrid>("SnapshotFieldStatsGrid")?
             .WireSortComparers(SnapshotFieldStatsSortComparers);
         // The Pivot shortlist / field-score / element-field / locator / interest
-        // grids moved into their own dialogs (Class Pivot overhaul Wave B); each
+        // grids live in their own dialogs; each
         // dialog wires its own comparers in its Loaded handler. Only the Results
-        // grid stays on the tab here.
+        // grid is on the tab itself.
         this.FindControl<DataGrid>("PivotResultsGrid")?
             .WireSortComparers(PivotResultsSortComparers);
     }
@@ -610,9 +609,8 @@ public partial class MainWindow : Window
             ["Count"]     = DataGridSortComparers.Number <FieldNameStat>(r => r.Count),
         };
 
-    // Wave B: the shortlist / field-score / interest / locator comparers moved
-    // to their dialogs (each wires its own). Only the Results-grid comparers
-    // remain on the tab.
+    // The shortlist / field-score / interest / locator dialogs wire their own
+    // comparers; these are the Results grid's.
     private static readonly IReadOnlyDictionary<string, IComparer> PivotResultsSortComparers =
         new Dictionary<string, IComparer>
         {
@@ -889,7 +887,7 @@ public partial class MainWindow : Window
         await vm.ClassPivot.CopyAddressLatestAsync(row).ConfigureAwait(true);
     }
 
-    // ── Class Pivot UI/UX overhaul Wave B — open each mode as a dialog ──
+    // ── Class Pivot — open each mode as a dialog ────────────────────────
     // Every dialog binds to the SHARED MainWindowViewModel, so the work it does
     // (populating ClassPivot.Results, filling ClassFqn/key/value, etc.) is
     // reflected in the tab's Results grid when the dialog closes.

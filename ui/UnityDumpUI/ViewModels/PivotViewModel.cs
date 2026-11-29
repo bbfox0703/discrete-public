@@ -11,12 +11,9 @@
 // tuple". Sidesteps both cross-session and intra-session address
 // drift — see docs/class-pivot.md for the full design.
 //
-// Stage 0 (class shortlist with stability metrics) + Stage 1 (auto-
-// key discovery) are NOT in this VM yet — 29e-3 and 29e-4 respectively.
-// v1 is "manual class + manual K + manual V": the user types the FQN
-// + comma-separated field names; AutoCompleteBox suggestions come
-// from KnownClasses / KnownFieldNames sourced from currently-hydrated
-// snapshots.
+// Stage 0 (class shortlist with stability metrics) and Stage 1 (auto-
+// key discovery) help pick the class and the fields; both can also be
+// typed by hand (FQN + comma-separated field names).
 //
 // Cross-session / cross-build banner is repurposed from SPC's
 // "instance fields suppressed" wording — pivot is *built for* cross-
@@ -87,7 +84,7 @@ public sealed partial class PivotViewModel : ObservableObject
     private List<PivotSnapshotRow> SelectedRows()
         => SelectionRows.Where(r => r.Include).ToList();
 
-    // ── Stage 0: class shortlist (29e-3) ───────────────────────────────
+    // ── Stage 0: class shortlist ────────────────────────────────
 
     /// <summary>Assemblies seen across hydrated snapshots — drives the
     /// shortlist's assembly AutoCompleteBox so the user can narrow to
@@ -101,7 +98,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
     private List<ClassShortlistRow> _allShortlistRows = new();
 
-    /// <summary>Currently-selected shortlist row — drives the 29i-1
+    /// <summary>Currently-selected shortlist row — drives the
     /// class-structure detail panel. Selecting a row repopulates
     /// <see cref="ShortlistFields"/> so the user reads the class's full
     /// field shape without switching <see cref="ClassFqn"/> + re-hydrating.</summary>
@@ -171,7 +168,7 @@ public sealed partial class PivotViewModel : ObservableObject
     partial void OnShortlistShowPartialChanged(bool value)   => RebuildShortlistView();
     partial void OnClassNameFilterChanged(string value)      => RebuildShortlistView();
 
-    // ── Stage 1: field key auto-discovery (29e-4) ──────────────────────
+    // ── Stage 1: field key auto-discovery ───────────────────────
 
     /// <summary>Filtered scored-field list shown in the Stage 1 DataGrid.
     /// Unfiltered set in <see cref="_allFieldScores"/>.</summary>
@@ -230,7 +227,7 @@ public sealed partial class PivotViewModel : ObservableObject
     partial void OnStatusMessageChanged(string value) => OnPropertyChanged(nameof(HasBanner));
     partial void OnErrorMessageChanged(string value)  => OnPropertyChanged(nameof(HasBanner));
     partial void OnModeBannerChanged(string value)    => OnPropertyChanged(nameof(HasBanner));
-    // Wave A — now that the engine compute runs off the UI thread (Task.Run),
+    // The engine compute runs off the UI thread (Task.Run), so
     // the UI stays responsive DURING a run, so a second click could start a
     // concurrent run that races on Results. Notify every gated command's
     // CanExecute when IsRunning flips so the buttons grey out while busy.
@@ -291,7 +288,7 @@ public sealed partial class PivotViewModel : ObservableObject
                             "or open “Pick key/value…” to rank fields.";
     }
 
-    // ── Layer B: array inner-pivot (29f-4) ─────────────────────────────
+    // ── Layer B: array inner-pivot ──────────────────────────────
 
     /// <summary>When on, Run pivots the ELEMENTS of <see cref="ArrayFieldName"/>
     /// (a reference-type array on the class) by an inner element field via
@@ -325,7 +322,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
     partial void OnArrayFieldNameChanged(string value) => RefreshKnownElementFieldNames();
 
-    // ── 29i-2: array element-field scored picker ───────────────────────
+    // ── Array element-field scored picker ───────────────────────
 
     /// <summary>Filtered scored-field list for the array element fields —
     /// Stage 1 ranking applied to the inner fields of <see cref="ArrayFieldName"/>'s
@@ -478,7 +475,7 @@ public sealed partial class PivotViewModel : ObservableObject
         StatusMessage = $"Added '{field.FieldName}' to inner value fields.";
     }
 
-    // ── 29i-4: value-driven class location (Find by value) ─────────────
+    // ── Value-driven class location (Find by value) ─────────────
 
     /// <summary>Delta mode (find a field whose value universe MOVED by a
     /// cross-snap delta) vs exact mode (find a field carrying a value).</summary>
@@ -692,7 +689,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally { _suggestKeyAndRunActive = false; }
     }
 
-    // ── 29i-3: unsupervised "likely game-state" ranking + preview ──────
+    // ── Unsupervised "likely game-state" ranking + preview ──────
 
     /// <summary>Ranked candidate classes (stable key + drifting value) —
     /// the filtered view. Unfiltered set in <see cref="_allInterestRows"/>.</summary>
@@ -1213,7 +1210,7 @@ public sealed partial class PivotViewModel : ObservableObject
         if (field is not null) AddFieldNameToValues(field.FieldName);
     }
 
-    /// <summary>29i-1: add a field (by name — from the structure-browser
+    /// <summary>Add a field (by name — from the structure-browser
     /// detail panel's context menu) to the Key fields list.</summary>
     public void AddFieldNameToKeys(string name)
     {

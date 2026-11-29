@@ -391,7 +391,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     /// <summary>JSON-persisted user preferences (snapshot DB
     /// directory override, auto-save toggle, auto-prune threshold).
-    /// Surfaced here so the Settings dialog (29c-7) can bind to it.</summary>
+    /// Surfaced here so the Settings dialog can bind to it.</summary>
     public UserSettingsStore SettingsStore { get; }
 
     private UserSettings _settings;
@@ -894,11 +894,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             Inspector.GameKey = string.IsNullOrEmpty(hs.GameBuildId) ? hs.GameModule : hs.GameBuildId;
 
             // Mark snapshots from a different game build
-            // as stale. User feedback: if I take a snapshot of 活俠傳,
-            // disconnect (game hung), then connect to SaGa F2R, the
-            // 活俠傳 snapshot is still in the dropdown but it's not
-            // diffable against SaGa snapshots. Visual flag in the
-            // snapshot's DisplayName tells the user. We DON'T delete
+            // as stale: after a switch to another game they are still in
+            // the dropdown but not diffable against its snapshots. The
+            // snapshot's DisplayName carries the flag. We DON'T delete
             // them — user might reconnect to the same game later and
             // want to keep them.
             if (!string.IsNullOrEmpty(hs.GameBuildId))

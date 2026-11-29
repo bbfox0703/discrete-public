@@ -22,7 +22,7 @@
 //                        fields C has. High primitive ratio = lots of
 //                        numeric fields = good key/value candidates.
 //                        High null ratio = noisy. High array ratio = the
-//                        class would benefit from array expansion (29e-1b)
+//                        class would benefit from array expansion
 //                        / Layer B.
 //   * IsSynthetic      — compiler-generated (`<…>`); hidden by default.
 //
@@ -51,7 +51,7 @@ public sealed class ClassShortlistQuery
 }
 
 /// <summary>One field of a shortlisted class — name + type + kind flags.
-/// Retained by Stage 0 (29i-1) so the class-structure browser can show a
+/// Retained by Stage 0 so the class-structure browser can show a
 /// class's full field shape without a per-class FQN round-trip + hydrate.
 /// First-seen type wins (instances of one class share a layout; chunked
 /// entries just re-confirm it).</summary>
@@ -106,7 +106,7 @@ public sealed class ClassShortlistRow
         ? $"Instances not captured in {TruncatedSnaps} of {SnapCount} snapshot(s): {string.Join(", ", TruncatedBy)}."
         : null;
 
-    /// <summary>Full field shape (first-seen order). Drives the 29i-1
+    /// <summary>Full field shape (first-seen order). Drives the
     /// class-structure browser's preview column + detail panel.</summary>
     public required IReadOnlyList<ClassFieldInfo> Fields { get; init; }
 
@@ -158,8 +158,8 @@ public static class ClassShortlistEngine
         public int[]               PerSnap     = Array.Empty<int>();
         public HashSet<int>        TruncatedSnaps = new();
         public SortedSet<string>   TruncatedBy    = new(StringComparer.Ordinal);
-        // First-seen field shape, ordered. Replaces the old name-only
-        // HashSet (29i-1) so the structure browser can render type + kind.
+        // First-seen field shape, ordered, with type + kind for the
+        // structure browser.
         public Dictionary<string, ClassFieldInfo> Fields = new(StringComparer.Ordinal);
         public List<string>        FieldOrder  = new();
         public long TotalFieldObs, NullObs, PrimitiveObs, StringObs, ArrayObs;

@@ -1116,17 +1116,14 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 return;
             }
 
-            // Stream pre-built class payloads in chunks. Each
-            // snapshotChunk RPC is a pure JSON slice server-side (Phase
-            // 29a-v2 design), so latency is dominated by IPC throughput,
-            // not server work. Server caps at 200.
-            // Chunk size 25 (was 100). The transient mid-capture
+            // Stream class payloads in chunks. A Mono snapshotChunk is a pure
+            // JSON slice server-side (IL2CPP decodes in it). Server caps at 200.
+            // Chunk size 25: the transient mid-capture
             // peak is bounded by the LARGEST single chunk's NormalizeDeduped
             // re-expansion, not by GC frequency (the ascending-population sort
             // places the biggest classes in the final chunks). A smaller chunk
-            // shrinks that worst-case re-expansion ~4x — the lever for the
-            // ~10 GB full-game-capture peak — at the cost of ~4x more
-            // round-trips (cheap: each Chunk is a server-side JSON slice).
+            // shrinks that worst-case re-expansion at the cost of more
+            // round-trips.
             const int kChunkSize = 25;
             // How often (in chunks) the streaming path forces a
             // compacting gen2 collect to bound the transient peak (see the loop).
@@ -1382,9 +1379,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     TotalInstances = begin.TotalInstances,
                     Classes        = classes,
                 };
-                // Don't build the FieldIndex at capture — it was the
-                // #2 resident cost (12.2M SnapshotFieldValue + 432 MB dict arrays,
-                // all snapshots). Diff/SPC build it on demand via EnsureFieldIndex;
+                // Don't build the FieldIndex at capture — it is a dominant
+                // resident cost. Diff/SPC build it on demand via EnsureFieldIndex;
                 // here we only cache the cheap field-value count for the status
                 // line + memory estimate.
                 env.RecomputeFieldValueCount();
@@ -1473,11 +1469,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 $"resp={capRespChars / (1024.0 * 1024.0):F1}MB{perfSplit}");
 
             // A capture churns large transient LOH buffers (the
-            // per-chunk pipe-read JSON byte[]/char[]). 29g-2 cut the rest of
-            // capture's allocation enough that natural gen2 GCs fire rarely,
-            // so those collectable buffers linger — live-smoke saw ~4.5 GB of
-            // dead Byte[]/Char[] still resident (14.8 GB private) that a GC
-            // reclaimed (post-GC gcdump showed them gone). A plain Forced
+            // per-chunk pipe-read JSON byte[]/char[]). Capture allocates
+            // little else, so natural gen2 GCs fire rarely and those
+            // collectable buffers linger — gigabytes of it. A plain Forced
             // compacting collect frees the objects but Workstation GC may keep
             // the committed segments mapped (process stays large); GCCollectionMode
             // .Aggressive additionally DECOMMITS / returns memory to the OS.
@@ -2587,7 +2581,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     public int      TotalClasses   { get; init; }
     public int      TotalInstances { get; init; }
     // Settable (not init-only) so Unload() can REPLACE the reference instead of
-    // clearing in place. Wave A runs the Pivot/SPC engines off the UI thread,
+    // clearing in place. The Pivot/SPC engines run off the UI thread,
     // iterating this list; if Unload cleared it mid-enumeration (another tab's
     // Diff/Drop/evict on the UI thread) the background foreach would throw
     // "collection modified". Swapping the reference is atomic, so an in-flight
@@ -2727,7 +2721,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         if (!ClassesLoaded) return;
         if (PersistedId is null) return;  // can't reload — refuse
         // REPLACE the reference (don't Clear in place) — an off-thread engine
-        // (Wave A) may be mid-enumeration of the old list; swapping is atomic
+        // may be mid-enumeration of the old list; swapping is atomic
         // and leaves its enumeration intact. EnsureLoadedAsync AddRanges into
         // whatever list is current, so a later reload repopulates correctly.
         Classes = new List<SnapshotClassEntry>();
@@ -2751,10 +2745,10 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     /// strings (assembly, class fqn, instance address, field name, type,
     /// value display), and the parallel Classes list. The estimate is rough
     /// — within 2× — but plenty good for "is this snapshot small or huge?"
-    /// UX. Computed from the cached <see cref="FieldValueCount"/> (Phase
-    /// 29g-2) so it survives <see cref="ReleaseFieldIndex"/> and doesn't
-    /// force-build the index. Note: post-29g-2 the FieldIndex is usually NOT
-    /// resident (built only for the active diff/SPC pair), so this is now an
+    /// UX. Computed from the cached <see cref="FieldValueCount"/>
+    /// so it survives <see cref="ReleaseFieldIndex"/> and doesn't
+    /// force-build the index. The FieldIndex is usually NOT
+    /// resident (built only for the active diff/SPC pair), so this is an
     /// upper bound on the snapshot's actual footprint — conservative, which
     /// is the safe direction for the RAM advisories that read it.</summary>
     public long EstimatedMemoryBytes

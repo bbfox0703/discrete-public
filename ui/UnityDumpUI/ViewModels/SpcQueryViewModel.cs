@@ -12,9 +12,7 @@
 // banner is shown and the user can still proceed (static offsets may
 // have shifted).
 //
-// 29d-4 streaming hydrate isn't here — for N ≤ 5 the VM simply calls
-// EnsureLoadedAsync on every selected envelope before running. The
-// streaming-mode upgrade lands in 29d-4 with a progress bar.
+// Every selected envelope is hydrated (EnsureLoadedAsync) before a run.
 
 using System;
 using System.Collections.Generic;
@@ -161,7 +159,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     [ObservableProperty] private string _classFilter = string.Empty;
     [ObservableProperty] private string _typeFilter  = string.Empty;
 
-    // Wave A — engine compute now runs off the UI thread (Task.Run), so disable
+    // Engine compute runs off the UI thread (Task.Run), so disable
     // the Run button while a query is in flight to avoid a concurrent re-entry
     // that would race on Results.
     [ObservableProperty]
@@ -350,8 +348,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                 StatusMessage = $"Hydrating {selected.Count:N0} snapshots (~{FormatMb(total)} estimated peak RAM). Consider narrowing scope if memory pressure builds.";
             }
 
-            // Hydrate all selected envelopes + build their FieldIndex (29g-2:
-            // SpcQueryEngine reads FieldIndex, which is no longer eager-built).
+            // Hydrate all selected envelopes + build their FieldIndex
+            // (SpcQueryEngine reads it, and it is lazy).
             foreach (var r in selected)
             {
                 await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
@@ -375,8 +373,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             };
 
             // Off the UI thread — the engine scans every field of every
-            // instance across all selected snapshots; synchronous on the UI
-            // thread froze the app on large captures (Pivot Wave A parity).
+            // instance across all selected snapshots, which would freeze
+            // the app on large captures.
             var sw = Stopwatch.StartNew();
             var matches = await Task.Run(() => SpcQueryEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
@@ -398,7 +396,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                 if (preloaded.Contains(snap))
                 {
                     // Already loaded before this query — keep Classes hot, but
-                    // drop a FieldIndex we built just for this run (29g-2),
+                    // drop a FieldIndex we built just for this run,
                     // unless it's the active diff pair (Diff owns that).
                     if (!hadIndexBefore.Contains(snap) && !isActivePair)
                         snap.ReleaseFieldIndex();

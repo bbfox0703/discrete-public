@@ -1,4 +1,4 @@
-// PivotFindByValueWindow.axaml.cs — Class Pivot UI/UX overhaul Wave B.
+// PivotFindByValueWindow.axaml.cs — Class Pivot dialog code-behind.
 // Handlers relocated verbatim from MainWindow.axaml.cs (DataContext is the
 // shared MainWindowViewModel, so vm.ClassPivot.* resolves identically).
 using System.Collections;

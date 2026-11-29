@@ -2018,8 +2018,8 @@
           <!-- Scene Explorer tab. Filter-driven TreeView
                walking Unity's authoritative scene graph via
                Object.FindObjects* (Type) + Transform.GetChild (lazy
-               per-node expand). All icalls main-thread-routed (Phase
-               20-MT) — see SceneEnumerator. Right-click a row →
+               per-node expand). All icalls main-thread-routed
+               — see SceneEnumerator. Right-click a row →
                "Inspect this GameObject" flips to Inspector with the
                GameObject's address pre-populated. -->
           <TabItem Header="{StaticResource Scene.Tab}">
@@ -3043,9 +3043,8 @@
                    WrapPanel wraps instead of running the buttons off the
                    right edge at 1080p the way a StackPanel does.
 
-                   The "(relative predicates need snapshot B)" caption is gone
-                   — it restated the predicate ComboBox tooltip, so it moved
-                   onto Run group's tip rather than holding a permanent line. -->
+                   The "(relative predicates need snapshot B)" hint is part of
+                   Run group's tip rather than holding a permanent line. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,6">
                 <WrapPanel.Styles>
                   <Style Selector="WrapPanel > :is(Control)">
@@ -3597,7 +3596,7 @@
                address (which drifts on every game launch). -->
           <TabItem Header="Class Pivot" IsVisible="{Binding ExperimentalEnabled}">
             <DockPanel Margin="6">
-              <!-- Wave B — every mode lives behind a toolbar button that opens
+              <!-- Every mode lives behind a toolbar button that opens
                    a dialog (bound to the shared PivotViewModel). The tab body is
                    one banner + the Results grid, so results get the whole height
                    instead of being squeezed under stacked panels.
@@ -3707,7 +3706,7 @@
                       Background="#1F808080" CornerRadius="3">
                 <!-- Collision + key columns are sortable via the
                      manual AOT-safe handler. Trajectory wraps + has a
-                     tooltip (29e-2 polish), so it stays star-sized to
+                     tooltip, so it stays star-sized to
                      fill remaining width — no truncation to scroll
                      past. -->
                 <DataGrid Name="PivotResultsGrid"

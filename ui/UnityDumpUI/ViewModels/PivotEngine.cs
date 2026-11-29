@@ -72,7 +72,7 @@ public sealed class PivotQuery
 
     /// <summary>Fully-qualified class name (e.g. <c>"Mortal.Core.GameStat"</c>).
     /// Ordinal match. Caller is responsible for picking the FQN — the
-    /// Stage 0 class-shortlist UI (29e-3) will surface candidates.</summary>
+    /// Stage 0 class shortlist surfaces candidates.</summary>
     public required string ClassFqn { get; init; }
 
     /// <summary>Names of the field(s) whose values jointly identify a

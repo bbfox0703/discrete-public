@@ -61,7 +61,7 @@ public sealed class KeyDiscoveryQuery
     /// than that and the "key" is really a fingerprint, not a key.</summary>
     public int MaxCompoundKey { get; init; } = 3;
 
-    /// <summary>29i-2 element mode. Null (default) = score the class's own
+    /// <summary>Element mode. Null (default) = score the class's own
     /// top-level instance fields. When set to a reference-array field name
     /// on the class (e.g. <c>_statAdditionData</c>), the engine instead
     /// scores the fields INSIDE each captured array element (Layer B), so

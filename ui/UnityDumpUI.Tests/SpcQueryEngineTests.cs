@@ -70,7 +70,7 @@ public class SpcQueryEngineTests
 
     private static void InjectFieldIndex(SnapshotEnvelope env, Dictionary<string, SnapshotFieldValue> idx)
     {
-        // FieldIndex is now lazy (no public setter). Use the
+        // FieldIndex is lazy (no public setter). Use the
         // dedicated test seam to inject a controlled fixture dict directly.
         env.SetFieldIndexForTest(idx);
     }

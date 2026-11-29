@@ -278,7 +278,7 @@
   <sys:String x:Key="Tools.ExportIl2cppHeader">Export il2cpp.h (whole game)…</sys:String>
   <sys:String x:Key="Tools.ExportIl2cppHeaderTooltip">IL2CPP only. Walks every user assembly and emits one big C header (.h) with field layouts + offset comments for each class. Each class also gets a trailing comment block of method AOT addresses for the disassembler. Equivalent to Il2CppDumper's il2cpp.h, but with real method addresses inline (Il2CppDumper only emits RVAs in dump.cs). Can take several seconds on large games (Heroes / Songs of Silence: ~20-40s).</sys:String>
 
-  <!-- Proxy Deploy window (redesigned to UE5CEDumper-style
+  <!-- Proxy Deploy window (UE5CEDumper-style
        multi-select bulk panel). -->
   <sys:String x:Key="Deploy.Title">Proxy DLL Deploy</sys:String>
   <sys:String x:Key="Deploy.FilterWatermark">filter (name or path)…</sys:String>

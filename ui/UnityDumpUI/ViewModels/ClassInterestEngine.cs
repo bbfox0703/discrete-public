@@ -20,8 +20,8 @@
 //         count.
 //   interestingness(C) = bestKeyScore(C) * max_F volatility(F).
 //
-// This is the most HEURISTIC of the 29i waves — "most likely" is inherently
-// fuzzy. When the user has a known value, 29i-4 (Find by value) is the
+// This is the most HEURISTIC ranking — "most likely" is inherently
+// fuzzy. When the user has a known value, Find by value is the
 // precise tool; this is the fallback when they don't.
 //
 // Cost: per candidate, one KeyDiscovery + one volatility pass over the
