@@ -8,13 +8,14 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1526**(2026-11-19:`build.cmd` 全套 + `debug dll`,UE5CEDumper 修正移植後。⚠️ **`dist/` 是 Release(/MD)**,出貨前需重跑 `build.cmd publish` 拿 /MT + AOT。發佈:`v1505` draft。前:#1501)|
-| **Current phase** | 🦀 **Rust core R1 + R2 + FieldXref 收尾完成(2026-11-14)** — R2 四個純演算法模組(AOB pattern builder、group-scan SDR matcher、value-scan refine comparator、IL2CPP chain detector)與 follow-up 的 `IL2CPPFieldXref` 兩個 scan kernel 都在 Rust;**Zydis 已完全移出 DLL build**(只剩 `tools/zydis-oracle` 驗證用)。R1 與 R2 的 legacy 都已刪,回歸改用 golden hash(`metadata_golden.py` 1589 checks、`r2_golden.py` 33 項)。實機 A/B(Utawarerumono)R1 + R2 + FieldXref 與 legacy 一致;Mono x64 實機通過。R3 不在本次範圍。詳見 [rust-core.md](rust-core.md)。前:🛡️ Proxy DLL pre-CRT gate(2026-08-27)|
-| **Branches** | `dev` → 已 merge `main`(2026-08-16)|
-| **Tests** | **1130 UI tests + 104 / 105 Rust tests(x64 / i686)green**(2026-11-14 `build.cmd test`;`cargo clippy --all-targets` 兩個 target 皆乾淨;`r2_golden.py` 33/33;`tools/zydis-oracle` quick + full 0 差異)|
-| **Mid-flight** | 無 |
+| **Current build** | **#1590**（2026-11-29，`CI=true build.cmd publish`：/MT + AOT）|
+| **Current phase** | 2026-11-23 稽核的複檢與收尾。每筆狀態只看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
+| **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
+| **Branches** | `dev` |
+| **Tests** | C# 1262、Rust 118（x64）/ 119（x86）、C++ 964 ×2 |
+| **Mid-flight** | 複檢殘留問題分批修正中 |
 
-**Last updated**: 2026-11-14
+**Last updated**: 2026-11-29
 
 > ✅ **`dist/` 已用對齊後的版本重建**(2026-08-16,`build.cmd publish` → build **#1417**):`libSkiaSharp` 12.25→**11.63 MB**、`libHarfBuzzSharp` 2.04→**1.82 MB**,即 Avalonia 12.1.0 實際依據的 SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3。使用者已用這份 build 實測 UI。
 
@@ -180,6 +181,8 @@
 ---
 
 ## Recent batches
+
+> 2026-11-26 起的批次只寫在 [dev-log.md](dev-log.md)，這裡不再新增；以下保留舊紀錄。
 
 > 最近 ~1 週的 ship 摘要。再舊的 → [archive/status-history.md](archive/status-history.md)(2026-06-02 以前已 carve);所有時點的 commit 詳情 → `git log`。
 
