@@ -37,6 +37,9 @@ internal static class Program
             // MainWindowViewModel writes the report to the init log.
             AppDataMigration.Run();
 
+            // Cheat Engine's scripts look for the backend DLLs where this says.
+            DllDirBreadcrumb.Write(DllDirBreadcrumb.ExecutableDirectory());
+
             return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)
