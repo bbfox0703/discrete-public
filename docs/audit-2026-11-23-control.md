@@ -12,9 +12,9 @@
 ## Summary
 
 <!-- derived: begin -->
-- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 104 CLOSED, 14 OPEN
-- **Residual and new issues:** 67 — 18 OPEN, 49 FIXED
-- **Open by severity:** 2 High, 5 Medium, 11 Low
+- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 117 CLOSED, 1 OPEN
+- **Residual and new issues:** 68 — 3 OPEN, 65 FIXED
+- **Open by severity:** 3 Low
 <!-- derived: end -->
 
 ## Findings
@@ -56,30 +56,30 @@
 | A-L19 | Low | `proxy_precrt_gate.py --all` 在兩個 proxy 都沒 build 時回報 PASS | 1588 | VERIFIED | CLOSED |
 | A-L20 | Low | Disconnect hook 在每次 client 斷線都觸發 full GC（跨模組觀察） | 1586 | VERIFIED | CLOSED |
 | B-H1 | High | x86 Mono：heap walker 與 `WhatIsAt` 用 `& 7` 過濾 vtable 指標，會丟掉所有「有實作 interface 的類別」的 instance（待驗證） | 1534 | VERIFIED | CLOSED |
-| B-H2 | High | classSet 只有 TypeDef（沒有 generic instance、沒有 array），而且命中範圍不受 instance 大小限制：`WhatIsAt` / `ReverseLookupIndex` 會把 hit 歸到「隔壁的物件」 | 1541 | PARTIAL | OPEN |
-| B-M1 | Medium | `CallMethod` 不比對 arg kind 與形式參數型別，型別錯配時會讓 runtime 把 native 位址當成 managed object 使用（Mono / IL2CPP 共通） | 1559 | PARTIAL | OPEN |
+| B-H2 | High | classSet 只有 TypeDef（沒有 generic instance、沒有 array），而且命中範圍不受 instance 大小限制：`WhatIsAt` / `ReverseLookupIndex` 會把 hit 歸到「隔壁的物件」 | 1541 | PARTIAL | CLOSED |
+| B-M1 | Medium | `CallMethod` 不比對 arg kind 與形式參數型別，型別錯配時會讓 runtime 把 native 位址當成 managed object 使用（Mono / IL2CPP 共通） | 1559 | PARTIAL | CLOSED |
 | B-M2 | Medium | 呼叫前配置的 managed string 參數沒有 GC root，可能在 `runtime_invoke` 之前就被回收（Mono / IL2CPP 共通） | 1559 | VERIFIED | CLOSED |
 | B-M3 | Medium | 沒有 opt-in 的值型別回傳會被回報成「暫時性 boxed 物件的位址」；enum 回傳完全沒有解碼；與標頭文件不一致 | 1559 | VERIFIED | CLOSED |
-| B-M4 | Medium | `ResolveStaticFieldAddress` 對 const（literal）與 thread-static 欄位回傳 `ok = true` 和錯誤的位址；兩個 backend 的 offset 型別不一致 | 1557 | PARTIAL | OPEN |
+| B-M4 | Medium | `ResolveStaticFieldAddress` 對 const（literal）與 thread-static 欄位回傳 `ok = true` 和錯誤的位址；兩個 backend 的 offset 型別不一致 | 1557 | PARTIAL | CLOSED |
 | B-M5 | Medium | `SehNameLooksSane` 只接受可列印 ASCII，名稱含非 ASCII 字元的類別會讓 `ReadClassInfo` / `ProbeKlassValid` 整個失敗 | 1557 | VERIFIED | CLOSED |
-| B-M6 | Medium | SEH leaf 在 runtime 呼叫內吞掉例外：持有中的 runtime lock 不會被釋放，C++ 例外也會被當成 AV 吞掉 | 1561 | PARTIAL | OPEN |
+| B-M6 | Medium | SEH leaf 在 runtime 呼叫內吞掉例外：持有中的 runtime lock 不會被釋放，C++ 例外也會被當成 AV 吞掉 | 1561 | PARTIAL | CLOSED |
 | B-M7 | Medium | `IL2CPPMetadataRegistration` 直接解參考模組記憶體，沒有任何 SEH 保護 | 1561 | VERIFIED | CLOSED |
-| B-M8 | Medium | Mono `findFieldReferences` 只比對 FieldDef token：泛型類別的欄位（以及跨 assembly 的存取）一律 0 筆，結果卻標成 `exact` | 1562 | REGRESSED | OPEN |
-| B-M9 | Medium | IL2CPP field xref 的 `FindEnclosing` 沒有上界，其他 image 的程式碼命中會被歸給目標 image 的方法，而且標成 `exact` | 1562 | REGRESSED | OPEN |
+| B-M8 | Medium | Mono `findFieldReferences` 只比對 FieldDef token：泛型類別的欄位（以及跨 assembly 的存取）一律 0 筆，結果卻標成 `exact` | 1562 | REGRESSED | CLOSED |
+| B-M9 | Medium | IL2CPP field xref 的 `FindEnclosing` 沒有上界，其他 image 的程式碼命中會被歸給目標 image 的方法，而且標成 `exact` | 1562 | REGRESSED | CLOSED |
 | B-M10 | Medium | IL2CPP heap walker 的 thread pool：建立失敗會 `std::terminate`；`FindAllInstances` 不能取消，也不尊重「Parallel」開關 | 1553 | VERIFIED | CLOSED |
 | B-M11 | Medium | Mono `WhatIsAt` 與 `ReverseLookupIndex` / `FindAllInstances` 的驗證規則不同，「byte-identical」的宣稱不成立 | 1561 | VERIFIED | CLOSED |
-| B-L1 | Low | resolver / offset discovery 的「失敗即永久」與「無限重試」兩種極端並存（雙胞胎漂移） | 1581 | PARTIAL | OPEN |
+| B-L1 | Low | resolver / offset discovery 的「失敗即永久」與「無限重試」兩種極端並存（雙胞胎漂移） | 1581 | PARTIAL | CLOSED |
 | B-L2 | Low | `ResolveInstanceLookup` 的陣列分支對「boxed enum」誤判；對真正的陣列則永遠到不了（實質 dead code） | 1583 | VERIFIED | CLOSED |
-| B-L3 | Low | Dead code / 只寫不讀的狀態 | 1583 | PARTIAL | OPEN |
-| B-L4 | Low | `IsKnownNotArray` 的上限語意與註解相反，而且容器沒有比照 heap-leak 模式 | 1581 | PARTIAL | OPEN |
+| B-L3 | Low | Dead code / 只寫不讀的狀態 | 1583 | PARTIAL | CLOSED |
+| B-L4 | Low | `IsKnownNotArray` 的上限語意與註解相反，而且容器沒有比照 heap-leak 模式 | 1581 | PARTIAL | CLOSED |
 | B-L5 | Low | chunk 讀取失敗時只前進 4 KB，會跳過壞頁之前的正常頁 | 1581 | VERIFIED | CLOSED |
-| B-L6 | Low | IL2CPP 判斷 enum 只看 parent 的簡單名稱是否為 `"Enum"` | 1557 | PARTIAL | OPEN |
-| B-L7 | Low | IL2CPP instance field xref 的兩個 recall 缺口 | 1562 | PARTIAL | OPEN |
+| B-L6 | Low | IL2CPP 判斷 enum 只看 parent 的簡單名稱是否為 `"Enum"` | 1557 | PARTIAL | CLOSED |
+| B-L7 | Low | IL2CPP instance field xref 的兩個 recall 缺口 | 1562 | PARTIAL | CLOSED |
 | B-L8 | Low | 兩個 backend 的實作細節漂移 | 1583 | PARTIAL | OPEN |
-| B-L9 | Low | 方法解析：只取第一個 overload、先 JIT 再判斷是否歧義 | 1584 | PARTIAL | OPEN |
+| B-L9 | Low | 方法解析：只取第一個 overload、先 JIT 再判斷是否歧義 | 1584 | PARTIAL | CLOSED |
 | B-L10 | Low | `MethodSignatureFormat` 的 humanSuffix 碰撞 | 1584 | VERIFIED | CLOSED |
 | B-L11 | Low | 小型邊界問題 | 1584 | VERIFIED | CLOSED |
-| B-L12 | Low | 過時 / 錯誤的註解 | 1584 | PARTIAL | OPEN |
+| B-L12 | Low | 過時 / 錯誤的註解 | 1584 | PARTIAL | CLOSED |
 | C-H1 | High | `[ThreadStatic]` 欄位的 offset 以 `SIZE_MAX` 傳到 UI 的 `int` 欄位，整個 `getClassInfo` / `dumpClassInfo` / `searchSymbols` 回應反序列化失敗（待驗證） | 1530 | REGRESSED | CLOSED |
 | C-H2 | High | `walkArray` 指定 element class 時，用 `class_value_size` 覆寫了參考型別的 stride，第 1 個以後的元素全部讀錯位址（待驗證） | 1531 | VERIFIED | CLOSED |
 | C-H3 | High | IL2CPP `getEnumValues` 的 FieldDefault 解碼和 `il2cppGetMetadataTypeFields` 不一致：在 v24/v27（Unity 2018–2020）的遊戲上，所有 ≤32-bit enum 的值都會解錯 | 1532 | PARTIAL | CLOSED |
@@ -161,23 +161,24 @@
 | A-R13 | A-L17 | Low | proxy 安裝的 rollback 缺口與 `.discrete.bak`／`.tmp` 殘留 | FIXED | build 1592 |
 | A-R14 | NEW | Low | pipe 名稱被別的遊戲佔用時，`unity_dump.lua` 仍印 "Pipe ready" | OPEN |  |
 | A-R15 | NEW | Low | Mono `FindAllInstances`／`ReverseLookupIndex` 的候選 vtable 存在 heap vector，會被同一次走訪掃到 | OPEN |  |
-| B-R1 | B-M9 | High | IL2CPP field xref 丟掉 chained `.pdata` fragment 裡的所有命中（實測佔程式碼 3.5–24%） | OPEN |  |
-| B-R2 | B-M8 | High | Mono `findFieldReferences` 對每個 MemberRef 呼叫會 assert 的 `mono_field_from_token`，可能 abort 遊戲 | OPEN |  |
-| B-R3 | B-M4 | Medium | vtable 建立前 `[ThreadStatic]` 欄位未被識別，回傳 ok 與錯誤位址 | OPEN |  |
-| B-R4 | B-H2, B-L12 | Medium | generic instance／array 仍不在 snapshot 與 IL2CPP bulk walk 中 | OPEN |  |
-| B-R5 | B-L9 | Medium | open-generic method guard 在 Unity Mono 上綁不到（應為 `unity_mono_method_is_generic`） | OPEN |  |
-| B-R6 | B-M6 | Medium | runtime-poisoned 閘門沒有涵蓋所有重型 RPC | OPEN |  |
-| B-R7 | B-L4, B-H2 | Medium | IL2CPP `WhatIsAtAcceptingArrays` 失去成本上限，每次呼叫複製 class set | OPEN |  |
-| B-R8 | B-M1 | Low | Mono `Nullable<T>` 與 `T*` 參數的傳遞方式錯誤 | OPEN |  |
-| B-R9 | B-M10 | Low | IL2CPP heap sweep helper 仍是 `noexcept`，會 `std::terminate` | OPEN |  |
-| B-R10 | B-M6, B-M11 | Low | Mono region sweep 遇壞頁時丟掉前面最多 64 KB 與其後整個 region | OPEN |  |
-| B-R11 | B-L7, B-M8 | Low | field xref 有靜默漏報而沒有 note | OPEN |  |
-| B-R12 | B-H2, B-M5 | Low | dynamic klass 驗證拒絕超過 63 bytes 的名稱 | OPEN |  |
-| B-R13 | B-L1 | Low | klass offset 校正又是 `call_once`，而且非原子發布 | OPEN |  |
-| B-R14 | B-L6 | Low | `getEnumValues` 仍只看 parent 簡單名稱 | OPEN |  |
-| B-R15 | B-L8 | Low | 仍有未經 SEH 的 runtime accessor | OPEN |  |
+| B-R1 | B-M9 | High | IL2CPP field xref 丟掉 chained `.pdata` fragment 裡的所有命中（實測佔程式碼 3.5–24%） | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R2 | B-M8 | High | Mono `findFieldReferences` 對每個 MemberRef 呼叫會 assert 的 `mono_field_from_token`，可能 abort 遊戲 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R3 | B-M4 | Medium | vtable 建立前 `[ThreadStatic]` 欄位未被識別，回傳 ok 與錯誤位址 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R4 | B-H2, B-L12 | Medium | generic instance／array 仍不在 snapshot 與 IL2CPP bulk walk 中 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R5 | B-L9 | Medium | open-generic method guard 在 Unity Mono 上綁不到（應為 `unity_mono_method_is_generic`） | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R6 | B-M6 | Medium | runtime-poisoned 閘門沒有涵蓋所有重型 RPC | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R7 | B-L4, B-H2 | Medium | IL2CPP `WhatIsAtAcceptingArrays` 失去成本上限，每次呼叫複製 class set | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R8 | B-M1 | Low | Mono `Nullable<T>` 與 `T*` 參數的傳遞方式錯誤 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R9 | B-M10 | Low | IL2CPP heap sweep helper 仍是 `noexcept`，會 `std::terminate` | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R10 | B-M6, B-M11 | Low | Mono region sweep 遇壞頁時丟掉前面最多 64 KB 與其後整個 region | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R11 | B-L7, B-M8 | Low | field xref 有靜默漏報而沒有 note | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R12 | B-H2, B-M5 | Low | dynamic klass 驗證拒絕超過 63 bytes 的名稱 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R13 | B-L1 | Low | klass offset 校正又是 `call_once`，而且非原子發布 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R14 | B-L6 | Low | `getEnumValues` 仍只看 parent 簡單名稱 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R15 | B-L8 | Low | 仍有未經 SEH 的 runtime accessor | FIXED | dev-log AUDIT-RESIDUAL-B |
 | B-R16 | NEW | Medium | （與 A-R3 同一問題，由 B 區塊獨立發現） | FIXED | build 1592 |
-| B-R17 | B-L3, B-L12 | Low | dead code（`ContainsKlass`、`ContainsVtable`、`SehGetVtable`、未用的 string binding）與過時註解 | OPEN |  |
+| B-R17 | B-L3, B-L12 | Low | dead code（`ContainsKlass`、`ContainsVtable`、`SehGetVtable`、未用的 string binding）與過時註解 | FIXED | dev-log AUDIT-RESIDUAL-B |
+| B-R18 | B-L8 | Low | `ExportAPI.cpp` 仍有未經 SEH 的 `class_vtable`／`class_is_valuetype`／`class_get_name` | OPEN |  |
 | C-R1 | C-H1 | High | snapshot 的 `SnapshotFieldEntry.Offset` 仍是 `ulong`，遇到 `[ThreadStatic]`（-1）整個 snapshot 失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R2 | C-H3 | High | v29+ FieldDefault 的 I1/U1/I2/U2/U4/負 I4 解碼全錯，測試鎖住錯誤值 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R3 | C-M8 | High | Group scan 用預設資料型別（aggregateNoByte／aggregateAll）一律失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |

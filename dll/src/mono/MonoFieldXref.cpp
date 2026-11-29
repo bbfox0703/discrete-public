@@ -196,11 +196,11 @@ int SehTableRows(fn_table_info_get_rows fn, const MonoTableInfo* t) {
 bool SehDecodeRowCol(fn_metadata_decode_row_col fn, const MonoTableInfo* t, int row0,
                      std::uint32_t col, std::uint32_t* out) {
     __try { *out = fn(t, row0, col); return true; }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 const char* SehHeapPtr(fn_metadata_heap fn, MonoImage* img, std::uint32_t idx) {
     __try { return fn(img, idx); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::uint32_t SehClassTypeToken(fn_class_get_type_token fn, MonoClass* k) {
     __try { return fn(k); }

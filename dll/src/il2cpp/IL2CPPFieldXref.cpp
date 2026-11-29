@@ -119,15 +119,15 @@ const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
 }
 bool SehFieldOffset(fn_field_get_offset fn, FieldInfo* f, std::size_t* out) {
     __try { *out = fn(f); return true; }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 bool SehFieldFlags(fn_field_get_flags fn, FieldInfo* f, std::uint32_t* out) {
     __try { *out = static_cast<std::uint32_t>(fn(f)); return true; }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 const Il2CppType* SehFieldType(fn_field_get_type fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
 

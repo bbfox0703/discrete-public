@@ -19,11 +19,11 @@ namespace {
 template <typename R, typename A>
 R SehCall(R (*fn)(A), A arg) {
     __try { return fn(arg); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return R{}; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return R{}; }
 }
 MonoType* SehSigNextParam(fn_signature_get_params fn, MonoMethodSignature* sig, void** iter) {
     __try { return fn(sig, iter); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
 

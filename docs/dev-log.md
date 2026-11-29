@@ -24,6 +24,33 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — Mono / IL2CPP backends: the block B residuals `[AUDIT-RESIDUAL-B-2026-11-29]`
+
+- **B-R1** IL2CPP field xref follows chained `.pdata` entries to the primary function and scans every fragment; hits behind a
+  shrink-wrapped prologue used to be dropped as "another assembly" (3.5–24% of the code bytes of five installed games lie in
+  such fragments). **B-R2** Mono `findFieldReferences` reads MemberRef rows from raw metadata; `mono_field_from_token`
+  asserts on a load failure and could abort the game.
+- **B-R3** A `[ThreadStatic]` offset is read again after the vtable exists. **B-R5** The open-generic guard binds
+  `unity_mono_method_is_generic`. **B-R8** `T*` and `Nullable<T>` arguments are passed the way each runtime wants them.
+- **B-R4** Snapshots include generic instantiations of the images in scope (`genericInstances`, on by default, capped, with
+  truncation flags). Arrays stay out: the field that holds one captures its elements. **B-R7** `WhatIsAt` shares immutable
+  class sets instead of copying them per call, with bounded memos. **B-R12** Class names up to 511 bytes.
+- **B-R6** One gate in `PipeServer::RegisterHandler` answers "restart the game" for every command off a small allowlist after
+  a runtime fault, instead of eleven per-handler checks.
+- **B-R9**, **B-R10** A heap sweep that runs out of memory is reported incomplete, and a bad page costs that page only.
+  **B-R11** Field xref says when it cannot see. **B-R13** Klass-offset calibration retries and publishes atomically.
+  **B-R14** `getEnumValues` requires `System.Enum`. **B-R15** The listed raw runtime accessors go through SEH. **B-R17** Dead
+  code and stale comments removed.
+- **Merge:** the shims block A moved to the runtime-call filter keep it, and 46 shims block B added or touched now use it
+  too. A C++ exception no longer latches the runtime-fault state: its unwind releases the runtime's locks.
+- **Tests:** `build.cmd test`: C# 1356, Rust 121 / 122, C++ 1829 (x64) / 1830 (x86), Lua 106 + 56, r2 synthetic. 12 mutations
+  over the new helpers failed 159 checks on each architecture. The chain walk resolved every chained entry of three real
+  `GameAssembly.dll`. Not verified: anything live, among them the cost of the extra IL2CPP pass per snapshot and the
+  `Nullable` / `T*` conventions.
+- **Left, filed as B-R18:** raw `class_vtable`, `class_is_valuetype` and `class_get_name` calls in `ExportAPI.cpp`.
+
+-----
+
 ## 2026-11-29 (build 1592) — Pipe server, scans, proxies, injector: the block A residuals `[AUDIT-RESIDUAL-A-2026-11-29]`
 
 - **A-R1**, **A-R2** A pipe-name conflict is retried until the server is stopped, so a game started while an older one still

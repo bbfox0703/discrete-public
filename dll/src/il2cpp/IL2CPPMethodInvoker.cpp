@@ -137,7 +137,7 @@ bool SehIsGenericClass(fn_class_is_generic fn, const Il2CppClass* k) {
 }
 bool SehIsGenericMethod(fn_method_is_generic fn, const MethodInfo* m) {
     __try { return fn(m); }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 Il2CppString* SehStringNew(fn_string_new fn, const char* utf8) {
     __try { return fn(utf8); }

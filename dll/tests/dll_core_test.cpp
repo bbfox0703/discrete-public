@@ -2146,6 +2146,11 @@ void Test_BM6_BM7_BM11_RuntimeHealthSafePeScanAndVtableValidation() {
         CHECK(!IsPoisoned());
         CHECK(FormatReason().empty());
 
+        // A C++ exception unwinds properly, so it never latches.
+        MarkRuntimeFault("il2cpp_class_from_il2cpp_type", Discrete::Seh::kCppExceptionCode);
+        CHECK(!IsPoisoned());
+        CHECK(GetSnapshot().faultCount == 0ul);
+
         MarkRuntimeFault("mono_class_vtable", EXCEPTION_ACCESS_VIOLATION);
         CHECK(IsPoisoned());
         auto s1 = GetSnapshot();

@@ -42,7 +42,7 @@ const char* SehFieldName(fn_field_get_name fn, FieldInfo* f) {
 }
 bool SehFieldOffset(fn_field_get_offset fn, FieldInfo* f, std::size_t* out) {
     __try { *out = fn(f); return true; }
-    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 #pragma warning(pop)
 
