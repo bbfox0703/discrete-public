@@ -1,11 +1,8 @@
 // MetadataParser.h — opens global-metadata.dat for the host game and exposes
-// string-literal / string-heap queries. Cross-link to runtime Il2CppClass*
-// lands in a follow-up commit.
+// its string-literal / string-heap and type-table queries.
 //
-// Phase R1: the parser is implemented in Rust (dll/rust, src/metadata/) and
-// MetadataParserRs.cpp adapts it to this class. The legacy C++
-// implementation (MetadataParser.cpp) was removed when R1 closed; it is in
-// git history (last in 5748299).
+// The parser is implemented in Rust (dll/rust, src/metadata/);
+// MetadataParserRs.cpp adapts it to this class.
 #pragma once
 
 #include "MetadataLayout.h"
@@ -25,11 +22,13 @@ class Parser {
 public:
     // Lazily-initialised singleton. First call probes the host process's
     // <gameDataDir>/il2cpp_data/Metadata/global-metadata.dat, validates magic,
-    // and maps/caches the file. Retries on subsequent calls if an earlier load
-    // failed; once loaded, steady-state calls are lock-free O(1) (D-L4).
+    // and maps/caches the file. A failed load is retried as LoadGate allows;
+    // once loaded, steady-state calls are lock-free O(1).
     static const Parser& Get();
 
     bool         loaded() const noexcept  { return loaded_; }
+    // The last LoadFromPath read the file, whether or not it was accepted.
+    bool         fileRead() const noexcept;
     bool         tablesDegraded() const noexcept;
     bool         typeTablesSupported() const noexcept;
     std::int32_t version() const noexcept { return version_; }

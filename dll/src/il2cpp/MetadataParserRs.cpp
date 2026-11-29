@@ -1,12 +1,10 @@
-// MetadataParserRs.cpp — Phase R1. Adapts the Rust metadata parser
-// (dll/rust/src/metadata, C ABI in dll/rust/include/discrete_core.h) to the
-// existing Discrete::IL2CPP::Metadata::Parser class, so no consumer changes.
+// MetadataParserRs.cpp — adapts the Rust metadata parser (dll/rust/src/metadata,
+// C ABI in dll/rust/include/discrete_core.h) to the
+// Discrete::IL2CPP::Metadata::Parser class.
 //
-// The legacy C++ implementation (MetadataParser.cpp) was removed when R1
-// closed (git history, last in 5748299). This file holds no parsing logic: every method marshals arguments,
-// calls one dc_md_* function and copies the result into the C++ view types.
-// Parser::Get() / Load() stay in MetadataParserHostPath.cpp (they only call
-// LoadFromPath).
+// This file holds no parsing logic: every method marshals arguments, calls one
+// dc_md_* function and copies the result into the C++ view types. Parser::Get()
+// / Load() live in MetadataParserHostPath.cpp.
 //
 // Lifetime: every DcBytes the Rust side returns points into the handle's file
 // buffer, so it is copied into std::string / std::vector before returning.
@@ -167,6 +165,10 @@ Parser& Parser::operator=(Parser&& other) noexcept {
         rs_      = std::exchange(other.rs_, nullptr);
     }
     return *this;
+}
+
+bool Parser::fileRead() const noexcept {
+    return dc_md_file_read(rs_) != 0;
 }
 
 bool Parser::LoadFromPath(const std::wstring& path) {

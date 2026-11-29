@@ -2,15 +2,19 @@
 // process's <gameDir>/il2cpp_data/Metadata/global-metadata.dat via
 // BackendDetector and feeds it into MetadataParser::LoadFromPath.
 //
-// Split out from MetadataParser.cpp so the offline metadata-cli (Phase 13)
-// can link the parser core without dragging BackendDetector / module
-// helpers into a CLI executable that has no host process to detect.
+// Kept apart from MetadataParserRs.cpp so the offline metadata-cli can link the
+// parser without dragging BackendDetector / module helpers into an executable
+// that has no host process to detect.
 
 #include "MetadataParser.h"
+
+#include "MetadataLoadGate.h"
 
 #include "../shared/BackendDetector.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
+
+#include <windows.h>
 
 #include <atomic>
 #include <memory>
@@ -29,12 +33,12 @@ std::wstring MetadataPathForCurrentProcess() {
 }  // namespace
 
 const Parser& Parser::Get() {
-    // D-L4: Allow retries when an earlier call failed (e.g. before
-    // BackendDetector could resolve gameDataDir or while the file was locked).
-    // Once loaded, publish the immutable Parser pointer atomically so
+    // Once loaded, the immutable Parser pointer is published atomically so
     // steady-state callers stay lock-free and never race with retry attempts.
+    // Until then callers get `unloadedFallback`, which is never replaced.
     static const Parser unloadedFallback{};
     static std::mutex mu;
+    static LoadGate gate;
     static std::unique_ptr<Parser> loadedInstance;
     static std::atomic<const Parser*> published{nullptr};
 
@@ -46,6 +50,9 @@ const Parser& Parser::Get() {
     if (const Parser* p = published.load(std::memory_order_relaxed)) {
         return *p;
     }
+    if (!gate.ShouldTry(::GetTickCount64())) {
+        return unloadedFallback;
+    }
     auto candidate = std::make_unique<Parser>();
     candidate->Load();
     if (candidate->loaded()) {
@@ -54,6 +61,7 @@ const Parser& Parser::Get() {
         published.store(raw, std::memory_order_release);
         return *raw;
     }
+    gate.NoteFailure(candidate->fileRead(), ::GetTickCount64());
     return unloadedFallback;
 }
 

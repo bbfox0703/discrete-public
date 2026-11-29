@@ -12,7 +12,7 @@ use super::layout::{
     self, TypeDefLayout, field_definition_v24_0, header_v29, header_v38, method_definition_v38,
     section,
 };
-use super::parser::{Parser, V24Variant, alloc_zeroed, read_entire_file};
+use super::parser::{FAIL_INDEX_BUILDS, Parser, V24Variant, alloc_zeroed, read_entire_file};
 
 // ---------------------------------------------------------------------------
 // Builders
@@ -800,8 +800,11 @@ fn section_header_case(version: i32) {
     );
     assert_eq!((img.method_start, img.method_end), (0, 1));
 
-    assert_eq!(p.get_declaring_type_index(1), 0);
-    assert_eq!(p.get_declaring_type_index(0), -1);
+    for fail in [true, false] {
+        FAIL_INDEX_BUILDS.set(fail);
+        assert_eq!(p.get_declaring_type_index(1), 0);
+        assert_eq!(p.get_declaring_type_index(0), -1);
+    }
 }
 
 #[test]
@@ -817,7 +820,7 @@ fn v38_section_header_fixed_parameter_index() {
 #[test]
 fn v38_type_index_size_falls_back_to_4() {
     // parameters.size / count - 8 = 3 -> not 1/2/4, keep the default 4 and
-    // mark tablesDegraded + zero the mismatched parameters table (D-M3).
+    // mark tablesDegraded + zero the mismatched parameters table.
     let p = Parser::load_from_bytes(section_file(
         38,
         &[(header_v38::PARAMETERS, vec![0u8; 11], 1)],
@@ -831,7 +834,7 @@ fn v38_type_index_size_falls_back_to_4() {
 
 #[test]
 fn v38_mismatched_method_and_image_table_strides_zero_only_corrupt_tables() {
-    // D-M3: A valid TypeDef[0] (<Module>) is NOT enough when another table's
+    // A valid TypeDef[0] (<Module>) is NOT enough when another table's
     // stride*count disagrees with its header section size (e.g. TDIS/PIS drift).
     // The mismatched table must be zeroed and tables_degraded() set true while
     // valid tables (types/fields/params) stay intact.
@@ -1113,6 +1116,7 @@ fn ffi_null_handle_answers_not_loaded() {
     // SAFETY: NULL handle and NULL out pointers are part of the contract.
     unsafe {
         assert_eq!(dc_md_loaded(null), 0);
+        assert_eq!(dc_md_file_read(null), 0);
         assert_eq!(dc_md_version(null), 0);
         assert_eq!(dc_md_v24_sub_version_label(null).len, 0);
         assert_eq!(dc_md_string_literal_count(null), 0);
@@ -1246,12 +1250,12 @@ fn ffi_failed_loads_still_return_a_handle() {
     unsafe {
         let md = dc_md_load_path_w(std::ptr::null(), 0);
         assert!(!md.is_null());
-        assert_eq!(dc_md_loaded(md), 0);
+        assert_eq!((dc_md_loaded(md), dc_md_file_read(md)), (0, 0));
         dc_md_free(md);
 
         let missing = wide(&std::env::temp_dir().join("discrete_core_does_not_exist.dat"));
         let md = dc_md_load_path_w(missing.as_ptr(), missing.len());
-        assert_eq!(dc_md_loaded(md), 0);
+        assert_eq!((dc_md_loaded(md), dc_md_file_read(md)), (0, 0));
         assert_eq!(dc_md_version(md), 0);
         dc_md_free(md);
 
@@ -1259,7 +1263,7 @@ fn ffi_failed_loads_still_return_a_handle() {
         let empty = temp_file("empty.dat", b"");
         let w = wide(&empty);
         let md = dc_md_load_path_w(w.as_ptr(), w.len());
-        assert_eq!(dc_md_loaded(md), 0);
+        assert_eq!((dc_md_loaded(md), dc_md_file_read(md)), (0, 0));
         dc_md_free(md);
         let _ = std::fs::remove_file(empty);
 
@@ -1269,7 +1273,7 @@ fn ffi_failed_loads_still_return_a_handle() {
         let bad = temp_file("v40.dat", &f);
         let w = wide(&bad);
         let md = dc_md_load_path_w(w.as_ptr(), w.len());
-        assert_eq!(dc_md_loaded(md), 0);
+        assert_eq!((dc_md_loaded(md), dc_md_file_read(md)), (0, 1));
         assert_eq!(dc_md_version(md), 40);
         dc_md_free(md);
         let _ = std::fs::remove_file(bad);
@@ -1342,7 +1346,7 @@ fn log_lines_match_cpp_text() {
 // ---------------------------------------------------------------------------
 
 /// Loads every file in `DISCRETE_METADATA_FIXTURES` (semicolon-separated).
-/// Prints `SKIPPED` to stderr when the variable is unset or empty (D-M4).
+/// Prints `SKIPPED` to stderr when the variable is unset or empty.
 #[test]
 fn real_metadata_fixtures() {
     let Ok(list) = std::env::var("DISCRETE_METADATA_FIXTURES") else {
@@ -1551,7 +1555,7 @@ fn load_from_path_uses_readonly_file_mapping_and_releases_on_drop() {
 
 #[test]
 fn lazy_indices_preserve_first_match_semantics() {
-    // D-L12: duplicate (ns, name), duplicate field_index defaults, and multiple
+    // Duplicate (ns, name), duplicate field_index defaults, and multiple
     // images (including an empty-method image and overlapping method ranges)
     // must match the exact linear-scan first-match contract.
     let mut heap = Heap::new();
@@ -1635,7 +1639,19 @@ fn lazy_indices_preserve_first_match_semantics() {
         ],
     ));
     assert!(p.loaded());
+    // With no memory for the lazy indices the linear scans answer, and the
+    // failure is not remembered.
+    FAIL_INDEX_BUILDS.set(true);
+    assert_lookups_return_the_first_match(&p);
+    FAIL_INDEX_BUILDS.set(false);
+    assert_lookups_return_the_first_match(&p);
+    // Built now: a later failure changes nothing.
+    FAIL_INDEX_BUILDS.set(true);
+    assert_lookups_return_the_first_match(&p);
+    FAIL_INDEX_BUILDS.set(false);
+}
 
+fn assert_lookups_return_the_first_match(p: &Parser) {
     // Duplicate (ns, name) returns the FIRST matching type (index 1, not 2).
     assert_eq!(p.find_type_by_name(b"Game", b"Hero").unwrap().index, 1);
     // Repeated lookup uses cached index and returns the same result.
