@@ -320,7 +320,9 @@ local kHandshakeRequest     = '{"id":0,"cmd":"handshake","args":{}}\n'
 -- when the DLL's handler stalls.
 local kDefaultRpcTimeoutMs  = 10000
 local kConnectRetryBudgetMs = 3000
-local kProofTimeoutMs       = 3000
+-- For a handshake: the DLL's first one detects the runtime and may take seconds.
+local kHandshakeTimeoutMs   = 5000
+local kProofAttempts        = 2
 
 -- Keep CE's window responsive while we block.
 --
@@ -472,9 +474,10 @@ local function _connectStdIo(name)
     return conn
 end
 
--- A connection that leads to process `pid`, and its pipe name; else `nil, why`.
--- Called in a loop: `state.legacyRefused` keeps a legacy pipe that belongs to another
--- process from being asked twice.
+-- A connection that leads to process `pid`, its pipe name and, for a legacy one, the
+-- handshake answer that proved it; else `nil, why`. Called in a loop: a legacy pipe that
+-- belongs to another process is asked once (`state.legacyRefused`), one that does not
+-- answer is asked kProofAttempts times. `state.proofMs` adds up the time that may take.
 local function _connectTo(pid, timeoutMs, state)
     local connect = type(rawget(_G, "connectToPipe")) == "function" and _connectCe or _connectStdIo
     local own = kOwnPipePrefix .. tostring(pid)
@@ -488,22 +491,25 @@ local function _connectTo(pid, timeoutMs, state)
     conn = connect(kLegacyPipe, timeoutMs)
     if conn == nil then return nil, why end
     state.conn = conn
-    local proofMs = timeoutMs < kProofTimeoutMs and timeoutMs or kProofTimeoutMs
-    local resp, problem = conn.request(kHandshakeRequest, proofMs, state)
+    state.proofMs = (state.proofMs or 0) + kHandshakeTimeoutMs
+    local resp, problem = conn.request(kHandshakeRequest, kHandshakeTimeoutMs, state)
     local proven = false
     if resp ~= nil then proven, problem = _answersFor(resp, pid) end
-    if proven then return conn, kLegacyPipe end
+    if proven then return conn, kLegacyPipe, resp end
     conn.close()
-    state.legacyRefused = kPipeRoot .. kLegacyPipe .. ": " .. tostring(problem)
-    return nil, why .. "; " .. state.legacyRefused
+    problem = kPipeRoot .. kLegacyPipe .. ": " .. tostring(problem)
+    state.unanswered = (state.unanswered or 0) + (resp == nil and 1 or 0)
+    if resp ~= nil or state.unanswered >= kProofAttempts then state.legacyRefused = problem end
+    return nil, why .. "; " .. problem
 end
 
 local function _transact(payload, pid, timeoutMs, state)
     local start, slept = _nowMs(), 0
-    local conn, name
+    local conn, name, proof
     while not state.aborted do
-        conn, name = _connectTo(pid, timeoutMs, state)
-        if conn ~= nil or _elapsedMs(start, slept) >= kConnectRetryBudgetMs then break end
+        conn, name, proof = _connectTo(pid, timeoutMs, state)
+        local budget = kConnectRetryBudgetMs + (state.proofMs or 0)
+        if conn ~= nil or _elapsedMs(start, slept) >= budget then break end
         if type(sleep) == "function" then sleep(200) end
         slept = slept + 200
         if not state.inWorker then pump() end
@@ -511,6 +517,10 @@ local function _transact(payload, pid, timeoutMs, state)
     if state.aborted or conn == nil then
         if conn ~= nil then conn.close() end
         return nil, name or "pipe RPC aborted"
+    end
+    if proof ~= nil and payload == kHandshakeRequest then
+        conn.close()
+        return proof, nil, name
     end
     local resp, why = conn.request(payload, timeoutMs, state)
     conn.close()
@@ -520,6 +530,10 @@ end
 -- Send one NDJSON request line to the opened process's pipe. Returns the answer's
 -- line, nil and the name of the pipe that gave it; or `nil, why`. The wait is bounded
 -- (default 10000 ms, clamped to [500, 120000]).
+--
+-- Over the legacy name every request costs a handshake first. The proof is not kept for
+-- the next request: that is another connection, and by then the name may lead to another
+-- game; a pid proven once says nothing about who answers now.
 --
 -- The exchange runs in a worker thread while the calling GUI thread polls with
 -- `sleep` + pump(), so CE never freezes on a stalled DLL handler.
@@ -542,11 +556,10 @@ local function pipeTransact(line, timeoutMs)
             state.done = true
         end)
         if okT and th ~= nil then
-            local totalDeadline = budget + kConnectRetryBudgetMs
             local tStart, tElapsed = _nowMs(), 0
             while not state.done do
                 local waited = _elapsedMs(tStart, tElapsed)
-                if waited >= totalDeadline then
+                if waited >= budget + kConnectRetryBudgetMs + (state.proofMs or 0) then
                     state.aborted = true
                     if state.conn ~= nil then state.conn.close() end
                     pcall(function() th.terminate() end)

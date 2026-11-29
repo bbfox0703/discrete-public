@@ -850,13 +850,70 @@ local line10, _, name10 = U.pipeRpcRaw('{"id":1,"cmd":"ping"}')
 check(line10 ~= nil, "is waited for")
 eq(name10, "DiscreteBfx_77", "and is the one that answers")
 sleep = nil
+-- Over the legacy name a handshake request is its own proof.
+servers, opened, log = { DiscreteBfx = game(OURS) }, {}, {}
+check(U.verifyHandshake({}), "an older DLL")
+eq(#log, 1, "one handshake, not two")
+
+-- The first handshake of an older DLL may be slow: both limits are the same, and one
+-- that gets no answer is tried once more.
+local ok10, why10
+local limits, times = {}, {}
+local function slow(answersAfter)
+  local realConnect10 = connectToPipe
+  connectToPipe = function(name, ms)
+    local p = realConnect10(name, ms)
+    if p == nil then return nil end
+    local limit = ms
+    local write = p.writeString
+    local line10
+    return setmetatable({
+      writeString = function(l) line10 = l; return write(l) end,
+      readByte = function()
+        if line10:find('"handshake"', 1, true) and line10 ~= "" then
+          limits[#limits + 1] = limit
+          times[#times + 1] = clock
+          line10 = ""
+          local need = answersAfter(#limits)
+          if need > limit then clock = clock + limit; return nil end
+          clock = clock + need
+        end
+        return p.readByte()
+      end,
+      destroy = p.destroy,
+    }, { __newindex = function(t, k, v) if k == "Timeout" then limit = v else rawset(t, k, v) end end })
+  end
+  servers, opened, log, limits, times = { DiscreteBfx = game(OURS) }, {}, {}, {}, {}
+  local ok, why = U.verifyHandshake({})
+  connectToPipe = realConnect10
+  return ok, why
+end
+eq((slow(function() return 4500 end)), true, "4.5 s is within the limit")
+eq(limits[1], 5000, "which is verifyHandshake's own")
+eq((slow(function(n) return n == 1 and 60000 or 100 end)), true, "a missed first one is tried again")
+eq(#limits, 2, "once")
+ok10 = slow(function() return 60000 end)
+eq(ok10, false, "a game that never answers is refused")
+eq(#limits, 2, "after two tries")
+-- A request with a short limit of its own does not shorten the proof.
+local realSlow = U.verifyHandshake
+U.verifyHandshake = function() return (U.pipeRpcRaw('{"id":1,"cmd":"ping"}', 500)) ~= nil end
+eq((slow(function() return 4500 end)), true, "a short request still waits for its proof")
+U.verifyHandshake = realSlow
+-- Nor is the proof kept: the name may lead elsewhere the next time.
+servers, opened, log = { DiscreteBfx = game(OURS) }, {}, {}
+check(U.pipeRpcRaw('{"id":1,"cmd":"ping"}') ~= nil, "the game has the name")
+servers.DiscreteBfx = game(OTHERS)
+eq((U.pipeRpcRaw('{"id":1,"cmd":"ping"}')), nil, "another game has it now")
+eq(log[#log], "DiscreteBfx:handshake", "and got the question only")
+
 -- verifyHandshake says which pipe it was.
 servers = { DiscreteBfx_77 = game(OURS) }
 eq(select(2, U.verifyHandshake({})).pipe, "DiscreteBfx_77", "the own pipe")
 servers = { DiscreteBfx = game(OURS) }
 eq(select(2, U.verifyHandshake({})).pipe, "DiscreteBfx", "the legacy pipe")
 servers = { DiscreteBfx = game(OTHERS) }
-local ok10, why10 = U.verifyHandshake({})
+ok10, why10 = U.verifyHandshake({})
 check(not ok10 and why10:find("another process", 1, true) ~= nil, "another game's: " .. tostring(why10))
 -- A program that created this game's name first does not pass for the game.
 servers = { DiscreteBfx_77 = game(OTHERS) }

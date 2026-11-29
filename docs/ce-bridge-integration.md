@@ -320,6 +320,15 @@ preceded by a handshake on the same connection, and nothing is sent when that an
 comes from another process. The *pipe name conflict* message is about that case
 only.
 
+That handshake is paid on **every** request to an older DLL (a bulk registration makes
+twice as many round trips), and the proof is not kept. The next request is another
+connection, the legacy name may lead to another game by then, and CE's Lua has no way
+to tell whether the server behind it is still the one that was proven: the same pid
+opened in CE does not mean the same process answers. Keeping the connection open would
+keep the proof, at the price of one of the DLL's few slots for as long as CE runs.
+Updating the DLL removes the cost. A first handshake may be slow, so one that is not
+answered within 5 s is tried once more before the request fails.
+
 The handshake's `pid` settles whose answer it is; another backend or build is then
 only mentioned in a debug run. A DLL that sends no `pid` is compared by backend,
 build, pointer size and executable name. When both runtimes are loaded (a mod
