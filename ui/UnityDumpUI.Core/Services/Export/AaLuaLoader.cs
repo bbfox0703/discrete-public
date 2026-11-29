@@ -16,9 +16,11 @@ internal static class AaLuaLoader
 {
     /// <summary>
     /// Append a lua block that loads <paramref name="fileName"/> out of the cheat table
-    /// and runs it (defining its globals) unless the copy that ran last in this CE
-    /// session has the same text. CE's Lua state outlives a table and a re-embedded
-    /// file, so a helper that is already defined may be an older one. A missing file is
+    /// and runs it (defining its globals) unless the globals are those of a copy with
+    /// the same text. CE's Lua state outlives a table and a re-embedded file, so a
+    /// helper that is already defined may be an older one, and a script that runs its
+    /// own copy of the file later replaces the globals without telling anyone: the
+    /// record holds the text AND the function it defined. A missing file is
     /// fatal only when its globals are missing too; an unparsable one always is. Both
     /// raise an error carrying a clear instruction, so CE does not tick the entry (emit
     /// this near the top, after the syntaxcheck guard).
@@ -47,8 +49,9 @@ internal static class AaLuaLoader
         sb.AppendLine("    local code = ss.DataString");
         sb.AppendLine("    ss.destroy()");
         sb.AppendLine("    _G.discrete_loadedFiles = _G.discrete_loadedFiles or {}");
-        sb.Append("    if _G.").Append(sentinelGlobal).Append(" == nil or _G.discrete_loadedFiles['")
-          .Append(file).AppendLine("'] ~= code then");
+        sb.Append("    local ran = _G.discrete_loadedFiles['").Append(file).AppendLine("']");
+        sb.Append("    if type(ran) ~= 'table' or ran.code ~= code or ran.fn ~= _G.")
+          .Append(sentinelGlobal).AppendLine(" then");
         sb.Append("      local chunk, err = load(code, '@").Append(file).AppendLine("')");
         sb.AppendLine("      if not chunk then");
         sb.AppendLine("        _G.DISCRETE_HAD_ERROR = true");
@@ -56,7 +59,8 @@ internal static class AaLuaLoader
           .AppendLine(": ' .. tostring(err))");
         sb.AppendLine("      end");
         sb.AppendLine("      chunk()");
-        sb.Append("      _G.discrete_loadedFiles['").Append(file).AppendLine("'] = code");
+        sb.Append("      _G.discrete_loadedFiles['").Append(file)
+          .Append("'] = { code = code, fn = _G.").Append(sentinelGlobal).AppendLine(" }");
         sb.AppendLine("    end");
         sb.Append("  elseif _G.").Append(sentinelGlobal).AppendLine(" == nil then");
         sb.AppendLine("    _G.DISCRETE_HAD_ERROR = true");

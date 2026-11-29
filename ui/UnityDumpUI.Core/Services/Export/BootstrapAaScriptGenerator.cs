@@ -21,8 +21,9 @@
 //      "already loaded" proves nothing.
 //
 // The generated [DISABLE] block undoes only what this entry started:
-// _G.discrete_bridgeOwner holds the process id whose pipe the entry brought up
-// (it injected the DLL or revived a dormant one). For that process it calls
+// _G.discrete_bridgeOwners maps a process id to the memory record that brought
+// the pipe up there (it injected the DLL or revived one discreteShutdown() had
+// parked). When that is this record and this process, it calls
 // discreteShutdown() (defined by unity_dump.lua), which stops the DLL's pipe
 // server + removes its runtime_invoke hook, leaving the DLL dormant but still
 // mapped. A DLL that DiscreteUI or a proxy brought along is left alone;
@@ -111,7 +112,16 @@ _G.DISCRETE_HAD_ERROR = false
 -- What an earlier run recorded counts only for its own process: CE unticks every
 -- entry WITHOUT running [DISABLE] when it opens another one.
 _G.discrete_bridgeLoaded = nil
-if _G.discrete_bridgeOwner ~= getOpenedProcessID() then _G.discrete_bridgeOwner = nil end
+
+-- Who started the pipe, per process: this table may hold several bridge entries,
+-- and CE may switch between games that are both alive. A record is known by its ID
+-- and its object, because IDs repeat from table to table.
+local row = 'no record'
+if memrec ~= nil then
+  local ok, object = pcall(userDataToInteger, memrec)
+  row = tostring(memrec.ID) .. ':' .. (ok and tostring(object) or '?')
+end
+if type(_G.discrete_bridgeOwners) ~= 'table' then _G.discrete_bridgeOwners = {} end
 
 local BRIDGE_FILES = __BRIDGE_FILES_LIST__
 
@@ -147,7 +157,7 @@ for _, name in ipairs(BRIDGE_FILES) do
     outcome = chunk()
     if type(outcome) ~= 'table' then refuse('unity_dump.lua in this table is out of date') end
     -- Remembered even for a run that fails later: the pipe it started is up.
-    if outcome.started then _G.discrete_bridgeOwner = outcome.pid end
+    if outcome.started then _G.discrete_bridgeOwners[outcome.pid] = row end
     if not outcome.ok then refuse(outcome.reason) end
   elseif name ~= 'discrete_utils.lua' then
     chunk()
@@ -173,9 +183,16 @@ if syntaxcheck then return end
 -- Reset the shared did-anything-fail flag so the close-tail below judges THIS
 -- run (docs/lua-logging.md).
 _G.DISCRETE_HAD_ERROR = false
-_G.discrete_bridgeLoaded = nil
-local owner = _G.discrete_bridgeOwner
-if owner ~= nil and owner == getOpenedProcessID() then
+local row = 'no record'
+if memrec ~= nil then
+  local ok, object = pcall(userDataToInteger, memrec)
+  row = tostring(memrec.ID) .. ':' .. (ok and tostring(object) or '?')
+end
+local owners, pid = _G.discrete_bridgeOwners, getOpenedProcessID()
+local owner = type(owners) == 'table' and owners[pid] or nil
+-- Another entry that started this pipe still stands for it.
+if owner == nil or owner == row then _G.discrete_bridgeLoaded = nil end
+if owner == row then
   -- This entry brought the pipe up in this process, so it takes it down again:
   -- the DLL stays MAPPED but dormant (a full FreeLibrary unload of a DLL that
   -- hooks the per-frame runtime_invoke can't be made crash-safe). Re-enabling
@@ -187,7 +204,7 @@ if owner ~= nil and owner == getOpenedProcessID() then
     print('[Discrete] __ENTRY_DESCRIPTION__: discreteShutdown() failed -- '
           .. tostring(ok and 'DLL teardown returned false' or res))
   else
-    _G.discrete_bridgeOwner = nil
+    owners[pid] = nil
     if _G.DISCRETE_DEBUG == 1 then
       print('[Discrete] __ENTRY_DESCRIPTION__: teardown -- pipe stopped, ready for reload')
     end

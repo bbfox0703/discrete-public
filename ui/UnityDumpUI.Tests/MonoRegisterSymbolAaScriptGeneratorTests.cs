@@ -93,7 +93,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
         // pattern, often missing mono_ensureAttached) must NOT be allowed
         // to suppress our helper load. Asserting the discrete_* form
         // catches accidental drift back to the public name.
-        Assert.Contains("if _G.discrete_mono_registerSymbolEx == nil or _G.discrete_loadedFiles['mono_registersymbol_helpers.lua'] ~= code then", s);
+        Assert.Contains("if type(ran) ~= 'table' or ran.code ~= code or ran.fn ~= _G.discrete_mono_registerSymbolEx then", s);
         Assert.DoesNotContain("if _G.mono_registerSymbolEx == nil", s);
 
         // findTableFile + chunk-load via createStringStream — same

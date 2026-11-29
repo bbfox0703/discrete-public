@@ -128,13 +128,16 @@ local function block(name)
   local src = readFile(blockDir .. "/" .. name)
   return assert(load("local syntaxcheck,memrec=...\n" .. src, "=" .. name))
 end
-local function run(name)
+local ROW1, ROW2 = { ID = 1 }, { ID = 2 }
+local objects = { [ROW1] = 0x1000, [ROW2] = 0x2000 }
+userDataToInteger = function(o) return objects[o] end
+local function run(name, memrec)
   printed, engineClosed = {}, 0
-  local ok, e = pcall(block(name), false, nil)
+  local ok, e = pcall(block(name), false, memrec or ROW1)
   return ok, ok and "" or tostring(e), table.concat(printed, "\n")
 end
 local function fresh()
-  for _, g in ipairs({ "discrete_bridgeLoaded", "discrete_bridgeOwner", "discrete_loadedFiles",
+  for _, g in ipairs({ "discrete_bridgeLoaded", "discrete_bridgeOwners", "discrete_parked", "discrete_loadedFiles",
                        "discrete_manualMappedPid", "discreteShutdown", "callUnityMethod", "registerMethodSymbol",
                        "discrete_mono_registerSymbolEx", "DISCRETE_HAD_ERROR", "DISCRETE_DEBUG" }) do
     rawset(_G, g, nil)
@@ -153,8 +156,9 @@ local function refused(why, ...)
     check((e .. "\n" .. text):find(want, 1, true) ~= nil, why .. ": says '" .. want .. "' in: " .. e .. "\n" .. text)
   end
 end
-local function enabled(why)
-  local ok, e, text = run("bootstrap.enable.lua")
+local function owned(pid) return (discrete_bridgeOwners or {})[pid] ~= nil end
+local function enabled(why, memrec)
+  local ok, e, text = run("bootstrap.enable.lua", memrec)
   check(ok, why .. ": " .. e .. "\n" .. text)
   eq(rawget(_G, "discrete_bridgeLoaded"), P.pid, why .. ": the flag names the process")
   eq(text, "", why .. ": quiet")
@@ -169,40 +173,40 @@ fresh()
 P = process(10)
 enabled("fresh inject")
 eq(injected, 1, "fresh inject: one injection")
-eq(discrete_bridgeOwner, 10, "fresh inject: the entry owns the pipe")
+check(owned(10), "fresh inject: the entry owns the pipe")
 enabled("tick again in the same process")
 eq(injected, 1, "tick again: no second injection")
-eq(discrete_bridgeOwner, 10, "tick again: still the owner")
+check(owned(10), "tick again: still the owner")
 check((run("bootstrap.disable.lua")), "untick")
 eq(P.shutdowns, 1, "untick: the owner stops the pipe")
-eq(discrete_bridgeOwner, nil, "untick: ownership ends")
+check(not owned(10), "untick: ownership ends")
 eq(discrete_bridgeLoaded, nil, "untick: the flag is cleared")
 check((run("bootstrap.disable.lua")), "untick twice")
 eq(P.shutdowns, 1, "untick twice: nothing more to stop")
 enabled("tick after untick")
 eq(injected, 1, "tick after untick: the mapped DLL is revived, not injected")
-eq(discrete_bridgeOwner, 10, "tick after untick: the reviver owns the pipe")
+check(owned(10), "tick after untick: the reviver owns the pipe")
 
 -- CE unticks without [DISABLE] when another process is opened.
 pipeOwner = nil
 P = process(11)
 enabled("the game was restarted")
 eq(injected, 2, "the game was restarted: the DLL is injected again")
-eq(discrete_bridgeOwner, 11, "the game was restarted: new owner")
+check(owned(11), "the game was restarted: new owner")
 
 -- The flag must not outlive a process either when the new one cannot be served.
 P = process(12)
 pipeOwner = nil
 injectResult = false
 refused("restart, injection fails", "injectDLL failed", "no access")
-eq(discrete_bridgeOwner, nil, "restart, injection fails: ownership of the dead process ends")
+check(not owned(12), "restart, injection fails: nothing is owned")
 
 fresh()
 P = process(20, { mapped = true, running = true })
 pipeOwner = P
 enabled("a proxy brought the DLL")
 eq(injected, 0, "a proxy brought the DLL: no injection")
-eq(discrete_bridgeOwner, nil, "a proxy brought the DLL: not the owner")
+check(not owned(20), "a proxy brought the DLL: not the owner")
 check((run("bootstrap.disable.lua")), "untick beside a proxy")
 eq(P.shutdowns, 0, "untick beside a proxy: the pipe is left alone")
 eq(DISCRETE_HAD_ERROR, false, "untick beside a proxy: no error")
@@ -214,11 +218,75 @@ fresh()
 P = process(21)
 enabled("own pipe")
 eq(discreteShutdown(), true, "explicit stop")
-eq(discrete_bridgeOwner, nil, "explicit stop ends ownership")
+check(not owned(21), "explicit stop ends ownership")
 P.running, pipeOwner = true, P
 enabled("someone else restarted the pipe")
 check((run("bootstrap.disable.lua")), "untick")
 eq(P.shutdowns, 1, "their pipe is left alone")
+
+-- Two bridge entries in one table.
+fresh()
+P = process(24)
+enabled("first entry", ROW1)
+enabled("second entry", ROW2)
+check((run("bootstrap.disable.lua", ROW2)), "untick the second")
+eq(P.shutdowns, 0, "untick the second: the first one's pipe is left alone")
+eq(discrete_bridgeLoaded, 24, "untick the second: and stays usable for the rows")
+check((run("bootstrap.disable.lua", ROW1)), "untick the first")
+eq(P.shutdowns, 1, "untick the first: its own pipe is stopped")
+
+-- The same ID in another table is another entry.
+fresh()
+P = process(25)
+enabled("an entry", ROW1)
+local sameId = { ID = 1 }
+objects[sameId] = 0x3000
+enabled("an entry of another table", sameId)
+check((run("bootstrap.disable.lua", sameId)), "untick it")
+eq(P.shutdowns, 0, "untick it: the first table's pipe is left alone")
+
+-- Two games that are both alive: switching back keeps what each one's entry started.
+fresh()
+local gameA, gameB = process(26), process(27)
+P = gameA
+enabled("game A")
+pipeOwner = nil
+P = gameB
+enabled("game B")
+pipeOwner = gameA
+P = gameA
+enabled("back to game A")
+check((run("bootstrap.disable.lua")), "untick in game A")
+eq(gameA.shutdowns, 1, "untick in game A: its pipe is stopped")
+eq(gameB.shutdowns, 0, "untick in game A: not game B's")
+P = gameB
+check((run("bootstrap.disable.lua")), "untick in game B")
+eq(gameB.shutdowns, 1, "untick in game B: its own")
+
+-- A proxy's server that does not hold the name yet (still starting, or waiting for
+-- another game) is not started by this entry.
+for what, isRunning in pairs({ ["still starting"] = false, ["waiting for the name"] = true }) do
+  fresh()
+  P = process(28, { mapped = true, running = isRunning })
+  if isRunning then
+    local other, exec, asked = process(98), executeCodeEx, 0
+    pipeOwner = other
+    executeCodeEx = function(a, b, addr)
+      if addr == 3 then
+        asked = asked + 1
+        if asked == 6 or asked == 2 then pipeOwner = P end
+      end
+      return exec(a, b, addr)
+    end
+    enabled("a proxy's server " .. what)
+    executeCodeEx = exec
+  else
+    enabled("a proxy's server " .. what)
+  end
+  check(not owned(28), "a proxy's server " .. what .. ": not owned")
+  check((run("bootstrap.disable.lua")), "untick")
+  eq(P.shutdowns, 0, "a proxy's server " .. what .. ": left alone")
+end
 
 -- Unticking with another process open must not touch that one.
 fresh()
@@ -233,7 +301,7 @@ fresh()
 P = process(30)
 injectResult = false
 refused("injection failed", "injectDLL failed")
-eq(discrete_bridgeOwner, nil, "injection failed: nothing is owned")
+check(not owned(30), "injection failed: nothing is owned")
 
 fresh()
 P = process(31)
@@ -263,7 +331,7 @@ fresh()
 P = process(33)
 deafPipe = true
 refused("the pipe does not answer", "handshake failed")
-eq(discrete_bridgeOwner, 33, "the pipe does not answer: what was started is remembered")
+check(owned(33), "the pipe does not answer: what was started is remembered")
 deafPipe = false
 enabled("it answers now")
 check((run("bootstrap.disable.lua")), "untick")
@@ -332,6 +400,10 @@ discrete_loadedFiles = nil
 function callUnityMethod() return 0 end
 check(call(), "a helper nobody recorded (an older loader's)")
 eq(shown, 2, "is replaced")
+-- A script that runs its own older copy replaces the globals without a record.
+load(HELPER:format(1))()
+check(call(), "a copy somebody else ran later")
+eq(shown, 2, "is replaced again")
 tableFiles["unity_invoke.lua"] = nil
 check(call(), "the file is gone but its functions are there")
 callUnityMethod = nil

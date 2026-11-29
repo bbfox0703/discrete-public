@@ -243,14 +243,16 @@ local function _detectBackendInTarget()
     if enumModules ~= nil then
         local mods = enumModules(pid)
         if mods then
+            local mono = false      -- IL2CPP wins when both are loaded
             for _, m in ipairs(mods) do
                 -- Some CE builds expose .Name, others .name; some return full paths.
                 local raw  = m.Name or m.name or ""
                 local base = raw:match("([^\\/]+)$") or raw
                 local name = base:lower()
                 if IL2CPP_NAMES[name] then return "IL2CPP" end
-                if MONO_NAMES[name]   then return "Mono"   end
+                if MONO_NAMES[name]   then mono = true end
             end
+            if mono then return "Mono" end
         end
     end
 

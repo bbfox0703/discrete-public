@@ -111,7 +111,7 @@ public class AobAaScriptGeneratorTests
         // Action-driven: the Mono-JIT AA self-loads unity_symbols.lua from the
         // CT (once per version of the file) instead of relying on the
         // bootstrap to pre-load it.
-        Assert.Contains("if _G.registerMethodSymbol == nil or _G.discrete_loadedFiles['unity_symbols.lua'] ~= code then", s);
+        Assert.Contains("if type(ran) ~= 'table' or ran.code ~= code or ran.fn ~= _G.registerMethodSymbol then", s);
         Assert.Contains("findTableFile('unity_symbols.lua')", s);
 
         // Bridge-loaded guard required — without the bridge,

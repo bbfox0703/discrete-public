@@ -417,6 +417,9 @@ function M.detectBackend()
     if enumModules ~= nil then
         local mods = enumModules()
         if mods then
+            -- IL2CPP wins when both are loaded, as in the DLL: a mod loader may
+            -- host a Mono of its own inside an IL2CPP game.
+            local mono = false
             for _, m in ipairs(mods) do
                 -- Some CE builds expose .Name, others .name; some return
                 -- the full path. Normalise both.
@@ -424,8 +427,9 @@ function M.detectBackend()
                 local base = raw:match("([^\\/]+)$") or raw
                 local name = base:lower()
                 if IL2CPP_NAMES[name] then return "IL2CPP" end
-                if MONO_NAMES[name]   then return "Mono"   end
+                if MONO_NAMES[name]   then mono = true end
             end
+            if mono then return "Mono" end
         end
     end
 
@@ -481,15 +485,55 @@ function M.fileExists(path)
     return ok and hit == true
 end
 
---- The whole file at this UTF-8 path, or nil.
+--- The whole file at this UTF-8 path, or nil. A path the code page cannot hold is
+--- read through CE's own streams, which take UTF-8.
 local function _readFile(path)
     local ansi = M.pathForms(path)
-    if ansi == nil then return nil end
-    local f = io.open(ansi, "rb")
-    if f == nil then return nil end
-    local data = f:read("*a")
-    f:close()
-    return data
+    if ansi ~= nil then
+        local f = io.open(ansi, "rb")
+        if f == nil then return nil end
+        local data = f:read("*a")
+        f:close()
+        return data
+    end
+    if not M.fileExists(path) then return nil end
+    local ok, data = pcall(function()
+        local ms, ss = createMemoryStream(), createStringStream()
+        local text = nil
+        if ms.loadFromFileNoError(path) then
+            ms.Position = 0
+            ss.copyFrom(ms, ms.Size)
+            text = ss.DataString
+        end
+        ms.destroy()
+        ss.destroy()
+        return text
+    end)
+    return ok and data or nil
+end
+
+--- Folders (UTF-8) whose ANSI view is this path. The C runtime's view of a name
+--- the code page cannot hold is lossy: '?' or a best-fit letter. CE lists folders
+--- in UTF-8, so each component is looked up by converting the real names.
+local function _dirsBehindAnsi(ansiPath)
+    local drive, rest = ansiPath:match("^(%a:\\)(.*)$")
+    if drive == nil or type(rawget(_G, "getDirectoryList")) ~= "function" then return {} end
+    local found = { drive }
+    for part in rest:gmatch("[^\\]+") do
+        local next_ = {}
+        for _, dir in ipairs(found) do
+            local ok, list = pcall(getDirectoryList, dir, false)
+            for _, entry in ipairs(ok and list or {}) do
+                local name = entry:match("([^\\/]+)[\\/]?$") or entry
+                local okA, ansi = pcall(UTF8ToAnsi, name)
+                if okA and type(ansi) == "string" and ansi:lower() == part:lower() then
+                    next_[#next_ + 1] = dir .. name .. "\\"
+                end
+            end
+        end
+        found = next_
+    end
+    return found
 end
 
 -- ---------- DLL location ----------------------------------------------
@@ -533,13 +577,48 @@ local function _dialogTable(dialog)
     return nil
 end
 
+--- `file, dir` of DiscreteUI's breadcrumb as UTF-8, where dir is the app-data
+--- folder it is under; or `nil, dir|nil, why`.
+local function _findBreadcrumb()
+    local raw = os.getenv("LOCALAPPDATA")
+    if raw == nil or raw == "" then return nil, nil, "LOCALAPPDATA is not set" end
+    local tail = "discrete\\" .. kBreadcrumbFile
+    local _, dir = M.pathForms(raw, true)
+    dir = dir .. "\\"
+    if M.fileExists(dir .. tail) then return dir .. tail, dir end
+
+    local real = {}
+    for _, d in ipairs(_dirsBehindAnsi(raw)) do
+        if M.fileExists(d .. tail) then real[#real + 1] = d end
+    end
+    if #real == 1 then return real[1] .. tail, real[1] end
+    if #real > 1 then
+        return nil, nil, "several folders look like " .. dir .. " in the Windows ANSI code page"
+    end
+    if raw:find("?", 1, true) then
+        return nil, nil, "the app-data folder has characters the Windows ANSI code page cannot hold (" .. dir .. ")"
+    end
+    return nil, dir, "no file at " .. dir .. tail
+end
+
+-- Does this table file (UTF-8 path) carry the bridge? nil = cannot be checked: a
+-- trainer is encoded.
+local function _carriesBridge(tablePath)
+    if tablePath:lower():find("%.cetrainer$") then return nil end
+    local text = _readFile(tablePath)
+    if text == nil then return nil end
+    return text:find("unity_dump", 1, true) ~= nil
+end
+
 -- The places to look in, most trustworthy first. A slot without `dir` is kept
 -- too, so the report can say why that place was not searched.
 --
--- CE cannot say which file the open table came from; its dialogs keep the last
--- table of the session, which may be another game's. So a table's folder counts
--- only when the file there carries this bridge, and one that cannot be read
--- ranks below the folder DiscreteUI recorded.
+-- CE cannot say which file the open table came from. Its dialogs keep the last
+-- table of the session, or just the process name after an attach. TrainerOrigin is
+-- the folder of whatever table or trainer CE was STARTED with, and stays that when
+-- another table is opened. So a table's folder counts only when a table there
+-- carries this bridge, and what cannot be checked ranks below the folder
+-- DiscreteUI recorded.
 local function _dllSlots()
     local slots, seen = {}, {}
     local function add(label, dir, note, fromAnsi)
@@ -563,8 +642,6 @@ local function _dllSlots()
         if ok and type(d) == "string" then ceDir = d end
     end
 
-    add("trainer folder", _dirOf(rawget(_G, "TrainerOrigin")), "CE was not started by a trainer")
-
     -- A script inside CE's own folder says nothing a later slot does not.
     local scriptDir = M.scriptDir
     local _, scriptU8 = M.pathForms(scriptDir, true)
@@ -579,12 +656,12 @@ local function _dllSlots()
     if tablePath == nil then
         add("folder of the open table", nil, "CE does not name a table file")
     else
-        local text = _readFile(tablePath)
-        if text == nil or tablePath:lower():find("%.cetrainer$") then
+        local carries = _carriesBridge(tablePath)
+        if carries then
+            add("folder of the open table", _dirOf(tablePath))
+        elseif carries == nil then
             unchecked = _dirOf(tablePath)
             add("folder of the open table", nil, "could not check " .. tablePath .. ", see below")
-        elseif text:find("unity_dump", 1, true) then
-            add("folder of the open table", _dirOf(tablePath))
         else
             add("folder of the open table", nil, tablePath .. " does not carry the Discrete bridge")
         end
@@ -593,35 +670,54 @@ local function _dllSlots()
         end
     end
 
-    local appData = os.getenv("LOCALAPPDATA")
-    if appData == nil or appData == "" then
-        add("folder recorded by DiscreteUI", nil, "LOCALAPPDATA is not set")
-    else
-        local _, appU8 = M.pathForms(appData, true)
-        local file = appU8 .. "\\discrete\\" .. kBreadcrumbFile
-        local crumb = (_readFile(file) or ""):gsub("^\239\187\191", "")
-        local any = false
-        for line in crumb:gmatch("[^\r\n]+") do
+    local crumbFile, appDir, why = _findBreadcrumb()
+    local any = false
+    if crumbFile ~= nil then
+        for line in (_readFile(crumbFile) or ""):gsub("^\239\187\191", ""):gmatch("[^\r\n]+") do
             local dir = line:match("^%s*(.-)%s*$")
             if dir:find("^%a:[\\/]") or dir:find("^\\\\") then
                 add("folder recorded by DiscreteUI", dir)
                 any = true
             end
         end
-        if not any then
-            add("folder recorded by DiscreteUI", nil, file .. " is missing or names no folder")
-        end
+        why = crumbFile .. " names no folder"
     end
+    if not any then add("folder recorded by DiscreteUI", nil, why) end
 
     if unchecked then add("folder of the open table (not checked)", unchecked) end
+
+    local origin, label = _dirOf(rawget(_G, "TrainerOrigin")), "folder CE was started with"
+    if origin == nil then
+        add(label, nil, "CE was not started with a table or a trainer")
+    elseif tablePath ~= nil and tablePath:lower():find("%.cetrainer$") then
+        add(label, origin)          -- a trainer unpacks its table elsewhere
+    elseif tablePath ~= nil then
+        -- The open table had its verdict above; a leftover says nothing more.
+        add(label, nil, origin .. ": the open table is " .. tablePath)
+    else
+        local ok, list = pcall(getFileList, origin, "*.ct", false)
+        local tables, good = 0, false
+        for _, entry in ipairs(ok and list or {}) do
+            local path = entry:find("[\\/]") and entry or (origin .. entry)
+            if path:lower():find("%.ct$") then
+                tables = tables + 1
+                good = good or _carriesBridge(path) == true
+            end
+        end
+        if good or tables == 0 then
+            add(label, origin)
+        else
+            add(label, nil, "no table in " .. origin .. " carries the Discrete bridge")
+        end
+    end
 
     if ceDir ~= "" then
         add("Cheat Engine folder, discrete\\", ceDir .. "discrete\\")
         add("Cheat Engine folder", ceDir)
     end
-    if appData and appData ~= "" then
-        add("app-data folder", appData .. "\\discrete\\", nil, true)
-        add("legacy app-data folder", appData .. "\\Discrete_Dumper\\", nil, true)
+    if appDir ~= nil then
+        add("app-data folder", appDir .. "discrete\\")
+        add("legacy app-data folder", appDir .. "Discrete_Dumper\\")
     end
     return slots
 end
@@ -775,8 +871,10 @@ end
 
 --- Ask the pipe who it is and compare the answer with the opened process.
 --- `expect`: { backend = "Mono"|"IL2CPP"|nil, build = integer|nil }.
---- Returns `true, { build, backend }` or `false, reason`. The pipe name is global,
---- so an answer alone proves nothing: it may come from another game.
+--- Returns `true, { build, backend, note }` or `false, reason`. The pipe name is
+--- global, so an answer alone proves nothing: it may come from another game. A
+--- process id in the answer settles whose it is, and `note` then says what else
+--- differs; without one (an older DLL) every difference counts.
 function M.verifyHandshake(expect)
     local resp, why = M.pipeRpcRaw('{"id":0,"cmd":"handshake","args":{}}', kHandshakeTimeoutMs)
     if resp == nil then return false, "the pipe does not answer (" .. tostring(why) .. ")" end
@@ -795,7 +893,16 @@ function M.verifyHandshake(expect)
     end
     local pid = getOpenedProcessID and getOpenedProcessID() or 0
     local itsPid = int("pid")
-    if itsPid ~= nil and itsPid ~= pid then return other("the process id", itsPid, pid) end
+    if itsPid ~= nil then
+        if itsPid ~= pid then return other("the process id", itsPid, pid) end
+        local note = nil
+        if expect.backend ~= nil and backend ~= expect.backend then
+            note = string.format("the DLL says %s, the module list says %s", backend, expect.backend)
+        elseif expect.build ~= nil and build ~= expect.build then
+            note = string.format("the pipe is served by build %d, the export says %d", build, expect.build)
+        end
+        return true, { build = build, backend = backend, note = note }
+    end
     local ptr = int("game_pointer_size")
     if ptr ~= nil and targetIs64Bit then
         local want = targetIs64Bit() and 8 or 4

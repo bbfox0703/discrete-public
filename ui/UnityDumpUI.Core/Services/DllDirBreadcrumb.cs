@@ -3,8 +3,10 @@
 //
 // A cheat-table script cannot ask CE which folder its own .CT came from, so
 // discrete_utils.lua reads this file: %LOCALAPPDATA%\discrete\dll-dir.txt, UTF-8
-// without a BOM, one absolute folder path. Lua's io.open can read it whatever the
-// folder's own name is, because the folder is only the file's content.
+// without a BOM, one absolute folder path. The DLL folder's own name may hold any
+// character, being only the file's content. The path OF the file is under the
+// user's profile: Lua's io.open reads it when the ANSI code page can hold that
+// path, and the script goes through CE's UTF-8 file functions when it cannot.
 
 using System;
 using System.Globalization;

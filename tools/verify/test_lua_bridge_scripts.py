@@ -244,7 +244,8 @@ enumModules = function()
   return { { Name = "GameAssembly.dll", Address = 0x10000 },
            { Name = "Discrete-IL2CPP.dll", Address = 0x20000 } }
 end
-local ADDR = { Discrete_StartPipe = 1, Discrete_GetBuildNumber = 2, Discrete_IsPipeListening = 3 }
+local ADDR = { Discrete_StartPipe = 1, Discrete_GetBuildNumber = 2, Discrete_IsPipeListening = 3,
+               Discrete_Shutdown = 4 }
 local HANDSHAKE = '{"id":0,"result":{"backend":"IL2CPP","build":1590,"commands":["handshake"],' ..
                   '"game_module":"GameAssembly.dll","game_pointer_size":8}}'
 
@@ -291,8 +292,8 @@ check(text:find("another process", 1, true) ~= nil, "and names the cause")
 check(text:find("DiscreteBfx", 1, true) ~= nil, "and the pipe")
 eq(DISCRETE_HAD_ERROR, true, "as an error, so the Lua Engine stays open")
 check(runDump({ 0 }, true, 1):find("Pipe ready", 1, true) == nil, "and no run claims the pipe is ready")
-eq(asked, 8, "after asking again a few times, before and after StartPipe")
-check(slept <= 300 + 2 * 1000, "for about a second at most each time")
+eq(asked, 5, "after asking again a few times")
+check(slept <= 300 + 1000, "for about a second at most")
 eq(lastOutcome.ok, false, "the outcome is a failure")
 eq(lastOutcome.started, false, "a server that waits for the name may be somebody else's")
 check(lastOutcome.reason:find("Pipe name conflict", 1, true) ~= nil, "with the reason")
@@ -305,11 +306,22 @@ eq(DISCRETE_HAD_ERROR, true, "as an error")
 startRet = 0
 
 text, asked = runDump({ 0, 0, 1 }, true)
-eq(asked, 4, "a name freed meanwhile ends the questions")
+eq(asked, 3, "a name freed meanwhile ends the questions")
 eq(DISCRETE_HAD_ERROR, false, "and is no error")
 eq(lastOutcome.started, false, "nor was that server started here")
-runDump({ 0, 0, 0, 0, 1 }, true)
-eq(lastOutcome.started, true, "a pipe that only answers after StartPipe was revived here")
+discreteShutdown()
+runDump({ 0, 1 }, true)
+eq(lastOutcome.started, true, "a parked pipe that answers after StartPipe was revived here")
+runDump({ 0, 1 }, true)
+eq(lastOutcome.started, false, "once")
+discreteShutdown()
+runDump({ 1 }, true)
+eq(lastOutcome.started, false, "a parked pipe that serves again was revived by somebody else")
+runDump({ 0, 1 }, true)
+eq(lastOutcome.started, false, "and stays theirs")
+discreteShutdown()
+runDump({ 0 }, true)
+eq(lastOutcome.started, true, "a revived server is ours even while another process holds the name")
 
 text, asked = runDump({ 0 }, false)
 eq(asked, 0, "an older DLL is not asked")
@@ -345,7 +357,28 @@ eq(lastOutcome.ok, true, "a matching pid and a module name in another case are f
 HANDSHAKE = (good:gsub("GameAssembly.dll", "\\\\u6f22.exe"))
 runDump({ 1 }, true)
 eq(lastOutcome.ok, true, "an escaped module name is not compared")
+-- A process id settles it: nothing else can refuse.
+for what, odd in pairs({ pointer = (good:gsub("pointer_size\":8", 'pointer_size":4')),
+                         backend = (good:gsub("IL2CPP", "Mono")),
+                         build   = (good:gsub("1590", "1500")),
+                         module  = (good:gsub("GameAssembly.dll", "")) }) do
+  HANDSHAKE = (odd:gsub('"build"', '"pid":4242,"build"'))
+  text = runDump({ 1 }, true)
+  eq(lastOutcome.ok, true, "equal pid, another " .. what)
+  eq(text, "", "quietly")
+end
+HANDSHAKE = (good:gsub("IL2CPP", "Mono"):gsub('"build"', '"pid":4242,"build"'))
+check(runDump({ 1 }, true, 1):find("the DLL says Mono", 1, true) ~= nil, "a debug run says what differs")
 HANDSHAKE, targetIs64Bit = good, nil
+
+local realMods = enumModules
+enumModules = function()
+  return { { Name = "MonoBleedingEdge\\mono-2.0-bdwgc.dll", Address = 1 }, { Name = "GameAssembly.dll", Address = 2 } }
+end
+eq(U.detectBackend(), "IL2CPP", "IL2CPP wins over a mod loader's Mono")
+enumModules = function() return { { Name = "mono-2.0-bdwgc.dll", Address = 1 } } end
+eq(U.detectBackend(), "Mono", "Mono alone")
+enumModules = realMods
 
 -- ---------------------------------------------------------------- 6. locale, pid
 eq(pcall(callUnityMethod, "A", "N", "C", "M", {}), true, "the helpers are still loaded")
@@ -432,6 +465,41 @@ getCheatEngineDir = function() return "C:\\CE\\" end
 local dialogs = { OpenDialog1 = { FileName = "" }, SaveDialog1 = { FileName = "" } }
 getMainForm = function() return dialogs end
 local APP = "C:\\Users\\" .. UTF .. "\\AppData\\Local\\discrete\\"
+-- CE lists folders and reads files in UTF-8.
+local function dirList(dir)
+  local seen9, list = {}, {}
+  for path in pairs(files) do
+    if path:sub(1, #dir) == dir then
+      local child = path:sub(#dir + 1):match("^([^\\]+)\\")
+      if child and not seen9[child] then seen9[child] = true; list[#list + 1] = dir .. child end
+    end
+  end
+  return list
+end
+getDirectoryList = function(dir) return dirList(dir) end
+getFileList = function(dir, mask)
+  local list = {}
+  for path in pairs(files) do
+    if path:sub(1, #dir) == dir and not path:sub(#dir + 1):find("\\", 1, true) and path:lower():find("%.ct$") then
+      list[#list + 1] = path
+    end
+  end
+  return list
+end
+createMemoryStream = function()
+  local ms = { Position = 0, Size = 0, destroy = function() end }
+  ms.loadFromFileNoError = function(p)
+    if not files[p] then return false, "no file" end
+    ms.data, ms.Size, ms.Position = files[p], #files[p], #files[p]
+    return true
+  end
+  return ms
+end
+createStringStream = function()
+  local ss = { DataString = "", destroy = function() end }
+  ss.copyFrom = function(ms, n) ss.DataString = ms.data:sub(ms.Position + 1, ms.Position + n) end
+  return ss
+end
 local function found(backend)
   local dll, report = U.findDll(backend or "IL2CPP")
   return dll and dll.path, table.concat(report, "\n"), dll
@@ -440,7 +508,7 @@ local DLL = "Discrete-IL2CPP.dll"
 
 local path, report = found()
 eq(path, nil, "nothing anywhere")
-for _, place in ipairs({ "trainer folder", "folder of this script", "open table", "recorded by DiscreteUI",
+for _, place in ipairs({ "folder CE was started with", "folder of this script", "open table", "recorded by DiscreteUI",
                          "C:\\CE\\discrete\\" .. DLL, "C:\\CE\\" .. DLL, APP .. DLL, "dll-dir.txt" }) do
   check(report:find(place, 1, true) ~= nil, "the report names " .. place .. " in:\n" .. report)
 end
@@ -481,6 +549,64 @@ eq(found(), "D:\\tr\\" .. DLL, "but before CE's folder")
 DISCRETE_DLL_PATH = "D:\\mine\\" .. DLL
 eq(found(), "D:\\mine\\" .. DLL, "an explicit path wins")
 DISCRETE_DLL_PATH = nil
+-- TrainerOrigin: the folder of the table or trainer CE was started with, whatever
+-- table is open now.
+local CEDLL = "C:\\CE\\discrete\\" .. DLL
+local function at(openName, saveName, origin)
+  dialogs.OpenDialog1.FileName, dialogs.SaveDialog1.FileName, TrainerOrigin = openName, saveName, origin
+  return found()
+end
+files["D:\\dl\\" .. DLL], files["D:\\dl\\a.CT"] = "x", "<CheatTable/>"
+eq(at("", "D:\\dl\\a.CT", "D:\\dl\\"), CEDLL, "started with a table without the bridge")
+eq(at("Game", "Game", "D:\\dl\\"), CEDLL, "also after an attach")
+files["D:\\dl\\a.CT"] = "<Files><unity_dump.lua/></Files>"
+eq(at("", "D:\\dl\\a.CT", "D:\\dl\\"), "D:\\dl\\" .. DLL, "started with a table that carries it")
+eq(at("Game", "Game", "D:\\dl\\"), "D:\\dl\\" .. DLL, "after an attach it is the only pointer")
+eq(at("D:\\mine\\mine.CT", "D:\\mine\\mine.CT", "D:\\dl\\"), "D:\\mine\\" .. DLL, "another table was opened later")
+files["D:\\mine\\" .. DLL] = nil
+eq(at("D:\\mine\\mine.CT", "D:\\mine\\mine.CT", "D:\\dl\\"), CEDLL, "and the leftover is not a fallback")
+files["D:\\mine\\" .. DLL] = "x"
+eq(at("", "C:\\Temp\\CET_TRAINER.CETRAINER", "D:\\dl\\"), "D:\\dl\\" .. DLL, "a trainer's own folder")
+files["D:\\dl\\a.CT"] = nil
+eq(at("Game", "Game", "D:\\dl\\"), "D:\\dl\\" .. DLL, "a trainer after an attach")
+files[APP .. "dll-dir.txt"] = "D:\\" .. UTF .. "\r\n"
+eq(at("Game", "Game", "D:\\dl\\"), "D:\\" .. UTF .. "\\" .. DLL, "goes after what DiscreteUI recorded")
+files[APP .. "dll-dir.txt"] = nil
+
+-- A profile folder the code page cannot hold, or only by best fit.
+for shown, real in pairs({ ["?"] = "\230\188\162", ["Rene"] = "Ren\195\169" }) do
+  local dirU = "C:\\Users\\" .. real .. "\\AppData\\Local\\"
+  env.LOCALAPPDATA = "C:\\Users\\" .. shown .. "\\AppData\\Local"
+  files["F:\\ui\\" .. DLL] = "x"
+  files[dirU .. "discrete\\dll-dir.txt"] = "F:\\ui\n"
+  eq(at("", "", nil), "F:\\ui\\" .. DLL, "profile " .. shown .. ": found through CE's folder list")
+  local realList = getDirectoryList
+  getDirectoryList = nil
+  path, report = at("", "", nil)
+  eq(path, CEDLL, "profile " .. shown .. ": no folder list")
+  if shown == "?" then
+    check(report:find("cannot hold", 1, true) ~= nil and report:find("dll-dir.txt", 1, true) == nil,
+          "says that the path is not representable, not that the file is missing: " .. report)
+  end
+  getDirectoryList = realList
+  files[dirU .. "discrete\\dll-dir.txt"] = nil
+end
+env.LOCALAPPDATA = "C:\\Users\\?\\AppData\\Local"
+for _, name in ipairs({ "\230\188\162", "\229\173\151" }) do
+  files["C:\\Users\\" .. name .. "\\AppData\\Local\\discrete\\dll-dir.txt"] = "F:\\ui"
+end
+path, report = at("", "", nil)
+eq(path, CEDLL, "two profiles look the same: neither is taken")
+check(report:find("several folders", 1, true) ~= nil, "and the report says so")
+env.LOCALAPPDATA = "C:\\Users\\" .. ANSI .. "\\AppData\\Local"
+
+-- A table in a folder the code page cannot hold is checked through CE's streams.
+files["D:\\\230\188\162\\t.CT"], files["D:\\\230\188\162\\" .. DLL] = "unity_dump", "x"
+local _, _, far = at("D:\\\230\188\162\\t.CT", "", nil)
+eq(far.path, "D:\\\230\188\162\\" .. DLL, "such a table's folder is used")
+eq(far.ansi, nil, "though injectDLL cannot take it")
+at("D:\\tr\\x.CETRAINER", "Game", nil)
+
 U.scriptDir = "E:\\" .. ANSI .. "\\"
 files["E:\\" .. UTF .. "\\" .. DLL] = "x"
 eq(found(), "E:\\" .. UTF .. "\\" .. DLL, "the script's own folder")
@@ -593,6 +719,15 @@ eq(saved["Discrete-IL2CPP.dll"], "C:\\" .. UTF .. "\\Discrete_Dumper\\default-ta
 eq(sawDll, saved["Discrete-IL2CPP.dll"], "unity_dump is told which DLL")
 check(ranDump:find("unity_dump.lua", 1, true) ~= nil, "and runs")
 eq(rawget(_G, "DISCRETE_DLL_PATH"), nil, "the hint does not outlive the run")
+local plainMods = enumModules
+enumModules = function()
+  local mods = plainMods()
+  table.insert(mods, 1, { Name = "mono-2.0-bdwgc.dll", Address = 3 })
+  return mods
+end
+ok9, e9 = boot({ ok = true }, false)
+check(ok9, "IL2CPP wins over a mod loader's Mono: " .. tostring(e9))
+enumModules = plainMods
 ok9 = boot({ ok = true }, true)
 check(ok9, "bootstrap with a mapped DLL")
 eq(saved["Discrete-IL2CPP.dll"], nil, "does not touch the locked file")

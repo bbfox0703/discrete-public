@@ -20,8 +20,9 @@
 -- The chunk RETURNS its outcome, for a caller that has to refuse a failed run:
 --   { ok = bool, reason = string|nil, pid = int, backend = string|nil,
 --     build = int|nil, started = bool }
--- `started` is true when this run brought the pipe up (it injected the DLL or
--- revived a dormant one), and stays true when a later step failed.
+-- `started` is true when this run brought the pipe server up (it injected the DLL,
+-- or revived one that discreteShutdown() had parked), and stays true when a later
+-- step failed.
 
 -- discrete_utils.lua belongs to this file, so it is loaded from beside it: the
 -- folder this chunk was loaded from, or the cheat table it came out of. Never
@@ -98,6 +99,18 @@ package.loaded["discrete_utils"] = U
 -- Teardown
 -- ============================================================
 
+-- Process ids whose DLL discreteShutdown() parked in this CE session. The DLL
+-- cannot say whether a server that does not hold the pipe name is stopped or still
+-- starting, so only a server known to be stopped counts as revived by StartPipe.
+local function parked()
+    local t = rawget(_G, "discrete_parked")
+    if type(t) ~= "table" then
+        t = {}
+        rawset(_G, "discrete_parked", t)
+    end
+    return t
+end
+
 --- Stop the DLL's pipe server + remove its runtime_invoke hook so the DLL
 --- goes dormant, whoever started it. It STAYS mapped; re-enabling the bridge
 --- restarts the pipe (main() detects the mapped module and just calls
@@ -112,7 +125,9 @@ function discreteShutdown()
     end)
     if ok then
         local pid = getOpenedProcessID and getOpenedProcessID() or 0
-        if rawget(_G, "discrete_bridgeOwner") == pid then rawset(_G, "discrete_bridgeOwner", nil) end
+        parked()[pid] = true
+        local owners = rawget(_G, "discrete_bridgeOwners")
+        if type(owners) == "table" then owners[pid] = nil end
         if rawget(_G, "discrete_bridgeLoaded") == pid then rawset(_G, "discrete_bridgeLoaded", nil) end
         U.log("DLL shut down — pipe stopped, hooks removed (still mapped).")
         return true
@@ -122,15 +137,21 @@ function discreteShutdown()
 end
 
 --- true / false from the DLL; nil when it lacks Discrete_IsPipeListening or the
---- call failed. A name held by a process on its way out is free again within a
---- second, so a "no" is asked again before it is believed.
+--- call failed.
+local function isListening()
+    local ok, listening = pcall(function()
+        return U.callDLL("Discrete_IsPipeListening", "int32")
+    end)
+    if not ok or type(listening) ~= "number" then return nil end
+    return listening ~= 0
+end
+
+--- The same, once settled: a name held by a process on its way out is free again
+--- within a second, so a "no" is asked again before it is believed.
 local function pipeIsOurs()
     for attempt = 1, 4 do
-        local ok, listening = pcall(function()
-            return U.callDLL("Discrete_IsPipeListening", "int32")
-        end)
-        if not ok or type(listening) ~= "number" then return nil end
-        if listening ~= 0 then return true end
+        local listening = isListening()
+        if listening ~= false then return listening end
         if attempt < 4 and sleep then
             sleep(250)
             U.pump()
@@ -201,16 +222,16 @@ local function main()
     --    already mapped (a previous [ENABLE], DiscreteUI, or a proxy).
     --    Re-injecting just bumps the refcount and complicates a later
     --    unload, so when the module is present we skip injection and fall
-    --    through to StartPipe (step 4), which revives a dormant pipe after
-    --    a discreteShutdown(). This makes enable/disable reversible
+    --    through to StartPipe (step 4), which revives a pipe that a
+    --    discreteShutdown() parked. This makes enable/disable reversible
     --    without leaking refcounts.
     local mappedBase, mappedName = U.findDiscreteModule()
-    local wasServing = nil
     if mappedBase ~= nil then
         U.log("DLL already mapped (%s) — skipping inject, (re)starting pipe.", mappedName or "?")
         refreshSymbols()
-        wasServing = pipeIsOurs()
+        if isListening() then parked()[pid] = nil end   -- somebody else revived it
     else
+        parked()[pid] = nil
         local dll, report = U.findDll(backend)
         if dll == nil then
             fail("The Discrete backend DLL for this game was not found. Places tried:",
@@ -260,6 +281,10 @@ local function main()
     -- 5. Does the pipe name really lead to this game? false = another process owns
     --    it, nil = this DLL is too old to say. The DLL keeps trying on its own.
     local ours = pipeIsOurs()
+    if parked()[pid] and (startRet == 0 or ours) then
+        parked()[pid] = nil
+        outcome.started = true
+    end
     if ours == false and startRet ~= 0 then
         -- The server is not running here, so no conflict explains the silence.
         return fail(string.format("The pipe server did not start (Discrete_StartPipe returned %s).",
@@ -272,14 +297,13 @@ local function main()
                     "Close that process; this game takes the name over by itself. Until then " ..
                     "DiscreteUI and the CE scripts talk to the OTHER process.")
     end
-    if ours and wasServing == false then outcome.started = true end
-
     -- 6. And does it answer as this game?
     local answered, detail = U.verifyHandshake({ backend = backend, build = outcome.build })
     if not answered then
         return fail("Pipe handshake failed: " .. tostring(detail),
                     "If the DLL was only just loaded, wait a moment and try again.")
     end
+    if detail.note then U.warn("%s", detail.note) end
     outcome.build = detail.build
     outcome.ok = true
     U.log("Pipe ready: \\\\.\\pipe\\DiscreteBfx")

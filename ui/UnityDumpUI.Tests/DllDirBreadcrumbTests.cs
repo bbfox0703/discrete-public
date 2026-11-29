@@ -30,7 +30,6 @@ public sealed class DllDirBreadcrumbTests : IDisposable
         string dir = DllDir("工具 é", dll);
         Assert.True(DllDirBreadcrumb.Write(dir, LocalAppData));
         Assert.Equal(Encoding.UTF8.GetBytes(dir + "\n"), File.ReadAllBytes(CrumbFile));
-        Assert.True(Path.IsPathFullyQualified(dir));
     }
 
     [Fact]
@@ -65,7 +64,7 @@ public sealed class DllDirBreadcrumbTests : IDisposable
     {
         Assert.Contains($"kBreadcrumbFile = \"{DllDirBreadcrumb.FileName}\"",
                         BridgeLuaResources.Read("discrete_utils.lua"));
-        Assert.Contains("\\\\discrete\\\\", BridgeLuaResources.Read("discrete_utils.lua").Split('\n')
+        Assert.Contains("\"discrete\\\\\"", BridgeLuaResources.Read("discrete_utils.lua").Split('\n')
             .First(l => l.Contains(".. kBreadcrumbFile")));
     }
 }

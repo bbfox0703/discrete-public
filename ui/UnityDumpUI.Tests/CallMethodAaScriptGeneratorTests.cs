@@ -42,7 +42,7 @@ public class CallMethodAaScriptGeneratorTests
         // Action-driven: the AA self-loads its lua dependency from the CT
         // (the Send-to-CE-Table action embedded unity_invoke.lua), guarded on
         // the file's text so each version of it loads once.
-        Assert.Contains("if _G.callUnityMethod == nil or _G.discrete_loadedFiles['unity_invoke.lua'] ~= code then", s);
+        Assert.Contains("if type(ran) ~= 'table' or ran.code ~= code or ran.fn ~= _G.callUnityMethod then", s);
         Assert.Contains("findTableFile('unity_invoke.lua')", s);
     }
 
