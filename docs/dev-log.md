@@ -24,6 +24,19 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — The 118 audit fixes re-checked; a control table holds their status `[AUDIT-RECHECK-2026-11-29]`
+
+- **What changes:** [audit-2026-11-23-control.md](audit-2026-11-23-control.md) has one row per finding and one per residual
+  issue; `tools/check_audit_control.py` derives the states and the summary and fails on a disagreement. Docs and tools only.
+- **The re-check:** five readers, one per block, judged today's code against each finding and ignored the FIXED marks.
+  79 fixes are right, 33 cover part of their finding, 6 introduced a new defect. 65 residual or new issues are filed; three
+  of them are second sightings of another one.
+- **Evidence beyond reading:** a minimal DLL reproduced the `std::thread` terminations; a kernel test of
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`; the JSON exception of the snapshot offset; real v31 FieldDefault blobs;
+  `.pdata` chains counted in five installed games; `metadata_golden` run on installed games. Nothing was injected.
+
+-----
+
 ## 2026-11-29 (build 1590) — Avalonia 12.2.0 and xunit.v3 4.0.3 `[AVALONIA-12.2-2026-11-29]`
 
 - **What changes:** Avalonia 12.1.1 → 12.2.0, the newest stable 12 (Avalonia, Win32, Skia, HarfBuzz, Themes.Fluent,

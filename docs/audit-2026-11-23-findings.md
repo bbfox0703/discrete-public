@@ -1,4 +1,5 @@
 # Code Audit Report
+n> **狀態的唯一來源是 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)**；下文標題的 FIXED 是原修正者的註記，複檢結果以 control table 為準。
 
 ## Block A — 行程內基礎設施與注入鏈（static review，2026-11-23，基準 `dev` @ `6bea633`）
 

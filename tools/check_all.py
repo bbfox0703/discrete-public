@@ -25,6 +25,7 @@ GATES = [
     (["tools/check_comment_refs.py"], "a comment points at nothing, or by line number (docs/comment-rules.md)"),
     (["tools/check_comment_history.py"], "a comment gained history, a plan phase or a caller claim (docs/comment-rules.md)"),
     (["tools/verify/comment_impact.py", "--selftest"], "the comment-impact aid's own controls fail"),
+    (["tools/check_audit_control.py"], "the audit control table disagrees with the findings, the dev-log or its own summary"),
     (["tools/verify/test_check_no_local_paths.py"], "the identity guard's regression tests fail"),
 ]
 
