@@ -201,16 +201,22 @@ HANDLE CreateForeignInstance(const std::wstring& name) {
 
 void Test_StartStopAndDispatchErrors(const std::wstring& name) {
     CHECK(!PS::IsRunning());
+    CHECK(!PS::OwnsPipeName());
+    PS::WaitForFirstInstance(10000);   // a stopped server has nothing to wait for
     PS::Stop();   // stopping a stopped server is a no-op
     for (int round = 0; round < 3; ++round) {
         CHECK(PS::Start());
         CHECK(PS::IsRunning());
         CHECK(!PS::Start());
+        PS::WaitForFirstInstance(5000);
+        CHECK(PS::OwnsPipeName());
         TestClient c;
         CHECK(c.Connect(name, 5000));
         CHECK(IsEcho(c.Call("echo")));
+        CHECK(PS::OwnsPipeName());
         PS::Stop();
         CHECK(!PS::IsRunning());
+        CHECK(!PS::OwnsPipeName());
         CHECK(PS::ActiveClientCount() == 0);
         CHECK(c.ReadLine(2000).empty());
     }
@@ -234,8 +240,13 @@ void Test_PipeNameConflict(const std::wstring& name) {
     CHECK(foreign != INVALID_HANDLE_VALUE);
 
     CHECK(PS::Start());
+    const ULONGLONG asked = ::GetTickCount64();
+    PS::WaitForFirstInstance(5000);   // the first refusal ends the wait
+    CHECK(::GetTickCount64() - asked < 4000);
+    CHECK(!PS::OwnsPipeName());
     ::Sleep(700);
     CHECK(PS::IsRunning());
+    CHECK(!PS::OwnsPipeName());
     CHECK(!PS::Start());   // the enable script's second StartPipe
 
     // Stopping while it waits for the name is prompt, and so is a restart.
@@ -249,6 +260,7 @@ void Test_PipeNameConflict(const std::wstring& name) {
     TestClient c;
     CHECK(c.Connect(name, 8000));
     CHECK(IsEcho(c.Call("echo")));
+    CHECK(PS::OwnsPipeName());
     PS::Stop();
 }
 

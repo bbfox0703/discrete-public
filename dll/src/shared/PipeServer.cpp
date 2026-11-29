@@ -48,6 +48,9 @@ std::atomic<bool> g_running{false};
 // never closed: client workers wait on it without synchronization and can
 // outlive the drain in Stop().
 HANDLE g_stopEvent = nullptr;
+// Manual-reset event, signalled once the running acceptor knows whether it got
+// the pipe name. Same lifetime as g_stopEvent.
+HANDLE g_firstInstanceEvent = nullptr;
 // In-flight per-client workers. Incremented on the acceptor thread before the
 // worker is detached and decremented as the worker's last act, so once the
 // acceptor is gone the count covers every live worker.
@@ -546,8 +549,9 @@ void AcceptLoop() {
             Discrete::PipeSecurity::MakePipeMode(),
             kMaxPipeInstances,
             kPipeBufferSize, kPipeBufferSize, 0, pipeSec.Get()));
+        const DWORD err = pipe.Valid() ? ERROR_SUCCESS : ::GetLastError();
+        ::SetEvent(g_firstInstanceEvent);
         if (!pipe.Valid()) {
-            const DWORD err = ::GetLastError();
             std::string msg = "CreateNamedPipeW failed: " + std::to_string(err);
             if (firstInstance && err == ERROR_ACCESS_DENIED) {
                 msg += " (the pipe name is owned by another process; retrying until it is free)";
@@ -668,7 +672,12 @@ bool Start() {
         g_stopEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (g_stopEvent == nullptr) return false;
     }
+    if (g_firstInstanceEvent == nullptr) {
+        g_firstInstanceEvent = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (g_firstInstanceEvent == nullptr) return false;
+    }
     ::ResetEvent(g_stopEvent);
+    ::ResetEvent(g_firstInstanceEvent);
     g_running.store(true);
 
     g_acceptorThread = reinterpret_cast<HANDLE>(
@@ -706,6 +715,23 @@ void Stop() {
     }
     // Disconnect hooks stay registered: a StopPipe -> StartPipe cycle keeps what
     // Discrete_Init registered. Discrete_Shutdown clears them.
+}
+
+bool OwnsPipeName() noexcept {
+    return g_running.load() && g_openInstances.load(std::memory_order_acquire) > 0;
+}
+
+void WaitForFirstInstance(std::uint32_t timeoutMs) noexcept {
+    HANDLE waits[2] = {nullptr, nullptr};
+    {
+        std::lock_guard lifecycle(g_lifecycleMutex);
+        if (!g_running.load()) return;
+        waits[0] = g_firstInstanceEvent;
+        waits[1] = g_stopEvent;
+    }
+    // Both events are never closed, so waiting without the mutex is safe, and a
+    // concurrent Stop() is not held up.
+    ::WaitForMultipleObjects(2, waits, FALSE, timeoutMs);
 }
 
 bool IsRunning() noexcept {

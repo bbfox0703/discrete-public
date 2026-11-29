@@ -16,6 +16,7 @@
 -- Banner output appears in CE's Lua console:
 --   [Discrete] Backend: IL2CPP — DLL injected (build 99)
 --   [Discrete] Pipe ready: \\.\pipe\DiscreteBfx
+-- or, when another process owns that name, an error naming the conflict.
 
 -- Resolve sibling utils.lua. CE's package.path doesn't include the
 -- script directory by default, so we have to teach it. Try (in order):
@@ -98,6 +99,24 @@ function discreteShutdown()
         return true
     end
     U.err("discreteShutdown failed: %s", tostring(err))
+    return false
+end
+
+--- true / false from the DLL; nil when it lacks Discrete_IsPipeListening or the
+--- call failed. A name held by a process on its way out is free again within a
+--- second, so a "no" is asked again before it is believed.
+local function pipeIsOurs()
+    for attempt = 1, 4 do
+        local ok, listening = pcall(function()
+            return U.callDLL("Discrete_IsPipeListening", "int32")
+        end)
+        if not ok or type(listening) ~= "number" then return nil end
+        if listening ~= 0 then return true end
+        if attempt < 4 and sleep then
+            sleep(250)
+            U.pump()
+        end
+    end
     return false
 end
 
@@ -220,6 +239,16 @@ local function main()
         U.log("Backend: %s — DLL injected (build %d)", backend, build)
     else
         U.log("Backend: %s — DLL injected (build unknown — symbol not yet resolvable)", backend)
+    end
+
+    -- 6. Does the pipe name really lead to this game? false = another process owns
+    --    it, nil = this DLL is too old to say. The DLL keeps trying on its own.
+    if pipeIsOurs() == false then
+        U.err("Pipe name conflict: \\\\.\\pipe\\DiscreteBfx belongs to another process " ..
+              "(another game with Discrete loaded, or a previous run still exiting).")
+        U.err("Close that process; this game takes the name over by itself. Until then " ..
+              "DiscreteUI and the CE scripts talk to the OTHER process.")
+        return
     end
     U.log("Pipe ready: \\\\.\\pipe\\DiscreteBfx")
     U.log("Launch DiscreteUI.exe and click Connect.")

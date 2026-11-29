@@ -186,6 +186,7 @@ dofile([[<CE>\discrete\unity_dump.lua]])
 -- Output:
 --   [Discrete] Backend: IL2CPP — DLL injected (build N)
 --   [Discrete] Pipe ready: \\.\pipe\DiscreteBfx
+-- (an error instead when another process owns that pipe name)
 
 -- Or launch DiscreteUI.exe for the GUI (Address Lookup, Inspector,
 -- Scene, Value Search and the rest live there).

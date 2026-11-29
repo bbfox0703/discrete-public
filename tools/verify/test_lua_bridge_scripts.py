@@ -14,6 +14,8 @@ Covers:
   3. registerMethodSymbol counts only compiled matches when it decides whether a
      signature filter is ambiguous.
   4. The RPC wait polls at 1 ms first and backs off to 20 ms, in all three files.
+  5. unity_dump reports a pipe-name conflict as an error, waits out a short one, and
+     keeps quiet about it when the DLL cannot say.
 
 Exit code: 0 passed, 2 no Cheat Engine install (skipped), anything else failed.
 """
@@ -223,6 +225,62 @@ for name, call in pairs(calls) do
   steps, ok3, e3 = pollWith(math.huge, call)
   check(not ok3, name .. ": a stalled handler still times out")
 end
+
+-- ---------------------------------------------------------------- 5. pipe conflict
+getOpenedProcessID = function() return 4242 end
+enumModules = function()
+  return { { Name = "GameAssembly.dll", Address = 0x10000 },
+           { Name = "Discrete-IL2CPP.dll", Address = 0x20000 } }
+end
+local ADDR = { Discrete_StartPipe = 1, Discrete_GetBuildNumber = 2, Discrete_IsPipeListening = 3 }
+
+-- `answers` lists what Discrete_IsPipeListening returns, call by call.
+local function runDump(answers, hasExport, debug)
+  local asked, slept, calls = 0, 0, {}
+  printed, DISCRETE_HAD_ERROR, DISCRETE_DEBUG = {}, false, debug
+  getAddress = function(n)
+    if n == "Discrete_IsPipeListening" and not hasExport then error("unknown symbol " .. n) end
+    return ADDR[n]
+  end
+  executeCodeEx = function(_, _, addr)
+    calls[#calls + 1] = addr
+    if addr == 3 then
+      asked = asked + 1
+      return answers[asked] or answers[#answers]
+    end
+    return addr == 2 and 1590 or 0
+  end
+  sleep = function(ms) slept = slept + ms end
+  dofile(dir .. "/unity_dump.lua")
+  sleep, DISCRETE_DEBUG = nil, nil
+  return table.concat(printed, "\n"), asked, slept, calls
+end
+
+local text, asked, slept, order = runDump({ 1 }, true)
+eq(asked, 1, "a listening pipe is asked once")
+eq(DISCRETE_HAD_ERROR, false, "and no error is flagged")
+check(text:find("conflict", 1, true) == nil, "no conflict text")
+eq(order[1], 1, "StartPipe runs before the question")
+eq(order[#order], 3, "which is asked last")
+check(runDump({ 1 }, true, 1):find("Pipe ready", 1, true) ~= nil, "a debug run says the pipe is ready")
+
+text, asked, slept = runDump({ 0 }, true)
+check(text:find("Pipe name conflict", 1, true) ~= nil, "a lasting 0 is reported without DISCRETE_DEBUG")
+check(text:find("another process", 1, true) ~= nil, "and names the cause")
+check(text:find("DiscreteBfx", 1, true) ~= nil, "and the pipe")
+eq(DISCRETE_HAD_ERROR, true, "as an error, so the Lua Engine stays open")
+check(runDump({ 0 }, true, 1):find("Pipe ready", 1, true) == nil, "and no run claims the pipe is ready")
+eq(asked, 4, "after asking again a few times")
+check(slept <= 300 + 1000, "for about a second at most")
+
+text, asked = runDump({ 0, 0, 1 }, true)
+eq(asked, 3, "a name freed meanwhile ends the questions")
+eq(DISCRETE_HAD_ERROR, false, "and is no error")
+
+text, asked = runDump({ 0 }, false)
+eq(asked, 0, "an older DLL is not asked")
+eq(DISCRETE_HAD_ERROR, false, "and reports nothing new")
+check(runDump({ 0 }, false, 1):find("Pipe ready", 1, true) ~= nil, "it keeps its banner")
 
 out(string.format("OK: %d Lua checks passed", passed))
 '''

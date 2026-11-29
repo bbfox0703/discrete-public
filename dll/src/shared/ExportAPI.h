@@ -27,7 +27,13 @@ DISCRETE_API int Discrete_Init();
 DISCRETE_API void Discrete_Shutdown();
 
 // Starts the named pipe server thread. Returns 0 on success or already running, non-zero on failure.
+// Waits a moment for the first attempt to get the pipe name; not for DllMain.
 DISCRETE_API int Discrete_StartPipe();
+
+// 1 while clients that open the pipe name reach this process, 0 otherwise: the
+// server is stopped, or another process still owns the name (the server keeps
+// trying). Meaningful once Discrete_StartPipe has returned.
+DISCRETE_API std::int32_t Discrete_IsPipeListening();
 
 // Stops the named pipe server thread.
 DISCRETE_API void Discrete_StopPipe();

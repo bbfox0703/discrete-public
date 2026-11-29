@@ -44,18 +44,18 @@ extern "C" {
     int      Discrete_Init();          // idempotent; 0 = success
     void     Discrete_Shutdown();      // idempotent
     int      Discrete_StartPipe();     // 0 = success or already running
+    int32_t  Discrete_IsPipeListening();  // 1 = the pipe name leads here
     void     Discrete_StopPipe();
     DiscreteBackend Discrete_GetBackendType();
     uint32_t Discrete_GetBuildNumber();
 }
 ```
 
-Eight exports total. Stable across all phases — adding a new export
-goes through ABI review (PR comment will flag it).
+Stable ABI — adding an export goes through ABI review (PR comment will flag it).
 
 ### `Init` / `Shutdown` / `StartPipe` / `StopPipe`
 
-`DllMain` auto-runs `Discrete_Init()` + `Discrete_StartPipe()`
+`DllMain` auto-runs `Discrete_Init()` and starts the pipe server
 on `DLL_PROCESS_ATTACH`. The four exports exist for callers that
 want explicit control:
 
@@ -66,7 +66,15 @@ want explicit control:
   the pipe lifecycle manually.
 
 Idempotent: second `Init()` is a no-op; second `StartPipe()` returns
-the same status.
+the same status. `StartPipe()` waits up to 500 ms for the server's first
+attempt to create the pipe; its return value says whether the server runs, not
+whether it got the name.
+
+`Discrete_IsPipeListening()` says that: `1` while this process owns an instance
+of `\\.\pipe\DiscreteBfx`, `0` while the server is stopped or another process
+holds the name. The server keeps retrying, so a `0` can become a `1` without
+any further call. `unity_dump.lua` reports a lasting `0` as a name conflict; a
+DLL without the export is treated as before.
 
 `Shutdown` tears down the pipe server, flushes logs, releases caches
 (class-pointer cache from Phase 17, etc.). The host process is

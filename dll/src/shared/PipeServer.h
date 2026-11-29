@@ -83,6 +83,15 @@ bool Start();
 // its client when the server was started again by then.
 void Stop();
 
+// True while this process owns an instance of the pipe, i.e. clients that open
+// the name reach this server. A running server that does not own one is waiting
+// for another process to give the name up.
+bool OwnsPipeName() noexcept;
+
+// Waits until the running server has tried to create its first instance, at most
+// `timeoutMs`. Not under the loader lock: the acceptor thread needs it to start.
+void WaitForFirstInstance(std::uint32_t timeoutMs) noexcept;
+
 // True if the server thread is currently running.
 bool IsRunning() noexcept;
 
