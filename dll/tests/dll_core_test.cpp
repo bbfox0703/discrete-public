@@ -7,7 +7,7 @@
 // Coverage:
 //   * C-H1 — NormalizeFieldOffset ([ThreadStatic] SIZE_MAX / uint32 max / negative / normal)
 //   * C-H2 — ResolveArrayElementLayout (reference-type stride never overwritten by class_value_size)
-//   * C-H3 — DecodeIl2CppFieldDefaultByTag & ClrTypeNameToIl2CppTag (v24/v27 raw LE + v29+ sentinels/compressed)
+//   * DecodeIl2CppFieldDefaultByTag & ClrTypeNameToIl2CppTag (v24/v27 raw LE + v29+ compressed I4/U4)
 //   * A-H2 — ScanForValue / ScanForString non-noexcept + RunWorkerPool spawn-failure & worker-exception safety
 //            + live ScanForValue / ScanForString over VirtualAlloc RW pages
 //   * B-H1 — MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
@@ -179,7 +179,7 @@ void Test_CH2_ResolveArrayElementLayout() {
 }
 
 // ============================================================================
-// C-H3 — IL2CPP FieldDefault decoder (v24/v27 raw LE vs v29+ sentinels/compressed)
+// IL2CPP FieldDefault decoder (v24/v27 raw LE vs v29+ compressed I4/U4)
 // ============================================================================
 void Test_CH3_Il2CppFieldDefaultDecoder() {
     using Discrete::ExportHelpers::ClrTypeNameToIl2CppTag;
@@ -246,57 +246,71 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
         }
     }
 
-    // ---- v29+ sentinel + ECMA-335 compressed signed int ----
+    // ---- v29+: I1/U1/I2/U2 stay raw, I4/U4 use libil2cpp's compressed form ----
+    // Blobs marked "real" are verbatim from a v31 global-metadata.dat.
+    auto decode = [](std::int32_t ver, std::uint8_t tag, std::vector<std::uint8_t> blob,
+                     json& out) {
+        return DecodeIl2CppFieldDefaultByTag(ver, tag, blob.data(), blob.size(), out);
+    };
+    struct SignedCase   { std::uint8_t tag; std::vector<std::uint8_t> blob; std::int64_t  want; std::size_t bytes; };
+    struct UnsignedCase { std::uint8_t tag; std::vector<std::uint8_t> blob; std::uint64_t want; std::size_t bytes; };
+    const std::vector<SignedCase> signedCases = {
+        {0x04, {0x01, 0x55}, 1, 1},
+        {0x04, {0xFF}, -1, 1},
+        {0x04, {0x80}, -128, 1},
+        {0x06, {0x01, 0x00, 0x55}, 1, 2},
+        {0x06, {0xFF, 0xFF}, -1, 2},
+        {0x06, {0x00, 0x80}, -32768, 2},
+        {0x08, {0x00}, 0, 1},
+        {0x08, {0x02}, 1, 1},
+        {0x08, {0x01}, -1, 1},                                   // real: SocketError.SocketError
+        {0x08, {0x03}, -2, 1},
+        {0x08, {0x7F}, -64, 1},
+        {0x08, {0x80, 0x80}, 64, 2},
+        {0x08, {0x80, 0x81}, -65, 2},
+        {0x08, {0xC0, 0x00, 0x40, 0x00}, 0x2000, 4},
+        {0x08, {0xF0, 0x00, 0x00, 0x00, 0x20}, 0x10000000, 5},   // real: SSRAsync (1 << 28)
+        {0x08, {0xF0, 0x01, 0x00, 0x00, 0x20}, -0x10000001LL, 5},
+        {0x08, {0xFE}, 2147483647LL, 1},
+        {0x08, {0xFF}, -2147483647LL - 1, 1},
+    };
+    const std::vector<UnsignedCase> unsignedCases = {
+        {0x05, {0x01, 0x55}, 1, 1},                                  // real: CorElementType.Void
+        {0x05, {0x02}, 2, 1},                                        // real: CorElementType.Boolean
+        {0x05, {0x03}, 3, 1},                                        // real: CorElementType.Char
+        {0x05, {0xFE}, 254, 1},
+        {0x05, {0xFF}, 255, 1},
+        {0x07, {0x01, 0x00, 0x55}, 1, 2},                            // real: CalendarId.GREGORIAN
+        {0x07, {0xFE, 0xFF}, 65534, 2},
+        {0x09, {0x00}, 0, 1},
+        {0x09, {0x01}, 1, 1},
+        {0x09, {0x80, 0x80}, 128, 2},
+        {0x09, {0xF0, 0x25, 0x02, 0x00, 0xC0}, 0xC0000225ULL, 5},    // real: NTSTATUS.STATUS_NOT_FOUND
+        {0x09, {0xFE}, 0xFFFFFFFEULL, 1},
+        {0x09, {0xFF}, 0xFFFFFFFFULL, 1},
+    };
     for (std::int32_t ver : {29, 31, 39}) {
-        // 0xFE = type_max, 0xFF = type_min (previously decode_error in getEnumValues).
-        {
-            const std::uint8_t maxB[] = {0xFE};
-            const std::uint8_t minB[] = {0xFF};
-            json outMax, outMin;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, maxB, 1, outMax));
-            CHECK(outMax["value"].get<std::int64_t>() == 2147483647LL);
-            CHECK(outMax["sentinel"].get<std::string>() == "type_max");
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, minB, 1, outMin));
-            CHECK(outMin["value"].get<std::int64_t>() == -2147483648LL);
-            CHECK(outMin["sentinel"].get<std::string>() == "type_min");
-        }
-        // U4 sentinels: 0xFE -> 4294967295, 0xFF -> 0.
-        {
-            const std::uint8_t maxB[] = {0xFE};
-            const std::uint8_t minB[] = {0xFF};
-            json outMax, outMin;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x09, maxB, 1, outMax));
-            CHECK(outMax["value"].get<std::uint64_t>() == 4294967295ULL);
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x09, minB, 1, outMin));
-            CHECK(outMin["value"].get<std::uint64_t>() == 0ULL);
-        }
-        // 1-byte compressed: 0x00 -> 0, 0x02 -> 1, 0x7F -> -1 (63 - 64).
-        {
-            const std::uint8_t b0[] = {0x00};
-            const std::uint8_t b1[] = {0x02};
-            const std::uint8_t bm1[] = {0x7F};
-            json j0, j1, jm1;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, b0, 1, j0));
-            CHECK(j0["value"].get<std::int64_t>() == 0);
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, b1, 1, j1));
-            CHECK(j1["value"].get<std::int64_t>() == 1);
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, bm1, 1, jm1));
-            CHECK(jm1["value"].get<std::int64_t>() == -1);
-        }
-        // 2-byte compressed: 0x80 0x80 -> enc=0x0080 -> +64.
-        {
-            const std::uint8_t b2[] = {0x80, 0x80};
-            json j2;
-            CHECK(DecodeIl2CppFieldDefaultByTag(ver, 0x08, b2, 2, j2));
-            CHECK(j2["value"].get<std::int64_t>() == 64);
-            CHECK(j2["enc_bytes"].get<std::size_t>() == 2);
-        }
-        // Truncated 2-byte compressed fails cleanly.
-        {
-            const std::uint8_t b2trunc[] = {0x80};
+        for (const auto& c : signedCases) {
             json out;
-            CHECK(!DecodeIl2CppFieldDefaultByTag(ver, 0x08, b2trunc, 1, out));
+            CHECK(decode(ver, c.tag, c.blob, out));
+            CHECK(out["value"].get<std::int64_t>() == c.want);
+            CHECK(out["enc_bytes"].get<std::size_t>() == c.bytes);
         }
+        for (const auto& c : unsignedCases) {
+            json out;
+            CHECK(decode(ver, c.tag, c.blob, out));
+            CHECK(out["value"].get<std::uint64_t>() == c.want);
+            CHECK(out["enc_bytes"].get<std::size_t>() == c.bytes);
+        }
+        // Truncated and undefined forms fail.
+        json out;
+        CHECK(!decode(ver, 0x06, {0x01}, out));
+        CHECK(!decode(ver, 0x08, {}, out));
+        CHECK(!decode(ver, 0x08, {0x80}, out));
+        CHECK(!decode(ver, 0x08, {0xC0, 0x00, 0x00}, out));
+        CHECK(!decode(ver, 0x09, {0xF0, 0x25, 0x02, 0x00}, out));
+        CHECK(!decode(ver, 0x09, {0xE0, 0x00, 0x00, 0x00, 0x00}, out));
+        CHECK(!decode(ver, 0x08, {0xFC}, out));
     }
 
     // ---- Version-independent types: I8, U8, R4 NaN/Inf ----
@@ -317,6 +331,84 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
         CHECK(out["value"].is_null());
         CHECK(out["value_kind"].get<std::string>() == "infinity");
     }
+}
+
+// ============================================================================
+// RPC operands: callMethod char codes, setInstanceField integers, fieldFilter
+// ============================================================================
+void Test_RpcNumericOperands() {
+    using namespace Discrete::ExportHelpers;
+    using nlohmann::json;
+
+    // char: the literals are parsed, so a non-negative one is unsigned as on the wire.
+    std::uint16_t ch = 0;
+    CHECK(ParseJsonCharCode(json::parse("65535"), ch) && ch == 65535);
+    CHECK(ParseJsonCharCode(json::parse("0"), ch) && ch == 0);
+    CHECK(!ParseJsonCharCode(json::parse("70000"), ch));
+    CHECK(!ParseJsonCharCode(json::parse("18446744073709551615"), ch));
+    CHECK(!ParseJsonCharCode(json::parse("-1"), ch));
+    CHECK(!ParseJsonCharCode(json::parse("65.5"), ch));
+
+    // Field writes never truncate or wrap.
+    std::int64_t  i = 0;
+    std::uint64_t u = 0;
+    CHECK(!ParseFieldWriteInt64(json::parse("3.7"), i));
+    CHECK(!ParseFieldWriteInt64(json::parse("1e19"), i));
+    CHECK(!ParseFieldWriteInt64(json::parse("18446744073709551615"), i));
+    CHECK(ParseFieldWriteInt64(json::parse("-9223372036854775808"), i) && i == INT64_MIN);
+    CHECK(ParseFieldWriteInt64(json::parse("5.0"), i) && i == 5);
+    CHECK(ParseFieldWriteInt64(json::parse("true"), i) && i == 1);
+    CHECK(!ParseFieldWriteUInt64(json::parse("-1"), u));
+    CHECK(!ParseFieldWriteUInt64(json::parse("3.7"), u));
+    CHECK(!ParseFieldWriteUInt64(json::parse("1e20"), u));
+    CHECK(ParseFieldWriteUInt64(json::parse("18446744073709551615"), u) && u == UINT64_MAX);
+
+    // fieldFilter compares 64-bit integers exactly.
+    auto eval = [](const char* type, auto value, const char* op, const char* operand) {
+        std::uint8_t bytes[8] = {};
+        std::memcpy(bytes, &value, sizeof(value));
+        if (operand == nullptr) return EvalNumericFieldPredicate(type, bytes, op, nullptr);
+        const json j = json::parse(operand);
+        return EvalNumericFieldPredicate(type, bytes, op, &j);
+    };
+    const std::int64_t ticks = 638000000000000001LL;  // above 2^53
+    CHECK(eval("System.Int64", ticks, "==", "638000000000000001"));
+    CHECK(!eval("System.Int64", ticks, "==", "638000000000000000"));
+    CHECK(eval("System.Int64", ticks, "!=", "638000000000000002"));
+    CHECK(eval("System.Int64", ticks, "==", "\"638000000000000001\""));
+    CHECK(eval("System.Int64", ticks, "<", "638000000000000002"));
+    CHECK(!eval("System.Int64", ticks, "<", "638000000000000001"));
+    CHECK(eval("System.Int64", ticks, "<", "18446744073709551615"));
+    CHECK(eval("System.UInt64", UINT64_MAX, "==", "18446744073709551615"));
+    CHECK(!eval("System.UInt64", UINT64_MAX, "==", "18446744073709551614"));
+    CHECK(!eval("System.UInt64", UINT64_MAX, "==", "-1"));
+    CHECK(eval("System.UInt64", UINT64_MAX, ">", "-1"));
+    CHECK(eval("System.UInt64", UINT64_MAX, "<", "18446744073709551616.0"));
+    CHECK(eval("System.Int64", INT64_MIN, "==", "-9223372036854775808"));
+    CHECK(eval("System.Int64", INT64_MIN, "<", "0"));
+    CHECK(eval("System.Int32", std::int32_t{3}, "<", "3.5"));
+    CHECK(eval("System.Int32", std::int32_t{-3}, ">", "-3.5"));
+    CHECK(!eval("System.Int32", std::int32_t{3}, "==", "3.5"));
+    CHECK(eval("System.Int32", std::int32_t{3}, "==", "3.0"));
+    CHECK(eval("System.Boolean", std::uint8_t{1}, "==", "true"));
+    CHECK(eval("System.SByte", std::int8_t{-5}, "<=", "-5"));
+    CHECK(eval("System.Single", 1.5f, ">=", "1.5"));
+    CHECK(!eval("System.Double", std::nan(""), "==", "0"));
+    CHECK(eval("System.Double", std::nan(""), "!=", "0"));
+    CHECK(eval("System.Int32", std::int32_t{0}, "zero", nullptr));
+    CHECK(eval("System.Int32", std::int32_t{7}, "nonzero", nullptr));
+    CHECK(eval("System.Int32", std::int32_t{0}, "==", nullptr));
+    // Malformed predicates keep the candidate.
+    CHECK(eval("System.Int32", std::int32_t{7}, "==", "\"abc\""));
+    CHECK(eval("Game.Custom", std::int32_t{7}, "==", "1"));
+
+    // String scan limit: above the cap clamps to the cap, not to the default.
+    CHECK(ClampRpcLimit(60000, 5000, 50000) == 50000);
+    CHECK(ClampRpcLimit(0, 5000, 50000) == 5000);
+
+    // A struct wider than the per-element hex dump keeps its real stride.
+    const auto wide = ResolveArrayElementLayout(0, true, true, 5000, false, 0);
+    CHECK(wide.elemSize == 5000 && !wide.isPointer);
 }
 
 // ============================================================================
@@ -2616,6 +2708,27 @@ void Test_CL6_SessionOwnershipAndSharedClasses() {
         CHECK(mgr.End(id2, 44u));
         mgr.DropAll();
     }
+
+    // Value / group sessions outlive a pause of play; the idle window still reaps them.
+    {
+        namespace VS = Discrete::ValueScan;
+        namespace GS = Discrete::GroupScan;
+        auto& vm = VS::SessionManager::Instance();
+        auto& gm = GS::SessionManager::Instance();
+        vm.DropAll();
+        gm.DropAll();
+        vm.Begin(Discrete::Memory::ValueDataType::Int32, {}, 77);
+        gm.Begin({}, {}, 77);
+        const auto now = std::chrono::steady_clock::now();
+        vm.ExpireOldSessions(now + std::chrono::minutes(30));
+        gm.ExpireOldSessions(now + std::chrono::minutes(30));
+        CHECK(vm.GetStats().sessionCount == 1);
+        CHECK(gm.GetStats().sessionCount == 1);
+        vm.ExpireOldSessions(now + VS::SessionManager::kExpirySeconds + std::chrono::minutes(1));
+        gm.ExpireOldSessions(now + GS::SessionManager::kExpirySeconds + std::chrono::minutes(1));
+        CHECK(vm.GetStats().sessionCount == 0);
+        CHECK(gm.GetStats().sessionCount == 0);
+    }
 }
 
 // ============================================================================
@@ -2937,6 +3050,7 @@ int main() {
     Test_CH1_NormalizeFieldOffset();
     Test_CH2_ResolveArrayElementLayout();
     Test_CH3_Il2CppFieldDefaultDecoder();
+    Test_RpcNumericOperands();
     Test_AH2_ScannerExceptionSafety();
     Test_BH1_MonoVtableAlignment();
     Test_AH1_PinnedModuleSurvivesFreeLibrary();

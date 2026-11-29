@@ -14,9 +14,9 @@
 //   queryGroupCandidates -> SessionManager::ViewWith pages the candidate view.
 //   endGroupScan     -> SessionManager::End drops the session immediately.
 //
-// Sessions auto-expire after kExpirySeconds of inactivity (5 min) so a
-// misbehaving client can't leak memory. The manager holds a coarse global mutex
-// (a refine re-reads a bounded candidate set via SafeReadBytes — fast enough).
+// A session dies with the connection that created it (DropForOwner); the
+// kExpirySeconds idle window only catches a client that stays connected and
+// never ends its session.
 #pragma once
 
 #include "Memory.h"
@@ -123,8 +123,13 @@ public:
     // C-L6: Drop all sessions owned by a disconnecting client.
     std::size_t DropForOwner(std::uint64_t ownerClientId);
 
-    // Drop sessions whose lastUse is older than kExpirySeconds.
-    void ExpireOldSessions();
+    // Idle window: long enough that playing between two Next Scans keeps the
+    // candidates.
+    static constexpr std::chrono::seconds kExpirySeconds{3600};
+
+    // Drop sessions whose lastUse is older than kExpirySeconds at `now`.
+    void ExpireOldSessions(std::chrono::steady_clock::time_point now =
+                               std::chrono::steady_clock::now());
 
     // Drop every session — pipe shutdown / DLL unload.
     void DropAll();
@@ -150,8 +155,6 @@ private:
             }
         }
     }
-
-    static constexpr std::chrono::seconds kExpirySeconds{300};
 
     std::mutex                                                  mu_;
     std::unordered_map<std::uint64_t, std::unique_ptr<Session>> sessions_;

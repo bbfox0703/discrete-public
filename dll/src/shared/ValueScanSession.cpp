@@ -65,8 +65,7 @@ std::size_t SessionManager::DropForOwner(std::uint64_t ownerClientId) {
     return dropped;
 }
 
-void SessionManager::ExpireOldSessions() {
-    auto now = std::chrono::steady_clock::now();
+void SessionManager::ExpireOldSessions(std::chrono::steady_clock::time_point now) {
     std::lock_guard<std::mutex> lk(mu_);
     ExpireOldSessionsLocked(now);
 }

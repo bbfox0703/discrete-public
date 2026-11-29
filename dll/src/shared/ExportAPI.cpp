@@ -1097,7 +1097,7 @@ private:
             Snapshot::ClassPayload srow = {
                 {"name",   f.name},
                 {"type",   f.typeName},
-                {"offset", f.offset},
+                {"offset", NormalizeFieldOffset(f.offset)},
             };
             const auto skind = Discrete::ManagedLayout::ClassifyStaticFieldStorage(f.flags, f.offset);
             if (skind != Discrete::ManagedLayout::StaticFieldStorageKind::Regular) {
@@ -3047,16 +3047,23 @@ void RegisterCoreHandlers() {
             }
         }
 
-        constexpr std::size_t kMaxWalkArrayElementSize = 4096u;
+        // A caller-supplied stride is refused rather than clamped when implausible:
+        // a smaller stride would put every element after the first at a wrong address.
+        constexpr std::uint64_t kMaxCallerElementSize = 1u << 20;
+        // Cap on the raw bytes dumped per element, independent of the stride.
+        constexpr std::size_t kMaxElementHexBytes = 4096u;
         const bool hasCallerElemSize =
             args.contains("elementSize") && args["elementSize"].is_number_unsigned();
-        const std::size_t callerElemSize = hasCallerElemSize
-            ? std::min<std::size_t>(args["elementSize"].get<std::size_t>(), kMaxWalkArrayElementSize)
-            : 0u;
+        const std::uint64_t callerElemSizeRaw =
+            hasCallerElemSize ? args["elementSize"].get<std::uint64_t>() : 0u;
+        if (callerElemSizeRaw > kMaxCallerElementSize) {
+            return json{{"error", "'elementSize' out of range"}};
+        }
+        const auto callerElemSize = static_cast<std::size_t>(callerElemSizeRaw);
         const auto elemLayout = Discrete::ExportHelpers::ResolveArrayElementLayout(
             knownPrimSize, elemClassResolved, elemIsValueType, classValueSize,
             hasCallerElemSize, callerElemSize);
-        const std::size_t elemSize  = std::min<std::size_t>(elemLayout.elemSize, kMaxWalkArrayElementSize);
+        const std::size_t elemSize  = elemLayout.elemSize;
         const bool        isPointer = elemLayout.isPointer;
 
         // Read array header — bounds (validate SZARRAY) + max_length. Both
@@ -3103,11 +3110,13 @@ void RegisterCoreHandlers() {
                     e[kv.key()] = kv.value();
             } else {
                 // Caller gave us a struct width but no name — return raw bytes.
-                std::vector<std::uint8_t> buf(elemSize);
-                if (rd(slotAddr, buf.data(), elemSize))
+                std::vector<std::uint8_t> buf(std::min(elemSize, kMaxElementHexBytes));
+                if (rd(slotAddr, buf.data(), buf.size())) {
                     e["hex"] = bytesToHex(buf.data(), buf.size());
-                else
+                    if (buf.size() < elemSize) e["hex_truncated"] = true;
+                } else {
                     e["error"] = "unreadable";
+                }
             }
             elements.push_back(std::move(e));
         }
@@ -3430,29 +3439,11 @@ void RegisterCoreHandlers() {
         std::uint8_t buf[8] = {0};
         std::size_t size = 0;
 
-        auto asI64 = [&](std::int64_t& out) -> bool {
-            if (jv.is_number_integer())      { out = jv.get<std::int64_t>(); return true; }
-            if (jv.is_number_unsigned())     { out = static_cast<std::int64_t>(jv.get<std::uint64_t>()); return true; }
-            if (jv.is_number_float())        { out = static_cast<std::int64_t>(jv.get<double>()); return true; }
-            if (jv.is_boolean())             { out = jv.get<bool>() ? 1 : 0; return true; }
-            return false;
+        auto asI64 = [&](std::int64_t& out) {
+            return Discrete::ExportHelpers::ParseFieldWriteInt64(jv, out);
         };
-        auto asU64 = [&](std::uint64_t& out) -> bool {
-            if (jv.is_number_unsigned())     { out = jv.get<std::uint64_t>(); return true; }
-            if (jv.is_number_integer()) {
-                const std::int64_t iv = jv.get<std::int64_t>();
-                if (iv < 0) return false;  // C-L5: reject negative values for unsigned fields
-                out = static_cast<std::uint64_t>(iv);
-                return true;
-            }
-            if (jv.is_number_float()) {
-                const double dv = jv.get<double>();
-                if (!std::isfinite(dv) || dv < 0.0) return false;
-                out = static_cast<std::uint64_t>(dv);
-                return true;
-            }
-            if (jv.is_boolean())             { out = jv.get<bool>() ? 1 : 0; return true; }
-            return false;
+        auto asU64 = [&](std::uint64_t& out) {
+            return Discrete::ExportHelpers::ParseFieldWriteUInt64(jv, out);
         };
 
         if (ty == "bool" || ty == "boolean" || ty == "System.Boolean") {
@@ -3464,18 +3455,18 @@ void RegisterCoreHandlers() {
             buf[0] = v; size = 1;
         } else if (ty == "sbyte" || ty == "int8" || ty == "System.SByte") {
             std::int64_t v = 0;
-            if (!asI64(v)) return json{{"error", "'value' not a number"}};
+            if (!asI64(v)) return json{{"error", "'value' not a whole number in range"}};
             if (v < INT8_MIN || v > INT8_MAX) return json{{"error", "'value' out of range for int8"}};
             std::int8_t w = static_cast<std::int8_t>(v);
             std::memcpy(buf, &w, 1); size = 1;
         } else if (ty == "byte" || ty == "uint8" || ty == "System.Byte") {
             std::uint64_t v = 0;
-            if (!asU64(v)) return json{{"error", "'value' not a number"}};
+            if (!asU64(v)) return json{{"error", "'value' not a whole number in range"}};
             if (v > UINT8_MAX) return json{{"error", "'value' out of range for uint8"}};
             buf[0] = static_cast<std::uint8_t>(v); size = 1;
         } else if (ty == "int16" || ty == "short" || ty == "System.Int16") {
             std::int64_t v = 0;
-            if (!asI64(v)) return json{{"error", "'value' not a number"}};
+            if (!asI64(v)) return json{{"error", "'value' not a whole number in range"}};
             if (v < INT16_MIN || v > INT16_MAX) return json{{"error", "'value' out of range for int16"}};
             std::int16_t w = static_cast<std::int16_t>(v);
             std::memcpy(buf, &w, 2); size = 2;
@@ -3494,30 +3485,30 @@ void RegisterCoreHandlers() {
                     return json{{"error", "'value' not a char or number"}};
                 }
             } else if (!asU64(v)) {
-                return json{{"error", "'value' not a number"}};
+                return json{{"error", "'value' not a whole number in range"}};
             }
             if (v > UINT16_MAX) return json{{"error", "'value' out of range for uint16"}};
             std::uint16_t w = static_cast<std::uint16_t>(v);
             std::memcpy(buf, &w, 2); size = 2;
         } else if (ty == "int32" || ty == "int" || ty == "System.Int32") {
             std::int64_t v = 0;
-            if (!asI64(v)) return json{{"error", "'value' not a number"}};
+            if (!asI64(v)) return json{{"error", "'value' not a whole number in range"}};
             if (v < INT32_MIN || v > INT32_MAX) return json{{"error", "'value' out of range for int32"}};
             std::int32_t w = static_cast<std::int32_t>(v);
             std::memcpy(buf, &w, 4); size = 4;
         } else if (ty == "uint32" || ty == "uint" || ty == "System.UInt32") {
             std::uint64_t v = 0;
-            if (!asU64(v)) return json{{"error", "'value' not a number"}};
+            if (!asU64(v)) return json{{"error", "'value' not a whole number in range"}};
             if (v > UINT32_MAX) return json{{"error", "'value' out of range for uint32"}};
             std::uint32_t w = static_cast<std::uint32_t>(v);
             std::memcpy(buf, &w, 4); size = 4;
         } else if (ty == "int64" || ty == "long" || ty == "System.Int64") {
             std::int64_t v = 0;
-            if (!asI64(v)) return json{{"error", "'value' not a number"}};
+            if (!asI64(v)) return json{{"error", "'value' not a whole number in range"}};
             std::memcpy(buf, &v, 8); size = 8;
         } else if (ty == "uint64" || ty == "ulong" || ty == "System.UInt64") {
             std::uint64_t v = 0;
-            if (!asU64(v)) return json{{"error", "'value' not a number"}};
+            if (!asU64(v)) return json{{"error", "'value' not a whole number in range"}};
             std::memcpy(buf, &v, 8); size = 8;
         } else if (ty == "float" || ty == "single" || ty == "System.Single") {
             if (!jv.is_number()) return json{{"error", "'value' not a number"}};
@@ -3584,10 +3575,11 @@ void RegisterCoreHandlers() {
     // filtered query may return far fewer than `limit`. Raise `limit` if the
     // target can sit past the first `limit` raw hits.
     auto evalPredicate = [](std::uintptr_t base, const json& p) -> bool {
-        if (!p.is_object() || !p.contains("offset") || !p["offset"].is_number()) {
+        std::uint64_t off = 0;
+        if (!p.is_object() || !p.contains("offset") || !p["offset"].is_number() ||
+            !Discrete::ExportHelpers::ParseStrictJsonUInt64(p["offset"], off)) {
             return true;  // malformed predicate → don't drop the candidate
         }
-        std::uint64_t off = p["offset"].get<std::uint64_t>();
         if (off > (1u << 24)) return false;  // implausible offset
         std::uintptr_t addr = base + static_cast<std::uintptr_t>(off);
         const std::string type = p.value("type", std::string{"System.Int32"});
@@ -3636,7 +3628,7 @@ void RegisterCoreHandlers() {
                     try { want = std::stoull(pos != std::string::npos ? hv.substr(pos + 2) : hv, nullptr, 16); }
                     catch (...) { want = 0; }
                 } else if (p["value"].is_number()) {
-                    want = p["value"].get<std::uint64_t>();
+                    (void)Discrete::ExportHelpers::ParseStrictJsonUInt64(p["value"], want);
                 }
             }
             if (op == "==")  return v == want;
@@ -3645,34 +3637,13 @@ void RegisterCoreHandlers() {
             return v != 0;  // nonnull / nonzero / default
         }
 
-        // --- numeric: read as declared type into a double -------------------
-        double d = 0.0; bool ok = false;
-        if      (type == "System.Boolean" || type == "System.Byte") { std::uint8_t  v = 0; ok = rd(addr, &v, 1); d = v; }
-        else if (type == "System.SByte")                            { std::int8_t   v = 0; ok = rd(addr, &v, 1); d = v; }
-        else if (type == "System.Int16")                            { std::int16_t  v = 0; ok = rd(addr, &v, 2); d = v; }
-        else if (type == "System.UInt16" || type == "System.Char")  { std::uint16_t v = 0; ok = rd(addr, &v, 2); d = v; }
-        else if (type == "System.Int32")                            { std::int32_t  v = 0; ok = rd(addr, &v, 4); d = v; }
-        else if (type == "System.UInt32")                           { std::uint32_t v = 0; ok = rd(addr, &v, 4); d = static_cast<double>(v); }
-        else if (type == "System.Int64")                            { std::int64_t  v = 0; ok = rd(addr, &v, 8); d = static_cast<double>(v); }
-        else if (type == "System.UInt64")                           { std::uint64_t v = 0; ok = rd(addr, &v, 8); d = static_cast<double>(v); }
-        else if (type == "System.Single")                           { float         v = 0; ok = rd(addr, &v, 4); d = v; }
-        else if (type == "System.Double")                           { double        v = 0; ok = rd(addr, &v, 8); d = v; }
-        else { return true; }  // unknown type → don't drop
-        if (!ok) return false;
-
-        double want = 0.0;
-        if (hasVal) {
-            if      (p["value"].is_boolean()) want = p["value"].get<bool>() ? 1.0 : 0.0;
-            else if (p["value"].is_number())  want = p["value"].get<double>();
-        }
-        if (op == "==")      return d == want;
-        if (op == "!=")      return d != want;
-        if (op == "<")       return d <  want;
-        if (op == "<=")      return d <= want;
-        if (op == ">")       return d >  want;
-        if (op == ">=")      return d >= want;
-        if (op == "zero")    return d == 0.0;
-        return d != 0.0;  // nonzero / default
+        // --- numeric ----------------------------------------------------------
+        const std::size_t width = Discrete::ExportHelpers::KnownPrimitiveElementSize(type);
+        if (width == 0) return true;  // unknown type → don't drop
+        std::uint8_t bytes[8] = {};
+        if (!rd(addr, bytes, width)) return false;
+        return Discrete::ExportHelpers::EvalNumericFieldPredicate(
+            type, bytes, op, hasVal ? &p["value"] : nullptr);
     };
 
     // `refOffsets` = byte offsets of this class's MANAGED reference-typed
@@ -4585,7 +4556,7 @@ void RegisterCoreHandlers() {
                     statics.push_back(Snapshot::ClassPayload{
                         {"name",   f.name},
                         {"type",   f.typeName},
-                        {"offset", f.offset},
+                        {"offset", NormalizeFieldOffset(f.offset)},
                         {"error",  "static_value_skipped_mono"},
                     });
                 }
@@ -5624,7 +5595,7 @@ void RegisterCoreHandlers() {
     //     field, and emits matches inline. Orders of magnitude faster
     //     because we never touch non-managed memory.
     PipeServer::RegisterHandler(MagicStrings::CmdScanFieldValue,
-        [resolveClassFromArgs, formatHex, decodeField](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, decodeField, filterMatches](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         // Value Search "Parallel" toggle (default on) — see beginValueScan. cap=1
         // forces single-thread scanning; Mono worker threads only read memory.
@@ -5673,8 +5644,8 @@ void RegisterCoreHandlers() {
             sreq.encoding  = enc;
             sreq.matchMode = mm;
             sreq.needle    = std::move(needleBytes);
-            sreq.limit     = static_cast<std::size_t>(args.value("limit", 5000));
-            if (sreq.limit == 0 || sreq.limit > 50000) sreq.limit = 5000;
+            sreq.limit     = Discrete::ExportHelpers::ClampRpcLimit(
+                args.value("limit", std::int64_t{5000}), 5000, 50000);
 
             std::size_t maxBackwardScan = static_cast<std::size_t>(args.value("maxBackwardScan", 16384));
             if (maxBackwardScan > 16384) maxBackwardScan = 16384;
@@ -5818,8 +5789,13 @@ void RegisterCoreHandlers() {
             // Enumerate live instances (cap at limit * 4 — most fields won't
             // match, but we don't want to scan more than necessary).
             const std::size_t instanceLimit = std::min<std::size_t>(req.limit * 4, 4096);
+            // The same instance set as findInstances / listFieldValuesAcrossInstances.
             auto matches = Memory::ScanForPointer(
-                reinterpret_cast<std::uintptr_t>(vtable), instanceLimit, nullptr);
+                reinterpret_cast<std::uintptr_t>(vtable), instanceLimit, nullptr, 0, 0,
+                args.value("skipMapped", true));
+            if (ScanCancel::IsCancelRequested())
+                return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
+            (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, {}, {});
 
             // For each instance, walk declared fields of matching type and
             // SafeRead+compare each field value. ReadClassInfo gives us the
@@ -7099,14 +7075,12 @@ void RegisterCoreHandlers() {
                               return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid UTF-8 char"}};
                           }
                           out.u64 = ch;
-                      } else if (a["value"].is_number_unsigned()) {
-                          out.u64 = a["value"].get<std::uint64_t>();
-                      } else if (a["value"].is_number_integer()) {
-                          const std::int64_t iv = a["value"].get<std::int64_t>();
-                          if (iv < 0 || iv > 0xFFFF) {
-                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value out of range for char"}};
+                      } else {
+                          std::uint16_t ch = 0;
+                          if (!Discrete::ExportHelpers::ParseJsonCharCode(a["value"], ch)) {
+                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a char code (0-65535)"}};
                           }
-                          out.u64 = static_cast<std::uint64_t>(iv);
+                          out.u64 = ch;
                       }
                   }
               }
@@ -8770,16 +8744,12 @@ void RegisterCoreHandlers() {
                     {"raw_hex_first16", hex},
                     {"raw_size", def->data.size()},
                 };
-                // String decode is metadata-only; doesn't need the runtime types[] table.
-                if (auto s = mp.TryDecodeStringDefault(def->dataIndex)) {
-                    defaultJson["decoded_string"] = *s;
-                }
-                // Type-aware numeric / float / bool decode (Phase 5 segment 2d
-                // follow-up): lookup the FieldDefault's runtime type tag via
-                // MetadataRegistration and decode the blob accordingly.
+                // Type-aware numeric / float / bool decode, by the FieldDefault's
+                // runtime type tag.
+                constexpr std::uint8_t kTagString = 0x0E;
+                std::uint8_t tag = 0;
                 if (regOk && !def->data.empty()) {
-                    std::uint8_t tag =
-                        IL2CPP::MetadataRegistration::GetTypeTag(def->typeIndex);
+                    tag = IL2CPP::MetadataRegistration::GetTypeTag(def->typeIndex);
                     if (tag != 0) {
                         defaultJson["type_tag"] = tag;
                         json decoded;
@@ -8792,6 +8762,13 @@ void RegisterCoreHandlers() {
                                 defaultJson[kv.key()] = kv.value();
                             }
                         }
+                    }
+                }
+                // The string decoder guesses from the bytes, so it runs only when the
+                // tag says string or is unknown.
+                if (tag == 0 || tag == kTagString) {
+                    if (auto s = mp.TryDecodeStringDefault(def->dataIndex)) {
+                        defaultJson["decoded_string"] = *s;
                     }
                 }
                 entry["default"] = std::move(defaultJson);
@@ -9091,7 +9068,7 @@ void RegisterCoreHandlers() {
     //   * `vtable` is not emitted (IL2CPP doesn't separate it).
     //   * AOT means JIT-compile is not needed; all field offsets are static.
     PipeServer::RegisterHandler(MagicStrings::CmdScanFieldValue,
-        [resolveClassFromArgs, formatHex](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, computeArenaExclude, filterMatches](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         // Cancellable for the same reason as the Mono twin: this sweeps the whole
         // heap and builds a ReverseLookupIndex, and without a Scope
@@ -9126,8 +9103,8 @@ void RegisterCoreHandlers() {
             sreq.encoding  = enc;
             sreq.matchMode = mm;
             sreq.needle    = std::move(needleBytes);
-            sreq.limit     = static_cast<std::size_t>(args.value("limit", 5000));
-            if (sreq.limit == 0 || sreq.limit > 50000) sreq.limit = 5000;
+            sreq.limit     = Discrete::ExportHelpers::ClampRpcLimit(
+                args.value("limit", std::int64_t{5000}), 5000, 50000);
 
             std::size_t maxBackwardScan = static_cast<std::size_t>(args.value("maxBackwardScan", 16384));
             if (maxBackwardScan > 16384) maxBackwardScan = 16384;
@@ -9291,8 +9268,17 @@ void RegisterCoreHandlers() {
             if (domain == nullptr) return json{{"error", "no il2cpp domain"}};
 
             const std::size_t instanceLimit = std::min<std::size_t>(req.limit * 4, 4096);
+            // The same instance set as findInstances / listFieldValuesAcrossInstances:
+            // without the metadata-arena exclusion the arena's class pointers fill the
+            // hit budget and no real instance is read.
+            std::uintptr_t exLow = 0, exHigh = 0;
+            computeArenaExclude(args.value("excludeArena", true), exLow, exHigh);
             auto matches = Memory::ScanForPointer(
-                reinterpret_cast<std::uintptr_t>(k), instanceLimit, nullptr);
+                reinterpret_cast<std::uintptr_t>(k), instanceLimit, nullptr, exLow, exHigh,
+                args.value("skipMapped", true));
+            if (ScanCancel::IsCancelRequested())
+                return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
+            (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, {}, {});
 
             // ReadClassInfo creates its own ThreadAttachGuard. Nesting an
             // outer guard here triggers the IL2CPP analog of the Phase
@@ -10048,19 +10034,9 @@ void RegisterCoreHandlers() {
         };
     });
 
-    // Phase 5 segment 2d + Phase 6 segment D — getEnumValues (IL2CPP).
-    // Type-aware decode: detects the enum's underlying integer width from
-    // the runtime `value__` field, then decodes each FieldDefault blob using
-    // the matching IL2CPP encoding rules (verified against Unity's IL2CPP
-    // FieldDefaultValueWriter — encoded form depends on type):
-    //   I1/U1/I2/U2/I4/U4 → ECMA-335 §II.23.2 compressed signed int, then
-    //                       sign-extended / clamped to the target width.
-    //   I8/U8             → 8 bytes raw little-endian.
-    //   R4 / R8           → 4 / 8 bytes raw little-endian (float / double).
-    //   Boolean           → 1 byte (0 / 1).
-    //   Char              → 2 bytes raw little-endian (UTF-16 code unit).
-    // Full Il2CppMetadataRegistration AOB scan (so non-enum const literals
-    // can also be type-aware) is still pending — see plan.md.
+    // getEnumValues (IL2CPP): the enum's underlying integer type comes from the
+    // runtime `value__` field, and each member's FieldDefault blob from
+    // global-metadata.dat is decoded with that type.
     PipeServer::RegisterHandler(MagicStrings::CmdGetEnumValues,
         [resolveClassFromArgs](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
@@ -10386,14 +10362,12 @@ void RegisterCoreHandlers() {
                               return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid UTF-8 char"}};
                           }
                           out.u64 = ch;
-                      } else if (a["value"].is_number_unsigned()) {
-                          out.u64 = a["value"].get<std::uint64_t>();
-                      } else if (a["value"].is_number_integer()) {
-                          const std::int64_t iv = a["value"].get<std::int64_t>();
-                          if (iv < 0 || iv > 0xFFFF) {
-                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value out of range for char"}};
+                      } else {
+                          std::uint16_t ch = 0;
+                          if (!Discrete::ExportHelpers::ParseJsonCharCode(a["value"], ch)) {
+                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a char code (0-65535)"}};
                           }
-                          out.u64 = static_cast<std::uint64_t>(iv);
+                          out.u64 = ch;
                       }
                   }
               }

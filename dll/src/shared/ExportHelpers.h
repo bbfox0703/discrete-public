@@ -43,7 +43,7 @@ struct ArrayElementLayout {
     bool        isPointer = false;
 };
 
-// Resolve the slot stride and pointer classification for `walkArray` (C-H2).
+// Resolve the slot stride and pointer classification for `walkArray`.
 // Value-type elements sit inline in the SZARRAY payload (stride = class_value_size
 // or known primitive width); reference-type elements are ALWAYS pointer-sized
 // slots (kPointerSize: 4 on x86, 8 on x64), never class_value_size.
@@ -81,42 +81,63 @@ inline ArrayElementLayout ResolveArrayElementLayout(
     return ArrayElementLayout{elemSize, isPointer};
 }
 
-// Shared IL2CPP FieldDefault blob decoder (C-H3): used by both
-// `il2cppGetMetadataTypeFields` and `getEnumValues` so the two handlers never
-// drift on metadata-version integer encoding or v29+ min/max sentinels.
-//
-// Per-version integer encoding (<=32-bit I1..U4):
-//   * v24 / v27 (Unity 2018-2020): raw little-endian, exactly sizeof(T) bytes.
-//   * v29+ (Unity 2021+): 0xFE (type_max) / 0xFF (type_min) sentinels plus
-//     ECMA-335 §II.23.2 compressed signed int (1/2/4 bytes).
-// I8 / U8 / R4 / R8 / Boolean / Char are raw little-endian across all versions.
-inline bool DecodeCompressedSignedInt(const std::uint8_t* p, std::size_t avail,
-                                      std::int64_t& outValue,
-                                      std::size_t&  outBytes) noexcept {
+// libil2cpp's ReadCompressedUInt32 (utils/MemoryRead.cpp). The 1/2/4-byte forms
+// follow ECMA-335 II.23.2; 0xF0 is followed by a raw little-endian uint32, and
+// 0xFE / 0xFF stand for UINT32_MAX - 1 / UINT32_MAX. False when the lead byte is
+// not a defined form or the encoded bytes run past `avail`.
+inline bool ReadCompressedUInt32(const std::uint8_t* p, std::size_t avail,
+                                 std::uint32_t& outValue,
+                                 std::size_t&   outBytes) noexcept {
     if (avail < 1) return false;
-    std::uint8_t b0 = p[0];
-    std::uint32_t enc = 0;
-    std::size_t w = 0;
-    std::int64_t bias = 0;
+    const std::uint8_t b0 = p[0];
     if ((b0 & 0x80u) == 0u) {
-        enc = b0; w = 1; bias = 0x40;
-    } else if ((b0 & 0xC0u) == 0x80u) {
-        if (avail < 2) return false;
-        enc = (static_cast<std::uint32_t>(b0 & 0x3Fu) << 8) | p[1];
-        w = 2; bias = 0x2000;
-    } else if ((b0 & 0xE0u) == 0xC0u) {
-        if (avail < 4) return false;
-        enc = (static_cast<std::uint32_t>(b0 & 0x1Fu) << 24)
-            | (static_cast<std::uint32_t>(p[1])       << 16)
-            | (static_cast<std::uint32_t>(p[2])       <<  8)
-            |  static_cast<std::uint32_t>(p[3]);
-        w = 4; bias = 0x10000000;
-    } else {
-        return false;  // 0xE0..0xFF reserved (0xFE/0xFF handled as sentinels)
+        outValue = b0;
+        outBytes = 1;
+        return true;
     }
-    std::int64_t mag = static_cast<std::int64_t>(enc >> 1);
-    outValue = (enc & 1u) ? (mag - bias) : mag;
-    outBytes = w;
+    if ((b0 & 0xC0u) == 0x80u) {
+        if (avail < 2) return false;
+        outValue = (static_cast<std::uint32_t>(b0 & 0x3Fu) << 8) | p[1];
+        outBytes = 2;
+        return true;
+    }
+    if ((b0 & 0xE0u) == 0xC0u) {
+        if (avail < 4) return false;
+        outValue = (static_cast<std::uint32_t>(b0 & 0x1Fu) << 24)
+                 | (static_cast<std::uint32_t>(p[1])       << 16)
+                 | (static_cast<std::uint32_t>(p[2])       <<  8)
+                 |  static_cast<std::uint32_t>(p[3]);
+        outBytes = 4;
+        return true;
+    }
+    if (b0 == 0xF0u) {
+        if (avail < 5) return false;
+        std::memcpy(&outValue, p + 1, 4);
+        outBytes = 5;
+        return true;
+    }
+    if (b0 == 0xFEu || b0 == 0xFFu) {
+        outValue = b0 == 0xFEu ? 0xFFFFFFFEu : 0xFFFFFFFFu;
+        outBytes = 1;
+        return true;
+    }
+    return false;
+}
+
+// libil2cpp's ReadCompressedInt32: the unsigned form with the sign in bit 0
+// (n >= 0 as 2n, n < 0 as -2n - 1), and UINT32_MAX for INT32_MIN. This is not
+// ECMA-335's compressed signed integer, which rotates the sign bit instead.
+inline bool ReadCompressedInt32(const std::uint8_t* p, std::size_t avail,
+                                std::int32_t& outValue,
+                                std::size_t&  outBytes) noexcept {
+    std::uint32_t enc = 0;
+    if (!ReadCompressedUInt32(p, avail, enc, outBytes)) return false;
+    if (enc == 0xFFFFFFFFu) {
+        outValue = (std::numeric_limits<std::int32_t>::min)();
+    } else {
+        const auto mag = static_cast<std::int32_t>(enc >> 1);
+        outValue = (enc & 1u) != 0u ? -mag - 1 : mag;
+    }
     return true;
 }
 
@@ -136,47 +157,30 @@ inline std::uint8_t ClrTypeNameToIl2CppTag(const std::string& typeName) noexcept
     return 0;
 }
 
+// Decode an IL2CPP field-default blob by its type tag, as libil2cpp's
+// BlobReader::GetConstantValueFromBlob does. From metadata v28 on I4 and U4 are
+// compressed; before that, and for every other numeric tag in every version, the
+// blob is the raw little-endian value. False when the blob does not hold a whole
+// value or the tag is not numeric.
 inline bool DecodeIl2CppFieldDefaultByTag(std::int32_t metadataVersion,
                                           std::uint8_t tag,
                                           const std::uint8_t* p,
                                           std::size_t avail,
                                           nlohmann::json& out) {
-    const bool useRawLE = (metadataVersion <= 27);
-    auto cmp = [&](auto&& cast1, auto&& cast2,
-                   std::int64_t maxVal, std::int64_t minVal,
-                   std::size_t typeSize) -> bool {
-        if (useRawLE) {
-            if (avail < typeSize) return false;
-            std::int64_t raw = 0;
-            std::memcpy(&raw, p, typeSize);
-            out["value"] = cast2(cast1(raw));
-            out["enc_bytes"] = typeSize;
-            out["encoding"] = "raw_le";
-            return true;
-        }
-        if (avail >= 1) {
-            if (p[0] == 0xFE) {
-                out["value"] = cast2(cast1(maxVal));
-                out["enc_bytes"] = 1;
-                out["sentinel"] = "type_max";
-                out["encoding"] = "sentinel_compressed";
-                return true;
-            }
-            if (p[0] == 0xFF) {
-                out["value"] = cast2(cast1(minVal));
-                out["enc_bytes"] = 1;
-                out["sentinel"] = "type_min";
-                out["encoding"] = "sentinel_compressed";
-                return true;
-            }
-        }
-        std::int64_t raw = 0;
-        std::size_t w = 0;
-        if (!DecodeCompressedSignedInt(p, avail, raw, w)) return false;
-        out["value"] = cast2(cast1(raw));
-        out["enc_bytes"] = w;
-        out["encoding"] = "sentinel_compressed";
+    constexpr std::int32_t kFirstCompressedIntVersion = 28;
+    const bool compressed32 = metadataVersion >= kFirstCompressedIntVersion;
+    auto put = [&](auto value, std::size_t bytes, const char* encoding) {
+        out["value"]     = value;
+        out["enc_bytes"] = bytes;
+        out["encoding"]  = encoding;
         return true;
+    };
+    auto putRaw = [&](auto typed) {
+        if (avail < sizeof(typed)) return false;
+        std::memcpy(&typed, p, sizeof(typed));
+        using Wide = std::conditional_t<std::is_signed_v<decltype(typed)>,
+                                        std::int64_t, std::uint64_t>;
+        return put(static_cast<Wide>(typed), sizeof(typed), "raw_le");
     };
     switch (tag) {
         case 0x02:  // Boolean
@@ -193,30 +197,26 @@ inline bool DecodeIl2CppFieldDefaultByTag(std::int32_t metadataVersion,
                 out["enc_bytes"] = 2;
             }
             return true;
-        case 0x04:  // I1
-            return cmp([](std::int64_t x){ return static_cast<std::int8_t>(x); },
-                       [](std::int8_t x){ return static_cast<std::int64_t>(x); },
-                       0x7F, -0x80, 1);
-        case 0x05:  // U1
-            return cmp([](std::int64_t x){ return static_cast<std::uint8_t>(x); },
-                       [](std::uint8_t x){ return static_cast<std::uint64_t>(x); },
-                       0xFF, 0, 1);
-        case 0x06:  // I2
-            return cmp([](std::int64_t x){ return static_cast<std::int16_t>(x); },
-                       [](std::int16_t x){ return static_cast<std::int64_t>(x); },
-                       0x7FFF, -0x8000, 2);
-        case 0x07:  // U2
-            return cmp([](std::int64_t x){ return static_cast<std::uint16_t>(x); },
-                       [](std::uint16_t x){ return static_cast<std::uint64_t>(x); },
-                       0xFFFF, 0, 2);
+        case 0x04: return putRaw(std::int8_t{});    // I1
+        case 0x05: return putRaw(std::uint8_t{});   // U1
+        case 0x06: return putRaw(std::int16_t{});   // I2
+        case 0x07: return putRaw(std::uint16_t{});  // U2
         case 0x08:  // I4
-            return cmp([](std::int64_t x){ return static_cast<std::int32_t>(x); },
-                       [](std::int32_t x){ return static_cast<std::int64_t>(x); },
-                       0x7FFFFFFFLL, -0x80000000LL, 4);
+            if (!compressed32) return putRaw(std::int32_t{});
+            {
+                std::int32_t v = 0;
+                std::size_t  w = 0;
+                return ReadCompressedInt32(p, avail, v, w) &&
+                       put(static_cast<std::int64_t>(v), w, "compressed");
+            }
         case 0x09:  // U4
-            return cmp([](std::int64_t x){ return static_cast<std::uint32_t>(x); },
-                       [](std::uint32_t x){ return static_cast<std::uint64_t>(x); },
-                       0xFFFFFFFFLL, 0, 4);
+            if (!compressed32) return putRaw(std::uint32_t{});
+            {
+                std::uint32_t v = 0;
+                std::size_t   w = 0;
+                return ReadCompressedUInt32(p, avail, v, w) &&
+                       put(static_cast<std::uint64_t>(v), w, "compressed");
+            }
         case 0x0A:  // I8
             if (avail < 8) return false;
             {
@@ -449,9 +449,94 @@ inline bool ParseStrictJsonDouble(const nlohmann::json& v, double& out) noexcept
     return false;
 }
 
-// C-M4: Exact snapshot array-element layout resolution.
-// Eliminates guessing pointer stride for struct/enum arrays and guarantees
-// Layer-B reference capturers are NEVER invoked on value-type slot bytes.
+// A callMethod `char` operand given as a JSON integer: one UTF-16 code unit.
+// nlohmann stores a non-negative literal as unsigned, so both integer kinds are
+// range-checked here.
+inline bool ParseJsonCharCode(const nlohmann::json& v, std::uint16_t& out) noexcept {
+    if (!v.is_number_integer()) return false;
+    std::uint64_t code = 0;
+    if (!ParseStrictJsonUInt64(v, code) || code > 0xFFFFu) return false;
+    out = static_cast<std::uint16_t>(code);
+    return true;
+}
+
+// Integer operands of setInstanceField: a JSON integer, an integral float in
+// range, a decimal / 0x string, or a boolean as 0 / 1. A fractional or
+// out-of-range value is refused instead of being truncated.
+inline bool ParseFieldWriteInt64(const nlohmann::json& v, std::int64_t& out) noexcept {
+    if (v.is_boolean()) { out = v.get<bool>() ? 1 : 0; return true; }
+    return ParseStrictJsonInt64(v, out);
+}
+
+inline bool ParseFieldWriteUInt64(const nlohmann::json& v, std::uint64_t& out) noexcept {
+    if (v.is_boolean()) { out = v.get<bool>() ? 1u : 0u; return true; }
+    return ParseStrictJsonUInt64(v, out);
+}
+
+// Three-way compare of an integer against a double without rounding the integer.
+inline int CompareIntToDouble(std::int64_t v, double w) noexcept {
+    if (w >= 9223372036854775808.0) return -1;
+    if (w < -9223372036854775808.0) return 1;
+    const double t  = std::trunc(w);
+    const auto   ti = static_cast<std::int64_t>(t);
+    if (v != ti) return v < ti ? -1 : 1;
+    return w > t ? -1 : (w < t ? 1 : 0);
+}
+
+inline int CompareIntToDouble(std::uint64_t v, double w) noexcept {
+    if (w >= 18446744073709551616.0) return -1;
+    if (w < 0.0) return 1;
+    const double t  = std::trunc(w);
+    const auto   ti = static_cast<std::uint64_t>(t);
+    if (v != ti) return v < ti ? -1 : 1;
+    return w > t ? -1 : 0;
+}
+
+inline int CompareInts(std::int64_t v, std::int64_t w) noexcept { return v < w ? -1 : (v > w ? 1 : 0); }
+inline int CompareInts(std::uint64_t v, std::uint64_t w) noexcept { return v < w ? -1 : (v > w ? 1 : 0); }
+inline int CompareInts(std::int64_t v, std::uint64_t w) noexcept {
+    return v < 0 ? -1 : CompareInts(static_cast<std::uint64_t>(v), w);
+}
+inline int CompareInts(std::uint64_t v, std::int64_t w) noexcept {
+    return w < 0 ? 1 : CompareInts(v, static_cast<std::uint64_t>(w));
+}
+
+// Three-way compare of a field value (std::int64_t, std::uint64_t or double)
+// against a JSON operand: integers compare exactly, anything involving a
+// floating-point side compares as double. False when the operand is not numeric.
+template <typename T>
+inline bool CompareToJsonOperand(T v, const nlohmann::json& operand, int& cmp) noexcept {
+    auto asDouble = [&](double w) {
+        if (!std::isfinite(w)) return false;
+        if constexpr (std::is_same_v<T, double>) {
+            if (std::isnan(v)) return false;
+            cmp = v < w ? -1 : (v > w ? 1 : 0);
+        } else {
+            cmp = CompareIntToDouble(v, w);
+        }
+        return true;
+    };
+    auto asInt = [&](auto w) {
+        if constexpr (std::is_same_v<T, double>) return asDouble(static_cast<double>(w));
+        else { cmp = CompareInts(v, w); return true; }
+    };
+    if (operand.is_boolean())         return asInt(std::int64_t{operand.get<bool>() ? 1 : 0});
+    if (operand.is_number_unsigned()) return asInt(operand.get<std::uint64_t>());
+    if (operand.is_number_integer())  return asInt(operand.get<std::int64_t>());
+    if (operand.is_string()) {
+        const auto& s = operand.get_ref<const std::string&>();
+        std::int64_t  si = 0;
+        std::uint64_t ui = 0;
+        if (ParseStrictInt64FromString(s, si))  return asInt(si);
+        if (ParseStrictUInt64FromString(s, ui)) return asInt(ui);
+    }
+    double w = 0.0;
+    return ParseStrictJsonDouble(operand, w) && asDouble(w);
+}
+
+// Exact snapshot array-element layout resolution: no guessed pointer stride for
+// struct/enum arrays, so the reference capturers never run on value-type slot
+// bytes.
 inline constexpr std::size_t kMaxSnapshotArrayElemSize = 4096;
 
 inline std::size_t KnownPrimitiveElementSize(
@@ -463,6 +548,51 @@ inline std::size_t KnownPrimitiveElementSize(
     if (typeName == "System.Int64"   || typeName == "System.UInt64" || typeName == "System.Double") return 8;
     if (typeName == "System.IntPtr"  || typeName == "System.UIntPtr") return pointerSize;
     return 0;
+}
+
+// A findInstances `fieldFilter` predicate on a numeric field whose raw
+// little-endian bytes are `bytes` (KnownPrimitiveElementSize(type) of them).
+// `operand` is null when the predicate has no `value`, which compares against 0.
+// An unknown type or a non-numeric operand keeps the candidate.
+inline bool EvalNumericFieldPredicate(std::string_view type, const std::uint8_t* bytes,
+                                      std::string_view op, const nlohmann::json* operand) {
+    auto eval = [&](auto v) {
+        using T = decltype(v);
+        if (op == "zero") return v == T{};
+        const bool ordered = op == "==" || op == "!=" || op == "<" || op == "<=" ||
+                             op == ">"  || op == ">=";
+        if (!ordered) return v != T{};
+        if constexpr (std::is_same_v<T, double>) {
+            if (std::isnan(v)) return op == "!=";
+        }
+        static const nlohmann::json kZero = 0;
+        int cmp = 0;
+        if (!CompareToJsonOperand(v, operand != nullptr ? *operand : kZero, cmp)) return true;
+        if (op == "==") return cmp == 0;
+        if (op == "!=") return cmp != 0;
+        if (op == "<")  return cmp <  0;
+        if (op == "<=") return cmp <= 0;
+        if (op == ">")  return cmp >  0;
+        return cmp >= 0;
+    };
+    auto load = [&](auto typed) {
+        std::memcpy(&typed, bytes, sizeof(typed));
+        using Raw = decltype(typed);
+        if constexpr (std::is_floating_point_v<Raw>)  return eval(static_cast<double>(typed));
+        else if constexpr (std::is_signed_v<Raw>)     return eval(static_cast<std::int64_t>(typed));
+        else                                          return eval(static_cast<std::uint64_t>(typed));
+    };
+    if (type == "System.Boolean" || type == "System.Byte") return load(std::uint8_t{});
+    if (type == "System.SByte")                            return load(std::int8_t{});
+    if (type == "System.Int16")                            return load(std::int16_t{});
+    if (type == "System.UInt16" || type == "System.Char")  return load(std::uint16_t{});
+    if (type == "System.Int32")                            return load(std::int32_t{});
+    if (type == "System.UInt32")                           return load(std::uint32_t{});
+    if (type == "System.Int64")                            return load(std::int64_t{});
+    if (type == "System.UInt64")                           return load(std::uint64_t{});
+    if (type == "System.Single")                           return load(float{});
+    if (type == "System.Double")                           return load(double{});
+    return true;
 }
 
 inline std::size_t KnownNamedMathStructSize(std::string_view typeName) noexcept {

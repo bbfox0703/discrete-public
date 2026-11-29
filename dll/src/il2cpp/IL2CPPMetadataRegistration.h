@@ -4,9 +4,8 @@
 //
 // Once located, the runtime types[] table maps a metadata FieldDefault's
 // `typeIndex` to an `Il2CppType*`, whose tag byte tells us how the field's
-// default value blob was encoded (compressed-int / raw LE / float / string).
-// This unlocks type-aware decode for non-enum const literals — see Phase 5
-// segment 2d follow-up in plan.md.
+// default value blob was encoded (compressed-int / raw LE / float / string),
+// which makes type-aware decode of const literals possible.
 #pragma once
 
 #include <cstddef>
