@@ -1118,11 +1118,11 @@ public sealed class CallMethodMethodInfo
 }
 
 // ---------------------------------------------------------------------------
-// Phase 6 segment D — getEnumValues. Used by Phase 19d-3 smart-typed editors
-// so the MethodCallWindow can render a ComboBox of named enum members instead
-// of a raw integer TextBox. IL2CPP combines runtime + metadata; Mono needs
-// mono_field_get_data + mono_class_enum_basetype optional exports (returns
-// `error` if missing — caller treats that as soft-fail and reverts to text).
+// getEnumValues. Used by the smart-typed editors so the MethodCallWindow can
+// render a ComboBox of named enum members instead of a raw integer TextBox.
+// IL2CPP combines runtime + metadata; Mono needs the optional export
+// mono_field_get_data (returns `error` if missing — caller treats that as
+// soft-fail and reverts to text).
 // ---------------------------------------------------------------------------
 
 public sealed class GetEnumValuesResult
@@ -1283,12 +1283,11 @@ public sealed class SnapshotFieldEntry
 
     [JsonPropertyName("name")]              public string       Name             { get; set; } = string.Empty;
     [JsonPropertyName("type")]              public string       Type             { get; set; } = string.Empty;
-    // ulong: C++ writes IL2CPP::FieldEntry::offset which is std::size_t
-    // (uint64 on x64). Most fields have small offsets, but garbage values
-    // from false-positive class entries (live-smoke #629 SaGa F2R:
-    // classes[8].statics[3].offset exceeded Int64.MaxValue) trip
-    // Int64 deserialization. Match C++ type.
-    [JsonPropertyName("offset")]            public ulong        Offset           { get; set; }
+    /// <summary>Byte offset, or -1 when the field has none (a [ThreadStatic]
+    /// static). Stored snapshots can carry the raw unsigned sentinel, so the
+    /// converter folds anything outside Int32 to -1 instead of throwing.</summary>
+    [JsonPropertyName("offset"), JsonConverter(typeof(FieldOffsetJsonConverter))]
+    public int Offset { get; set; }
     [JsonPropertyName("from")]              public string?      From             { get; set; }
 
     /// <summary>Tri-state (null / false / true), packed into <see cref="_flags"/>.
@@ -1443,7 +1442,9 @@ public sealed class SnapshotFieldSchema
 {
     [JsonPropertyName("name")]          public string  Name        { get; set; } = string.Empty;
     [JsonPropertyName("type")]          public string  Type        { get; set; } = string.Empty;
-    [JsonPropertyName("offset")]        public ulong   Offset      { get; set; }
+    /// <inheritdoc cref="SnapshotFieldEntry.Offset"/>
+    [JsonPropertyName("offset"), JsonConverter(typeof(FieldOffsetJsonConverter))]
+    public int Offset { get; set; }
     [JsonPropertyName("from")]          public string? From        { get; set; }
     [JsonPropertyName("is_enum")]       public bool?   IsEnum      { get; set; }
     [JsonPropertyName("is_value_type")] public bool?   IsValueType { get; set; }

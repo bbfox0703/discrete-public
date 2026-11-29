@@ -568,9 +568,7 @@ public partial class MainWindow : Window
         {
             ["ClassDisplay"]  = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.ClassDisplay),
             ["Field"]         = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.Field),
-            // Cast ulong → long (unchecked preserves bit pattern; field
-            // offsets stay well below Int64.MaxValue in practice anyway).
-            ["FieldOffset"]   = DataGridSortComparers.Number <SnapshotDiffRow>(r => unchecked((long)r.FieldOffset)),
+            ["FieldOffset"]   = DataGridSortComparers.Number <SnapshotDiffRow>(r => r.FieldOffset),
             ["InstanceLabel"] = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.InstanceLabel),
             ["OldValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.OldValue),
             ["NewValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.NewValue),

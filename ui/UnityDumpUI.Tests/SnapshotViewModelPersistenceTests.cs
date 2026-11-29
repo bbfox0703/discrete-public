@@ -87,7 +87,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
                     {
                         Name   = $"field_{fi}",
                         Type   = "System.Int32",
-                        Offset = (ulong)(fi * 4),
+                        Offset = fi * 4,
                         Value  = System.Text.Json.JsonDocument.Parse($"\"{ii * 10 + fi}\"").RootElement,
                     });
                 }

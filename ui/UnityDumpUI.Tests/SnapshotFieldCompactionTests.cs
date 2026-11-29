@@ -57,7 +57,7 @@ public class SnapshotFieldCompactionTests
 
         Assert.Equal("f", r.Name);
         Assert.Equal("T", r.Type);
-        Assert.Equal(64UL, r.Offset);
+        Assert.Equal(64, r.Offset);
         Assert.Equal("Base", r.From);
         Assert.True(r.IsEnum);
         Assert.True(r.IsValueType);

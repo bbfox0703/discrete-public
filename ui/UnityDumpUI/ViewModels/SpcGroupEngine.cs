@@ -168,7 +168,7 @@ public static class SpcGroupEngine
             var sm = new GroupSlotMatch
             {
                 SlotIndex      = s,
-                MatchedOffsets = perSlot[s].Select(fi => (long)fields[fi].Anchor.FieldOffset).ToList(),
+                MatchedOffsets = perSlot[s].Select(fi => fields[fi].Anchor.FieldOffset).ToList(),
                 Locked         = perSlot[s].Count == 1,
             };
             int rep = (s < assignment.Length) ? assignment[s] : -1;
@@ -177,7 +177,7 @@ public static class SpcGroupEngine
                 var f = fields[rep];
                 string newest = f.Values[n - 1];      // last selected snapshot
                 double? num   = f.Nums[n - 1];
-                sm.FieldOffset  = (long)f.Anchor.FieldOffset;
+                sm.FieldOffset  = f.Anchor.FieldOffset;
                 sm.Field        = f.Anchor.FieldName;
                 sm.FieldType    = f.Anchor.FieldType;
                 sm.FieldKind    = f.Anchor.IsStatic ? "static" : "leaf";

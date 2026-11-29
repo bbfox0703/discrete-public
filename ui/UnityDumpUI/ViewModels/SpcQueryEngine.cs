@@ -151,7 +151,7 @@ public sealed class SpcMatch
     public required string FieldType       { get; init; }
     public required string InstanceAddress { get; init; }   // empty when IsStatic
     public required bool   IsStatic        { get; init; }
-    public required ulong  FieldOffset     { get; init; }
+    public required long   FieldOffset     { get; init; }
 
     /// <summary>Per-snapshot raw display string (length == snap count).</summary>
     public required IReadOnlyList<string>  ValueDisplays { get; init; }

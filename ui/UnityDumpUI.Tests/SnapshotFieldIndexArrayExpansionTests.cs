@@ -67,7 +67,7 @@ public class SnapshotFieldIndexArrayExpansionTests
         => new() { Address = address, Fields = fields.ToList() };
 
     private static SnapshotFieldEntry IntArrayField(
-        string name, ulong offset, int length, int captured, params int[] values)
+        string name, int offset, int length, int captured, params int[] values)
     {
         var fe = new SnapshotFieldEntry
         {

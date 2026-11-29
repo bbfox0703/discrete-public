@@ -109,7 +109,7 @@ public class SnapshotStoreTests : IDisposable
         // Field round-trip — name + offset + raw value preserved through gzip + JSON.
         var firstField = classes[0].Instances![0].Fields[0];
         Assert.Equal("field_0", firstField.Name);
-        Assert.Equal(0u, firstField.Offset);
+        Assert.Equal(0, firstField.Offset);
     }
 
     // ─── Phase 29f-1: Layer B array-element inner fields ──────────────
@@ -202,7 +202,7 @@ public class SnapshotStoreTests : IDisposable
         Assert.Equal(2, els[0].Fields!.Count);
         var propId = els[0].Fields!.Single(f => f.Name == "_propertyID");
         Assert.Equal("101", propId.Value!.Value.GetRawText());
-        Assert.Equal(0x10u, propId.Offset);
+        Assert.Equal(0x10, propId.Offset);
         Assert.Null(els[0].SnapshotElementClassError);
 
         // Element 1 unresolved slot carries the error in place of fields.
@@ -690,7 +690,7 @@ public class SnapshotStoreTests : IDisposable
                     {
                         Name   = $"field_{fi}",
                         Type   = "System.Int32",
-                        Offset = (ulong)(fi * 4),
+                        Offset = fi * 4,
                     });
                 }
                 instances.Add(new SnapshotInstanceEntry

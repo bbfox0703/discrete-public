@@ -2419,7 +2419,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         }
         foreach (var (key, value) in rows.OrderBy(r => r.value.FieldOffset))
         {
-            sb.Append("  +0x").Append(value.FieldOffset.ToString("X", CultureInfo.InvariantCulture))
+            sb.Append("  ").Append(FormatOffsetPrefix(value.FieldOffset))
               .Append("  ").Append(value.FieldName)
               .Append(" (").Append(value.FieldType).Append(")")
               .Append(" = ").AppendLine(value.ValueDisplay);
@@ -2435,11 +2435,15 @@ public sealed partial class SnapshotViewModel : ObservableObject
         if (prev < 0) return key.Substring(last + 1);
         string offsetStr = key.Substring(prev + 1, last - prev - 1);
         string name      = key.Substring(last + 1);
-        // FieldOffset is stored as a ulong — printed in decimal here. Re-render as hex.
-        if (ulong.TryParse(offsetStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong off))
-            return $"+0x{off:X} {name}";
+        // The key carries the offset in decimal; show hex.
+        if (long.TryParse(offsetStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out long off))
+            return $"{FormatOffsetPrefix(off)} {name}";
         return $"+{offsetStr} {name}";
     }
+
+    private static string FormatOffsetPrefix(long offset)
+        => offset < 0 ? SnapshotFieldValue.NoOffsetLabel
+                      : string.Create(CultureInfo.InvariantCulture, $"+0x{offset:X}");
 
     /// <summary>Build the per-field-name occurrence histogram from the
     /// current <see cref="DiffRows"/>, sorted descending by count, top 30.
@@ -2978,14 +2982,15 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         Dictionary<string, SnapshotFieldValue> map,
         string assembly, string fqn, string className, string ns,
         string instanceAddress, string instanceKey, bool isStatic,
-        string parentName, ulong parentOffset,
+        string parentName, long parentOffset,
         List<SnapshotFieldEntry> members, bool synthetic, int depth)
     {
         if (depth > 3) return;   // bound pathological nested-struct chains
         foreach (var m in members)
         {
             string memberName   = $"{parentName}.{m.Name}";
-            ulong  memberOffset = parentOffset + m.Offset;
+            // A parent without an offset (thread-static) gives its members none.
+            long   memberOffset = parentOffset < 0 || m.Offset < 0 ? -1 : parentOffset + m.Offset;
             string key = $"{assembly}|{fqn}|{instanceKey}|{memberOffset}|{memberName}";
             map[key] = new SnapshotFieldValue
             {
@@ -3242,7 +3247,11 @@ public sealed class SnapshotFieldValue
     public bool   IsStatic        { get; init; }
     public string FieldName       { get; init; } = string.Empty;
     public string FieldType       { get; init; } = string.Empty;
-    public ulong  FieldOffset     { get; init; }
+    /// <summary>Byte offset, or -1 when the field has none (thread-static).</summary>
+    public long   FieldOffset     { get; init; }
+
+    /// <summary>Shown in place of a hex offset when the field has none.</summary>
+    internal const string NoOffsetLabel = "n/a";
     public string ValueDisplay    { get; init; } = string.Empty;
     public bool   IsSynthetic     { get; init; }
 }
@@ -3287,7 +3296,7 @@ public sealed class SnapshotDiffRow
     public required string FieldType       { get; init; }
     public required string InstanceLabel   { get; init; }   // "0x..." or "static"
     public required string InstanceAddress { get; init; }   // raw for handoff (empty for static)
-    public required ulong  FieldOffset     { get; init; }
+    public required long   FieldOffset     { get; init; }
     public required string OldValue        { get; init; }
     public required string NewValue        { get; init; }
     public required string Delta           { get; init; }
@@ -3312,7 +3321,7 @@ public sealed class SnapshotDiffRow
     /// "hide large strings" filter so the threshold stays dynamic.</summary>
     public required int    MaxValueLength  { get; init; }
 
-    public string OffsetLabel  => $"0x{FieldOffset:X}";
+    public string OffsetLabel  => FieldOffset < 0 ? SnapshotFieldValue.NoOffsetLabel : $"0x{FieldOffset:X}";
 
     public static SnapshotDiffRow Changed(SnapshotFieldValue a, SnapshotFieldValue b)
     {

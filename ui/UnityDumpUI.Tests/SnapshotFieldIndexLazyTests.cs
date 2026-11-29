@@ -44,7 +44,7 @@ public class SnapshotFieldIndexLazyTests
             ClassesLoaded  = true,
         };
 
-    private static SnapshotFieldEntry IntField(string name, ulong offset, int value)
+    private static SnapshotFieldEntry IntField(string name, int offset, int value)
         => new()
         {
             Name   = name,

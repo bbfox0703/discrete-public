@@ -52,7 +52,7 @@ public class PivotStructComponentTests
             Value = JsonDocument.Parse(v.ToString(CultureInfo.InvariantCulture)).RootElement.Clone(),
         };
 
-    private static SnapshotFieldEntry FloatM(string name, ulong offset, float v)
+    private static SnapshotFieldEntry FloatM(string name, int offset, float v)
         => new()
         {
             Name = name, Type = "System.Single", Offset = offset,
