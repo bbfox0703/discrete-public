@@ -24,6 +24,28 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — Exporters and CE Lua: the block E residuals `[AUDIT-RESIDUAL-E-2026-11-29]`
+
+- **E-R1** Template CE XML, CSX and the SDK header classify engine and BCL enums and structs (`KeyCode`, `Vector3Int`,
+  `DateTime`, ...) instead of dereferencing them as pointers. Lookups are not gated by namespace or by a cycle any more; only
+  the drill-down is. **E-R2** The stride of an inline struct uses its real alignment.
+- **E-R3** A `Discrete_Shutdown` that times out is reported: `callDLL` returned before its nil check for `void`.
+- **E-R4** NaN / Infinity arguments travel as tagged strings; the DLL refuses a missing or non-numeric float instead of
+  calling the method with 0.0. **E-R10** 64-bit integers and doubles keep every digit on the way through CE's Lua.
+- **E-R5**, **E-R11** Live CE XML: typed slots with byte length and pointer size; the boxed header of an inline struct is
+  subtracted in metadata fill; a byte- or short-backed enum is not shown as 4 bytes.
+- **E-R6** Generic parameters match on Mono (arity markers, nested types). **E-R7** An open generic sibling no longer makes
+  registration ambiguous. **E-R12** A register AA whose symbol was not registered undoes itself and raises, so CE does not
+  tick it.
+- **E-R8** The name-map XML comment is well-formed. **E-R9** Lua RPC polls at 1 ms for the first 50 ms. **E-R13** An export
+  whose game exits fails instead of copying a truncated table. **E-R14** Send to CE works for enum parameters.
+- **Build:** `build.cmd test` runs the CE Lua tests when Cheat Engine is installed and says SKIPPED when it is not.
+- **Tests:** `build.cmd test`: C# 1343, Rust 121 / 122, C++ 1292 (x64) / 1293 (x86); Lua 106 + 56 on CE's own VM. With the old
+  C# sources 50 C# tests fail, and both Lua suites fail on the old scripts. Not verified: anything inside Cheat Engine or a
+  game, among them the cost of the extra `getClassInfo` lookups and Mono's exact signature text.
+
+-----
+
 ## 2026-11-29 (no build change) — RPC and wire contract: the block C residuals `[AUDIT-RESIDUAL-C-2026-11-29]`
 
 - **C-R1** A snapshot of a game with a `[ThreadStatic]` field no longer aborts: the snapshot offset DTOs were still `ulong`

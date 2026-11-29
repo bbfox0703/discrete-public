@@ -12,9 +12,9 @@
 ## Summary
 
 <!-- derived: begin -->
-- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 89 CLOSED, 29 OPEN
-- **Residual and new issues:** 65 — 46 OPEN, 19 FIXED
-- **Open by severity:** 3 High, 11 Medium, 32 Low
+- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 97 CLOSED, 21 OPEN
+- **Residual and new issues:** 65 — 32 OPEN, 33 FIXED
+- **Open by severity:** 3 High, 10 Medium, 19 Low
 <!-- derived: end -->
 
 ## Findings
@@ -120,22 +120,22 @@
 | D-L11 | Low | `CodeGenModulesFinder` 的小問題 | 1574 | VERIFIED | CLOSED |
 | D-L12 | Low | `FindFieldDefault` / `FindTypeByName` / `FindImageContainingMethod` 每次呼叫都是 O(N) 線性掃描 | 1575 | VERIFIED | CLOSED |
 | E-H1 | High | Live CE XML export 在 x86 讀 `List<T>._items` 固定讀 8 bytes，32-bit Mono 遊戲上每個非空的 `List<T>` 都匯出成「walk failed」的空群組 | 1528 | VERIFIED | CLOSED |
-| E-H2 | High | Template 模式（Assembly Browser 的預設路徑）把 enum / 自訂 value struct 欄位當成 pointer 解參照，collection 的元素位址也是錯的 | 1538 | PARTIAL | OPEN |
+| E-H2 | High | Template 模式（Assembly Browser 的預設路徑）把 enum / 自訂 value struct 欄位當成 pointer 解參照，collection 的元素位址也是錯的 | 1538 | PARTIAL | CLOSED |
 | E-M1 | Medium | CE XML / CSX exporter 吞掉所有例外（包括取消），按 Cancel 或被新的 export 取代時，會把截斷的表格當成成功結果複製到剪貼簿 | 1545 | VERIFIED | CLOSED |
 | E-M2 | Medium | Address Lookup AA 把 `System.String` 欄位當成 inline UTF-16 讀，沒有解參照 | 1546 | VERIFIED | CLOSED |
 | E-M3 | Medium | `ce_table_bootstrap.lua` 仍用 `injectDLL(...) == nil` 判斷失敗，與 CLAUDE.md 明列的 CE 回傳慣例相反 | 1546 | VERIFIED | CLOSED |
 | E-M4 | Medium | CE Lua bridge 的 pipe RPC 在 CE 主執行緒上無逾時地阻塞讀取 | 1567 | VERIFIED | CLOSED |
-| E-M5 | Medium | DLL-free 的 signature-match 註冊不檢查參數順序與個數，而且在 Mono 上可能永遠比對不到 primitive 參數（後者待驗證） | 1548 | PARTIAL | OPEN |
+| E-M5 | Medium | DLL-free 的 signature-match 註冊不檢查參數順序與個數，而且在 Mono 上可能永遠比對不到 primitive 參數（後者待驗證） | 1548 | PARTIAL | CLOSED |
 | E-M6 | Medium | Assembly Browser 切換 class 後沒有清掉 `_currentChain`，載入完成前或載入失敗時，export 輸出的是上一個 class | 1545 | VERIFIED | CLOSED |
 | E-M7 | Medium | SDK header 的 struct 內容與它自己的 offset 註解不一致，無法直接拿來存取記憶體 | 1547 | VERIFIED | CLOSED |
 | E-L1 | Low | `AobAaScriptGenerator` 的 `[DISABLE] {$lua}` 沒有重設 `_G.DISCRETE_HAD_ERROR` | 1571 | VERIFIED | CLOSED |
 | E-L2 | Low | 產生的 AA 在前置條件失敗時用 `print + return`，CE 仍會把該項目勾成「已啟用」 | 1571 | VERIFIED | CLOSED |
-| E-L3 | Low | `CallMethodAaScriptGenerator` 的參數字面值邊界 | 1571 | PARTIAL | OPEN |
-| E-L4 | Low | x86 目標上多處仍寫死 8-byte pointer | 1547 | PARTIAL | OPEN |
-| E-L5 | Low | CE 匯出的 `VariableType` / `Vartype` 用了 CE 不認得的 `12 Bytes` / `16 Bytes` / `24 Bytes`（待驗證） | 1573 | PARTIAL | OPEN |
-| E-L6 | Low | XML 跳脫沒有過濾 XML 1.0 不允許的控制字元 | 1571 | PARTIAL | OPEN |
-| E-L7 | Low | Lua bridge 內嵌的 JSON 編解碼不完整 | 1573 | REGRESSED | OPEN |
-| E-L8 | Low | 錯誤只在 DEBUG 時才輸出，違反 lua-logging「錯誤一律輸出」的規則 | 1571 | PARTIAL | OPEN |
+| E-L3 | Low | `CallMethodAaScriptGenerator` 的參數字面值邊界 | 1571 | PARTIAL | CLOSED |
+| E-L4 | Low | x86 目標上多處仍寫死 8-byte pointer | 1547 | PARTIAL | CLOSED |
+| E-L5 | Low | CE 匯出的 `VariableType` / `Vartype` 用了 CE 不認得的 `12 Bytes` / `16 Bytes` / `24 Bytes`（待驗證） | 1573 | PARTIAL | CLOSED |
+| E-L6 | Low | XML 跳脫沒有過濾 XML 1.0 不允許的控制字元 | 1571 | PARTIAL | CLOSED |
+| E-L7 | Low | Lua bridge 內嵌的 JSON 編解碼不完整 | 1573 | REGRESSED | CLOSED |
+| E-L8 | Low | 錯誤只在 DEBUG 時才輸出，違反 lua-logging「錯誤一律輸出」的規則 | 1571 | PARTIAL | CLOSED |
 | E-L9 | Low | `ce_table_bootstrap.lua` 的 lua-logging 細節 | 1546 | VERIFIED | CLOSED |
 | E-L10 | Low | Backend-agnostic 規則的破口（audit-2026-11-23-plan.md 訊號 1） | 1573 | VERIFIED | CLOSED |
 | E-L11 | Low | 早期版本遺留的 dead code 與過時註解 | 1573 | VERIFIED | CLOSED |
@@ -197,20 +197,20 @@
 | D-R8 | D-L5 | Low | `0x40..0x4F` 後的 6-byte RIP 形式仍回報 ip-1 | FIXED | build 1591 |
 | D-R9 | D-L8 | Low | 修正後留下的過時註解 | FIXED | build 1591 |
 | D-R10 | D-L7 | Low | 非建置 target 仍會改寫 `dist\build_number.txt` | FIXED | build 1591 |
-| E-R1 | E-H2 | Medium | template CE XML／CSX 仍把 engine／BCL 的 enum 與 struct 當 pointer | OPEN |  |
-| E-R2 | E-H2 | Low | inline struct stride 用 nested struct 的 size 當 alignment | OPEN |  |
-| E-R3 | E-L8 | Low | `Discrete_Shutdown` 逾時仍回報成功（`callDLL` void 先於 nil 檢查） | OPEN |  |
-| E-R4 | E-L7, E-L3 | Low | NaN／Infinity 參數現在會以 0.0 呼叫方法 | OPEN |  |
-| E-R5 | E-L5, E-L4 | Low | live CE XML 三處 leaf 沒有 byteLength／pointer size | OPEN |  |
-| E-R6 | E-M5 | Low | Mono 上 generic 參數型別比對不到 | OPEN |  |
-| E-R7 | E-L8, E-M5 | Low | 同簽章的 generic sibling 讓註冊 AA 失敗 | OPEN |  |
-| E-R8 | E-L6 | Low | name-map XML 註解未過濾 | OPEN |  |
-| E-R9 | E-M4 | Low | `unity_symbols` 每次 RPC 至少 20 ms | OPEN |  |
-| E-R10 | E-L3, E-L7 | Low | 64-bit 整數與 double 字面值失去精度 | OPEN |  |
-| E-R11 | NEW | Low | live metadata fill 沒有扣掉 inline struct 的 boxed header | OPEN |  |
-| E-R12 | E-L2 | Low | 產生的 AA 忽略註冊結果 | OPEN |  |
-| E-R13 | E-M1 | Low | 匯出途中遊戲結束仍回報「已複製」截斷的表格 | OPEN |  |
-| E-R14 | NEW | Low | 含 enum 參數的方法「Send to CE」一律失敗 | OPEN |  |
+| E-R1 | E-H2 | Medium | template CE XML／CSX 仍把 engine／BCL 的 enum 與 struct 當 pointer | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R2 | E-H2 | Low | inline struct stride 用 nested struct 的 size 當 alignment | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R3 | E-L8 | Low | `Discrete_Shutdown` 逾時仍回報成功（`callDLL` void 先於 nil 檢查） | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R4 | E-L7, E-L3 | Low | NaN／Infinity 參數現在會以 0.0 呼叫方法 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R5 | E-L5, E-L4 | Low | live CE XML 三處 leaf 沒有 byteLength／pointer size | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R6 | E-M5 | Low | Mono 上 generic 參數型別比對不到 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R7 | E-L8, E-M5 | Low | 同簽章的 generic sibling 讓註冊 AA 失敗 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R8 | E-L6 | Low | name-map XML 註解未過濾 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R9 | E-M4 | Low | `unity_symbols` 每次 RPC 至少 20 ms | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R10 | E-L3, E-L7 | Low | 64-bit 整數與 double 字面值失去精度 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R11 | NEW | Low | live metadata fill 沒有扣掉 inline struct 的 boxed header | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R12 | E-L2 | Low | 產生的 AA 忽略註冊結果 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R13 | E-M1 | Low | 匯出途中遊戲結束仍回報「已複製」截斷的表格 | FIXED | dev-log AUDIT-RESIDUAL-E |
+| E-R14 | NEW | Low | 含 enum 參數的方法「Send to CE」一律失敗 | FIXED | dev-log AUDIT-RESIDUAL-E |
 
 ## Waiting for a live check
 

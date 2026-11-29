@@ -747,7 +747,8 @@ function Run-Tests {
     $rustOk   = Run-RustTests
     $cppOk    = Run-CppTests
     $goldenOk = Run-GoldenTests
-    return ($csOk -and $rustOk -and $cppOk -and $goldenOk)
+    $luaOk    = Run-LuaTests
+    return ($csOk -and $rustOk -and $cppOk -and $goldenOk -and $luaOk)
 }
 
 # Offline C++ DLL self-tests (dll/tests/dll_core_test.cpp), built and run on
@@ -855,6 +856,29 @@ function Run-RustTests {
         Write-Ok 'Rust release (+crt-static) tests passed (x64 + x86)'
     }
     return $true
+}
+
+# The CE Lua scripts' tests, on the installed Cheat Engine's own Lua VM. Their
+# exit code 2 is "no Cheat Engine here", which a CI runner is: skipped, and said.
+function Run-LuaTests {
+    Write-Banner "CE Lua tests  |  Cheat Engine's own Lua VM"
+    $py = Get-RepoPython
+    if ($py.Count -eq 0) {
+        Write-Warning 'CE Lua tests skipped: neither uv nor a Python interpreter is on PATH'
+        return $true
+    }
+    $allOk = $true
+    foreach ($name in 'test_mono_registersymbol_helpers.py', 'test_lua_bridge_scripts.py') {
+        $pyArgs = @($py | Select-Object -Skip 1) + @((Join-Path $RepoRoot "tools\verify\$name"))
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & $py[0] @pyArgs | Out-Host; $code = $LASTEXITCODE }
+        finally { $ErrorActionPreference = $prevEap }
+        if ($code -eq 0)     { Write-Ok "$name passed" }
+        elseif ($code -eq 2) { Write-Warning "${name}: SKIPPED (no Cheat Engine install)" }
+        else                 { Write-Fail "$name failed (exit $code)"; $allOk = $false }
+    }
+    return $allOk
 }
 
 # Golden-hash regression gate (metadata_golden.py + r2_golden.py).
