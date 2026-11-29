@@ -24,6 +24,32 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-11-29 (no build change) — RPC and wire contract: the block C residuals `[AUDIT-RESIDUAL-C-2026-11-29]`
+
+- **C-R1** A snapshot of a game with a `[ThreadStatic]` field no longer aborts: the snapshot offset DTOs were still `ulong`
+  while the DLL sends -1. They are `int` with the tolerant converter (old rows with SIZE_MAX load), and such a field shows
+  "n/a".
+- **C-R2** v28+ enum constants decode as libil2cpp does: I1/U1/I2/U2 are raw, I4/U4 compressed. A `: byte` enum member 1 used
+  to read 192, an int -1 read -64, and `uint` All read 0; the tests locked the wrong values and now use real blobs. The Rust
+  string-default decoder applied the compressed length to v24–v27 metadata, where it is a raw int32; fixed too.
+- **C-R3** Group scan works with its default data type; the encoder refused the aggregate keywords.
+- **C-R4** `getAssemblies` errors reach the user, and a class a snapshot budget cut is marked.
+- **C-R5** callMethod `char` range check, string-scan limit clamp, `walkArray` no longer clamps the stride.
+- **C-R6** setInstanceField refuses a value that does not fit instead of rounding or wrapping it; `fieldFilter` compares
+  64-bit integers exactly.
+- **C-R7** Class-scoped `scanFieldValue` uses the same instance set as `findInstances`.
+- **C-R8** Value and group sessions live 60 idle minutes (were 5); on `session_not_found` the UI clears the session, says so
+  and keeps the rows.
+- **C-R9** `pipe-protocol.md` and `lua-invoke.md` match the handlers.
+- **Golden:** the five installed entries' `dump-parser` and some `type[...]` hashes were re-recorded after a line-by-line
+  comparison of old and new output: the only field that differs is a string default (`fdef.str`; 24, 1341, 821, 19 and 27
+  records). The two entries without an installed copy moved those checks to `not_recorded`.
+- **Tests:** `build.cmd test`: C# 1283, Rust 121 / 122, C++ 1280 (x64) / 1281 (x86); golden 1135 checks over five games. With the
+  C-R1, C-R3 and C-R8 changes removed, 18 C# tests fail. Not verified: a live game; the two `MainWindowViewModel` checks of
+  C-R4 and the C-R5 / C-R7 handlers themselves have no unit test.
+
+-----
+
 ## 2026-11-29 (build 1591) — Rust core and offline tools: the block D residuals `[AUDIT-RESIDUAL-D-2026-11-29]`
 
 - **D-R1** 32-bit AOB patterns wildcard an imm32 (and the disp32 of `[reg+disp32]`) whose value is a readable address; Rust

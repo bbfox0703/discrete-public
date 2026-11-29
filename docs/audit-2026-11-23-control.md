@@ -12,9 +12,9 @@
 ## Summary
 
 <!-- derived: begin -->
-- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 84 CLOSED, 34 OPEN
-- **Residual and new issues:** 65 — 55 OPEN, 10 FIXED
-- **Open by severity:** 6 High, 11 Medium, 38 Low
+- **Findings:** 118 — 79 VERIFIED, 33 PARTIAL, 6 REGRESSED · 89 CLOSED, 29 OPEN
+- **Residual and new issues:** 65 — 46 OPEN, 19 FIXED
+- **Open by severity:** 3 High, 11 Medium, 32 Low
 <!-- derived: end -->
 
 ## Findings
@@ -80,22 +80,22 @@
 | B-L10 | Low | `MethodSignatureFormat` 的 humanSuffix 碰撞 | 1584 | VERIFIED | CLOSED |
 | B-L11 | Low | 小型邊界問題 | 1584 | VERIFIED | CLOSED |
 | B-L12 | Low | 過時 / 錯誤的註解 | 1584 | PARTIAL | OPEN |
-| C-H1 | High | `[ThreadStatic]` 欄位的 offset 以 `SIZE_MAX` 傳到 UI 的 `int` 欄位，整個 `getClassInfo` / `dumpClassInfo` / `searchSymbols` 回應反序列化失敗（待驗證） | 1530 | REGRESSED | OPEN |
+| C-H1 | High | `[ThreadStatic]` 欄位的 offset 以 `SIZE_MAX` 傳到 UI 的 `int` 欄位，整個 `getClassInfo` / `dumpClassInfo` / `searchSymbols` 回應反序列化失敗（待驗證） | 1530 | REGRESSED | CLOSED |
 | C-H2 | High | `walkArray` 指定 element class 時，用 `class_value_size` 覆寫了參考型別的 stride，第 1 個以後的元素全部讀錯位址（待驗證） | 1531 | VERIFIED | CLOSED |
-| C-H3 | High | IL2CPP `getEnumValues` 的 FieldDefault 解碼和 `il2cppGetMetadataTypeFields` 不一致：在 v24/v27（Unity 2018–2020）的遊戲上，所有 ≤32-bit enum 的值都會解錯 | 1532 | PARTIAL | OPEN |
+| C-H3 | High | IL2CPP `getEnumValues` 的 FieldDefault 解碼和 `il2cppGetMetadataTypeFields` 不一致：在 v24/v27（Unity 2018–2020）的遊戲上，所有 ≤32-bit enum 的值都會解錯 | 1532 | PARTIAL | CLOSED |
 | C-M1 | Medium | 長時間執行的 handler 沒有 `ScanCancel::Scope`：既不能取消，又會被其他 client 的 cancel 靜默截斷 | 1553 | VERIFIED | CLOSED |
 | C-M2 | Medium | DLL 會送出 `"id": null` 的錯誤 envelope，但 UI 的 `RpcEnvelope.Id` 是不可為 null 的 `int`，錯誤訊息會變成 `JsonException` | 1550 | VERIFIED | CLOSED |
 | C-M3 | Medium | `PipeClient` 沒有任何逾時；請求卡住時 `DisconnectAsync` / `DisposeAsync` 也會被 `_gate` 卡住 | 1550 | VERIFIED | CLOSED |
 | C-M4 | Medium | Snapshot 的 `walkArrayElementsInline` 對 struct / enum 陣列用 pointer stride 讀取，把資料標成 `ptr`，還可能把 struct 的位元組交給 Layer-B capturer | 1566 | VERIFIED | CLOSED |
 | C-M5 | Medium | IL2CPP streaming snapshot：instance 位址在 Begin 擷取、在 Chunk 才解碼，中間沒有重新驗證；decoder 不是 idempotent，而且在全域 mutex 內執行 GC 和 `Sleep(500)` | 1566 | VERIFIED | CLOSED |
 | C-M6 | Medium | `searchSymbols` 單一 assembly 模式下 `truncated` 永遠是 false（兩個 backend 都一樣） | 1565 | VERIFIED | CLOSED |
-| C-M7 | Medium | 錯誤有兩種管道（envelope `error` 與 result 內的 `"error"` 字串），而部分 UI DTO 沒有 `Error` 欄位，錯誤與截斷狀態會被靜默丟掉 | 1565 | PARTIAL | OPEN |
-| C-M8 | Medium | 數值掃描的值在 UI 端一律是 `double`：64-bit 整數失去精度，小數對整數型別被靜默截斷 | 1565 | REGRESSED | OPEN |
+| C-M7 | Medium | 錯誤有兩種管道（envelope `error` 與 result 內的 `"error"` 字串），而部分 UI DTO 沒有 `Error` 欄位，錯誤與截斷狀態會被靜默丟掉 | 1565 | PARTIAL | CLOSED |
+| C-M8 | Medium | 數值掃描的值在 UI 端一律是 `double`：64-bit 整數失去精度，小數對整數型別被靜默截斷 | 1565 | REGRESSED | CLOSED |
 | C-L1 | Low | Magic string 規則破口（確認 AUDIT 訊號 2）與 dead 常數 | 1580 | VERIFIED | CLOSED |
 | C-L2 | Low | `pipe-protocol.md` 與程式碼的覆蓋率落差，以及其他文件 / 註解漂移 | 1580 | VERIFIED | CLOSED |
 | C-L3 | Low | 次要的雙胞胎漂移（AUDIT 訊號 1 的實例） | 1579 | VERIFIED | CLOSED |
 | C-L4 | Low | `parseAddr` 太寬鬆：接受尾端垃圾字元、在 x86 上靜默截斷、十進位字串會被當成 16 進位 | 1578 | VERIFIED | CLOSED |
-| C-L5 | Low | 參數驗證的邊界 | 1578 | PARTIAL | OPEN |
+| C-L5 | Low | 參數驗證的邊界 | 1578 | PARTIAL | CLOSED |
 | C-L6 | Low | Session 管理的語意與資源 | 1579 | VERIFIED | CLOSED |
 | C-L7 | Low | 32-bit OOM 閘門與 build id 的小問題 | 1578 | VERIFIED | CLOSED |
 | C-L8 | Low | `PipeClient` / `BackendAdapter` 的小問題 | 1579 | VERIFIED | CLOSED |
@@ -176,15 +176,15 @@
 | B-R15 | B-L8 | Low | 仍有未經 SEH 的 runtime accessor | OPEN |  |
 | B-R16 | NEW | Medium | （與 A-R3 同一問題，由 B 區塊獨立發現） | OPEN |  |
 | B-R17 | B-L3, B-L12 | Low | dead code（`ContainsKlass`、`ContainsVtable`、`SehGetVtable`、未用的 string binding）與過時註解 | OPEN |  |
-| C-R1 | C-H1 | High | snapshot 的 `SnapshotFieldEntry.Offset` 仍是 `ulong`，遇到 `[ThreadStatic]`（-1）整個 snapshot 失敗 | OPEN |  |
-| C-R2 | C-H3 | High | v29+ FieldDefault 的 I1/U1/I2/U2/U4/負 I4 解碼全錯，測試鎖住錯誤值 | OPEN |  |
-| C-R3 | C-M8 | High | Group scan 用預設資料型別（aggregateNoByte／aggregateAll）一律失敗 | OPEN |  |
-| C-R4 | C-M7 | Low | UI 仍忽略 `GetAssembliesResult.Error` 與 per-class `Truncated` | OPEN |  |
-| C-R5 | C-L5 | Low | callMethod `char` 截斷、scanFieldValue 字串 limit 重設、walkArray stride 夾到 4096 | OPEN |  |
-| C-R6 | C-M8 | Low | setInstanceField／fieldFilter 仍有失真或未定義的數值轉換 | OPEN |  |
-| C-R7 | C-L3 | Low | class-scoped `scanFieldValue` 沒有套用 instance set 對齊 | OPEN |  |
-| C-R8 | C-L6 | Low | 5 分鐘 idle 過期現在也作用在 refine／view | OPEN |  |
-| C-R9 | C-L2 | Low | `pipe-protocol.md` 數節仍與程式碼不符 | OPEN |  |
+| C-R1 | C-H1 | High | snapshot 的 `SnapshotFieldEntry.Offset` 仍是 `ulong`，遇到 `[ThreadStatic]`（-1）整個 snapshot 失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R2 | C-H3 | High | v29+ FieldDefault 的 I1/U1/I2/U2/U4/負 I4 解碼全錯，測試鎖住錯誤值 | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R3 | C-M8 | High | Group scan 用預設資料型別（aggregateNoByte／aggregateAll）一律失敗 | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R4 | C-M7 | Low | UI 仍忽略 `GetAssembliesResult.Error` 與 per-class `Truncated` | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R5 | C-L5 | Low | callMethod `char` 截斷、scanFieldValue 字串 limit 重設、walkArray stride 夾到 4096 | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R6 | C-M8 | Low | setInstanceField／fieldFilter 仍有失真或未定義的數值轉換 | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R7 | C-L3 | Low | class-scoped `scanFieldValue` 沒有套用 instance set 對齊 | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R8 | C-L6 | Low | 5 分鐘 idle 過期現在也作用在 refine／view | FIXED | dev-log AUDIT-RESIDUAL-C |
+| C-R9 | C-L2 | Low | `pipe-protocol.md` 數節仍與程式碼不符 | FIXED | dev-log AUDIT-RESIDUAL-C |
 | C-R10 | C-M1 | Low | `cancelScan` 仍是 process-global（同 A-R7） | OPEN |  |
 | C-R11 | NEW | Low | （與 A-R3 同一問題，由 C 區塊獨立發現） | OPEN |  |
 | D-R1 | D-H1 | Medium | 32-bit AOB：絕對位址 imm32 仍是 literal | FIXED | build 1591 |
