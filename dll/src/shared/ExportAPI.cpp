@@ -68,6 +68,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 
 using nlohmann::json;
 
@@ -96,19 +97,6 @@ static int SehValueSize(Fn fn, K cur) {
     __except (Discrete::Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 #pragma warning(pop)
-
-// B-M6: fail-fast response when a prior SEH memory fault unwound out of a
-// lock-acquiring runtime call (assemblies / loader / GC / runtime_invoke).
-static json RuntimePoisonedErrorJson() {
-    const std::string reason = Discrete::RuntimeHealth::FormatReason();
-    Discrete::Log::Write(Discrete::MagicStrings::LogCategoryWalk,
-                         "WARN RPC rejected (runtime poisoned): " + reason);
-    return json{
-        {"ok",     false},
-        {"error",  "runtime_corrupted_restart_game"},
-        {"reason", reason},
-    };
-}
 
 namespace {
 
@@ -1063,6 +1051,7 @@ private:
             {"namespace", item.ns},
             {"name",      item.name},
         };
+        if (item.isDynamic) classEntry["genericInstance"] = true;
 
         std::vector<IL2CPP::Il2CppClass*> chain;
         for (IL2CPP::Il2CppClass* cur = k; cur != nullptr && chain.size() < 16; ) {
@@ -1981,17 +1970,21 @@ json BuildHandshakeJson() {
     j["unity_version"]    = d.unityVersion ? json(*d.unityVersion) : json(nullptr);
     j["metadata_version"] = d.metadataVersion ? json(*d.metadataVersion) : json(nullptr);
 
-    std::uint32_t assembliesCount = 0;
+    // A poisoned runtime may hold the assemblies lock for ever, and handshake is
+    // the one answer a client needs then: report the last known count.
+    static std::atomic<std::uint32_t> assembliesCount{0};
+    if (!RuntimeHealth::IsPoisoned()) {
 #if defined(DISCRETE_BACKEND_MONO)
-    if (d.backend == BackendDetector::Backend::Mono && Mono::IsResolved()) {
-        assembliesCount = static_cast<std::uint32_t>(Mono::EnumerateAssemblies().size());
-    }
+        if (d.backend == BackendDetector::Backend::Mono && Mono::IsResolved()) {
+            assembliesCount = static_cast<std::uint32_t>(Mono::EnumerateAssemblies().size());
+        }
 #elif defined(DISCRETE_BACKEND_IL2CPP)
-    if (d.backend == BackendDetector::Backend::IL2CPP && IL2CPP::IsResolved()) {
-        assembliesCount = static_cast<std::uint32_t>(IL2CPP::EnumerateAssemblies().size());
-    }
+        if (d.backend == BackendDetector::Backend::IL2CPP && IL2CPP::IsResolved()) {
+            assembliesCount = static_cast<std::uint32_t>(IL2CPP::EnumerateAssemblies().size());
+        }
 #endif
-    j["assemblies_count"] = assembliesCount;
+    }
+    j["assemblies_count"] = assembliesCount.load();
     j["build"]    = static_cast<std::uint32_t>(DISCRETE_BUILD_NUMBER);
     j["protocol"] = 1;
     // Phase 29b — the same gameBuildId hash snapshotBegin emits, so the UI can
@@ -2044,12 +2037,14 @@ void TryInstallMainThreadHookAndReport(json& j) {
         (void)Init();
     }
 #if defined(DISCRETE_BACKEND_MONO)
-    if (IsInitialized() && Mono::IsResolved() && !Mono::MainThreadHook::IsInstalled()) {
+    if (IsInitialized() && !RuntimeHealth::IsPoisoned() &&
+        Mono::IsResolved() && !Mono::MainThreadHook::IsInstalled()) {
         (void)Mono::MainThreadHook::Install();
     }
     const bool hookInstalled = Mono::MainThreadHook::IsInstalled();
 #elif defined(DISCRETE_BACKEND_IL2CPP)
-    if (IsInitialized() && IL2CPP::IsResolved() && !IL2CPP::MainThreadHook::IsInstalled()) {
+    if (IsInitialized() && !RuntimeHealth::IsPoisoned() &&
+        IL2CPP::IsResolved() && !IL2CPP::MainThreadHook::IsInstalled()) {
         (void)IL2CPP::MainThreadHook::Install();
     }
     const bool hookInstalled = IL2CPP::MainThreadHook::IsInstalled();
@@ -3823,6 +3818,12 @@ void RegisterCoreHandlers() {
                 if (Mono::MonoClass* alt = Mono::FindClass(kv.second, ns, name)) { k = alt; break; }
             }
         }
+        if (k == nullptr && name.find('<') != std::string::npos &&
+            args.contains("address") && parseAddr(args["address"], hdrAddr) && hdrAddr != 0) {
+            // A closed generic instantiation ("Pool`1<Game.Bullet>", as snapshot
+            // rows name it) has no metadata name; only its objects know it.
+            k = Mono::ClassOfObject(hdrAddr);
+        }
         if (k == nullptr) { errOut = "class not found: " + ns + "." + name; return nullptr; }
         return k;
     };
@@ -4025,7 +4026,6 @@ void RegisterCoreHandlers() {
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotBegin,
         [formatHex, decodeField, walkArrayElementsInline](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
 
         // Parse args ----------------------------------------------------------
@@ -4189,6 +4189,19 @@ void RegisterCoreHandlers() {
         //     "全抓" mode keeps the zero-vtable-call wide walk.
         //   • Otherwise: the wide generic FindAllInstances walk (unchanged).
         constexpr std::size_t kSnapFastScanMaxClasses = 64;
+        // Closed generic instantiations of the assemblies in scope get rows too.
+        // They cost memory in the game, so `genericInstances:false` turns them off
+        // and the scope caps how many classes are recorded.
+        const bool genericInstances = args.value("genericInstances", true);
+        Mono::DynamicKlassScope dynamicScope;
+        std::unordered_map<std::uintptr_t, std::string> imageToAssembly;
+        for (const auto& assemblyName : requestedAssemblies) {
+            auto imgIt = snapImageMap.find(assemblyName);
+            if (imgIt == snapImageMap.end() || imgIt->second == nullptr) continue;
+            const auto img = reinterpret_cast<std::uintptr_t>(imgIt->second);
+            dynamicScope.images.insert(img);
+            imageToAssembly.emplace(img, assemblyName);
+        }
         Mono::BulkInstancesResult bulk;
         bool usedFastScan = false;
         if (explicitScope && !descs.empty() && descs.size() <= kSnapFastScanMaxClasses) {
@@ -4240,8 +4253,10 @@ void RegisterCoreHandlers() {
                 }
             }
         }
+        // The per-class scan looks for known vtables only, so it finds no generics.
+        if (usedFastScan && genericInstances) bulk.dynamicTruncated = true;
         if (!usedFastScan) {
-            bulk = Mono::FindAllInstances(instanceCap);
+            bulk = Mono::FindAllInstances(instanceCap, genericInstances ? &dynamicScope : nullptr);
         }
         if (bulk.cancelled || ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
@@ -4307,6 +4322,41 @@ void RegisterCoreHandlers() {
             planByAsm[d.assembly].instanceCount += item.instances.size();
             session->totalInstances += item.instances.size();
             session->plan.push_back(std::move(item));
+        }
+
+        // Rows for the generic instantiations. A class whose type arguments cannot
+        // be spelled, or whose name is already taken, is skipped: the UI stores
+        // rows under (assembly, full name).
+        std::size_t dynamicClassRows    = 0;
+        std::size_t dynamicClassSkipped = 0;
+        if (!bulk.dynamicKlasses.empty()) {
+            Mono::ThreadAttachGuard dynGuard(Mono::GetRootDomain());
+            std::unordered_set<std::string> takenNames;
+            for (auto* k : bulk.dynamicKlasses) {
+                auto it = bulk.byClass.find(k);
+                if (it == bulk.byClass.end() || it->second.empty()) continue;
+                Snapshot::ClassPlanItem item;
+                const Mono::MonoImage* img = Mono::ImageOfClass(k);
+                auto asmIt = imageToAssembly.find(reinterpret_cast<std::uintptr_t>(img));
+                if (!dynGuard.Attached() || asmIt == imageToAssembly.end() ||
+                    !Mono::DescribeDynamicKlass(k, item.ns, item.name)) {
+                    ++dynamicClassSkipped;
+                    continue;
+                }
+                item.assembly = asmIt->second;
+                if (!takenNames.insert(item.assembly + "|" + item.ns + "|" + item.name).second) {
+                    ++dynamicClassSkipped;
+                    continue;
+                }
+                item.klass     = static_cast<void*>(k);
+                item.isDynamic = true;
+                item.instances = std::move(it->second);
+                planByAsm[item.assembly].classCount++;
+                planByAsm[item.assembly].instanceCount += item.instances.size();
+                session->totalInstances += item.instances.size();
+                session->plan.push_back(std::move(item));
+                ++dynamicClassRows;
+            }
         }
 
         // Decode low-population classes first (mirror of IL2CPP) so budget /
@@ -4505,6 +4555,7 @@ void RegisterCoreHandlers() {
                     {"namespace", item.ns},
                     {"name",      item.name},
                 };
+                if (item.isDynamic) classEntry["genericInstance"] = true;
 
                 // Build parent chain + cache ClassInfo for every entry up
                 // front. chainInfo[0] is k itself, so the previously-
@@ -4844,6 +4895,11 @@ void RegisterCoreHandlers() {
             {"elementFieldCap",         elementFieldCap},
             {"totalClasses",            totalClasses},
             {"totalInstances",          totalInst},
+            {"genericInstances",        genericInstances},
+            {"genericClasses",          dynamicClassRows},
+            {"genericClassesSkipped",   dynamicClassSkipped},
+            {"genericClassesTruncated", bulk.dynamicTruncated},
+            {"scanIncomplete",          bulk.incomplete},
             {"excludedSystemAssemblies", excludedSystemCount},
             {"includeSystemAssemblies",  includeSystemAsm},
             {"plan",                    std::move(planArr)},
@@ -5141,7 +5197,6 @@ void RegisterCoreHandlers() {
     // MemberRef tokens deferred to v2).
     PipeServer::RegisterHandler(MagicStrings::CmdFindFieldReferences,
         [formatHex](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
 
         std::string assembly = args.value("assembly", std::string{});
@@ -5348,7 +5403,6 @@ void RegisterCoreHandlers() {
     // VTable for the root domain and scan committed RW pages for that pointer.
     PipeServer::RegisterHandler(MagicStrings::CmdFindInstances,
         [resolveClassFromArgs, formatHex, filterMatches](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         std::string err;
         Mono::MonoClass* k = resolveClassFromArgs(args, err);
@@ -6041,7 +6095,6 @@ void RegisterCoreHandlers() {
     // the client can later `refineValueScan(sessionId, scanType)`.
     PipeServer::RegisterHandler(MagicStrings::CmdBeginValueScan,
         [formatHex](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         // Cancellation scope (see the IL2CPP twin): covers raw scan + index build
         // + candidate loop so Cancel / disconnect aborts mid-flight.
@@ -6725,10 +6778,12 @@ void RegisterCoreHandlers() {
 
         auto info = Mono::ReadClassInfo(k);
         if (!info.ok) return json{{"error", "ReadClassInfo failed"}};
-        if (info.info.parent.name != "Enum") {
+        if (!Discrete::ExportHelpers::IsSystemEnum(info.info.parent.ns, info.info.parent.name)) {
             return json{
                 {"error", "class is not an enum"},
-                {"parent", info.info.parent.name},
+                {"parent", info.info.parent.ns.empty()
+                    ? info.info.parent.name
+                    : info.info.parent.ns + "." + info.info.parent.name},
             };
         }
 
@@ -6964,7 +7019,6 @@ void RegisterCoreHandlers() {
     // so the wire shape matches IL2CPP exactly.
     PipeServer::RegisterHandler(MagicStrings::CmdCallMethod,
         [resolveClassFromArgs, parseAddr, formatHex](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
 
         // Value-struct arg/return codec: bytes as a hex string ("0x…"/"…") or
@@ -7332,6 +7386,17 @@ void RegisterCoreHandlers() {
                 if (IL2CPP::Il2CppClass* alt = IL2CPP::FindClass(a.image, ns, name)) { k = alt; break; }
             }
         }
+        if (k == nullptr && name.find('<') != std::string::npos && args.contains("address")) {
+            // A closed generic instantiation ("Pool`1<Game.Bullet>", as snapshot
+            // rows name it) has no metadata name; only its objects know it.
+            std::uintptr_t objAddr = 0, klassPtr = 0;
+            if (parseAddr(args["address"], objAddr) && objAddr != 0 &&
+                Memory::SafeReadBytes(reinterpret_cast<void*>(objAddr), &klassPtr, sizeof(klassPtr)) &&
+                klassPtr != 0 &&
+                IL2CPP::ProbeKlassValid(reinterpret_cast<IL2CPP::Il2CppClass*>(klassPtr))) {
+                k = reinterpret_cast<IL2CPP::Il2CppClass*>(klassPtr);
+            }
+        }
         if (k == nullptr) { errOut = "class not found: " + ns + "." + name; return nullptr; }
         return k;
     };
@@ -7540,7 +7605,6 @@ void RegisterCoreHandlers() {
     // pointer index built from the target image.
     PipeServer::RegisterHandler(MagicStrings::CmdFindFieldReferences,
         [formatHex](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
 
         std::string assembly = args.value("assembly", std::string{});
@@ -7669,7 +7733,6 @@ void RegisterCoreHandlers() {
     // 0 module slots (so we can design the v3 chain detector).
     PipeServer::RegisterHandler(MagicStrings::CmdDiagnoseClassReferences,
         [formatHex](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
 
         std::string assembly = args.value("assembly", std::string{});
@@ -8213,7 +8276,6 @@ void RegisterCoreHandlers() {
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotBegin,
         [formatHex, decodeField, walkArrayElementsInline](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
 
         // Hard-caps mirror the Mono handler — see 2026-05-27 raise note above.
@@ -8313,8 +8375,23 @@ void RegisterCoreHandlers() {
         Memory::ScanThreadCapScope scanThreadCap(args.value("parallel", true) ? 0u : 1u);
         ScanCancel::Scope scanCancelScope;
 
-        // Wide heap walk first — groups instances by Il2CppClass*.
-        auto bulk = IL2CPP::FindAllInstances(instanceCap);
+        // Wide heap walk first — groups instances by Il2CppClass*. Closed generic
+        // instantiations of the assemblies in scope get rows too, unless
+        // `genericInstances:false`.
+        const bool genericInstances = args.value("genericInstances", true);
+        IL2CPP::DynamicKlassScope dynamicScope;
+        std::unordered_map<std::uintptr_t, std::string> imageToAssembly;
+        if (genericInstances) {
+            std::unordered_set<std::string> requested(requestedAssemblies.begin(),
+                                                      requestedAssemblies.end());
+            for (const auto& a : IL2CPP::EnumerateAssemblies()) {
+                if (a.image == nullptr || requested.find(a.name) == requested.end()) continue;
+                const auto img = reinterpret_cast<std::uintptr_t>(a.image);
+                dynamicScope.images.insert(img);
+                imageToAssembly.emplace(img, a.name);
+            }
+        }
+        auto bulk = IL2CPP::FindAllInstances(instanceCap, genericInstances ? &dynamicScope : nullptr);
         if (bulk.cancelled || ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
@@ -8394,6 +8471,41 @@ void RegisterCoreHandlers() {
             planByAsm[d.assembly].instanceCount += item.instances.size();
             session->totalInstances += item.instances.size();
             session->plan.push_back(std::move(item));
+        }
+
+        // Rows for the generic instantiations. A class whose type arguments cannot
+        // be spelled, or whose name is already taken, is skipped: the UI stores
+        // rows under (assembly, full name).
+        std::size_t dynamicClassRows    = 0;
+        std::size_t dynamicClassSkipped = 0;
+        if (!bulk.dynamicKlasses.empty()) {
+            IL2CPP::ThreadAttachGuard dynGuard(IL2CPP::GetDomain());
+            std::unordered_set<std::string> takenNames;
+            for (auto* k : bulk.dynamicKlasses) {
+                auto it = bulk.byClass.find(k);
+                if (it == bulk.byClass.end() || it->second.empty()) continue;
+                Snapshot::ClassPlanItem item;
+                const IL2CPP::Il2CppImage* img = IL2CPP::ImageOfClass(k);
+                auto asmIt = imageToAssembly.find(reinterpret_cast<std::uintptr_t>(img));
+                if (!dynGuard.Attached() || asmIt == imageToAssembly.end() ||
+                    !IL2CPP::DescribeDynamicKlass(k, item.ns, item.name)) {
+                    ++dynamicClassSkipped;
+                    continue;
+                }
+                item.assembly = asmIt->second;
+                if (!takenNames.insert(item.assembly + "|" + item.ns + "|" + item.name).second) {
+                    ++dynamicClassSkipped;
+                    continue;
+                }
+                item.klass     = static_cast<void*>(k);
+                item.isDynamic = true;
+                item.instances = std::move(it->second);
+                planByAsm[item.assembly].classCount++;
+                planByAsm[item.assembly].instanceCount += item.instances.size();
+                session->totalInstances += item.instances.size();
+                session->plan.push_back(std::move(item));
+                ++dynamicClassRows;
+            }
         }
 
         // Decode low-population classes first. When the instance budget or the
@@ -8502,6 +8614,11 @@ void RegisterCoreHandlers() {
             {"elementFieldCap",         elementFieldCap},
             {"totalClasses",            totalClasses},
             {"totalInstances",          totalInst},
+            {"genericInstances",        genericInstances},
+            {"genericClasses",          dynamicClassRows},
+            {"genericClassesSkipped",   dynamicClassSkipped},
+            {"genericClassesTruncated", bulk.dynamicTruncated},
+            {"scanIncomplete",          bulk.incomplete},
             {"excludedSystemAssemblies", excludedSystemCount},
             {"includeSystemAssemblies",  includeSystemAsm},
             {"plan",                    std::move(planArr)},
@@ -8871,7 +8988,6 @@ void RegisterCoreHandlers() {
     // and scan committed RW pages for that pointer.
     PipeServer::RegisterHandler(MagicStrings::CmdFindInstances,
         [resolveClassFromArgs, formatHex, computeArenaExclude, filterMatches](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         std::string err;
         IL2CPP::Il2CppClass* k = resolveClassFromArgs(args, err);
@@ -9476,7 +9592,6 @@ void RegisterCoreHandlers() {
     // container).
     PipeServer::RegisterHandler(MagicStrings::CmdBeginValueScan,
         [formatHex](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         // Cancellation scope: clears any stale flag + marks a scan active for the
         // whole of this handler (raw scan, index build, candidate loop), so the
@@ -10046,9 +10161,12 @@ void RegisterCoreHandlers() {
 
         auto info = IL2CPP::ReadClassInfo(k);
         if (!info.ok) return json{{"error", "ReadClassInfo failed"}};
-        const bool isEnum = (info.info.parent.name == "Enum");
-        if (!isEnum) return json{{"error", "class is not an enum"},
-                                 {"parent", info.info.parent.name}};
+        if (!Discrete::ExportHelpers::IsSystemEnum(info.info.parent.ns, info.info.parent.name)) {
+            return json{{"error", "class is not an enum"},
+                        {"parent", info.info.parent.ns.empty()
+                            ? info.info.parent.name
+                            : info.info.parent.ns + "." + info.info.parent.name}};
+        }
 
         // Find the storage field `value__` — its CLR type is the enum's
         // underlying integer type. Default to System.Int32 if missing
@@ -10249,7 +10367,6 @@ void RegisterCoreHandlers() {
     // tight so the wire shape is locked in before instance dispatch lands.
     PipeServer::RegisterHandler(MagicStrings::CmdCallMethod,
         [resolveClassFromArgs, parseAddr, formatHex](const json& args) -> json {
-        if (RuntimeHealth::IsPoisoned()) return RuntimePoisonedErrorJson();
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
 
         // Value-struct arg/return codec: bytes as a hex string ("0x…"/"…") or
@@ -10546,6 +10663,7 @@ int Discrete_Init() {
 #if defined(DISCRETE_BACKEND_MONO)
     Discrete::PipeServer::RegisterDisconnectHook("gc-drain", []() {
         if (!Discrete::PipeServer::CurrentClientRanHeavyRpc()) return;
+        if (Discrete::RuntimeHealth::IsPoisoned()) return;   // the GC lock may be leaked
         const auto& r = Discrete::Mono::GetResolver();
         if (!r.resolved || r.gc_collect == nullptr) return;
         Discrete::Mono::MonoDomain* domain =
@@ -10571,6 +10689,7 @@ int Discrete_Init() {
 #elif defined(DISCRETE_BACKEND_IL2CPP)
     Discrete::PipeServer::RegisterDisconnectHook("gc-drain", []() {
         if (!Discrete::PipeServer::CurrentClientRanHeavyRpc()) return;
+        if (Discrete::RuntimeHealth::IsPoisoned()) return;   // the GC lock may be leaked
         const auto& r = Discrete::IL2CPP::GetResolver();
         if (!r.resolved || r.gc_collect == nullptr) return;
         Discrete::IL2CPP::Il2CppDomain* domain =

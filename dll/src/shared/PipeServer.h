@@ -24,6 +24,7 @@ namespace Discrete::PipeServer {
 using Handler = std::function<nlohmann::json(const nlohmann::json& args)>;
 
 // Register a command handler. Overwrites any previous handler for the same name.
+// Every handler goes through RuntimeGate::Wrap.
 void RegisterHandler(std::string name, Handler handler);
 
 // Mark command names whose execution generates heavy managed/metadata

@@ -7,6 +7,7 @@
 #include "MainThreadDispatcher.h"
 #include "PipeLineBuffer.h"
 #include "PipeSecurity.h"
+#include "RuntimeGate.h"
 #include "ScanCancel.h"
 
 #include <windows.h>
@@ -597,8 +598,9 @@ bool ReapAcceptor(DWORD waitMs) noexcept {
 }  // namespace
 
 void RegisterHandler(std::string name, Handler handler) {
+    Handler gated = RuntimeGate::Wrap(name, std::move(handler));
     std::lock_guard lock(g_mutex);
-    g_handlers[std::move(name)] = std::move(handler);
+    g_handlers[std::move(name)] = std::move(gated);
 }
 
 void MarkHeavyCommands(std::initializer_list<const char*> names) {

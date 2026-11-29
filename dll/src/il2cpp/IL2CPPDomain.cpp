@@ -4,6 +4,7 @@
 
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
+#include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "IL2CPPResolver.h"
 #include "IL2CPPThreadAttach.h"
@@ -24,6 +25,21 @@ const char* SafeStr(const char* s) { return s ? s : ""; }
 const Il2CppAssembly** SehGetAssemblies(fn_domain_get_assemblies fn,
                                         Il2CppDomain* d, std::size_t* sz) {
     __try { return fn(d, sz); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("il2cpp_domain_get_assemblies", GetExceptionCode());
+        return nullptr;
+    }
+}
+Il2CppDomain* SehDomainGet(fn_domain_get fn) {
+    __try { return fn(); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+const Il2CppImage* SehAssemblyImage(fn_assembly_get_image fn, const Il2CppAssembly* a) {
+    __try { return fn(a); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+const char* SehImageString(fn_image_get_name fn, const Il2CppImage* img) {
+    __try { return fn(img); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
@@ -33,7 +49,7 @@ const Il2CppAssembly** SehGetAssemblies(fn_domain_get_assemblies fn,
 Il2CppDomain* GetDomain() {
     const auto& r = GetResolver();
     if (!r.resolved || r.domain_get == nullptr) return nullptr;
-    return r.domain_get();
+    return SehDomainGet(r.domain_get);
 }
 
 std::vector<AssemblyEntry> EnumerateAssemblies() {
@@ -53,6 +69,12 @@ std::vector<AssemblyEntry> EnumerateAssemblies() {
     }
 
     std::lock_guard<std::mutex> lock(g_enumMutex);
+    // Checked under the lock: the holder before us may be the one that faulted.
+    if (RuntimeHealth::IsPoisoned()) {
+        Discrete::Log::Write(MagicStrings::LogCategoryWalk,
+            "EnumerateAssemblies: refused, " + RuntimeHealth::FormatReason());
+        return out;
+    }
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) {
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
@@ -73,9 +95,9 @@ std::vector<AssemblyEntry> EnumerateAssemblies() {
         const Il2CppAssembly* a = arr[i];
         if (a == nullptr) continue;
         AssemblyEntry e{};
-        e.image = r.assembly_get_image(a);
+        e.image = SehAssemblyImage(r.assembly_get_image, a);
         if (e.image != nullptr && r.image_get_name != nullptr) {
-            e.name = SafeStr(r.image_get_name(e.image));
+            e.name = SafeStr(SehImageString(r.image_get_name, e.image));
             // IL2CPP returns "Assembly-CSharp.dll" but Mono returns "Assembly-CSharp".
             // Strip the trailing ".dll" so the UI / pipe args stay backend-agnostic.
             if (e.name.size() > 4 &&
@@ -84,7 +106,7 @@ std::vector<AssemblyEntry> EnumerateAssemblies() {
             }
         }
         if (e.image != nullptr && r.image_get_filename != nullptr) {
-            e.path = SafeStr(r.image_get_filename(e.image));
+            e.path = SafeStr(SehImageString(r.image_get_filename, e.image));
         }
         out.push_back(std::move(e));
     }

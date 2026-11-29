@@ -106,6 +106,12 @@ std::vector<AssemblyEntry> EnumerateAssemblies() {
     }
 
     std::lock_guard<std::mutex> lock(g_enumMutex);
+    // Checked under the lock: the holder before us may be the one that faulted.
+    if (RuntimeHealth::IsPoisoned()) {
+        Discrete::Log::Write(MagicStrings::LogCategoryWalk,
+            "EnumerateAssemblies: refused, " + RuntimeHealth::FormatReason());
+        return out;
+    }
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) {
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,

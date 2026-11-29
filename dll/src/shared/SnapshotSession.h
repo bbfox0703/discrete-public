@@ -47,6 +47,7 @@ struct ClassPlanItem {
     std::string                  name;           // class name (slash-form for nested)
     void*                        klass = nullptr; // backend-specific class pointer
     std::vector<std::uintptr_t>  instances;      // up to instanceCap addresses
+    bool                         isDynamic = false;  // closed generic instantiation, no TypeDef row
 };
 
 struct PlanAssemblyEntry {

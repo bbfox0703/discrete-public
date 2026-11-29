@@ -1,12 +1,14 @@
-// IL2CPPAddressFinder.cpp — Phase 17a implementation.
+// IL2CPPAddressFinder.cpp — implementation.
 
 #include "IL2CPPAddressFinder.h"
 
 #include "../shared/AddressBounds.h"
+#include "../shared/DynamicKlassMemo.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
 #include "../shared/Memory.h"
+#include "../shared/PagedSweep.h"
 #include "../shared/ParallelScanDriver.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/ScanCancel.h"
@@ -23,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -34,9 +37,11 @@ namespace Discrete::IL2CPP {
 
 namespace {
 
-// Phase 27 follow-up — heap-leaked Cache so process-exit doesn't iterate
-// 10K class-pointer destructors. Mirror of the same pattern in
-// MonoAddressFinder.cpp. Scalars stay direct (trivial destruction).
+using AddressBounds::DynamicKlassKind;
+using AddressBounds::KlassFieldOffsets;
+using AddressBounds::KlassSpan;
+using AddressBounds::ProbeEffort;
+
 struct ClassExtentInfo {
     bool        isArray       = false;
     bool        isString      = false;
@@ -44,27 +49,51 @@ struct ClassExtentInfo {
     std::size_t arrayElemSize = 0;
 };
 
-constexpr std::size_t kNotDynamicCap = 1u << 19;
-constexpr std::size_t kExtentInfoCap = 262144u;
+constexpr std::size_t kNotDynamicCap  = 1u << 19;
+constexpr std::size_t kDynamicCap     = 1u << 17;
+constexpr std::size_t kExtentInfoCap  = 262144u;
+constexpr std::uintptr_t kKlassSpanSlack = 256u * 1024u * 1024u;
+constexpr std::uintptr_t kKlassHeaderBytes = 512u;  // also the calibration scan limit
 
+// Immutable once published: a lookup copies the shared_ptr, never the vectors.
+struct KlassSets {
+    std::vector<std::uintptr_t> classSet;   // sorted TypeDef Il2CppClass*
+    std::vector<std::uintptr_t> imageSet;   // sorted loaded Il2CppImage*
+    std::uintptr_t              minKlass = 0;
+    std::uintptr_t              maxKlass = 0;
+    KlassSpan                   span;
+
+    bool ContainsClass(std::uintptr_t p) const {
+        return p >= minKlass && p <= maxKlass &&
+               std::binary_search(classSet.begin(), classSet.end(), p);
+    }
+    bool ContainsImage(std::uintptr_t p) const {
+        return std::binary_search(imageSet.begin(), imageSet.end(), p);
+    }
+};
+using KlassSetsPtr = std::shared_ptr<const KlassSets>;
+
+// Intentionally leaked, like everything reachable from it: destroying the node
+// containers at process exit would stall the game's shutdown.
 struct Cache {
-    std::mutex                                          mu;
-    std::vector<std::uintptr_t>                         classSet;        // sorted (TypeDef)
-    std::vector<std::uintptr_t>                         imageSet;        // sorted (loaded Il2CppImage*)
-    std::unordered_set<std::uintptr_t>                  dynamicClassSet; // validated generic/array klasses
-    std::unordered_set<std::uintptr_t>                  notDynamicClass; // negative memo (capped)
-    std::unordered_map<std::uintptr_t, ClassExtentInfo> extentInfo;      // klass → static size info
+    std::mutex   mu;       // guards `sets` and `extentInfo`
+    KlassSetsPtr sets;     // null until built
+    std::unordered_map<std::uintptr_t, ClassExtentInfo> extentInfo;  // klass → static size info
+
+    std::mutex    buildMu;  // one builder at a time; never taken by lookups
+    std::uint64_t buildFailTickMs = 0;
+
+    AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
 };
 Cache& cache() {
-    static Cache* p = new Cache();   // intentional leak; Windows reclaims at exit
+    static Cache* p = new Cache();
     return *p;
 }
-std::uintptr_t               g_minKlass = 0;
-std::uintptr_t               g_maxKlass = 0;
-bool                         g_built    = false;
 
-std::once_flag                             g_klassOffsetsOnce;
-Discrete::AddressBounds::KlassFieldOffsets g_klassOffsets;
+KlassSetsPtr CurrentSets() {
+    std::lock_guard<std::mutex> lk(cache().mu);
+    return cache().sets;
+}
 
 // SEH-protected name probe. il2cpp_class_get_name dereferences several layers
 // of pointer state — when the candidate isn't a real Il2CppClass*, the chain
@@ -74,95 +103,99 @@ Discrete::AddressBounds::KlassFieldOffsets g_klassOffsets;
 #pragma warning(disable: 4509)
 const char* SehClassNameProbe(fn_class_get_name fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehClassNamespaceProbe(fn_class_get_namespace fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // Phase 27d follow-up — walk declaring-type chain to support nested
 // classes (Outer/Inner). Returns the outer class via `out`. Used to
 // build the slash-form name that FindClass + walkInstance expect.
 Il2CppClass* SehClassDeclaringProbe(fn_class_get_declaring fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const Il2CppImage* SehClassImageProbe(fn_class_get_image fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 const char* SehImageNameProbe(fn_image_get_name fn, const Il2CppImage* img) {
     __try { return fn(img); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 // Phase 17b — SEH-protected field-walk primitives. Used by ResolveFieldAt
 // to enumerate a class's instance fields and compute each field's storage
 // size without crashing on ill-formed metadata.
 Il2CppClass* SehParentLookup(fn_class_get_parent fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 FieldInfo* SehNextFieldProbe(fn_class_get_fields fn, Il2CppClass* k, void** iter) {
     unsigned long code = 0;
     __try { return fn(k, iter); }
     __except ((code = GetExceptionCode()),
-              Seh::RuntimeCallExceptionFilter(code, GetExceptionInformation())) {
+              Seh::MemoryAccessExceptionFilter(code, GetExceptionInformation())) {
         RuntimeHealth::MarkRuntimeFault("il2cpp_class_get_fields", code);
         return nullptr;
     }
 }
 const char* SehFieldNameProbe(fn_field_get_name fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 std::size_t SehFieldOffsetProbe(fn_field_get_offset fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 int SehFieldFlagsProbe(fn_field_get_flags fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 const Il2CppType* SehFieldTypeProbe(fn_field_get_type fn, FieldInfo* f) {
     __try { return fn(f); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 Il2CppClass* SehClassFromTypeProbe(fn_class_from_il2cpp_type fn, const Il2CppType* t) {
     __try { return fn(t); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehIsValueTypeProbe(fn_class_is_valuetype fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 int SehValueSizeProbe(fn_class_value_size fn, Il2CppClass* k) {
     __try { std::uint32_t a = 0; return fn(k, &a); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 std::int32_t SehClassInstanceSizeProbe(fn_class_instance_size fn, const Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 std::uint32_t SehObjectGetSizeProbe(fn_object_get_size fn, Il2CppObject* o) {
     __try { return fn(o); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0u; }
 }
-// Phase 27c — array element class lookup + B-L2 rank/enum checks.
+// Array element class lookup + rank/enum checks.
 Il2CppClass* SehElementClassProbe(fn_class_get_element_class fn, Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+const Il2CppType* SehClassTypeProbe(fn_class_get_type fn, Il2CppClass* k) {
+    __try { return fn(k); }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehClassRankProbe(fn_class_get_rank fn, const Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 bool SehIsEnumProbe(fn_class_is_enum fn, const Il2CppClass* k) {
     __try { return fn(k); }
-    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+    __except (Seh::MemoryAccessExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
 }
 #pragma warning(pop)
 
-// B-L2: Distinguish genuine managed arrays from enums (IL2CPP sets an enum's
+// Distinguish genuine managed arrays from enums (IL2CPP sets an enum's
 // element_class to its underlying integer type, so element_class != k alone
 // misclassifies boxed enums as arrays). Caller holds a ThreadAttachGuard.
 bool IsIl2CppArrayClass(Il2CppClass* k, Il2CppClass*& outElemClass) {
@@ -192,21 +225,39 @@ bool IsIl2CppArrayClass(Il2CppClass* k, Il2CppClass*& outElemClass) {
     return true;
 }
 
-// B-H2: calibrate Il2CppClass::{image, element_class, name} offsets from known
-// TypeDef classes so dynamic generic/array klasses can be validated purely via
-// SafeReadBytes (zero runtime API calls on unvalidated pointers).
-void CalibrateIl2CppKlassOffsets() {
+DynamicKlassKind ValidateDynamicKlass(std::uintptr_t candidate, const KlassSets& sets,
+                                      const KlassFieldOffsets& offsets) {
+    auto readPtr = [](std::uintptr_t addr, std::uintptr_t& out) -> bool {
+        return Memory::SafeReadBytes(reinterpret_cast<const void*>(addr), &out, sizeof(out));
+    };
+    auto readBytes = [](std::uintptr_t addr, void* dst, std::size_t n) -> bool {
+        return Memory::SafeReadBytes(reinterpret_cast<const void*>(addr), dst, n);
+    };
+    bool isArray = false;
+    std::uintptr_t elemClass = 0u;
+    const bool ok = AddressBounds::ValidateDynamicKlassMemory(
+        candidate, offsets, readPtr, readBytes,
+        [&sets](std::uintptr_t img) { return sets.ContainsImage(img); },
+        [&sets](std::uintptr_t k) { return sets.ContainsClass(k); },
+        isArray, elemClass);
+    if (!ok) return DynamicKlassKind::NotAKlass;
+    return isArray ? DynamicKlassKind::Array : DynamicKlassKind::Instance;
+}
+
+// Calibrate Il2CppClass::{image, element_class, name} offsets from known TypeDef
+// classes, so dynamic klasses can be validated by reading memory alone.
+bool DiscoverKlassOffsets(KlassFieldOffsets& out) {
     const auto& r = GetResolver();
     if (!r.resolved || r.class_get_image == nullptr ||
         r.class_get_element_class == nullptr || r.class_get_name == nullptr) {
-        return;
+        return false;
     }
     Il2CppDomain* domain = GetDomain();
-    if (domain == nullptr) return;
+    if (domain == nullptr) return false;
     ThreadAttachGuard guard(domain);
-    if (!guard.Attached()) return;
+    if (!guard.Attached()) return false;
 
-    constexpr std::size_t kScanLimit     = 512u;
+    constexpr std::size_t kScanLimit     = static_cast<std::size_t>(kKlassHeaderBytes);
     constexpr std::size_t kStep          = sizeof(void*);
     constexpr std::size_t kSamplesWanted = 16u;
 
@@ -250,67 +301,40 @@ void CalibrateIl2CppKlassOffsets() {
         if (sampled >= kSamplesWanted) break;
     }
 
-    if (!imgCand.empty())  { g_klassOffsets.imageOffset     = imgCand.front();  g_klassOffsets.hasImageOffset = true; }
-    if (!elemCand.empty()) { g_klassOffsets.elemClassOffset = elemCand.front(); g_klassOffsets.hasElemOffset  = true; }
-    if (!nameCand.empty()) { g_klassOffsets.nameOffset      = nameCand.front(); g_klassOffsets.hasNameOffset  = true; }
+    if (!imgCand.empty())  { out.imageOffset     = imgCand.front();  out.hasImageOffset = true; }
+    if (!elemCand.empty()) { out.elemClassOffset = elemCand.front(); out.hasElemOffset  = true; }
+    if (!nameCand.empty()) { out.nameOffset      = nameCand.front(); out.hasNameOffset  = true; }
 
-    if (g_klassOffsets.Ready()) {
+    if (!out.Ready()) {
         Log::Write(MagicStrings::LogCategoryWalk,
-            "AddrFinder(IL2CPP): calibrated klass offsets image=" +
-            std::to_string(g_klassOffsets.imageOffset) +
-            " elem=" + std::to_string(g_klassOffsets.elemClassOffset) +
-            " name=" + std::to_string(g_klassOffsets.nameOffset) +
-            " (from " + std::to_string(sampled) + " samples)");
-    } else {
-        Log::Write(MagicStrings::LogCategoryWalk,
-            "AddrFinder(IL2CPP): klass offset calibration incomplete — dynamic generic/array discovery disabled");
+            "AddrFinder(IL2CPP): klass offset calibration incomplete — will retry");
+        return false;
     }
+    Log::Write(MagicStrings::LogCategoryWalk,
+        "AddrFinder(IL2CPP): calibrated klass offsets image=" +
+        std::to_string(out.imageOffset) +
+        " elem=" + std::to_string(out.elemClassOffset) +
+        " name=" + std::to_string(out.nameOffset) +
+        " (from " + std::to_string(sampled) + " samples)");
+    return true;
 }
 
-void EnsureIl2CppKlassOffsetsCalibrated() {
-    std::call_once(g_klassOffsetsOnce, CalibrateIl2CppKlassOffsets);
+// Published once; null until a calibration succeeded. A failed one is retried on
+// a throttle, since its usual cause (runtime not ready) goes away.
+RetryPolicy::PublishOnce<KlassFieldOffsets> g_klassOffsets;
+
+const KlassFieldOffsets* KlassOffsets() {
+    return g_klassOffsets.Get(::GetTickCount64, DiscoverKlassOffsets);
 }
 
-bool TryAcceptDynamicIl2CppKlass(
-    std::uintptr_t candidate,
-    const std::vector<std::uintptr_t>& imageSetSnap,
-    const std::vector<std::uintptr_t>& classSetSnap)
-{
-    if (!g_klassOffsets.Ready() || imageSetSnap.empty()) return false;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        if (cache().dynamicClassSet.find(candidate) != cache().dynamicClassSet.end()) return true;
-        if (cache().notDynamicClass.find(candidate) != cache().notDynamicClass.end()) return false;
-    }
+// Classify a header word that is not a TypeDef class. Reads memory only.
+DynamicKlassKind ClassifyDynamicKlass(std::uintptr_t candidate, const KlassSets& sets,
+                                      ProbeEffort effort) {
+    const KlassFieldOffsets* offsets = KlassOffsets();
+    if (offsets == nullptr || sets.imageSet.empty()) return DynamicKlassKind::NotAKlass;
 
-    auto readPtr = [](std::uintptr_t addr, std::uintptr_t& out) -> bool {
-        return Memory::SafeReadBytes(reinterpret_cast<const void*>(addr), &out, sizeof(out));
-    };
-    auto readBytes = [](std::uintptr_t addr, void* dst, std::size_t n) -> bool {
-        return Memory::SafeReadBytes(reinterpret_cast<const void*>(addr), dst, n);
-    };
-    auto containsImage = [&imageSetSnap](std::uintptr_t img) -> bool {
-        return std::binary_search(imageSetSnap.begin(), imageSetSnap.end(), img);
-    };
-    auto containsClass = [&classSetSnap](std::uintptr_t k) -> bool {
-        return std::binary_search(classSetSnap.begin(), classSetSnap.end(), k);
-    };
-
-    bool isArray = false;
-    std::uintptr_t elemClass = 0u;
-    const bool ok = Discrete::AddressBounds::ValidateDynamicKlassMemory(
-        candidate, g_klassOffsets, readPtr, readBytes,
-        containsImage, containsClass, isArray, elemClass);
-
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        if (ok) {
-            cache().dynamicClassSet.insert(candidate);
-        } else if (cache().notDynamicClass.size() < kNotDynamicCap) {
-            cache().notDynamicClass.insert(candidate);
-        }
-    }
-    return ok;
+    return cache().dynamic.Classify(candidate, sets.span, effort,
+        [&sets, offsets](std::uintptr_t k) { return ValidateDynamicKlass(k, sets, *offsets); });
 }
 
 ClassExtentInfo GetIl2CppClassExtentInfo(Il2CppClass* k) {
@@ -391,42 +415,23 @@ std::size_t ComputeIl2CppInstanceExtent(std::uintptr_t instanceAddr, Il2CppClass
     return Discrete::AddressBounds::ComputeObjectExtent(spec);
 }
 
-void SnapshotMergedClassSet(std::vector<std::uintptr_t>& outSet,
-                            std::uintptr_t& outMin,
-                            std::uintptr_t& outMax) {
-    std::lock_guard<std::mutex> lk(cache().mu);
-    outSet = cache().classSet;
-    if (!cache().dynamicClassSet.empty()) {
-        outSet.reserve(outSet.size() + cache().dynamicClassSet.size());
-        for (std::uintptr_t dk : cache().dynamicClassSet) outSet.push_back(dk);
-        std::sort(outSet.begin(), outSet.end());
-        outSet.erase(std::unique(outSet.begin(), outSet.end()), outSet.end());
+// Sorted membership set for one heap sweep.
+struct SweepSet {
+    std::vector<std::uintptr_t> klasses;
+    std::uintptr_t              lo = 0;
+    std::uintptr_t              hi = 0;
+
+    void Seal() {
+        std::sort(klasses.begin(), klasses.end());
+        klasses.erase(std::unique(klasses.begin(), klasses.end()), klasses.end());
+        lo = klasses.empty() ? 0 : klasses.front();
+        hi = klasses.empty() ? 0 : klasses.back();
     }
-    if (outSet.empty()) {
-        outMin = 0;
-        outMax = 0;
-    } else {
-        outMin = outSet.front();
-        outMax = outSet.back();
-    }
-}
+};
 
 bool ContainsClass(std::uintptr_t p) {
-    // MUST hold the lock. classSet is rebuilt (clear + push_back + sort + erase)
-    // by BuildClassRangeCache and emptied by InvalidateClassRangeCache, both of
-    // which are reachable from RPC handlers — `rebuild: true` on the address
-    // lookup, and the rescan path — while ANOTHER client's WhatIsAt is walking
-    // backwards through this function. Reading begin()/end() unlocked across a
-    // reallocation is a use-after-free. g_minKlass / g_maxKlass are written under
-    // the same lock, so this covers them too.
-    //
-    // Cheap enough: the callers are per-query backward scans bounded by
-    // maxBackwardScan/8 (<= 2048 iterations), not the index hot loop — that one
-    // already takes a snapshot under this same mutex and searches the copy.
-    std::lock_guard<std::mutex> lk(cache().mu);
-    if (cache().classSet.empty()) return false;
-    if (p < g_minKlass || p > g_maxKlass) return false;
-    return std::binary_search(cache().classSet.begin(), cache().classSet.end(), p);
+    const KlassSetsPtr sets = CurrentSets();
+    return sets && sets->ContainsClass(p);
 }
 
 // Strip ".dll" suffix from image name so it round-trips against the
@@ -547,7 +552,7 @@ std::vector<ResolvedField> EnumerateInstanceFields(Il2CppClass* klass) {
                             const char* pn = SehClassNameProbe(r.class_get_name, parent);
                             const char* pns = (r.class_get_namespace != nullptr)
                                 ? SehClassNameProbe(r.class_get_namespace, parent) : nullptr;
-                            // B-L6: require System.Enum (not a user-defined Enum in another namespace).
+                            // System.Enum, not a user-defined Enum in another namespace.
                             if (pn != nullptr && std::strcmp(pn, "Enum") == 0 &&
                                 (r.class_get_namespace == nullptr ||
                                  (pns != nullptr && std::strcmp(pns, "System") == 0))) {
@@ -761,8 +766,8 @@ void ResolveFieldAt(Il2CppClass* klass, std::ptrdiff_t fieldOffset,
 //       never on the array klass itself.
 // ---------------------------------------------------------------------------
 
-// B-L1: Latch permanently on first discovered non-zero offset; on failure
-// (e.g. runtime / class cache not ready yet), retry at most once per second.
+// Latched on the first discovered non-zero offset; a failure (e.g. runtime /
+// class cache not ready yet) is retried at most once per second.
 std::atomic<std::size_t> g_ecOffset{0};   // offsetof(Il2CppClass, element_class); 0 = unset
 std::mutex               g_ecMu;
 std::uint64_t            g_ecLastFailTickMs = 0;
@@ -862,10 +867,9 @@ std::size_t GetElementClassOffset() {
 // plus NEGATIVE memo of header qword values proven NOT to be value-type-element
 // array klasses.
 //
-// B-L4: Heap-leaked singleton (matching `cache()`) so process exit doesn't walk
-// up to 524K hash-set nodes during shutdown, and `notArrayFull` is enforced in
-// LooksLikeValueTypeElementArray so hitting the cap genuinely degrades to
-// already-known array klasses instead of re-probing unknowns on every call.
+// Heap-leaked singleton (matching `cache()`). `notArrayFull` makes hitting the
+// cap degrade to already-known array klasses instead of re-probing unknowns on
+// every call.
 struct ArrayKlassEntry { std::uintptr_t arrayKlass; std::uintptr_t elemKlass; };
 constexpr std::size_t kNotArrayCap = 1u << 19;   // 524288 distinct values
 
@@ -943,7 +947,7 @@ bool LooksLikeValueTypeElementArray(std::uintptr_t candidate, Il2CppClass*& elem
         return true;
     }
     if (arrayMemos().notArrayFull.load(std::memory_order_acquire)) {
-        return false;                                      // B-L4: cap hit → treat unknowns as non-arrays
+        return false;                                      // cap hit → treat unknowns as non-arrays
     }
     if (IsKnownNotArray(candidate)) return false;          // known non-array → O(1), no probe
     const std::size_t O = GetElementClassOffset();
@@ -1033,94 +1037,88 @@ void ResolveArrayElementSafe(std::uintptr_t addr, std::uintptr_t p,
 }  // namespace
 
 bool BuildClassRangeCache() {
-    bool ok = false;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        if (g_built) return !cache().classSet.empty();
+    if (const KlassSetsPtr sets = CurrentSets()) {
+        KlassOffsets();   // retries a calibration that failed earlier
+        return true;
+    }
 
-        if (!IsResolved()) {
-            Log::Write(MagicStrings::LogCategoryWalk,
-                       "AddrFinder: BuildClassRangeCache: il2cpp not resolved");
-            return false;
-        }
+    std::lock_guard<std::mutex> build(cache().buildMu);
+    if (CurrentSets()) return true;
+    if (!RetryPolicy::CanRetryNow(cache().buildFailTickMs, ::GetTickCount64())) return false;
 
-        cache().classSet.clear();
-        cache().imageSet.clear();
-        cache().dynamicClassSet.clear();
-        cache().notDynamicClass.clear();
-        cache().extentInfo.clear();
-        g_minKlass = static_cast<std::uintptr_t>(-1);
-        g_maxKlass = 0;
-
-        auto assemblies = EnumerateAssemblies();
-        for (const auto& a : assemblies) {
+    auto sets = std::make_shared<KlassSets>();
+    if (!IsResolved()) {
+        Log::Write(MagicStrings::LogCategoryWalk,
+                   "AddrFinder: BuildClassRangeCache: il2cpp not resolved");
+    } else {
+        for (const auto& a : EnumerateAssemblies()) {
             if (a.image == nullptr) continue;
-            cache().imageSet.push_back(reinterpret_cast<std::uintptr_t>(a.image));
-            auto classes = EnumerateClasses(a.image);
-            for (const auto& c : classes) {
-                if (c.klass == nullptr) continue;
-                auto p = reinterpret_cast<std::uintptr_t>(c.klass);
-                cache().classSet.push_back(p);
-                if (p < g_minKlass) g_minKlass = p;
-                if (p > g_maxKlass) g_maxKlass = p;
+            sets->imageSet.push_back(reinterpret_cast<std::uintptr_t>(a.image));
+            for (const auto& c : EnumerateClasses(a.image)) {
+                if (c.klass != nullptr) {
+                    sets->classSet.push_back(reinterpret_cast<std::uintptr_t>(c.klass));
+                }
             }
         }
-        std::sort(cache().classSet.begin(), cache().classSet.end());
-        cache().classSet.erase(std::unique(cache().classSet.begin(), cache().classSet.end()),
-                         cache().classSet.end());
-        std::sort(cache().imageSet.begin(), cache().imageSet.end());
-        cache().imageSet.erase(std::unique(cache().imageSet.begin(), cache().imageSet.end()),
-                         cache().imageSet.end());
-        if (cache().classSet.empty()) {
-            g_minKlass = 0;
-            g_maxKlass = 0;
-        }
-        g_built = true;
-        ok = !cache().classSet.empty();
-
-        Log::Write(MagicStrings::LogCategoryWalk,
-                   "AddrFinder: cached " + std::to_string(cache().classSet.size()) +
-                   " Il2CppClass* pointers across " + std::to_string(cache().imageSet.size()) +
-                   " images, range [" +
-                   std::to_string(g_minKlass) + ", " + std::to_string(g_maxKlass) + "]");
     }
-    if (ok) EnsureIl2CppKlassOffsetsCalibrated();
-    return ok;
+    // An empty walk is not published: it means the runtime was not ready.
+    if (sets->classSet.empty()) {
+        cache().buildFailTickMs = RetryPolicy::NonZeroTick(::GetTickCount64());
+        return false;
+    }
+    auto seal = [](std::vector<std::uintptr_t>& v) {
+        std::sort(v.begin(), v.end());
+        v.erase(std::unique(v.begin(), v.end()), v.end());
+        v.shrink_to_fit();
+    };
+    seal(sets->classSet);
+    seal(sets->imageSet);
+    sets->minKlass = sets->classSet.front();
+    sets->maxKlass = sets->classSet.back();
+    sets->span     = KlassSpan::Around(sets->minKlass, sets->maxKlass, kKlassSpanSlack);
+
+    Log::Write(MagicStrings::LogCategoryWalk,
+               "AddrFinder: cached " + std::to_string(sets->classSet.size()) +
+               " Il2CppClass* pointers across " + std::to_string(sets->imageSet.size()) +
+               " images, range [" +
+               std::to_string(sets->minKlass) + ", " + std::to_string(sets->maxKlass) + "]");
+    {
+        std::lock_guard<std::mutex> lk(cache().mu);
+        cache().sets = std::move(sets);
+    }
+    KlassOffsets();
+    return true;
 }
 
 void InvalidateClassRangeCache() {
-    std::lock_guard<std::mutex> lk(cache().mu);
-    cache().classSet.clear();
-    cache().imageSet.clear();
-    cache().dynamicClassSet.clear();
-    cache().notDynamicClass.clear();
-    cache().extentInfo.clear();
-    g_minKlass = 0;
-    g_maxKlass = 0;
-    g_built    = false;
+    {
+        std::lock_guard<std::mutex> lk(cache().mu);
+        cache().sets.reset();
+        cache().extentInfo.clear();
+    }
+    cache().dynamic.Clear();
     // Drop the array-klass verdicts too — a new assembly load can change which
-    // pointers are classSet members. (element_class offset is struct-stable, so
-    // g_ecOffset/g_ecOnce are intentionally left alone.)
+    // pointers are classSet members. The klass struct offsets stay: they do not
+    // depend on which assemblies are loaded.
     ResetArrayKlassMemos();
 }
 
 ClassRangeStats GetClassRangeStats() {
-    std::lock_guard<std::mutex> lk(cache().mu);
     ClassRangeStats s;
-    s.built      = g_built;
-    s.classCount = cache().classSet.size();
-    s.minKlass   = g_minKlass;
-    s.maxKlass   = g_maxKlass;
+    if (const KlassSetsPtr sets = CurrentSets()) {
+        s.built      = true;
+        s.classCount = sets->classSet.size();
+        s.minKlass   = sets->minKlass;
+        s.maxKlass   = sets->maxKlass;
+    }
     return s;
 }
 
-// Phase 30 P2 — shared field/identity resolution, factored out of WhatIsAt's
-// tail so the backward-scan path (WhatIsAt) and the interval-tree reverse-lookup
-// path produce IDENTICAL results. Given a confirmed managed instance — base
-// pointer `instance` + its validated Il2CppClass* `klassPtr` — and the queried
-// `addr`, populate `out`: found flag, instance/klassPtr/fieldOffset, the
-// declaring-type chain (className / ns / assembly), and the array-element or
-// declared-field resolution. Mirrors WhatIsAt steps 5-8 verbatim.
+// Field/identity resolution for a confirmed managed instance — base pointer
+// `instance` + its validated Il2CppClass* `klassPtr` — and the queried `addr`.
+// Every lookup path ends here, so they agree on the answer. Populates `out`:
+// found flag, instance/klassPtr/fieldOffset, the declaring-type chain (className
+// / ns / assembly), and the array-element or declared-field resolution.
 //
 // PRECONDITION: the caller holds a ThreadAttachGuard for the IL2CPP domain —
 // the SEH-protected name/declaring/namespace/image probes call back into
@@ -1255,7 +1253,7 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
     if (maxBackwardScan > 16 * 1024) maxBackwardScan = 16 * 1024;
 
     // Round down to 8-byte boundary. Object headers are pointer-aligned.
-    // B-L11: unified near-zero clamp so scannedFrom == rangeStart and
+    // Clamped near zero, so scannedFrom == rangeStart and
     // bufIdx == (p - rangeStart) for every step i in [0, maxSteps).
     constexpr std::size_t kStride = 8;
     const auto scanRange = Discrete::AddressBounds::ComputeBackwardScanRange(
@@ -1299,13 +1297,8 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         }
     }
 
-    std::vector<std::uintptr_t> classSetSnap;
-    std::vector<std::uintptr_t> imageSetSnap;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        classSetSnap = cache().classSet;
-        imageSetSnap = cache().imageSet;
-    }
+    const KlassSetsPtr sets = CurrentSets();
+    if (!sets) { out.reason = "class_range_cache_unavailable"; return out; }
 
     for (std::size_t i = 0; i < maxSteps; ++i) {
         std::uintptr_t p = start - i * kStride;
@@ -1319,11 +1312,11 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         std::memcpy(&klassCandidate, bulkBuf.data() + bufIdx, sizeof(klassCandidate));
         if (klassCandidate == 0) continue;
         if ((klassCandidate & 7u) != 0) continue;  // klass pointers are 8-aligned
-        bool accepted = std::binary_search(classSetSnap.begin(), classSetSnap.end(), klassCandidate);
-        if (!accepted) {
-            accepted = TryAcceptDynamicIl2CppKlass(klassCandidate, imageSetSnap, classSetSnap);
+        if (!sets->ContainsClass(klassCandidate) &&
+            ClassifyDynamicKlass(klassCandidate, *sets, ProbeEffort::Exact) ==
+                DynamicKlassKind::NotAKlass) {
+            continue;
         }
-        if (!accepted) continue;
 
         // Range hit + alignment OK. Final filter: make sure the class object
         // still looks alive. il2cpp_class_get_name dereferences a chain of
@@ -1333,17 +1326,14 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
             ? SehClassNameProbe(r.class_get_name, k) : nullptr;
         if (name == nullptr || *name == '\0') continue;
 
-        // B-H2: enforce object byte-extent so an address past the end of an
-        // earlier neighbor object is never misattributed to that neighbor.
+        // An address past the end of an earlier neighbor object must not be
+        // attributed to that neighbor.
         const std::size_t objExtent = ComputeIl2CppInstanceExtent(p, k);
         if (!Discrete::AddressBounds::IsOffsetWithinExtent(
                 static_cast<std::ptrdiff_t>(addr - p), objExtent)) {
             continue;
         }
 
-        // Got it — instance base `p` + validated klass `klassCandidate`.
-        // Identity + field/array resolution (steps 5-8) is shared with the
-        // Phase 30 P2 interval-tree path so both produce identical answers.
         // We already hold the ThreadAttachGuard (the helper's precondition).
         ResolveInstanceLookup(addr, p, klassCandidate, out);
         return out;
@@ -1375,7 +1365,7 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
 
     constexpr std::size_t  kStride = 8;
     constexpr std::uintptr_t kMaxPlausibleArrayLen = 0x4000000;  // 64M elements
-    // B-L11: unified near-zero clamp so scannedFrom == rangeStart and
+    // Clamped near zero, so scannedFrom == rangeStart and
     // bufIdx == (p - rangeStart) for every step i in [0, maxSteps).
     const auto scanRange = Discrete::AddressBounds::ComputeBackwardScanRange(
         addr, maxBackwardScan, kStride);
@@ -1404,13 +1394,8 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
         }
     }
 
-    std::vector<std::uintptr_t> classSetSnap;
-    std::vector<std::uintptr_t> imageSetSnap;
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        classSetSnap = cache().classSet;
-        imageSetSnap = cache().imageSet;
-    }
+    const KlassSetsPtr sets = CurrentSets();
+    if (!sets) { out.reason = "class_range_cache_unavailable"; return out; }
 
     for (std::size_t i = 0; i < maxSteps; ++i) {
         std::uintptr_t p = start - i * kStride;
@@ -1422,11 +1407,9 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
         if (klassCandidate == 0) continue;
         if ((klassCandidate & 7u) != 0) continue;
 
-        bool knownOrDynamic = std::binary_search(classSetSnap.begin(), classSetSnap.end(), klassCandidate);
-        if (!knownOrDynamic) {
-            knownOrDynamic = TryAcceptDynamicIl2CppKlass(klassCandidate, imageSetSnap, classSetSnap);
-        }
-        if (knownOrDynamic) {
+        if (sets->ContainsClass(klassCandidate) ||
+            ClassifyDynamicKlass(klassCandidate, *sets, ProbeEffort::Batch) !=
+                DynamicKlassKind::NotAKlass) {
             // Known metadata or validated dynamic (generic/array) class —
             // identical to WhatIsAt, including object-extent bounds check.
             Il2CppClass* k = reinterpret_cast<Il2CppClass*>(klassCandidate);
@@ -1455,7 +1438,7 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
         Il2CppClass* elem = nullptr;
         if (!LooksLikeValueTypeElementArray(klassCandidate, elem)) continue;
 
-        // B-H2: verify `addr` falls within this array's actual byte extent.
+        // `addr` must fall within this array's actual byte extent.
         std::size_t elemSize = ManagedLayout::kPointerSize;
         if (r.class_value_size != nullptr) {
             int sz = SehValueSizeProbe(r.class_value_size, elem);
@@ -1480,25 +1463,14 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
 }
 
 // ---------------------------------------------------------------------------
-// Phase 29 — wide-heap "every instance of every known class" scan.
+// Heap sweeps
 // ---------------------------------------------------------------------------
 //
-// Visits each 8-aligned qword in committed RW non-image non-stack memory
-// exactly once. For each qword that's a known Il2CppClass* (binary search
-// the same `classSet` WhatIsAt uses), record (klass, instance addr) into
-// the per-class map. Per-class cap stops a singleton-leak class from
-// consuming the whole budget.
-//
-// Filters mirror Memory::ScanForPointer exactly so module .data / stack
-// residue don't pollute the result (they hold class-pointer values for
-// other legitimate reasons — RGCTX cache, stale locals).
-//
-// SEH protection is page-granular: SweepRegionPaged copies the span one page
-// at a time through the SehCopySpan leaf and scans the local copy, so an AV
-// inside an AC-stripped page only loses the rest of that chunk, not the
-// whole walk. The scan loop itself (binary_search, map/vector growth) runs
-// outside any __try — in Debug those iterators and containers need object
-// unwinding, which __try forbids (C2712).
+// Visit each pointer-aligned word in committed RW non-image non-stack memory
+// once. The region filter matches Memory::ScanForPointer, so module .data and
+// stack residue (which hold class pointers for other legitimate reasons) do not
+// pollute the result. Worker threads only touch process memory and read-only
+// snapshots; no runtime call happens on them, so they need no thread attach.
 
 namespace {
 
@@ -1513,154 +1485,53 @@ bool SehCopySpan(void* dst, const void* src, std::size_t n) noexcept {
 
 #pragma warning(pop)
 
-// Shared heap-sweep loop. Visits each pointer-sized slot in
-// [base, base + size), applies the class-pointer membership test and the
-// 8-aligned instance filter, and calls onHit(instAddr, qw) per match.
-//
-// Spans end on page boundaries, and access faults are page-granular, so a
-// fault hits the first slot of a span: every slot before the bad page has
-// already been visited and nothing after it is — exactly what the former
-// single-__try loop produced. The faulting slot still counts toward
-// `qwordsScanned`, as it did when the counter was bumped before the read.
-template <typename OnHit>
-void SweepRegionPaged(
-    const std::uint8_t* base, std::size_t size,
-    std::uintptr_t minKlass, std::uintptr_t maxKlass,
-    const std::vector<std::uintptr_t>& classSet,
-    std::size_t& qwordsScanned,
-    OnHit&& onHit)
-{
-    constexpr std::size_t kPage = 4096;
-    std::uintptr_t buf[kPage / sizeof(std::uintptr_t)];
-
-    const std::size_t total = size / sizeof(std::uintptr_t);
-    std::size_t done = 0;
-    while (done < total) {
-        const std::uintptr_t cur =
-            reinterpret_cast<std::uintptr_t>(base + done * sizeof(std::uintptr_t));
-        const std::size_t toBoundary =
-            static_cast<std::size_t>(((cur | (kPage - 1)) + 1) - cur);
-        std::size_t count = toBoundary / sizeof(std::uintptr_t);
-        if (count == 0) count = 1;   // misaligned base: never stall
-        if (count > total - done) count = total - done;
-
-        if (!SehCopySpan(buf, reinterpret_cast<const void*>(cur),
-                         count * sizeof(std::uintptr_t))) {
-            // Region had an unreadable page partway through; hits already
-            // reported stay recorded. Move on to the next region.
-            ++qwordsScanned;
-            return;
-        }
-
-        for (std::size_t i = 0; i < count; ++i) {
-            ++qwordsScanned;
-            const std::uintptr_t qw = buf[i];
-            if (qw == 0) continue;
-            if (qw < minKlass || qw > maxKlass) continue;
-            if ((qw & 7u) != 0) continue;
-            if (!std::binary_search(classSet.begin(), classSet.end(), qw)) continue;
-
-            // 2026-05-28 — false-positive filter on the instance slot,
-            // mirror of the Mono finder. Real Il2CppObjects are 8-byte
-            // aligned. The 4-byte loop stride on x86 (IL2CPP doesn't
-            // ship there today, but the code is bitness-symmetric)
-            // can land on 4-byte-aligned-but-not-8-byte-aligned
-            // qwords that happen to equal a class pointer — those are
-            // structurally not object headers and would only add
-            // noise to the per-class cap.
-            const std::uintptr_t instAddr = cur + i * sizeof(std::uintptr_t);
-            if ((instAddr & 7u) != 0) continue;
-
-            onHit(instAddr, qw);
-        }
-        done += count;
-    }
+// Bytes that are unreadable from `addr` on: to the end of a non-readable region,
+// else just the page.
+std::size_t UnreadableBytesFrom(std::uintptr_t addr) noexcept {
+    const std::size_t toPageEnd =
+        PagedSweep::kPageBytes - static_cast<std::size_t>(addr & (PagedSweep::kPageBytes - 1u));
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (::VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)) == 0) return toPageEnd;
+    if (mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) == 0) return toPageEnd;
+    return reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize - addr;
 }
 
-void SweepRegion(
-    const std::uint8_t* base, std::size_t size,
-    std::uintptr_t minKlass, std::uintptr_t maxKlass,
-    const std::vector<std::uintptr_t>& classSet,
-    std::unordered_map<Il2CppClass*, std::vector<std::uintptr_t>>& byClass,
-    std::size_t perClassCap,
-    std::size_t& totalInstances,
-    std::size_t& qwordsScanned)
-{
-    SweepRegionPaged(base, size, minKlass, maxKlass, classSet, qwordsScanned,
-        [&](std::uintptr_t instAddr, std::uintptr_t qw) {
-            auto* k = reinterpret_cast<Il2CppClass*>(qw);
-            auto& list = byClass[k];
-            if (list.size() < perClassCap) {
-                list.push_back(instAddr);
-                ++totalInstances;
-            }
-            // Else: cap hit for this class — count the qword as scanned
-            // but don't grow the vector. The user-visible result is "this
-            // class had at least `perClassCap` live instances".
-        });
+// May throw std::bad_alloc from `onWord`; the caller's worker turns that into an
+// incomplete result.
+template <typename OnWord>
+std::size_t SweepChunkWords(const std::uint8_t* base, std::size_t size, OnWord&& onWord) {
+    constexpr std::size_t kWindowBytes = 64u * 1024u;
+    std::uintptr_t window[kWindowBytes / sizeof(std::uintptr_t)];
+    return PagedSweep::SweepWords(base, size, window, kWindowBytes,
+                                  SehCopySpan, UnreadableBytesFrom, onWord);
 }
 
-// Phase 30 P2 — flat (uncapped) variant of SweepRegion for the reverse-
-// lookup index. Same membership test + 8-aligned instance filter, but records
-// every hit as a flat (instanceAddr, klass) pair instead of a per-class map —
-// the index needs ALL instances (no cap) to answer "nearest base ≤ addr".
-void SweepRegionFlat(
-    const std::uint8_t* base, std::size_t size,
-    std::uintptr_t minKlass, std::uintptr_t maxKlass,
-    const std::vector<std::uintptr_t>& classSet,
-    std::vector<std::pair<std::uintptr_t, std::uintptr_t>>& out,
-    std::size_t& qwordsScanned)
-{
-    SweepRegionPaged(base, size, minKlass, maxKlass, classSet, qwordsScanned,
-        [&](std::uintptr_t instAddr, std::uintptr_t qw) {
-            out.emplace_back(instAddr, qw);
-        });
-}
+struct SweepChunk {
+    const std::uint8_t* base = nullptr;
+    std::size_t         size = 0;
+};
 
-}  // namespace
-
-BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
-    BulkInstancesResult out;
-    if (perClassCap == 0) perClassCap = 100;
-    // Raised 4096 → 8192 on 2026-05-27 in lockstep with the Mono finder
-    // + ExportAPI snapshotBegin ceiling raise.
-    if (perClassCap > 8192) perClassCap = 8192;
-
-    // Cache is mandatory — without it we have no class-pointer set to
-    // binary-search against.
-    if (!BuildClassRangeCache()) {
-        Log::Write(MagicStrings::LogCategoryScan,
-                   "Snapshot: FindAllInstances aborted — class range cache unavailable");
-        return out;
-    }
-
-    // Snapshot the TypeDef + dynamic class sets under the cache lock, then
-    // release. The wide heap walk takes seconds; we don't want to hold the
-    // cache mutex across it (would block any concurrent WhatIsAt).
-    std::vector<std::uintptr_t> classSet;
-    std::uintptr_t minKlass = 0;
-    std::uintptr_t maxKlass = 0;
-    SnapshotMergedClassSet(classSet, minKlass, maxKlass);
-    if (classSet.empty()) return out;
-
+// Accepted regions split into 8-aligned 1 MB chunks. A word never straddles a
+// chunk seam, so each is owned by exactly one chunk. `stats` is optional.
+std::vector<SweepChunk> CollectSweepChunks(BulkInstancesResult* stats) {
     constexpr DWORD kRW =
         PAGE_READWRITE | PAGE_WRITECOPY |
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    constexpr std::size_t kChunk = 1u * 1024u * 1024u;   // multiple of 8
 
-    // --- Serial pass: filter regions + region-level stats + chunk worklist ---
     auto regions = Memory::EnumerateCommittedRegions();
     auto stacks  = Memory::CollectThreadStackRanges();
+    BulkInstancesResult ignored;
+    BulkInstancesResult& st = (stats != nullptr) ? *stats : ignored;
 
-    std::vector<std::pair<const std::uint8_t*, std::size_t>> accepted;
-    accepted.reserve(regions.size());
+    std::vector<SweepChunk> chunks;
     for (const auto& r : regions) {
         if ((r.protect & kRW) == 0) continue;
-        out.regionsTotal++;
-        // Skip MEM_IMAGE (.data/.bss class tables) and MEM_MAPPED (file-backed
-        // game data holding stray Il2CppClass* values — noise). IL2CPP managed
-        // heap is VirtualAlloc'd → MEM_PRIVATE.
+        st.regionsTotal++;
+        // MEM_IMAGE holds class tables and MEM_MAPPED file-backed game data with
+        // stray class-pointer values; the managed heap is MEM_PRIVATE.
         if (r.type == MEM_IMAGE || r.type == MEM_MAPPED) {
-            out.regionsSkipImage++;
+            st.regionsSkipImage++;
             continue;
         }
         const std::uint8_t* regionEnd = r.base + r.size;
@@ -1669,71 +1540,165 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
             if (s.low >= regionEnd) break;
             if (s.high > r.base && s.low < regionEnd) { onStack = true; break; }
         }
-        if (onStack) { out.regionsSkipStack++; continue; }
-        out.regionsScanned++;
-        out.bytesScanned += r.size;
-        accepted.emplace_back(r.base, r.size);
-    }
-
-    // Class pointers sit at 8-aligned object headers; split accepted regions
-    // into 8-aligned 1 MB chunks. elemSize == stride == 8 so a qword never
-    // straddles a chunk seam — each owned by exactly one chunk (no overlap).
-    struct Chunk { const std::uint8_t* base; std::size_t size; };
-    constexpr std::size_t kChunk = 1u * 1024u * 1024u;   // multiple of 8
-    std::vector<Chunk> chunks;
-    for (const auto& [rb, rs] : accepted) {
-        for (std::size_t off = 0; off < rs; off += kChunk) {
-            chunks.push_back(Chunk{rb + off, std::min(kChunk, rs - off)});
+        if (onStack) { st.regionsSkipStack++; continue; }
+        st.regionsScanned++;
+        st.bytesScanned += r.size;
+        for (std::size_t off = 0; off < r.size; off += kChunk) {
+            chunks.push_back(SweepChunk{r.base + off, std::min(kChunk, r.size - off)});
         }
     }
+    return chunks;
+}
 
-    // --- Phase P1: parallel sweep into per-thread maps (no lock on the hot
-    // path). Each thread caps its per-class list at perClassCap; the merge
-    // below sorts each class by address and truncates to perClassCap, so the
-    // captured subset is the deterministic lowest-address set regardless of
-    // thread timing — important for cross-snapshot diff stability. Worker
-    // threads only touch process memory + the (read-only) classSet snapshot;
-    // no Unity runtime calls happen here (name resolution is the caller's job,
-    // under ThreadAttachGuard), so no per-thread attach is needed. ---
-    // EffectiveScanThreads() honours the serial / anti-tamper thread cap
-    // (B-M10) while defaulting to ScanThreadCount() (full parallel).
-    unsigned int nthreads = Memory::EffectiveScanThreads();
-    if (nthreads > chunks.size()) nthreads = static_cast<unsigned int>(chunks.size());
-    if (nthreads < 1) nthreads = 1;
+// EffectiveScanThreads() honours the serial / anti-tamper thread cap.
+unsigned int SweepThreads(std::size_t chunkCount) {
+    unsigned int n = Memory::EffectiveScanThreads();
+    if (n > chunkCount) n = static_cast<unsigned int>(chunkCount);
+    return (n < 1) ? 1u : n;
+}
 
+// Run `body(tid, chunk)` over all chunks on `nthreads` workers. False when a
+// worker had to give up (out of memory): the per-thread results then miss part
+// of the heap. A cancel also leaves them partial; callers check it themselves.
+template <typename Body>
+bool SweepInParallel(const std::vector<SweepChunk>& chunks, unsigned int nthreads, Body&& body) {
+    std::atomic<std::size_t> nextChunk{0};
+    std::atomic<bool> complete{true};
+    Memory::Detail::RunIndexedWorkerPool(nthreads, [&](unsigned int tid) {
+        try {
+            for (;;) {
+                if (ScanCancel::IsCancelRequested()) break;
+                const std::size_t idx = nextChunk.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= chunks.size()) break;
+                body(tid, chunks[idx]);
+            }
+        } catch (...) {
+            complete.store(false, std::memory_order_relaxed);
+        }
+    });
+    return complete.load(std::memory_order_relaxed);
+}
+
+// Calls `onHit(instanceAddr, klass)` for every word that is a member of `set` and
+// sits at an 8-aligned address (real Il2CppObjects always do), except the
+// self-pointers (element_class, castClass) inside the klass struct itself.
+template <typename OnHit>
+std::size_t SweepForKlasses(const SweepChunk& c, const SweepSet& set, OnHit&& onHit) {
+    return SweepChunkWords(c.base, c.size, [&](std::uintptr_t addr, std::uintptr_t word) {
+        if (word < set.lo || word > set.hi || (word & 7u) != 0u || (addr & 7u) != 0u) return;
+        if (addr - word < kKlassHeaderBytes) return;   // wraps when addr < word
+        if (!std::binary_search(set.klasses.begin(), set.klasses.end(), word)) return;
+        onHit(addr, word);
+    });
+}
+
+// Find every dynamic klass the runtime has created so far, by its own struct
+// rather than by its objects: a klass holds its image pointer at a calibrated
+// offset, and the images form a small, tightly packed set. Without this a sweep
+// would only know the klasses some earlier lookup happened to meet. Costs one
+// more pass over the heap. False when cancelled or incomplete.
+bool SeedDynamicKlasses(const KlassSets& sets, const std::vector<SweepChunk>& chunks) {
+    const KlassFieldOffsets* offsets = KlassOffsets();
+    if (offsets == nullptr || sets.imageSet.empty()) return false;
+
+    const std::uintptr_t lo = sets.imageSet.front();
+    const std::uintptr_t hi = sets.imageSet.back();
+    const unsigned int nthreads = SweepThreads(chunks.size());
+    std::vector<std::vector<std::uintptr_t>> perThread(nthreads);
+    const bool complete = SweepInParallel(chunks, nthreads,
+        [&](unsigned int tid, const SweepChunk& c) {
+            SweepChunkWords(c.base, c.size, [&](std::uintptr_t addr, std::uintptr_t word) {
+                if (word < lo || word > hi || !sets.ContainsImage(word)) return;
+                const std::uintptr_t klass = addr - offsets->imageOffset;
+                if ((klass & 7u) == 0u && !sets.ContainsClass(klass)) perThread[tid].push_back(klass);
+            });
+        });
+    if (ScanCancel::IsCancelRequested()) return false;
+
+    std::size_t added = 0;
+    bool room = true;
+    for (const auto& v : perThread) {
+        for (std::uintptr_t klass : v) {
+            const DynamicKlassKind kind = ValidateDynamicKlass(klass, sets, *offsets);
+            if (kind == DynamicKlassKind::NotAKlass) continue;
+            if (cache().dynamic.Insert(klass, kind)) ++added;
+            else room = false;
+        }
+    }
+    Log::Write(MagicStrings::LogCategoryScan,
+               "AddrFinder(IL2CPP): dynamic klasses=" + std::to_string(added) +
+               (room ? "" : " (capped)") + (complete ? "" : " (incomplete)"));
+    return complete && room;
+}
+
+}  // namespace
+
+BulkInstancesResult FindAllInstances(std::size_t perClassCap,
+                                     const DynamicKlassScope* dynamicScope) {
+    BulkInstancesResult out;
+    if (perClassCap == 0) perClassCap = 100;
+    if (perClassCap > 8192) perClassCap = 8192;
+
+    const bool built = BuildClassRangeCache();
+    const KlassSetsPtr sets = built ? CurrentSets() : nullptr;
+    if (!sets) {
+        Log::Write(MagicStrings::LogCategoryScan,
+                   "Snapshot: FindAllInstances aborted — class range cache unavailable");
+        return out;
+    }
+
+    const std::vector<SweepChunk> chunks = CollectSweepChunks(&out);
+
+    SweepSet set;
+    set.klasses = sets->classSet;
+    if (dynamicScope != nullptr) {
+        if (!SeedDynamicKlasses(*sets, chunks)) out.dynamicTruncated = true;
+        const KlassFieldOffsets* offsets = KlassOffsets();
+        auto known = cache().dynamic.Klasses();
+        std::sort(known.begin(), known.end());   // a cap keeps a stable subset
+        for (const auto& [klass, kind] : known) {
+            if (kind != DynamicKlassKind::Instance || offsets == nullptr) continue;
+            std::uintptr_t image = 0;
+            if (!Memory::SafeReadBytes(reinterpret_cast<const void*>(klass + offsets->imageOffset),
+                                       &image, sizeof(image)) ||
+                dynamicScope->images.find(image) == dynamicScope->images.end()) {
+                continue;
+            }
+            if (out.dynamicKlasses.size() >= dynamicScope->maxKlasses) {
+                out.dynamicTruncated = true;
+                break;
+            }
+            out.dynamicKlasses.push_back(reinterpret_cast<Il2CppClass*>(klass));
+            set.klasses.push_back(klass);
+        }
+    }
+    set.Seal();
+
+    // Each thread caps its per-class list; the merge sorts by address and
+    // truncates again, so the captured subset is the lowest-address one whatever
+    // the thread timing (cross-snapshot diffs depend on that).
+    const unsigned int nthreads = SweepThreads(chunks.size());
     std::vector<std::unordered_map<Il2CppClass*, std::vector<std::uintptr_t>>> perThread(nthreads);
     std::vector<std::size_t> qScanned(nthreads, 0);
-    std::atomic<std::size_t> nextChunk{0};
-
-    auto worker = [&](unsigned int tid) {
-        auto& map = perThread[tid];
-        std::size_t qs = 0;
-        std::size_t dummyInstances = 0;   // per-thread; real count recomputed at merge
-        for (;;) {
-            if (ScanCancel::IsCancelRequested()) break;   // UI cancelled / disconnected (B-M10)
-            std::size_t idx = nextChunk.fetch_add(1, std::memory_order_relaxed);
-            if (idx >= chunks.size()) break;
-            SweepRegion(chunks[idx].base, chunks[idx].size, minKlass, maxKlass,
-                           classSet, map, perClassCap, dummyInstances, qs);
-        }
-        qScanned[tid] += qs;
-    };
-
-    // Throws when a worker ran out of memory: its chunks were not swept, and a
-    // snapshot that misses instances must not look complete.
-    Memory::Detail::RunIndexedWorkerPool(nthreads, worker);
+    out.incomplete = !SweepInParallel(chunks, nthreads,
+        [&](unsigned int tid, const SweepChunk& c) {
+            auto& map = perThread[tid];
+            qScanned[tid] += SweepForKlasses(c, set, [&](std::uintptr_t addr, std::uintptr_t klass) {
+                auto& list = map[reinterpret_cast<Il2CppClass*>(klass)];
+                if (list.size() < perClassCap) list.push_back(addr);
+            });
+        });
 
     if (ScanCancel::IsCancelRequested()) {
         out.cancelled = true;
         out.byClass.clear();
+        out.dynamicKlasses.clear();
         out.totalInstances = 0;
         Log::Write(MagicStrings::LogCategoryScan,
                    "Snapshot: FindAllInstances(IL2CPP) cancelled — partial results discarded");
         return out;
     }
 
-    // --- Merge per-thread maps → out.byClass; sort each class by address and
-    // cap to perClassCap (deterministic lowest-address subset). ---
     for (auto& m : perThread) {
         for (auto& kv : m) {
             auto& dst = out.byClass[kv.first];
@@ -1750,14 +1715,46 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap) {
     Log::Write(MagicStrings::LogCategoryScan,
                "Snapshot: FindAllInstances(IL2CPP) classes=" + std::to_string(out.byClass.size()) +
                " instances=" + std::to_string(out.totalInstances) +
+               " dynamicKlasses=" + std::to_string(out.dynamicKlasses.size()) +
                " regionsScanned=" + std::to_string(out.regionsScanned) +
                " bytes=" + std::to_string(out.bytesScanned) +
-               " threads=" + std::to_string(nthreads));
+               " threads=" + std::to_string(nthreads) +
+               (out.incomplete ? " INCOMPLETE" : ""));
     return out;
 }
 
+const Il2CppImage* ImageOfClass(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    return (klass != nullptr && r.class_get_image != nullptr)
+        ? SehClassImageProbe(r.class_get_image, klass) : nullptr;
+}
+
+bool DescribeDynamicKlass(Il2CppClass* klass, std::string& ns, std::string& name) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_name == nullptr || r.class_get_type == nullptr) return false;
+    const char* leaf = SehClassNameProbe(r.class_get_name, klass);
+    if (leaf == nullptr || *leaf == '\0') return false;
+    std::string chain = leaf;
+    Il2CppClass* outer = klass;
+    for (int depth = 0; r.class_get_declaring != nullptr && depth < 16; ++depth) {
+        Il2CppClass* d = SehClassDeclaringProbe(r.class_get_declaring, outer);
+        if (d == nullptr) break;
+        const char* dn = SehClassNameProbe(r.class_get_name, d);
+        if (dn != nullptr && *dn != '\0') chain = std::string(dn) + "/" + chain;
+        outer = d;
+    }
+    ns.clear();
+    if (r.class_get_namespace != nullptr) {
+        if (const char* n = SehClassNamespaceProbe(r.class_get_namespace, outer)) ns = n;
+    }
+    const Il2CppType* type = SehClassTypeProbe(r.class_get_type, klass);
+    if (type == nullptr) return false;
+    name = AddressBounds::ComposeClosedGenericName(chain, TypeName(type));
+    return !name.empty();
+}
+
 // ---------------------------------------------------------------------------
-// Phase 30 P2 — ReverseLookupIndex
+// ReverseLookupIndex
 // ---------------------------------------------------------------------------
 
 // Process-wide reuse cache for the sorted base list — see the Mono port for
@@ -1801,68 +1798,36 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
         return false;
     }
 
-    std::vector<std::uintptr_t> classSet;
-    std::uintptr_t minKlass = 0, maxKlass = 0;
-    SnapshotMergedClassSet(classSet, minKlass, maxKlass);
-    if (classSet.empty()) return false;
+    const KlassSetsPtr sets = CurrentSets();
+    if (!sets) return false;
 
-    constexpr DWORD kRW =
-        PAGE_READWRITE | PAGE_WRITECOPY |
-        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    const std::vector<SweepChunk> chunks = CollectSweepChunks(nullptr);
 
-    // Same region filter as FindAllInstances (RW, non-image, non-mapped,
-    // non-stack) — the IL2CPP managed heap is VirtualAlloc'd MEM_PRIVATE.
-    auto regions = Memory::EnumerateCommittedRegions();
-    auto stacks  = Memory::CollectThreadStackRanges();
-    std::vector<std::pair<const std::uint8_t*, std::size_t>> accepted;
-    accepted.reserve(regions.size());
-    for (const auto& r : regions) {
-        if ((r.protect & kRW) == 0) continue;
-        if (r.type == MEM_IMAGE || r.type == MEM_MAPPED) continue;
-        const std::uint8_t* regionEnd = r.base + r.size;
-        bool onStack = false;
-        for (const auto& s : stacks) {
-            if (s.low >= regionEnd) break;
-            if (s.high > r.base && s.low < regionEnd) { onStack = true; break; }
-        }
-        if (onStack) continue;
-        accepted.emplace_back(r.base, r.size);
-    }
+    // Every klass WhatIsAt accepts: TypeDefs plus the generic instantiations and
+    // array klasses. An incomplete seed only loses dynamic ones, and those still
+    // have the WhatIsAtAcceptingArrays fallback, so the index stays usable.
+    SeedDynamicKlasses(*sets, chunks);
+    SweepSet set;
+    set.klasses = sets->classSet;
+    for (const auto& [klass, kind] : cache().dynamic.Klasses()) set.klasses.push_back(klass);
+    set.Seal();
 
-    // 8-aligned 1 MB chunks (qword == 8 stride → no cross-chunk straddle).
-    struct Chunk { const std::uint8_t* base; std::size_t size; };
-    constexpr std::size_t kChunk = 1u * 1024u * 1024u;
-    std::vector<Chunk> chunks;
-    for (const auto& [rb, rs] : accepted) {
-        for (std::size_t off = 0; off < rs; off += kChunk) {
-            chunks.push_back(Chunk{rb + off, std::min(kChunk, rs - off)});
-        }
-    }
-
-    // Parallel sweep into per-thread flat lists, then concatenate + sort.
-    // EffectiveScanThreads() honours the Value Search "Parallel" toggle (the
-    // value-scan handler caps it to 1 when the user wants serial scanning);
-    // default = ScanThreadCount() (full parallel).
-    unsigned int nthreads = Memory::EffectiveScanThreads();
-    if (nthreads > chunks.size()) nthreads = static_cast<unsigned int>(chunks.size());
-    if (nthreads < 1) nthreads = 1;
-
+    const unsigned int nthreads = SweepThreads(chunks.size());
     std::vector<std::vector<std::pair<std::uintptr_t, std::uintptr_t>>> perThread(nthreads);
     std::vector<std::size_t> qScanned(nthreads, 0);
-    std::atomic<std::size_t> nextChunk{0};
-    auto worker = [&](unsigned int tid) {
-        auto& vec = perThread[tid];
-        std::size_t qs = 0;
-        for (;;) {
-            if (ScanCancel::IsCancelRequested()) break;   // UI cancelled / disconnected
-            std::size_t idx = nextChunk.fetch_add(1, std::memory_order_relaxed);
-            if (idx >= chunks.size()) break;
-            SweepRegionFlat(chunks[idx].base, chunks[idx].size, minKlass, maxKlass,
-                               classSet, vec, qs);
-        }
-        qScanned[tid] += qs;
-    };
-    Memory::Detail::RunIndexedWorkerPool(nthreads, worker);
+    const bool complete = SweepInParallel(chunks, nthreads,
+        [&](unsigned int tid, const SweepChunk& c) {
+            auto& vec = perThread[tid];
+            qScanned[tid] += SweepForKlasses(c, set, [&](std::uintptr_t addr, std::uintptr_t klass) {
+                vec.emplace_back(addr, klass);
+            });
+        });
+    if (!complete) {
+        Log::Write(MagicStrings::LogCategoryScan,
+                   "ReverseLookupIndex(IL2CPP): out of memory — partial index discarded, cache untouched");
+        bases_.clear();
+        return false;
+    }
 
     // A cancelled sweep left each worker's slice partial (the workers break on
     // cancel). Publishing the concatenation would stamp a truncated index as
@@ -1927,7 +1892,7 @@ AddressLookup ReverseLookupIndex::Lookup(std::uintptr_t addr, std::size_t maxBac
     out.scannedTo   = start + kStride;
 
     // Locality fast-path: when `start` lies in [lastBase_, lastNextBase_) AND
-    // `addr` lies inside lastBase_'s cached byte extent (B-H2), lastBase_ is
+    // `addr` lies inside lastBase_'s cached byte extent, lastBase_ is
     // provably the containing instance — skip the binary search.
     if (lastBase_ != 0 && start >= lastBase_ &&
         (lastNextBase_ == 0 || start < lastNextBase_) &&
@@ -1945,8 +1910,7 @@ AddressLookup ReverseLookupIndex::Lookup(std::uintptr_t addr, std::size_t maxBac
     }
 
     // Binary search for the nearest entry ≤ start whose object byte-extent
-    // actually contains `addr` (B-H2: prevents neighbor-object misattribution
-    // while backtracking over embedded klass pointers).
+    // actually contains `addr`, backtracking over embedded klass pointers.
     auto sel = Discrete::AddressBounds::SelectContainingEntry(
         bases_, addr, start, lowest,
         [](const Entry& e) -> std::size_t {

@@ -1,14 +1,11 @@
-// IL2CPPAddressFinder.h — Phase 17a Strategy A backward-scan reverse lookup.
-// Given an arbitrary process address, walk backwards in 8-byte strides looking
-// for a candidate Il2Cpp object header (first qword == Il2CppClass*) and
-// resolve which managed instance the queried address sits inside.
+// IL2CPPAddressFinder.h — reverse lookup: given an arbitrary process address,
+// walk backwards in 8-byte strides for an Il2Cpp object header (first qword ==
+// Il2CppClass*) and resolve which managed instance the address sits inside.
 //
-// Class-pointer membership is validated against a cache built lazily on first
-// use (or proactively at handshake). The cache enumerates every assembly's
-// classes once and records min/max bounds + a sorted vector for O(log N)
-// binary-search membership tests. After the bounds + set check, we still
-// SEH-probe il2cpp_class_get_name to filter out pointers that happen to fall
-// in range but aren't real classes.
+// A header word is accepted when it is a TypeDef class (cached by enumerating
+// every assembly once) or a dynamic klass — a closed generic instantiation or an
+// array klass, which no TypeDef names — validated by reading its struct. Only
+// accepted pointers are ever passed to the runtime.
 #pragma once
 
 #include "IL2CPPTypes.h"
@@ -17,6 +14,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace Discrete::IL2CPP {
@@ -107,29 +105,24 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan);
 // as WhatIsAt.
 AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwardScan);
 
-// Phase 30 P2 — shared identity + field/array resolution, given a confirmed
-// managed instance (`instance` base + its validated Il2CppClass* `klassPtr`)
-// and the queried `addr`. Populates `out` exactly as WhatIsAt's tail does, so
-// the backward-scan path and the interval-tree reverse-lookup path return
-// identical results. PRECONDITION: caller holds a ThreadAttachGuard for the
-// IL2CPP domain (the SEH name/declaring/namespace/image probes need it). Leaves
+// Identity + field/array resolution, given a confirmed managed instance
+// (`instance` base + its validated Il2CppClass* `klassPtr`) and the queried
+// `addr`. PRECONDITION: caller holds a ThreadAttachGuard for the IL2CPP domain
+// (the SEH name/declaring/namespace/image probes need it). Leaves
 // scannedFrom/To/Steps untouched (backward-scan diagnostics).
 void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
                            std::uintptr_t klassPtr, AddressLookup& out);
 
-// Phase 29 — wide-heap "all instances of all known classes" scan in one
-// pass. Walks committed RW non-image non-stack regions once; for every
-// 8-aligned qword, checks the existing class range cache (binary search
-// against the same sorted vector WhatIsAt uses), and groups instance
-// addresses by their class pointer.
-//
-// Returns at most `perClassCap` instance addresses per class — early-out
-// happens at push time, so a class with 100K instances doesn't blow the
-// session's memory budget. Total heap walk cost on SaGa F2R-scale: 5-15s
-// for ~4-8 GB of RW heap, vs. N × ScanForPointer which would be hours.
-//
-// The map's keys are raw Il2CppClass* — caller resolves them to names
-// outside this function (where ThreadAttachGuard is already held).
+// Which closed generic instantiations a bulk walk also records. Array klasses are
+// never recorded: an array's elements belong to the field that holds it.
+struct DynamicKlassScope {
+    std::unordered_set<std::uintptr_t> images;             // Il2CppImage* in scope
+    std::size_t                        maxKlasses = 2048;
+};
+
+// "All instances of all known classes" in one heap pass, grouped by class
+// pointer, at most `perClassCap` addresses per class (the lowest ones). The keys
+// are raw Il2CppClass*; the caller resolves names under a ThreadAttachGuard.
 struct BulkInstancesResult {
     std::unordered_map<Il2CppClass*, std::vector<std::uintptr_t>> byClass;
     std::size_t                          totalQwordsScanned = 0;
@@ -140,33 +133,45 @@ struct BulkInstancesResult {
     std::size_t                          regionsSkipStack   = 0;
     std::size_t                          bytesScanned       = 0;
     bool                                 cancelled          = false;
+    bool                                 incomplete         = false;  // a worker ran out of memory
+    std::vector<Il2CppClass*>            dynamicKlasses;     // in scope; not all have instances
+    bool                                 dynamicTruncated   = false;  // some may be missing
 };
-BulkInstancesResult FindAllInstances(std::size_t perClassCap);
+BulkInstancesResult FindAllInstances(std::size_t perClassCap,
+                                     const DynamicKlassScope* dynamicScope = nullptr);
+
+// Image of a validated class; null when the runtime cannot say. Caller holds a
+// ThreadAttachGuard, here and below.
+//
+// Names of a closed generic instantiation: `ns` of its outermost declaring type,
+// and "Outer/Pool`1<Game.Bullet>". False when the runtime cannot spell its type
+// arguments, without which two instantiations would share a name.
+const Il2CppImage* ImageOfClass(Il2CppClass* klass);
+bool DescribeDynamicKlass(Il2CppClass* klass, std::string& ns, std::string& name);
 
 // ---------------------------------------------------------------------------
-// Phase 30 P2 — batch reverse-lookup index (interval-tree + locality cache).
+// Batch reverse-lookup index (interval lookup + locality cache).
 // ---------------------------------------------------------------------------
 //
 // WhatIsAt() answers ONE address by walking backwards up to maxBackwardScan
-// bytes (~2048 8-byte probes worst case) hunting for a class pointer. A value
-// scan calls it once PER candidate, so a scan that returns thousands of hits
-// pays O(candidates × probes) — the dominant cost on a value scan (see
-// Memory-Scanning-Internals.md §16). This index flips that: ONE up-front heap
-// walk records every managed instance's base, sorted; then each candidate is an
-// O(log N) binary search for the nearest base ≤ addr (with an O(1) locality
-// fast-path for clustered candidates), reusing ResolveInstanceLookup so the
-// answer is byte-identical to WhatIsAt's.
+// bytes hunting for a class pointer; a value scan needs that once PER candidate.
+// This index flips it: ONE up-front heap walk records every managed instance's
+// base, sorted; then each candidate is an O(log N) search for the nearest base ≤
+// addr (with an O(1) locality fast-path for clustered candidates).
+//
+// It covers the same klasses WhatIsAt accepts. Two differences remain: a klass
+// created after Build() is unknown to the index, and WhatIsAtAcceptingArrays can
+// still recognise arrays whose klass fails the dynamic-klass validation.
 //
 // Lifetime: build once before a candidate loop, throw away after. NOT cached
 // across calls — a GC cycle would invalidate the bases and we get no GC
-// notification (same staleness rationale as WhatIsAt's per-call freshness).
+// notification.
 class ReverseLookupIndex {
 public:
-    // Build the index: one parallel heap walk (mirrors FindAllInstances'
-    // region filter + chunking) collecting a FLAT, uncapped (instanceBase,
-    // klassPtr) list, sorted by base. Returns false if the class cache is
-    // unavailable (caller should fall back to WhatIsAt). Does not need a
-    // ThreadAttachGuard (raw memory only — no runtime calls).
+    // Build the index: a parallel heap pass for the dynamic klasses, then one
+    // collecting a FLAT, uncapped (instanceBase, klassPtr) list, sorted by base.
+    // Returns false if the class cache is unavailable, or the walk was cancelled
+    // or ran out of memory (caller should fall back to WhatIsAt).
     //
     // reuseWindowMs > 0 opts into a process-wide cache of the sorted base list:
     // if a previous Build() ran within the window, its bases are copied instead
@@ -176,8 +181,8 @@ public:
     // stay fresh — a GC cycle between calls would invalidate stale bases).
     bool Build(std::uint32_t reuseWindowMs = 0);
 
-    // Resolve `addr` to its managed instance + field, matching WhatIsAt's
-    // contract exactly. `maxBackwardScan` bounds how far below `addr` a base
+    // Resolve `addr` to its managed instance + field under WhatIsAt's contract.
+    // `maxBackwardScan` bounds how far below `addr` a base
     // may sit to still count as containing it (same window WhatIsAt uses).
     // PRECONDITION: caller holds a ThreadAttachGuard (ResolveInstanceLookup's
     // SEH name probes need it). On a miss, returns AddressLookup{found=false}

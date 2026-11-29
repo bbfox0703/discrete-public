@@ -1,19 +1,13 @@
-// AddressBounds.h — pure, runtime-independent helpers for B-H2:
-//   1. Managed object byte-extent calculation (regular classes, SZARRAYs,
-//      and System.String) + offset containment checking, so WhatIsAt and
-//      ReverseLookupIndex never falsely attribute an out-of-bounds address
-//      to a neighboring object on the heap.
-//   2. Pure-memory dynamic klass validation (for inflated generic instances
-//      such as List<T> / Dictionary<K,V> and runtime array klasses T[] absent
-//      from TypeDef-only classSet) using self-calibrated struct offsets
-//      (image, element_class, name) — zero runtime API calls on unvalidated
-//      pointers.
-//   3. Bounded ReverseLookupIndex interval lookup with backtracking over
-//      embedded false-positive header pointers inside larger objects.
-//
-// Shared between MonoAddressFinder.cpp, IL2CPPAddressFinder.cpp, and the
-// offline x64/x86 C++ self-test suite (dll/tests/dll_core_test.cpp).
-
+// AddressBounds.h — pure, runtime-independent helpers of the address finders:
+//   1. Managed object byte-extent calculation (regular classes, SZARRAYs, and
+//      System.String) + offset containment checking, so an out-of-bounds address
+//      is never attributed to a neighboring object on the heap.
+//   2. Pure-memory validation of dynamic klasses (inflated generic instances and
+//      runtime array klasses, which no TypeDef names) using self-calibrated
+//      struct offsets (image, element_class, name) — zero runtime API calls on
+//      unvalidated pointers.
+//   3. Bounded interval lookup with backtracking over embedded false-positive
+//      header pointers inside larger objects.
 #pragma once
 
 #include "ManagedLayout.h"
@@ -22,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace Discrete::AddressBounds {
@@ -148,7 +143,7 @@ inline bool LooksLikePlausibleClassName(const char* buf, std::size_t maxLen) noe
         }
         // Strict RFC 3629 UTF-8 multibyte sequence (2..4 bytes): rejects
         // overlong encodings, UTF-16 surrogates (U+D800..U+DFFF), and code
-        // points above U+10FFFF while accepting CJK / Unicode identifiers (B-M5).
+        // points above U+10FFFF while accepting CJK / Unicode identifiers.
         std::size_t need = 0u;
         if ((b0 & 0xE0u) == 0xC0u && b0 >= 0xC2u)      need = 2u;
         else if ((b0 & 0xF0u) == 0xE0u)                need = 3u;
@@ -172,6 +167,36 @@ inline bool LooksLikePlausibleClassName(const char* buf, std::size_t maxLen) noe
         i += need;
     }
     return true;
+}
+
+// Longest class name accepted, NUL included.
+inline constexpr std::size_t kMaxKlassNameBytes = 512u;
+
+/// Copy bytes from `addr` up to and including the first NUL. Reads in small
+/// steps that never cross a page, so a short string at the end of a mapping is
+/// not lost to the unreadable page behind it. False when a step faults or no NUL
+/// turns up within `cap`; `outLen` counts the NUL.
+template <typename ReadBytesFn>
+bool ReadNulTerminated(std::uintptr_t addr, char* out, std::size_t cap,
+                       ReadBytesFn&& readBytes, std::size_t& outLen) noexcept {
+    constexpr std::size_t kStep = 64u;
+    constexpr std::size_t kPage = 4096u;
+    std::size_t got = 0u;
+    while (got < cap) {
+        const std::uintptr_t cur = addr + got;
+        std::size_t n = kPage - static_cast<std::size_t>(cur & (kPage - 1u));
+        if (n > kStep) n = kStep;
+        if (n > cap - got) n = cap - got;
+        if (!readBytes(cur, out + got, n)) return false;
+        for (std::size_t i = 0u; i < n; ++i) {
+            if (out[got + i] == '\0') {
+                outLen = got + i + 1u;
+                return true;
+            }
+        }
+        got += n;
+    }
+    return false;
 }
 
 /// Pure-memory structural validation of a candidate dynamic MonoClass* /
@@ -233,12 +258,29 @@ bool ValidateDynamicKlassMemory(
     if (!readPtr(klassPtr + offsets.nameOffset, namePtr)) return false;
     if (namePtr < 0x10000u) return false;
 
-    char nameBuf[64] = {};
-    if (!readBytes(namePtr, nameBuf, sizeof(nameBuf))) return false;
-    // Guarantee NUL check happens strictly within the bytes actually read.
-    if (!LooksLikePlausibleClassName(nameBuf, sizeof(nameBuf))) return false;
+    char nameBuf[kMaxKlassNameBytes] = {};
+    std::size_t got = 0u;
+    if (!ReadNulTerminated(namePtr, nameBuf, sizeof(nameBuf), readBytes, got)) return false;
+    return LooksLikePlausibleClassName(nameBuf, got);
+}
 
-    return true;
+/// Display name of a closed generic instantiation: the "Outer/Pool`1" chain the
+/// class accessors give, plus the type-argument list off the end of the runtime's
+/// full type name ("Game.Outer.Pool<Game.Bullet>"). The chain keeps the spelling
+/// TypeDef rows use; the arguments keep two instantiations apart. Empty when the
+/// full name carries no argument list.
+inline std::string ComposeClosedGenericName(const std::string& chain,
+                                            const std::string& fullTypeName) {
+    if (chain.empty() || fullTypeName.empty()) return {};
+    const char close = fullTypeName.back();
+    const char open  = (close == '>') ? '<' : (close == ']') ? '[' : '\0';
+    if (open == '\0') return {};
+    int depth = 0;
+    for (std::size_t i = fullTypeName.size(); i-- > 0u; ) {
+        if (fullTypeName[i] == close) ++depth;
+        else if (fullTypeName[i] == open && --depth == 0) return chain + fullTypeName.substr(i);
+    }
+    return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -298,7 +340,7 @@ ContainingSelection<Entry> SelectContainingEntry(
 }
 
 // ---------------------------------------------------------------------------
-// B-L11: Unified backward-scan range calculation (near-zero clamp safety)
+// Unified backward-scan range calculation (near-zero clamp safety)
 // ---------------------------------------------------------------------------
 
 struct BackwardScanRange {

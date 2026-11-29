@@ -18,6 +18,12 @@
 
 namespace Discrete::ExportHelpers {
 
+// True for the parent of every CLR enum. The namespace is part of the test: a
+// game may well have a class of its own called Enum.
+inline bool IsSystemEnum(std::string_view ns, std::string_view name) noexcept {
+    return ns == "System" && name == "Enum";
+}
+
 // Normalize a runtime field offset before emitting it to JSON (C-H1).
 // IL2CPP encodes [ThreadStatic] fields with THREAD_STATIC_FIELD_OFFSET = -1
 // inside std::size_t (18446744073709551615 on x64, 4294967295 on x86);
