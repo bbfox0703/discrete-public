@@ -87,6 +87,13 @@ public sealed class AaScriptChildRecord
     /// that sets it goes through the record tree.
     /// </summary>
     public int? StringLength { get; init; }
+
+    /// <summary>
+    /// Length of an Array of byte record. <c>CreateAAScriptWithRecords</c> has no field
+    /// for it and builds <see cref="ValueType"/>, which then is the widest scalar inside
+    /// the value.
+    /// </summary>
+    public int? ByteLength { get; init; }
 }
 
 /// <summary>
@@ -113,6 +120,13 @@ public sealed class CeRecordNode
 
     /// <summary>String length in characters.</summary>
     public int? Length { get; init; }
+
+    /// <summary>Length of an "Array of byte". A plugin that cannot set it would build a
+    /// record of length 0, so such a plugin is sent <see cref="ScalarType"/> instead.</summary>
+    public int? ByteLength { get; init; }
+
+    /// <summary>The scalar to send where <see cref="ByteLength"/> cannot be.</summary>
+    public string? ScalarType { get; init; }
 
     public bool Unicode   { get; init; }
     public bool IsSigned  { get; init; }
@@ -222,6 +236,7 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
     private const string PipeName = "AOBMakerCEBridge";
 
     internal const string FeatureScriptVerbatim = "bulk.scriptVerbatim";
+    internal const string FeatureByteLength     = "bulk.byteLength";
 
     private const string TypeNavigateHexView           = "NavigateHexView";
     private const string TypeNavigateDisassembler      = "NavigateDisassembler";
@@ -374,29 +389,39 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         if (string.IsNullOrEmpty(begin!.BatchId))
             return new AobMakerResult(AobMakerOutcome.Refused, "the plugin gave no batch id");
 
-        bool verbatim = begin.Features?.Contains(FeatureScriptVerbatim) == true;
+        bool verbatim    = begin.Features?.Contains(FeatureScriptVerbatim) == true;
+        bool byteLengths = begin.Features?.Contains(FeatureByteLength) == true;
         var (chunk, chunkResult) = await RoundTripAsync(lease, new AobMakerMessage
         {
             Type    = TypeCreateRecordTreeChunk,
             BatchId = begin.BatchId,
             Seq     = 0,
-            Nodes   = MapNodes(nodes, verbatim),
+            Nodes   = MapNodes(nodes, verbatim, byteLengths),
         }, _timeouts.Create, changesTable: true, tag + " chunk", ct).ConfigureAwait(false);
 
-        var (end, _) = await RoundTripAsync(lease, new AobMakerMessage
+        var (end, endResult) = await RoundTripAsync(lease, new AobMakerMessage
         {
             Type    = TypeCreateRecordTreeEnd,
             BatchId = begin.BatchId,
         }, _timeouts.Short, changesTable: false, tag + " end", CancellationToken.None).ConfigureAwait(false);
 
-        int created = Math.Max(chunk?.Created ?? 0, end?.TotalCreated ?? 0);
+        // End counts what CE built. A plugin before RecordTreeReasonVersion answers a chunk
+        // with the number SENT, and with success even when building it failed; after a refused
+        // chunk either number may be the one that is known.
+        int chunkCreated = chunk?.Created ?? 0;
+        int created = chunkResult.Ok
+            ? endResult.Ok ? end!.TotalCreated ?? chunkCreated : chunkCreated
+            : Math.Max(chunkCreated, end?.TotalCreated ?? 0);
         switch (chunkResult.Outcome)
         {
             case AobMakerOutcome.Ok when created >= nodes.Count:
                 return chunkResult;
             case AobMakerOutcome.Ok:
             case AobMakerOutcome.Refused:
-                string why = chunkResult.Ok ? "CE built fewer records than were sent" : chunkResult.Message ?? "no reason given";
+                string why = !chunkResult.Ok ? chunkResult.Message ?? "no reason given"
+                    : created > 0 ? "CE built fewer records than were sent"
+                    : $"CE built none of the {nodes.Count} record(s) (a plugin before "
+                      + $"{AobMakerResult.RecordTreeReasonVersion} does not say why)";
                 string left = created > 0
                     ? $"{why} — {created} of {nodes.Count} record(s) are in CE; check CE before retrying"
                     : why;
@@ -488,19 +513,22 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
     internal static byte[] Encode(AobMakerMessage msg) =>
         JsonSerializer.SerializeToUtf8Bytes(msg, AobMakerJsonContext.Relaxed.AobMakerMessage);
 
-    private static List<CeRecordNodeWire> MapNodes(IReadOnlyList<CeRecordNode> nodes, bool scriptVerbatim)
+    private static List<CeRecordNodeWire> MapNodes(IReadOnlyList<CeRecordNode> nodes, bool scriptVerbatim, bool byteLengths)
     {
         var list = new List<CeRecordNodeWire>(nodes.Count);
         for (int i = 0; i < nodes.Count; ++i)
         {
             CeRecordNode n = nodes[i];
+            bool scalar = n.ByteLength is not null && !byteLengths;
             list.Add(new CeRecordNodeWire
             {
                 Id        = i,
                 Parent    = n.Parent,
                 Desc      = n.Description,
                 Addr      = n.Address,
-                Type      = n.Script is null ? n.Type : null,
+                Type      = n.Script is not null ? null : scalar ? n.ScalarType : n.Type,
+                Hex       = n.ByteLength is not null,
+                ByteLength = scalar ? null : n.ByteLength,
                 Signed    = n.IsSigned,
                 Length    = n.Length,
                 Unicode   = n.Unicode,
@@ -691,6 +719,12 @@ internal sealed class CeRecordNodeWire
     [JsonPropertyName("length")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? Length { get; set; }
+    [JsonPropertyName("byteLength")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ByteLength { get; set; }
+    [JsonPropertyName("hex")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Hex { get; set; }
     [JsonPropertyName("unicode")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Unicode { get; set; }

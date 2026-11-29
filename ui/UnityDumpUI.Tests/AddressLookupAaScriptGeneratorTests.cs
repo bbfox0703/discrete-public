@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Xml.Linq;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
 using Xunit;
@@ -311,5 +312,72 @@ public class AddressLookupAaScriptGeneratorTests
         var child = Assert.Single(p.ChildRecords);
         Assert.Equal(expected, child.ValueType);
         Assert.Equal(new[] { 0x20 }, child.Offsets);
+    }
+
+    // ---- The record is no wider than the field ---------------------------
+
+    [Theory]
+    [InlineData("UnityEngine.LayerMask", 4, CeValueType.Dword, null)]
+    [InlineData("Game.Flag", 1, CeValueType.Byte, null)]
+    [InlineData("Game.Pair", 2, CeValueType.Word, null)]
+    [InlineData("Game.Three", 3, CeValueType.Word, 3)]
+    [InlineData("Game.Packed", 5, CeValueType.Dword, 5)]
+    [InlineData("System.Int128", 16, CeValueType.Qword, 16)]
+    [InlineData("System.Decimal", 16, CeValueType.Qword, 16)]
+    [InlineData("Game.Unknown", 0, CeValueType.Byte, null)]
+    [InlineData("System.Single", 4, CeValueType.Single, null)]
+    public void Build_InlineValue_IsAsWideAsTheField_InEveryOutput(string type, int size, CeValueType scalar, int? bytes)
+    {
+        foreach (int ptr in new[] { 8, 4 })
+        {
+            var p = AddressLookupAaScriptGenerator.Build(BasicReq(field: new AddressLookupField
+            {
+                Name = "v", Type = type, Offset = 0x20, Size = size, IsValueType = true,
+            }, pointerSize: ptr));
+
+            AaScriptChildRecord child = Assert.Single(p.ChildRecords);
+            Assert.Equal(scalar, child.ValueType);       // CreateAAScriptWithRecords: no length there
+            Assert.Equal(bytes, child.ByteLength);
+            Assert.Equal(bytes is not null, p.PrefersRecordTree);
+            Assert.False(p.NeedsRecordTree);
+
+            CeRecordNode node = p.ToRecordTree()[1];
+            Assert.Equal(bytes, node.ByteLength);
+            XElement xml = XDocument.Parse(p.ToCeXml()).Descendants("CheatEntries").Last().Element("CheatEntry")!;
+            Assert.Equal(node.Type, (string?)xml.Element("VariableType"));
+            Assert.Equal(bytes?.ToString(), (string?)xml.Element("ByteLength"));
+            if (bytes is null) continue;
+            Assert.Equal("Array of byte", node.Type);
+            Assert.NotEqual("Array of byte", node.ScalarType);
+        }
+    }
+
+    [Theory]
+    [InlineData(1, CeValueType.Byte)]
+    [InlineData(4, CeValueType.Dword)]
+    [InlineData(8, CeValueType.Qword)]
+    [InlineData(0, CeValueType.Byte)]
+    public void Build_EnumOfUnknownUnderlyingType_UsesTheSize(int size, CeValueType expected)
+    {
+        var p = AddressLookupAaScriptGenerator.Build(BasicReq(field: new AddressLookupField
+        {
+            Name = "e", Type = "Game.Kind", Offset = 0x20, Size = size, IsEnum = true, IsValueType = true,
+        }));
+        Assert.Equal(expected, Assert.Single(p.ChildRecords).ValueType);
+        Assert.False(p.PrefersRecordTree);
+    }
+
+    [Fact]
+    public void ToCeXml_EscapesWhatXmlForbids()
+    {
+        var p = AddressLookupAaScriptGenerator.Build(BasicReq(className: "Obf<\u0001\uFFFE>", field: new AddressLookupField
+        {
+            Name = "a\u0002&\uD800", Type = "System.Int32", Offset = 0x10, Size = 4,
+        }));
+        string xml = p.ToCeXml();
+        XDocument doc = XDocument.Parse(xml);
+        Assert.Contains("\\u0001", xml);
+        Assert.Contains("a\\u0002&amp;\\uD800", xml);
+        Assert.NotNull(doc.Root);
     }
 }

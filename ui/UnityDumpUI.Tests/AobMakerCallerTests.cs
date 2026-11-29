@@ -290,6 +290,28 @@ public class AobMakerCallerTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task AStructWithoutAScalarWidth_GoesThroughTheRecordTree_WhereThereIsOne(bool oldPlugin)
+    {
+        var bridge = new FakeAobMakerBridge();
+        if (oldPlugin) bridge.TreeResult = new AobMakerResult(AobMakerOutcome.NotSupported, "Unknown type");
+        AddressLookupViewModel vm = Lookup(bridge, "Game.Packed");
+        vm.Result!.Field!.IsValueType = true;
+        vm.Result!.Field!.Size = 5;
+
+        await vm.SendToCeTableCommand.ExecuteAsync(null);
+
+        Assert.Equal(5, Assert.Single(bridge.Trees).Nodes[1].ByteLength);
+        if (oldPlugin)
+            Assert.Equal(CeValueType.Dword, Assert.Single(Assert.Single(bridge.ScriptsWithRecords).Records).ValueType);
+        else
+            Assert.Empty(bridge.ScriptsWithRecords);
+        Assert.Contains("Created", vm.SendStatus);
+        Assert.Null(vm.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task Sync17_AnOldPlugin_GetsCeXmlOnTheClipboard_AndSaysNothingWasCreated(bool clipboardWorks)
     {
         var bridge = new FakeAobMakerBridge { TreeResult = new AobMakerResult(AobMakerOutcome.NotSupported, "Unknown type") };

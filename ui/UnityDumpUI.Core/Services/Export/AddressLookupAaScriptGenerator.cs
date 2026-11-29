@@ -80,6 +80,8 @@ public sealed class AddressLookupField
     public required string  Type        { get; init; }   // CLR type name, e.g. "System.Int32"
     public          int     Offset      { get; init; }   // bytes from instance base
     public          int     Size        { get; init; }
+    /// <summary>Stored inline: <see cref="Size"/> is then the value's own.</summary>
+    public          bool    IsValueType { get; init; }
     public          bool    IsEnum      { get; init; }
     public          string? UnderlyingType { get; init; } // for enums
 }
@@ -97,6 +99,10 @@ public sealed class AddressLookupAaPayload
     /// <c>CreateAAScriptWithRecords</c> cannot build it.</summary>
     public bool NeedsRecordTree => ChildRecords.Any(c => c.StringLength is not null);
 
+    /// <summary>True when the record tree shows a child whole, and
+    /// <c>CreateAAScriptWithRecords</c> only its first bytes.</summary>
+    public bool PrefersRecordTree => NeedsRecordTree || ChildRecords.Any(c => c.ByteLength is not null);
+
     /// <summary>The same table as a record tree: the script, then its children.</summary>
     public IReadOnlyList<CeRecordNode> ToRecordTree()
     {
@@ -113,8 +119,11 @@ public sealed class AddressLookupAaPayload
                 Address     = c.Address,
                 Offsets     = c.Offsets,
                 IsSigned    = c.IsSigned,
-                Type        = c.StringLength is null ? CeTypeName(c.ValueType) : "String",
+                Type        = c.StringLength is not null ? "String"
+                            : c.ByteLength is not null ? "Array of byte" : CeTypeName(c.ValueType),
                 Length      = c.StringLength,
+                ByteLength  = c.ByteLength,
+                ScalarType  = c.ByteLength is null ? null : CeTypeName(c.ValueType),
                 Unicode     = c.StringLength is not null,
             });
         }
@@ -143,6 +152,7 @@ public sealed class AddressLookupAaPayload
         sb.Append("        <CheatEntry>\n");
         Element(sb, pad, "ID", id.ToString(CultureInfo.InvariantCulture));
         Element(sb, pad, "Description", "\"" + c.Description + "\"");
+        if (c.ByteLength is not null) Element(sb, pad, "ShowAsHex", "1");
         Element(sb, pad, "ShowAsSigned", c.IsSigned ? "1" : "0");
         if (c.StringLength is { } chars)
         {
@@ -157,6 +167,11 @@ public sealed class AddressLookupAaPayload
             sb.Append(pad).Append("<DropDownList ReadOnly=\"1\">")
               .Append("*:read-only -- CE would write past the end of the string")
               .Append("</DropDownList>\n");
+        }
+        else if (c.ByteLength is { } bytes)
+        {
+            Element(sb, pad, "VariableType", "Array of byte");
+            Element(sb, pad, "ByteLength", bytes.ToString(CultureInfo.InvariantCulture));
         }
         else
         {
@@ -185,7 +200,7 @@ public sealed class AddressLookupAaPayload
 
     private static void Element(StringBuilder sb, string pad, string name, string text) =>
         sb.Append(pad).Append('<').Append(name).Append('>')
-          .Append(System.Security.SecurityElement.Escape(text))
+          .Append(TemplateExportHelpers.XmlEscape(text))
           .Append("</").Append(name).Append(">\n");
 }
 
@@ -264,7 +279,7 @@ public static class AddressLookupAaScriptGenerator
                                                   bool exactMatch,
                                                   int pointerSize)
     {
-        CeValueType ce = MapClrToCe(f.Type, f.IsEnum, f.UnderlyingType, pointerSize);
+        (CeValueType ce, int? byteLength) = RecordShape(f, pointerSize);
         bool signed    = IsSignedClrType(f.IsEnum && f.UnderlyingType is { } u ? u : f.Type);
 
         // Description carries the offset + size + CLR type so the user
@@ -293,15 +308,38 @@ public static class AddressLookupAaScriptGenerator
             IsSigned     = signed,
             Offsets      = offsets,
             StringLength = isManagedString ? StringRecordLength : null,
+            ByteLength   = byteLength,
         };
     }
 
+    /// <summary>What a field's record is: a scalar of the field's own width, or an Array of
+    /// byte, with the widest scalar inside it for a command that has no length. A value of
+    /// unknown size is one byte. No record is wider than its field.</summary>
+    private static (CeValueType Type, int? ByteLength) RecordShape(AddressLookupField f, int pointerSize)
+    {
+        string t = f.IsEnum && !string.IsNullOrEmpty(f.UnderlyingType) ? f.UnderlyingType! : f.Type;
+        bool inline = f.IsEnum || f.IsValueType;
+        if (!inline || IsMappedClrType(t))
+            return (MapClrToCe(f.Type, f.IsEnum, f.UnderlyingType, pointerSize), null);
+
+        int size = Math.Max(f.Size, 1);
+        CeValueType scalar = TemplateExportHelpers.ScalarWidth(size) switch
+        {
+            8 => CeValueType.Qword,
+            4 => CeValueType.Dword,
+            2 => CeValueType.Word,
+            _ => CeValueType.Byte,
+        };
+        return (scalar, size is 1 or 2 or 4 or 8 ? null : size);
+    }
+
+    private static bool IsMappedClrType(string t)
+        => t is "System.Single" or "System.Double" or "System.String" || TemplateExportHelpers.IsIntegerType(t);
+
     /// <summary>
-    /// Map a CLR primitive type name to CE's TVariableType. Falls back
-    /// to <see cref="CeValueType.Qword"/> (x64) or <see cref="CeValueType.Dword"/>
-    /// (x86) for pointer-sized types and anything we don't recognise, so
-    /// the slot matches a managed pointer width and the user can re-classify
-    /// in CE if needed.
+    /// Map a CLR primitive type name to CE's TVariableType. Anything else is a
+    /// reference here: <see cref="CeValueType.Qword"/> (x64) or
+    /// <see cref="CeValueType.Dword"/> (x86), the width of a managed pointer.
     /// </summary>
     internal static CeValueType MapClrToCe(string clrType, bool isEnum, string? underlying, int pointerSize = 8)
     {

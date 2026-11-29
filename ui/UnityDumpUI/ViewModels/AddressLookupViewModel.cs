@@ -321,9 +321,13 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             };
 
             AddressLookupAaPayload payload = AddressLookupAaScriptGenerator.Build(req);
-            AobMakerResult sent = payload.NeedsRecordTree
+            AobMakerResult? tree = payload.PrefersRecordTree
                 ? await _aobMaker.CreateRecordTreeAsync(
                     payload.ParentDescription, payload.ToRecordTree()).ConfigureAwait(true)
+                : null;
+            AobMakerResult sent = tree is not null
+                                  && (payload.NeedsRecordTree || tree.Outcome != AobMakerOutcome.NotSupported)
+                ? tree
                 : await _aobMaker.CreateAAScriptWithRecordsAsync(
                     description:  payload.ParentDescription,
                     script:       payload.ParentScript,
@@ -381,6 +385,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
         Type           = f.Type ?? "System.Object",
         Offset         = f.Offset,
         Size           = f.Size,
+        IsValueType    = f.IsValueType,
         IsEnum         = f.IsEnum,
         UnderlyingType = f.UnderlyingType,
     };

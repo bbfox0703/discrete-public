@@ -43,6 +43,8 @@ The CE plugin DLL and the standalone app are separate files; update both.
 |---|---|---|
 | Pushing scripts and records, embedding Lua, HEX / Disasm navigation | any | — |
 | Sending a `System.String` field to CE (the plugin's record tree) | CE plugin **v20260813** | DiscreteUI says nothing was created and puts the table on the clipboard as CE XML |
+| The reason a record tree failed | CE plugin **v20260910** | An older plugin answers the chunk with success and the number *sent*. DiscreteUI goes by the number End reports, so it still says that the tree is missing or partial, without the reason |
+| A value struct with no scalar width (3, 5, 12 … bytes) as an Array of byte | CE plugin **v20260930** (`bulk.byteLength`) | The record is the widest scalar inside the value, never wider than it |
 | Knowing whether CE enabled a pushed script, and why not (`activated` + reason) | CE plugin **v20260930** | the status says the plugin does not report it; check the tick in CE |
 | `GenerateAob` refusing a data address (`Not code:`) | app **v20260930** | a data address can return an AOB of other code |
 

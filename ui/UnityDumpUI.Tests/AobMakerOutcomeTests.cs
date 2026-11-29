@@ -355,6 +355,57 @@ public class AobMakerOutcomeTests
         Assert.Equal(3, server.Requests.Count);
     }
 
+    [Theory]
+    [InlineData(0, "none of the 2")]
+    [InlineData(1, "1 of 2")]
+    public async Task RecordTree_AChunkThatClaimsSuccess_IsCheckedAgainstWhatCeBuilt(int built, string expected)
+    {
+        // A plugin before v20260910 answers with the number sent, whatever happened.
+        await using var server = RawPipeServer.Replying(Begin(), ChunkOk,
+            $"{{\"type\":\"CreateRecordTreeEndResult\",\"success\":true,\"totalCreated\":{built}}}");
+        using AobMakerBridge bridge = Bridge(server);
+
+        AobMakerResult r = await bridge.CreateRecordTreeAsync("root", StringTree, Ct);
+
+        Assert.Equal(AobMakerOutcome.Refused, r.Outcome);
+        Assert.Contains(expected, r.Message);
+        Assert.Contains(expected, r.DescribeFailure());
+    }
+
+    [Fact]
+    public async Task RecordTree_WhenEndDoesNotAnswer_TheChunksNumberCounts()
+    {
+        await using var server = RawPipeServer.Replying(Begin(), ChunkOk, null);
+        using AobMakerBridge bridge = Bridge(server);
+        Assert.True((await bridge.CreateRecordTreeAsync("root", StringTree, Ct)).Ok);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecordTree_AnArrayOfByte_IsSentWithItsLength_OrAsTheScalarInsideIt(bool supported)
+    {
+        await using var server = RawPipeServer.Replying(
+            supported ? Begin(AobMakerBridge.FeatureByteLength) : Begin(), ChunkOk, EndOk);
+        using AobMakerBridge bridge = Bridge(server);
+        var tree = new[]
+        {
+            new CeRecordNode { Description = "root", Script = "[ENABLE]" },
+            new CeRecordNode
+            {
+                Parent = 0, Description = "v", Address = "Sym", Type = "Array of byte", ByteLength = 5, ScalarType = "4 Bytes",
+            },
+        };
+        Assert.True((await bridge.CreateRecordTreeAsync("root", tree, Ct)).Ok);
+
+        using JsonDocument doc = JsonDocument.Parse(server.Requests[1]);
+        JsonElement node = doc.RootElement.GetProperty("nodes")[1];
+        Assert.Equal(supported ? "Array of byte" : "4 Bytes", node.GetProperty("type").GetString());
+        Assert.Equal(supported, node.TryGetProperty("byteLength", out JsonElement len));
+        if (supported) Assert.Equal(5, len.GetInt32());
+        Assert.True(node.GetProperty("hex").GetBoolean());
+    }
+
     [Fact]
     public async Task Sync17_CancellingTheTree_StillEndsTheBatch()
     {

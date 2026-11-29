@@ -46,6 +46,9 @@ public sealed record AobMakerResult(
     /// <summary>The oldest AOBMaker release whose CE plugin has the record-tree commands.</summary>
     public const string RecordTreeMinimumVersion = "v20260813";
 
+    /// <summary>The oldest one that reports why a record tree failed.</summary>
+    public const string RecordTreeReasonVersion = "v20260910";
+
     private const string ActivationReasonPrefix = "CE did not activate the script:";
 
     /// <summary>Why the request did not succeed, and what to do about it.</summary>
