@@ -229,6 +229,15 @@ bool KlassLooksValid_Attached(Il2CppClass* klass) {
     return true;
 }
 
+// Assembly of a class, without ".dll". The caller holds a ThreadAttachGuard.
+std::string AssemblyOf_Attached(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_image == nullptr || r.image_get_name == nullptr) return {};
+    const Il2CppImage* img = SehCall(r.class_get_image, klass);
+    const char* name = (img != nullptr) ? SehCall(r.image_get_name, img) : nullptr;
+    return SehNameLooksSane(name) ? Metadata::ImageKey(name) : std::string{};
+}
+
 void* ReadMethodPointer(const MethodInfo* m) {
     if (m == nullptr) return nullptr;
     const auto& r = GetResolver();
@@ -397,6 +406,41 @@ Il2CppClass* FindClass(const Il2CppImage* image,
     return cur;
 }
 
+bool IdentifyClass(Il2CppClass* klass, Metadata::TypeIdentity& out) {
+    out = {};
+    const auto& r = GetResolver();
+    Il2CppDomain* domain = (klass != nullptr && r.resolved) ? GetDomain() : nullptr;
+    if (domain == nullptr) return false;
+    ThreadAttachGuard guard(domain);
+    if (!guard.Attached() || !KlassLooksValid_Attached(klass)) return false;
+
+    out.image = AssemblyOf_Attached(klass);
+    if (r.class_get_type_token != nullptr) out.token = SehCall(r.class_get_type_token, klass);
+    out.chainKnown = r.class_get_declaring != nullptr && r.class_get_namespace != nullptr;
+    Il2CppClass* outer = klass;
+    out.chain.push_back(SafeStr(SehCall(r.class_get_name, klass)));
+    for (int i = 0; out.chainKnown; ++i) {
+        Il2CppClass* d = SehDeclaring(r.class_get_declaring, outer);
+        if (d == nullptr) break;
+        if (i == 16 || !KlassLooksValid_Attached(d)) {
+            out.chainKnown = false;
+            break;
+        }
+        out.chain.insert(out.chain.begin(), SafeStr(SehCall(r.class_get_name, d)));
+        outer = d;
+    }
+    if (out.chainKnown) out.ns = SafeStr(SehCall(r.class_get_namespace, outer));
+    return true;
+}
+
+std::string ClassAssembly(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    Il2CppDomain* domain = (klass != nullptr && r.resolved) ? GetDomain() : nullptr;
+    if (domain == nullptr) return {};
+    ThreadAttachGuard guard(domain);
+    return guard.Attached() ? AssemblyOf_Attached(klass) : std::string{};
+}
+
 ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
     ClassInfoResult result;
     if (klass == nullptr) return result;
@@ -476,7 +520,16 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                             }
                         }
                     };
+                    auto nameEnum = [&fe](Il2CppClass* target) {
+                        ClassEntry e;
+                        if (!KlassLooksValid_Attached(target) || !DescribeClass(target, e)) return;
+                        fe.enumAssembly = AssemblyOf_Attached(target);
+                        fe.enumNs       = std::move(e.ns);
+                        fe.enumName     = std::move(e.name);
+                    };
                     detectEnum(fc, fe.isEnum, fe.underlyingTypeName);
+                    // Not a static: each literal of an enum is of that enum itself.
+                    if (fe.isEnum && (fe.flags & 0x10u) == 0) nameEnum(fc);
                     // Remember the field's runtime class for inline value-type
                     // STRUCT fields (not enums) so the decode paths recurse into
                     // members by exact class pointer. Set after enum detection so
@@ -509,6 +562,7 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                                 fe.arrayElemSize = Discrete::ManagedLayout::kPointerSize;
                             } else {
                                 detectEnum(ec, fe.arrayElemIsEnum, fe.arrayElemUnderlyingTypeName);
+                                if (fe.arrayElemIsEnum) nameEnum(ec);
                                 int vs = (r.class_value_size != nullptr)
                                     ? SehClassValueSize(r.class_value_size, ec) : 0;
                                 if (vs > 0 && vs <= 4096) {

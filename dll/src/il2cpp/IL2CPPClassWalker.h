@@ -5,6 +5,7 @@
 #pragma once
 
 #include "IL2CPPTypes.h"
+#include "MetadataTypeMatch.h"
 #include "../shared/OwnMemory.h"
 
 #include <cstdint>
@@ -46,6 +47,11 @@ struct FieldEntry {
     bool          arrayElemIsEnum      = false;
     std::size_t   arrayElemSize        = 0;
     std::string   arrayElemUnderlyingTypeName;
+    // The exact class of an enum field, or of a T[] field's enum elements: what the
+    // type name alone does not give for a nested enum or one of two same-named ones.
+    std::string   enumAssembly;
+    std::string   enumNs;
+    std::string   enumName;            // "Outer/Inner"; empty = not an enum, or not known
 };
 
 struct MethodEntry {
@@ -74,6 +80,12 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image);
 Il2CppClass*            FindClass(const Il2CppImage* image,
                                   const std::string& ns, const std::string& name);
 ClassInfoResult         ReadClassInfo(Il2CppClass* klass);
+
+// What singles `klass` out in global-metadata.dat. False when it is not a class.
+bool                    IdentifyClass(Il2CppClass* klass, Metadata::TypeIdentity& out);
+
+// Assembly that declares `klass`, without ".dll". Empty when not known.
+std::string             ClassAssembly(Il2CppClass* klass);
 
 // SEH-guarded il2cpp_object_get_class on a raw managed object pointer. Returns
 // nullptr if the resolver lacks the export, the pointer is null, or the call

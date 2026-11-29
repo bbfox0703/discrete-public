@@ -95,6 +95,7 @@ void DoResolve(Resolver& out) {
     // Nested-type support — required to resolve `Outer/Inner` style names
     // emitted by EnumerateClasses for nested classes.
     bindOpt("il2cpp_class_get_declaring_type",  out.class_get_declaring);
+    bindOpt("il2cpp_class_get_type_token",      out.class_get_type_token);
     bindOpt("il2cpp_class_get_nested_types",    out.class_get_nested_types);
     bindOpt("il2cpp_class_get_static_field_data", out.class_get_static_data);
     // Array element-class metadata for walkArray + the rank check.

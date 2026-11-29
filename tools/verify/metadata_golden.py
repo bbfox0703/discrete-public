@@ -34,6 +34,8 @@ nothing; a check that is in neither list is an error.
 
 Coverage, per fixture:
   dump-parser          every public Parser method, plus out-of-range probes
+  check-identity       exit code only: each type is found by image + token and by
+                       its declaring chain, and none of them finds another type
   info / stats / types (with and without GameAssembly enrichment) /
   methods / images     the user-facing JSON commands
   type <ns> <name>     well-known types + a deterministic sample of types
@@ -210,6 +212,10 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
         return p.stdout
 
     run("dump-parser", "dump-parser", ["dump-parser", spec], must_succeed=True)
+    # Its own verdict, so it has no recorded hash: every type leads back to itself.
+    p = subprocess.run([str(exe), "check-identity", spec], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if p.returncode != 0:
+        res.errors.append(f"check-identity: exit code {p.returncode}: {p.stdout[:300]!r} {p.stderr[:300]!r}")
     run("info", "info", ["info", spec], must_succeed=True)
     run("stats", "stats", ["stats", spec])
     run("types-no-binary", "types --no-binary", ["--no-binary", "types", spec])

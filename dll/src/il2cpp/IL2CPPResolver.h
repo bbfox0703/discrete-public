@@ -25,6 +25,7 @@ using fn_class_get_namespace    = const char*     (*)(Il2CppClass*);
 using fn_class_get_parent       = Il2CppClass*    (*)(Il2CppClass*);
 using fn_class_get_image        = const Il2CppImage* (*)(Il2CppClass*);
 using fn_class_get_declaring    = Il2CppClass*    (*)(Il2CppClass*);
+using fn_class_get_type_token   = std::uint32_t   (*)(Il2CppClass*);
 using fn_class_get_nested_types = Il2CppClass*    (*)(Il2CppClass*, void** /*iter*/);
 using fn_class_get_fields       = FieldInfo*      (*)(Il2CppClass*, void** /*iter*/);
 using fn_class_get_methods      = const MethodInfo* (*)(Il2CppClass*, void** /*iter*/);
@@ -103,6 +104,7 @@ struct Resolver {
     fn_class_get_parent       class_get_parent       = nullptr;
     fn_class_get_image        class_get_image        = nullptr;
     fn_class_get_declaring    class_get_declaring    = nullptr;
+    fn_class_get_type_token   class_get_type_token   = nullptr;
     fn_class_get_nested_types class_get_nested_types = nullptr;
     fn_class_get_fields       class_get_fields       = nullptr;
     fn_class_get_methods      class_get_methods      = nullptr;

@@ -115,11 +115,16 @@ void Test_FieldShape() {
         std::uint32_t flags = 0;
         bool isEnum = false, isValueType = false;
         std::size_t valueSize = 0;
+        std::string enumAssembly, enumNs, enumName;
     };
     auto shape = [](Field f) { nlohmann::json j = nlohmann::json::object(); AddFieldShape(j, f); return j; };
 
     CHECK(shape({"UnityEngine.KeyCode", "System.Int32", 0, true, true, 4}) ==
           (nlohmann::json{{"is_enum", true}, {"is_value_type", true}, {"underlying_type", "System.Int32"}, {"value_size", 4}}));
+    CHECK(shape({"Game.Hero.State", "System.Int32", 0, true, true, 4, "Asm", "Game", "Hero/State"})["enum_class"] ==
+          (nlohmann::json{{"assembly", "Asm"}, {"namespace", "Game"}, {"name", "Hero/State"}}));
+    CHECK(shape({"Game.State[]", "", 0, false, false, 0, "Asm", "Game", "State"}) ==
+          (nlohmann::json{{"enum_class", {{"assembly", "Asm"}, {"namespace", "Game"}, {"name", "State"}}}}));
     CHECK(shape({"Game.Packed", "", 0, false, true, 5}) ==
           (nlohmann::json{{"is_value_type", true}, {"value_size", 5}}));
     CHECK(shape({"Game.Open", "", 0, false, true, 0}) == (nlohmann::json{{"is_value_type", true}}));

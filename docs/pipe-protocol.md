@@ -403,6 +403,12 @@ does not give it (BCL scalars, static fields and absent facts are left out):
 value type, enums included). The class itself carries `value_size` when it is a value
 type. A generic class, whose definition has no layout, gets no `value_size`.
 
+`enum_class` (`{"assembly", "namespace", "name"}`) is the exact class of an enum field, or
+of the enum elements of a `T[]` field, ready for [`getEnumValues`](#getenumvalues-both): a
+type name spells a nested enum like a namespace, and does not tell two assemblies apart.
+A nested one is `Outer/Inner`; inside a generic class it is the definition's,
+``Outer`1/Inner``. `walkInstance` fields and dictionary pairs carry it too.
+
 ### `getFieldInfo` *(Both)*
 
 Args: class spec + `"field": "<name>"`. Same per-field shape as `getClassInfo`.
@@ -1095,8 +1101,10 @@ The named members of an enum: a class whose parent is `System.Enum` (a class
 derived from some other `Enum` is not one). The width comes from the runtime `value__` field
 (`underlying_type`), and each member's constant is decoded with it.
 
-* **IL2CPP**: reads each literal's `FieldDefault` blob from
-  `global-metadata.dat` and decodes it as libil2cpp does:
+* **IL2CPP**: finds the class's own type in `global-metadata.dat`, by its image and token,
+  else by its declaring chain with the namespace of the outermost type; never by a name
+  alone, and a tie is an error. Then reads each literal's `FieldDefault` blob and decodes
+  it as libil2cpp does:
   * metadata v28 and later: `Int32` / `UInt32` are compressed. The unsigned form
     is ECMA-335 II.23.2 (1 / 2 / 4 bytes), plus `F0` + a little-endian uint32,
     `FE` = 0xFFFFFFFE and `FF` = 0xFFFFFFFF. `Int32` carries its sign in bit 0 of
@@ -1114,7 +1122,8 @@ derived from some other `Enum` is not one). The width comes from the runtime `va
 ```jsonc
 // IL2CPP result:
 {
-  "namespace": "UnityEngine", "name": "CameraType",
+  "assembly": "UnityEngine.CoreModule",
+  "namespace": "UnityEngine", "name": "CameraType",   // a nested enum: "Outer/Inner"
   "underlying_type": "System.Int32",
   "count": 5,
   "values": [
@@ -1133,7 +1142,11 @@ derived from some other `Enum` is not one). The width comes from the runtime `va
 `compressed`, IL2CPP integers) how it was read. `raw_hex` is the start of the
 blob. A member whose blob cannot be decoded has `decode_error` and no `value`.
 
-Soft errors: `class is not an enum`, `type not found in metadata: ...`.
+`assembly` is the one that declares the enum, which the request's need not be.
+
+Soft errors: `class is not an enum` (with `parent`), `type not found in metadata: ...`,
+`ambiguous in metadata: ...`. A `hint` beside the error means that no enum can be listed
+in this game.
 
 ---
 
@@ -1616,7 +1629,8 @@ integer encodings are those of [`getEnumValues`](#getenumvalues-both)).
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `namespace`, `name` | strings | `name` required |
+| `namespace`, `name` | strings | `name` required; a nested type is `Outer/Inner` with the namespace of the outermost type |
+| `assembly` | string | optional image name, with or without `.dll`. Without it a name that more than one image declares is an error |
 
 ```jsonc
 // → {

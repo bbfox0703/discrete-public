@@ -21,6 +21,8 @@
 #include "ThrottledRetry.h"
 #include "WalkBatch.h"
 
+#include "../il2cpp/MetadataTypeMatch.h"
+
 #include <nlohmann/json.hpp>
 
 #include <windows.h>
@@ -824,6 +826,88 @@ void Test_BR14_SystemEnum() {
 
 // -------------------------------------------------------------- walk batches
 
+// A class is found by what it is, never by a name another type may carry too.
+void Test_MetadataTypeIdentity() {
+    namespace M = Discrete::IL2CPP::Metadata;
+    struct FakeParser {
+        struct TypeDefView { std::int32_t index; std::string ns, name; std::uint32_t token; };
+        struct ImageView { std::string name; std::int32_t typeStart; std::uint32_t typeCount; };
+        std::vector<TypeDefView>  types;
+        std::vector<std::int32_t> parents;
+        std::vector<ImageView>    images;
+        void Add(std::string ns, std::string name, std::uint32_t token, std::int32_t parent = -1) {
+            types.push_back({static_cast<std::int32_t>(types.size()), std::move(ns), std::move(name), token});
+            parents.push_back(parent);
+        }
+        std::uint32_t TypeDefinitionCount() const { return static_cast<std::uint32_t>(types.size()); }
+        std::uint32_t ImageCount() const { return static_cast<std::uint32_t>(images.size()); }
+        std::int32_t GetDeclaringTypeIndex(std::int32_t i) const { return parents[static_cast<std::size_t>(i)]; }
+        std::optional<TypeDefView> GetTypeDefinition(std::int32_t i) const {
+            if (i < 0 || static_cast<std::size_t>(i) >= types.size()) return std::nullopt;
+            return types[static_cast<std::size_t>(i)];
+        }
+        std::optional<ImageView> GetImage(std::int32_t i) const { return images[static_cast<std::size_t>(i)]; }
+    } p;
+    p.Add("", "<Module>", 0x02000001);               // 0  A
+    p.Add("", "State", 0x02000002);                  // 1  a global enum
+    p.Add("Game", "Hero", 0x02000003);               // 2
+    p.Add("", "State", 0x02000004, 2);               // 3  Hero/State
+    p.Add("Game", "Foe", 0x02000005);                // 4
+    p.Add("", "State", 0x02000006, 4);               // 5  Foe/State
+    p.Add("Game", "Outer`1", 0x02000007);            // 6
+    p.Add("", "State", 0x02000008, 6);               // 7  Outer`1/State
+    p.Add("", "<Module>", 0x02000001);               // 8  B
+    p.Add("Game", "Hero", 0x02000002);               // 9  the same full name in B
+    p.Add("", "State", 0x02000003, 9);               // 10
+    p.images = {{"A", 0, 8}, {"B.dll", 8, 3}};
+
+    auto find = [&p](std::string image, std::uint32_t token, std::string ns, const std::string& path, bool chainKnown = true,
+                     bool required = false) {
+        M::TypeIdentity id;
+        id.image = std::move(image);
+        id.imageRequired = required;
+        id.token = token;
+        id.ns = std::move(ns);
+        id.chain = M::TypeIdentity::SplitChain(path);
+        id.chainKnown = chainKnown;
+        return M::FindTypeDefinition(p, id);
+    };
+    auto at = [&](auto... a) { auto m = find(a...); return m.type ? m.type->index : m.ambiguous ? -2 : -1; };
+
+    // Image + token, with and without the name of the file's extension.
+    CHECK(at("A.dll", 0x02000004u, "", "State", false) == 3);
+    CHECK(at("A", 0x02000006u, "", "State", false) == 5);
+    CHECK(at("b.DLL", 0x02000003u, "", "State", false) == -1);     // an image name is case-sensitive
+    CHECK(at("B", 0x02000003u, "", "State", false) == 10);
+    CHECK(at("A", 0x02000003u, "", "State", false) == -1);         // another type's token: never a name match
+    CHECK(at("A", 0x02000099u, "", "State", false) == -1);
+    // Declaring chain inside the image.
+    CHECK(at("A", 0u, "Game", "Hero/State") == 3);
+    CHECK(at("A", 0u, "Game", "Foe/State") == 5);
+    CHECK(at("A", 0u, "Game", "Outer`1/State") == 7);
+    CHECK(at("A", 0u, "", "State") == 1);                          // the global one, not a nested one
+    CHECK(at("B", 0u, "", "State") == -1);                         // B has a nested State only
+    CHECK(at("A", 0u, "", "Hero/State") == -1);                    // the namespace is the outermost type's
+    CHECK(at("A", 0u, "Game", "State") == -1);
+    CHECK(at("A", 0u, "", "State", false) == -1);                  // nothing but a leaf name
+    // No image known: the chain alone, and a tie is refused.
+    CHECK(at("", 0u, "Game", "Foe/State") == 5);
+    CHECK(at("", 0u, "Game", "Hero/State") == -2);
+    CHECK(at("", 0x02000004u, "Game", "Hero/State") == -2);        // a token means nothing without its image
+    CHECK(at("Nowhere", 0u, "Game", "Foe/State") == 5);
+    CHECK(at("Nowhere", 0u, "Game", "Foe/State", true, true) == -1);
+    // An image table that says nothing (metadata v24.0 / v24.1).
+    p.images.clear();
+    CHECK(at("A", 0x02000006u, "Game", "Foe/State") == 5);
+    CHECK(at("A", 0x02000004u, "Game", "Hero/State") == -2);
+    CHECK(at("A", 0x02000004u, "", "State", false) == -1);
+    CHECK(at("A", 0u, "", "") == -1);
+    // Ranges from a damaged table stay inside the rows.
+    p.images = {{"A", 5, 0xFFFFFFFFu}, {"B", -3, 4}};
+    CHECK(at("A", 0x02000003u, "", "State", false) == 10);
+    CHECK(at("B", 0u, "", "State") == 1);
+}
+
 void Test_WalkInstancesBatch() {
     using namespace Discrete;
     using nlohmann::json;
@@ -935,6 +1019,7 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR14_SystemEnum();
     Test_AR15_OwnMemoryIsNotScanned();
     Test_AR15_OwnMemoryRegistry();
+    Test_MetadataTypeIdentity();
     Test_WalkInstancesBatch();
     checks   += g_checks;
     failures += g_failures;

@@ -65,6 +65,10 @@ inline void AddFieldShape(nlohmann::json& out, const Field& f) {
     if (f.isValueType) out["is_value_type"] = true;
     if (!f.underlyingTypeName.empty()) out["underlying_type"] = f.underlyingTypeName;
     if (f.isValueType && f.valueSize > 0) out["value_size"] = f.valueSize;
+    if (!f.enumName.empty()) {
+        out["enum_class"] = nlohmann::json{
+            {"assembly", f.enumAssembly}, {"namespace", f.enumNs}, {"name", f.enumName}};
+    }
 }
 
 // Upper bound of a plausible inline value.

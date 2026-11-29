@@ -226,7 +226,24 @@ bool KlassLooksValid_Attached(MonoClass* klass) {
     return true;
 }
 
+// Assembly of a class. The caller holds a ThreadAttachGuard.
+std::string AssemblyOf_Attached(MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_image == nullptr || r.image_get_name == nullptr) return {};
+    MonoImage* img = SehClassImageProbe(r.class_get_image, klass);
+    const char* name = (img != nullptr) ? SehImageNameProbe(r.image_get_name, img) : nullptr;
+    return SehNameLooksSane(name) ? std::string(name) : std::string{};
+}
+
 }  // namespace
+
+std::string ClassAssembly(MonoClass* klass) {
+    const auto& r = GetResolver();
+    MonoDomain* domain = (klass != nullptr && r.resolved) ? GetRootDomain() : nullptr;
+    if (domain == nullptr) return {};
+    ThreadAttachGuard guard(domain);
+    return guard.Attached() ? AssemblyOf_Attached(klass) : std::string{};
+}
 
 std::vector<ClassEntry> EnumerateClasses(MonoImage* image) {
     std::vector<ClassEntry> out;
@@ -385,6 +402,15 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                     if (r.class_is_enum != nullptr) {
                         fe.isEnum = SehClassIsEnum(r.class_is_enum, fc) != 0;
                     }
+                    auto nameEnum = [&fe](MonoClass* target) {
+                        ClassEntry e;
+                        if (!KlassLooksValid_Attached(target) || !DescribeClass(target, 0, e)) return;
+                        fe.enumAssembly = AssemblyOf_Attached(target);
+                        fe.enumNs       = std::move(e.ns);
+                        fe.enumName     = std::move(e.name);
+                    };
+                    // Not a static: each literal of an enum is of that enum itself.
+                    if (fe.isEnum && (fe.flags & 0x10u) == 0) nameEnum(fc);
                     if (fe.isEnum && r.class_enum_basetype != nullptr) {
                         MonoType* base = SehEnumBasetype(r.class_enum_basetype, fc);
                         if (base != nullptr) fe.underlyingTypeName = TypeName(base);
@@ -424,6 +450,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                             } else {
                                 if (r.class_is_enum != nullptr) {
                                     fe.arrayElemIsEnum = SehClassIsEnum(r.class_is_enum, ec) != 0;
+                                    if (fe.arrayElemIsEnum) nameEnum(ec);
                                 }
                                 if (fe.arrayElemIsEnum && r.class_enum_basetype != nullptr) {
                                     MonoType* ebase = SehEnumBasetype(r.class_enum_basetype, ec);

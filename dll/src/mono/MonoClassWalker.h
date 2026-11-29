@@ -48,6 +48,11 @@ struct FieldEntry {
     bool          arrayElemIsEnum      = false;
     std::size_t   arrayElemSize        = 0;
     std::string   arrayElemUnderlyingTypeName;
+    // The exact class of an enum field, or of a T[] field's enum elements: what the
+    // type name alone does not give for a nested enum or one of two same-named ones.
+    std::string   enumAssembly;
+    std::string   enumNs;
+    std::string   enumName;            // "Outer/Inner"; empty = not an enum, or not known
 };
 
 struct MethodEntry {
@@ -89,6 +94,9 @@ struct ClassInfoResult {
 // NOT. BULK metadata scanners MUST pass forceSetup=false: the rare not-set-up
 // class shows no fields, and the vtable is never touched.
 ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup = true);
+
+// Assembly that declares `klass`. Empty when not known.
+std::string     ClassAssembly(MonoClass* klass);
 
 // SEH-guarded mono_object_get_class on a raw managed object pointer. Returns
 // nullptr if the resolver lacks the export, the pointer is null, or the call

@@ -24,6 +24,7 @@
 // per-PID log dirs aren't created for a CLI invocation.
 
 #include "../../dll/src/il2cpp/MetadataParser.h"
+#include "../../dll/src/il2cpp/MetadataTypeMatch.h"
 #include "PEParser.h"
 #include "RegistrationFinder.h"
 #include "CodeGenModulesFinder.h"
@@ -843,6 +844,111 @@ void PutFieldDefault(std::int32_t fieldIdx, const Parser& p) {
 
 }  // namespace
 
+// --- check-identity -----------------------------------------------------------
+//
+// The proof behind getEnumValues: the identity of a type (image + token, or image +
+// declaring chain, or the chain alone) leads back to that type and to no other. Every
+// type by token, every enum and a sample of the rest by chain. Exit code 1 when one
+// leads to another type, or when the route that must find it does not.
+
+namespace {
+
+// The parser's query surface over rows read once: a chain search visits every row.
+struct CachedParser {
+    using TypeDefView = Parser::TypeDefView;
+    std::vector<TypeDefView>          types;
+    std::vector<std::int32_t>         parents;
+    std::vector<Parser::ImageDefView> images;
+
+    explicit CachedParser(const Parser& p) {
+        for (std::uint32_t t = 0; t < p.TypeDefinitionCount(); ++t) {
+            auto td = p.GetTypeDefinition(static_cast<std::int32_t>(t));
+            types.push_back(td ? *td : TypeDefView{});
+            parents.push_back(p.GetDeclaringTypeIndex(static_cast<std::int32_t>(t)));
+        }
+        images = p.EnumerateImages();
+    }
+    std::uint32_t TypeDefinitionCount() const { return static_cast<std::uint32_t>(types.size()); }
+    std::uint32_t ImageCount() const { return static_cast<std::uint32_t>(images.size()); }
+    std::int32_t  GetDeclaringTypeIndex(std::int32_t i) const { return parents.at(static_cast<std::size_t>(i)); }
+    const TypeDefView* GetTypeDefinition(std::int32_t i) const {
+        return i >= 0 && static_cast<std::size_t>(i) < types.size() ? &types[static_cast<std::size_t>(i)] : nullptr;
+    }
+    const Parser::ImageDefView* GetImage(std::int32_t i) const {
+        return i >= 0 && static_cast<std::size_t>(i) < images.size() ? &images[static_cast<std::size_t>(i)] : nullptr;
+    }
+};
+
+}  // namespace
+
+int CmdCheckIdentity(const std::wstring& path) {
+    namespace M = Discrete::IL2CPP::Metadata;
+    Parser p;
+    if (!Discrete::Cli::LoadMetadata(p, path)) {
+        std::fputs("metadata-cli: load failed\n", stderr);
+        return 1;
+    }
+    const CachedParser mp(p);
+    std::size_t enums = 0, nestedEnums = 0, nameOnlyMiss = 0, nameOnlyWrong = 0;
+    std::size_t byToken = 0, byChain = 0, chainAmbiguous = 0, alone = 0, aloneAmbiguous = 0, wrong = 0, lost = 0;
+    const auto fail = [](const char* how, const Parser::TypeDefView& t, std::int32_t got) {
+        std::fprintf(stderr, "check-identity: %s: type %d (%s.%s) led to %d\n",
+                     how, t.index, t.ns.c_str(), t.name.c_str(), got);
+    };
+
+    for (const auto& t : mp.types) {
+        M::TypeIdentity id;
+        for (const auto& im : mp.images) {
+            if (t.index >= im.typeStart && t.index < im.typeStart + static_cast<std::int32_t>(im.typeCount)) id.image = im.name;
+        }
+        std::int32_t outer = t.index;
+        id.chain.push_back(t.name);
+        for (std::int32_t up; (up = mp.GetDeclaringTypeIndex(outer)) >= 0; outer = up) {
+            id.chain.insert(id.chain.begin(), mp.GetTypeDefinition(up)->name);
+        }
+        id.ns = mp.GetTypeDefinition(outer)->ns;
+
+        if (!id.image.empty()) {
+            M::TypeIdentity byTok = id;
+            byTok.token      = t.token;
+            byTok.chainKnown = false;
+            const auto m = M::FindTypeDefinition(mp, byTok);
+            if (m.type && m.type->index == t.index) ++byToken;
+            else if (m.type) { ++wrong; fail("token", t, m.type->index); }
+            else { ++lost; fail("token", t, -1); }
+        }
+        if (!t.IsEnum()) {
+            if (t.index % 97 != 0) continue;
+        } else {
+            ++enums;
+            if (id.chain.size() > 1) ++nestedEnums;
+            const auto named = p.FindTypeByName(t.ns, t.name);
+            if (!named) ++nameOnlyMiss;
+            else if (named->index != t.index) ++nameOnlyWrong;
+        }
+        const auto chain = M::FindTypeDefinition(mp, id);
+        if (chain.type && chain.type->index == t.index) ++byChain;
+        else if (chain.ambiguous) ++chainAmbiguous;
+        else if (chain.type) { ++wrong; fail("chain", t, chain.type->index); }
+        else { ++lost; fail("chain", t, -1); }
+
+        M::TypeIdentity bare = id;
+        bare.image.clear();
+        const auto m = M::FindTypeDefinition(mp, bare);
+        if (m.type && m.type->index == t.index) ++alone;
+        else if (m.ambiguous) ++aloneAmbiguous;
+        else if (m.type) { ++wrong; fail("chain alone", t, m.type->index); }
+        else { ++lost; fail("chain alone", t, -1); }
+    }
+    std::printf("{\"types\":%zu,\"enums\":%zu,\"nested_enums\":%zu,"
+                "\"enums_name_only_missing\":%zu,\"enums_name_only_wrong\":%zu,"
+                "\"by_token\":%zu,\"by_chain\":%zu,\"chain_ambiguous\":%zu,"
+                "\"chain_alone\":%zu,\"chain_alone_ambiguous\":%zu,\"wrong\":%zu,\"lost\":%zu}\n",
+                mp.types.size(), enums, nestedEnums, nameOnlyMiss, nameOnlyWrong,
+                byToken, byChain, chainAmbiguous, alone, aloneAmbiguous, wrong, lost);
+    return wrong == 0 && lost == 0 ? 0 : 1;
+}
+
 int CmdDumpParser(const std::wstring& path) {
     constexpr std::int32_t kI32Max = 0x7FFFFFFF;
     constexpr std::int32_t kI32Min = -kI32Max - 1;
@@ -1436,6 +1542,7 @@ void Usage(std::FILE* out) {
         "  metadata-cli resolve       <spec>       show what <spec> maps to\n"
         "  metadata-cli dump-parser   <spec>       full parser API walk (JSON lines) for\n"
         "                                          tools/verify/metadata_golden.py\n"
+        "  metadata-cli check-identity <spec>      every type is found by its identity alone\n"
         "  metadata-cli steam-vdf                  list Steam VDF: name -> install folder\n"
         "  metadata-cli steam-games                same, as JSON lines (for scripts)\n"
         "  metadata-cli --help                     this text\n\n"
@@ -1598,6 +1705,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     else if (sub == L"methods") return run(kMeta, [](const std::wstring& p) { return CmdMethods(p); });
     else if (sub == L"images")  return run(kMeta, [](const std::wstring& p) { return CmdImages(p); });
+    else if (sub == L"check-identity") return run(kMeta, [](const std::wstring& p) { return CmdCheckIdentity(p); });
     else if (sub == L"dump-parser") return run(kMeta, [](const std::wstring& p) { return CmdDumpParser(p); });
     else if (sub == L"method") {
         if (argc < 6) { Usage(stderr); return 2; }

@@ -6644,7 +6644,9 @@ void RegisterCoreHandlers() {
     // (same trick getEnumValues uses on IL2CPP).
     PipeServer::RegisterHandler(MagicStrings::CmdGetEnumValues,
         [resolveClassFromArgs](const json& args) -> json {
-        if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
+        if (!Mono::IsResolved()) {
+            return json{{"error", "mono runtime not resolved"}, {"hint", "the runtime is still starting"}};
+        }
         const auto& r = Mono::GetResolver();
         if (r.field_get_data == nullptr) {
             return json{
@@ -6747,6 +6749,7 @@ void RegisterCoreHandlers() {
             values.push_back(std::move(entry));
         }
         return json{
+            {"assembly",        Mono::ClassAssembly(k)},
             {"namespace",       info.info.self.ns},
             {"name",            info.info.self.name},
             {"underlying_type", underlying},
@@ -8688,8 +8691,18 @@ void RegisterCoreHandlers() {
         std::string name = args.value("name", std::string{});
         if (name.empty()) return json{{"error", "missing 'name' arg"}};
 
-        auto td = mp.FindTypeByName(ns, name);
-        if (!td) return json{{"error", "type not found in metadata: " + ns + "." + name}};
+        IL2CPP::Metadata::TypeIdentity id;
+        id.image         = args.value("assembly", std::string{});
+        id.imageRequired = !id.image.empty();
+        id.ns            = ns;
+        id.chain         = IL2CPP::Metadata::TypeIdentity::SplitChain(name);
+        auto match = IL2CPP::Metadata::FindTypeDefinition(mp, id);
+        const auto& td = match.type;
+        if (!td) {
+            return json{{"error", match.ambiguous
+                ? "more than one type is called " + ns + "." + name + ": pass 'assembly'"
+                : "type not found in metadata: " + ns + "." + name}};
+        }
 
         const std::int32_t metadataVersion = mp.version();
         const bool regOk = IL2CPP::MetadataRegistration::Find();
@@ -9991,7 +10004,9 @@ void RegisterCoreHandlers() {
     // global-metadata.dat is decoded with that type.
     PipeServer::RegisterHandler(MagicStrings::CmdGetEnumValues,
         [resolveClassFromArgs](const json& args) -> json {
-        if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
+        if (!IL2CPP::IsResolved()) {
+            return json{{"error", "il2cpp runtime not resolved"}, {"hint", "the runtime is still starting"}};
+        }
         std::string err;
         IL2CPP::Il2CppClass* k = resolveClassFromArgs(args, err);
         if (k == nullptr) return json{{"error", err}};
@@ -10014,11 +10029,20 @@ void RegisterCoreHandlers() {
         }
 
         const auto& mp = IL2CPP::Metadata::Parser::Get();
-        if (!mp.loaded()) return json{{"error", "global-metadata.dat not loaded"}};
-        std::string ns   = args.value("namespace", std::string{});
-        std::string name = args.value("name", std::string{});
-        auto td = mp.FindTypeByName(ns, name);
-        if (!td) return json{{"error", "type not found in metadata: " + ns + "." + name}};
+        if (!mp.loaded()) {
+            return json{{"error", "global-metadata.dat not loaded"},
+                        {"hint",  "enum members come from the metadata file, which is missing or not readable"}};
+        }
+        // The members of this class: the request's name may spell it in more than one
+        // way, and may name another type of the metadata.
+        IL2CPP::Metadata::TypeIdentity id;
+        if (!IL2CPP::IdentifyClass(k, id)) return json{{"error", "class not identified"}};
+        auto match = IL2CPP::Metadata::FindTypeDefinition(mp, id);
+        const auto& td = match.type;
+        if (!td) {
+            const std::string what = id.image + "!" + info.info.self.ns + "." + info.info.self.name;
+            return json{{"error", (match.ambiguous ? "ambiguous in metadata: " : "type not found in metadata: ") + what}};
+        }
 
         const std::int32_t metadataVersion = mp.version();
         const std::uint8_t underlyingTag   = ClrTypeNameToIl2CppTag(underlying);
@@ -10052,8 +10076,9 @@ void RegisterCoreHandlers() {
             values.push_back(std::move(entry));
         }
         return json{
-            {"namespace",       td->ns},
-            {"name",            td->name},
+            {"assembly",        id.image},
+            {"namespace",       info.info.self.ns},
+            {"name",            info.info.self.name},
             {"underlying_type", underlying},
             {"count",           values.size()},
             {"values",          std::move(values)},
