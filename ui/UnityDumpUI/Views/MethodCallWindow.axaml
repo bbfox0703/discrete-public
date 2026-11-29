@@ -39,7 +39,7 @@
                  FontFamily="Consolas,Cascadia Mono,monospace" />
     </Grid>
 
-    <!-- Phase 20-MT: opt-in main-thread marshaling. Off by default for
+    <!-- Opt-in main-thread marshaling. Off by default for
          pure-managed methods (Math.Abs / String.Concat); flip on for
          Unity engine APIs that touch the scene graph (Transform.parent,
          GameObject.name, anything in UnityEngine.* that crashes when
@@ -216,11 +216,9 @@
                     </DataTemplate>
                   </ComboBox.ItemTemplate>
                 </ComboBox>
-                <!-- Phase 19d-3 polish: System.Boolean gets an
+                <!-- System.Boolean gets an
                      AutoCompleteBox suggesting true/false while still
-                     accepting any text that bool.TryParse can consume
-                     (matches user feedback "可以選 true/false，但是不
-                     強制只能這二個值"). -->
+                     accepting any text that bool.TryParse can consume. -->
                 <AutoCompleteBox Text="{Binding ValueText, Mode=TwoWay}"
                                  ItemsSource="{Binding BoolSuggestions}"
                                  FilterMode="StartsWith"

@@ -1,4 +1,4 @@
-// ValueSearchViewModel.cs — Phase 27d.
+// ValueSearchViewModel.cs — Value Search tab.
 //
 // CE-style First Scan / Next Scan UI surface. Wraps the Begin / Refine /
 // End RPCs in a session-state-aware ViewModel so the user can:
@@ -235,7 +235,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// <summary>
     /// Reveal toggle for the scan-tuning strip (Limit / Max candidates /
     /// Parallel / string Encoding + Match). Those are set once per session and
-    /// used to occupy permanent rows above the results grid; the strip is out
+    /// would only take height from the results grid; the strip is out
     /// of the layout entirely while this is false.
     /// See docs/ui-spec.md -> Chrome density.
     /// </summary>
@@ -351,7 +351,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
     /// <summary>Raised when the user activates a row (double-click).
     /// MainWindowViewModel cross-tabs to the Inspector via FocusOnInstance
-    /// — same plumbing the Phase 17c Address Lookup tab uses.</summary>
+    /// — same plumbing as the Address Lookup tab.</summary>
     public event Action<ValueSearchRow>? NavigateToInspectorRequested;
     public event Action<ValueSearchRow>? WriteValueRequested;
 
@@ -618,7 +618,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             bool needsArg = SelectedRefineType is "exact" or "range" or "newValue";
 
             // Aggregate mode: refine every per-width session and re-merge,
-            // encoding per width for C-M8 precision.
+            // encoding per width so 64-bit integers stay exact.
             if (_multiSessions.Count > 0)
             {
                 string? rawV  = needsArg ? ValueText : null;

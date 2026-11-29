@@ -1,4 +1,4 @@
-// RawJsonStringConverter.cs — Phase 30a-2 (value compaction).
+// RawJsonStringConverter.cs — snapshot value compaction.
 //
 // Reads any JSON value token into its raw JSON TEXT (a small string) and writes
 // that text back verbatim. Used on the snapshot value properties so the
@@ -7,14 +7,14 @@
 // Why this matters: System.Text.Json deserializes every `JsonElement` property
 // into its OWN standalone `JsonDocument`. At snapshot scale (millions of
 // instance × field values) that is millions of tiny JsonDocuments — the
-// dominant UI retained cost (29g-0b heap analysis + Phase 30 design). Storing
+// dominant UI retained cost. Storing
 // the raw text string instead drops them; callers that still want a JsonElement
 // get one via a computed property that parses on demand (transient, GC'd).
 //
 // AOT-safe (no reflection); usable from the source-gen JsonSerializerContext via
 // a property-level [JsonConverter]. The owning context's WhenWritingNull policy
-// omits a null backing string, so a value-less field serializes exactly as
-// before (no "value" key).
+// omits a null backing string, so a value-less field serializes with no
+// "value" key.
 
 using System;
 using System.Text.Json;

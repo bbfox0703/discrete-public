@@ -1,12 +1,12 @@
-// BootstrapAaScriptGeneratorTests.cs — Phase 22c verification.
+// BootstrapAaScriptGeneratorTests.cs — the bridge bootstrap AA script.
 //
 // Pin the structural contract of the generated AA script. Tests the
 // production overload (hooked to BridgeLuaResources.LoadOrder) +
 // the internal test-only overload (custom file lists).
 //
 // We deliberately do NOT spin up a Lua interpreter to evaluate the
-// script — the round-trip is exercised live by Phase 22f's E2E smoke
-// in CE 7.6. Here we only verify shape + substitution + idempotency
+// script — the round-trip needs CE itself.
+// Here we only verify shape + substitution + idempotency
 // guards + the must-have lua API calls (findTableFile, package.preload,
 // load) appear in the right order and aren't accidentally typoed.
 
@@ -121,18 +121,12 @@ public class BootstrapAaScriptGeneratorTests
     {
         // The smoke at the end of [ENABLE] catches "DLL not injected /
         // pipe not up" — the most common runtime failure on a fresh
-        // table. Originally used U.callDLL('Discrete_GetBuildNumber',
-        // 'uint32') (CE's executeCodeEx via remote thread in target).
-        // That path is finicky on Windows x64 — returns nil even when
-        // the DLL is fully loaded + every subsequent pipe-RPC works,
-        // so the smoke spammed a "DLL not yet reachable" false negative
-        // on every successful bridge load (Phase 22f live smoke
-        // surfaced 2026-05-12).
-        //
-        // Replaced with a pipe-based handshake — same path the bridge's
-        // registerMethodSymbol / callUnityMethod / whatIsAt use. If
-        // those work the smoke passes; if those don't work the smoke
-        // fails honestly. No more false negatives.
+        // table. It is a pipe-based handshake — the path the bridge's
+        // registerMethodSymbol / callUnityMethod / whatIsAt take — and not
+        // U.callDLL('Discrete_GetBuildNumber', 'uint32'): that one (CE's
+        // executeCodeEx via remote thread in target) is finicky on Windows
+        // x64 and returns nil even when the DLL is fully loaded and every
+        // pipe RPC works, a "DLL not yet reachable" false negative.
         string script = BootstrapAaScriptGenerator.Build();
         Assert.Contains("\\\\.\\pipe\\DiscreteBfx",    script);
         Assert.Contains("\"cmd\":\"handshake\"",        script);
@@ -244,15 +238,13 @@ public class BootstrapAaScriptGeneratorTests
     [Fact]
     public void Build_HasNo_AdjacentSingleQuotes_LuaSyntaxTrap()
     {
-        // Phase 22f live smoke regression (2026-05-12): the soft-fail
-        // print on the symbolhandler-lag path was written as
+        // C#-style apostrophe doubling in an emitted Lua string, e.g.
         //   print('[Discrete]   wait for CE''s symbolhandler ...')
-        // — C#-style apostrophe doubling. Lua reads `''` as
+        // is a trap: Lua reads `''` as
         //   "close string, immediately open new string"
         // and bails with `')' expected near "s symbolhandler..."`,
         // which fails the ENTIRE script parse, so the bridge never
-        // loads at all (Lua chunks are parse-then-execute — line-184
-        // syntax error means nothing executes).
+        // loads at all (Lua chunks are parse-then-execute).
         //
         // The bug shape is specifically `word''word` — `''` surrounded
         // by alphanumerics, as in CE''s. A bare `''` substring can

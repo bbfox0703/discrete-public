@@ -1,4 +1,4 @@
-// InspectorWriteTypeMapTests.cs — Phase 21b. Pure-logic coverage for the
+// InspectorWriteTypeMapTests.cs — pure-logic coverage for the
 // CLR-type → wire-type routing helper. No I/O, no pipes — these are AAA
 // classifier tests so a regression in the routing rules surfaces fast.
 

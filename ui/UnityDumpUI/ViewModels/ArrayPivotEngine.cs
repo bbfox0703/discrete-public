@@ -1,4 +1,4 @@
-// ArrayPivotEngine — Phase 29f-3 (Layer B).
+// ArrayPivotEngine — reference-array element pivot (Layer B).
 //
 // The sibling of PivotEngine for REFERENCE-type array elements. Where
 // PivotEngine groups whole instances of a class by a key field, this engine

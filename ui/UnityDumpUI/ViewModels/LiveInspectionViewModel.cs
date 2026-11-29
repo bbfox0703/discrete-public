@@ -1,26 +1,23 @@
-// LiveInspectionViewModel.cs — Phase 9 + Phase 11.5 panels coordinator.
+// LiveInspectionViewModel.cs — inspector panels coordinator.
 //
 // Right-click-to-inspect cascade:
-//   1. SetTarget(assembly, ns, name)         — caller (Phase 8 VM) hands a class.
+//   1. SetTarget(assembly, ns, name)         — the browser hands over a class.
 //   2. FindInstancesCommand                  — heap-scan for live instances.
 //   3. SelectedInstance cascade              — walkInstance decodes top-level fields.
 //   4. AutoRefreshIntervalMs                 — re-walks at 250 ms / 1 s.
 //
-// The field grid is now a *hierarchical* view.
+// The field grid is a *hierarchical* view.
 // Pointer-to-class fields and array/List<T> fields can be expanded inline; the
 // children load lazily via walkInstance / walkArray and are inserted as
-// indented siblings underneath the parent. Replaces the separate "Array
-// elements" panel + manual WalkArray button from the original Phase 10
-// follow-up.
+// indented siblings underneath the parent.
 //
 // Right-click on any node copies a CE XML / CE field rooted at that node's
 // effective address — pointer fields use the dereferenced child address,
 // array slots use the slot's data address, top-level rows use the instance
-// address. Both copy paths reuse CeXmlExporter.RenderAsync's live-data path
-//, so the absolute-rooted output is identical to the right-click
-// "Copy CE XML" on the assembly browser.
+// address. Both copy paths reuse CeXmlExporter.RenderAsync's live-data path,
+// so the output is absolute-rooted.
 //
-// AOT mandate matches Phase 8: CommunityToolkit.Mvvm source-gen only, no
+// AOT mandate: CommunityToolkit.Mvvm source-gen only, no
 // reflection JSON paths (BackendAdapter already enforces that).
 
 using System;
@@ -1721,8 +1718,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     /// <summary>Live progress for the Inspector's Copy CE XML / Copy CE field —
     /// entry count while exporting, then the final line count. A deep walk can
-    /// emit tens of thousands of rows and take a few seconds; this is the same
-    /// feedback the (removed) class-level Copy CE XML used to show.</summary>
+    /// emit tens of thousands of rows and take a few seconds.</summary>
     [ObservableProperty] private string? _copyCeXmlProgress;
 
     /// <summary>True while a Copy CE XML / Copy CE field export is running. Drives
@@ -2171,7 +2167,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     // ClassifyInstanceField + the WalkedFieldKind enum) live in the Core
     // project at UnityDumpUI.Core.Services.InstanceFieldClassifier so they
     // can be unit-tested offline without spinning up a VM. SplitFullName
-    // stays here for now — it's only used by code that sits next to the VM.
+    // stays here, next to the code that needs it.
 
     /// <summary>
     /// Split a managed full-name into (namespace, name). Returns null for
@@ -2220,7 +2216,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
 /// <summary>
 /// Per-row UI callbacks for a <see cref="WalkedFieldNode"/>. Bundles the
-/// existing expand toggle with the Phase 11.6 row-action callbacks (copy
+    /// expand toggle with the row-action callbacks (copy
 /// hex address / pointer / field name to clipboard, hand off to AOBMaker
 /// for CE Memory-View navigation). One shared instance per VM lifetime —
 /// nodes hold a reference; nulls degrade gracefully (button command is a

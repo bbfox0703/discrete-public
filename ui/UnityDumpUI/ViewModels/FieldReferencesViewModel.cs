@@ -1,4 +1,4 @@
-// FieldReferencesViewModel.cs — Phase 28.
+// FieldReferencesViewModel.cs — Field → Methods cross-reference.
 //
 // Drives the "Find methods that touch this field…" modal: calls the
 // `findFieldReferences` RPC for the supplied field, surfaces the resulting

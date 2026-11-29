@@ -1,4 +1,4 @@
-// SnapshotValueCompactionTests — Phase 30a-2 (value compaction).
+// SnapshotValueCompactionTests — value compaction.
 //
 // Verifies SnapshotFieldEntry / SnapshotArrayElement store their value as raw
 // JSON text (ValueRaw) instead of a retained JsonElement, that the computed

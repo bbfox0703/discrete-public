@@ -1,4 +1,4 @@
-// KeyDiscoveryEngineTests — Phase 29e-4.
+// KeyDiscoveryEngineTests — pivot key discovery.
 //
 // Covers Stage 1 field key auto-discovery:
 //   * stable-unique field tops the chart

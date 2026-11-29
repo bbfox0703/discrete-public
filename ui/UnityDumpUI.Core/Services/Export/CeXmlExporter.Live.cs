@@ -752,7 +752,7 @@ public static partial class CeXmlExporter
 
     /// <summary>Add a byte delta to a CE base address string, preserving its
     /// form: a relative <c>+{hex}</c> stays relative (<c>+{hex+delta}</c>); an
-    /// absolute <c>0x…</c> stays absolute. Used to address a flattened struct
+    /// absolute <c>0x…</c> stays absolute. Addresses a flattened struct
     /// member relative to its struct's base, which is itself either relative
     /// (in-place export) or absolute (a standalone "Copy CE field" root /
     /// dictionary value).</summary>
@@ -1348,7 +1348,7 @@ public static partial class CeXmlExporter
 
     /// <summary>
     /// Emit a class's field tree from METADATA (<c>getClassInfo</c>) rather than a
-    /// live object — used to fill null pointer slots / empty collections so they
+    /// live object — fills null pointer slots / empty collections so they
     /// carry the same structure a populated instance would. Resolves the class,
     /// then delegates to <see cref="EmitMetadataClassAsync"/>. Silent no-op when
     /// the class can't be resolved.

@@ -1,12 +1,12 @@
-// SpcQueryViewModel — Phase 29d-2.
+// SpcQueryViewModel — SPC Query tab.
 //
 // Drives the "SPC Query" tab. Snapshot pool is shared with the Snapshot
 // tab (same SnapshotViewModel instance owns the underlying collection
 // and per-game SQLite store); this VM just adds the per-snapshot
 // predicate row + query-runner UI on top.
 //
-// Cross-session / cross-build auto-mode mirrors Phase 29c-5 diff
-// design: when the selected snapshot set spans multiple game sessions,
+// Cross-session / cross-build auto-mode mirrors the Snapshot diff:
+// when the selected snapshot set spans multiple game sessions,
 // StaticsOnly is auto-enabled (instance addresses don't align cross-
 // session); when it spans multiple game builds, a yellow warning
 // banner is shown and the user can still proceed (static offsets may
@@ -275,7 +275,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             return;
         }
 
-        // Phase 29d-2 polish: validate per-row operand presence BEFORE
+        // Validate per-row operand presence BEFORE
         // running the engine. Without this guard, "Exact" with an empty
         // Operand field silently parses to null → engine never matches →
         // user sees "0 matches" and assumes no field hits, when in
@@ -323,9 +323,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             // Track which envelopes were already hydrated
             // BEFORE this run so we can evict only the ones we ourselves
             // loaded. Snap that the user had open via the Snapshot tab
-            // stays loaded after Run — feels less surprising. Real
-            // per-key streaming (keep RAM at ~1 snap regardless of N)
-            // is deferred to Phase 29e; in the meantime the advisory
+            // stays loaded after Run — feels less surprising. There is no
+            // per-key streaming (RAM grows with N); the advisory
             // banner below warns when N grows.
             var preloaded = new HashSet<SnapshotEnvelope>();
             // Also track which snapshots already had a built

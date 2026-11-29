@@ -1,4 +1,4 @@
-// IUnityGameScanner.cs — Phase 12c follow-up. Scans the host machine's
+// IUnityGameScanner.cs — scans the host machine's
 // Steam libraries for installed Unity games, identifies engine backend
 // (Mono / IL2CPP) + executable bitness, and returns enough info for the
 // proxy-install dialog to skip the manual file-pick step.
@@ -14,7 +14,7 @@
 // Mono is supported on BOTH x64 and x86 (x86 backend + proxy ship in
 // dist/x86/; the installer auto-picks the matching build). IL2CPP is
 // x64-only — there is no 32-bit IL2CPP backend — so an x86 IL2CPP game
-// stays unsupported and the UI surfaces it as such. See Phase 12d / 12e.
+// stays unsupported and the UI surfaces it as such.
 
 using System.Collections.Generic;
 using System.Threading;

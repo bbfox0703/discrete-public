@@ -1,8 +1,8 @@
-// AobAaScriptGenerator.cs — Phase 18c.
+// AobAaScriptGenerator.cs — AOB-based AA scripts for method overloads.
 //
 // Builds a Cheat Engine Auto-Assembler script that resolves one or more
 // method overloads via `aobscanmodule(name, MODULE, AOB)` instead of the
-// runtime DLL injection + JIT path used by Phase 11's unity_symbols.lua.
+// runtime DLL injection + JIT path of unity_symbols.lua.
 // The output script is standalone — paste it into a CE cheat table and
 // enable; it works on every game launch until the bytes change (e.g.
 // after a game patch).
@@ -69,7 +69,7 @@ public sealed class AaScriptOverload
 
     /// <summary>
     /// CLR assembly name (e.g. "UnityEngine.CoreModule", "Assembly-CSharp").
-    /// Phase 22f follow-up: required for the Mono JIT bridge-call AA
+    /// Required for the Mono JIT bridge-call AA
     /// script form (registerMethodSymbol(symName, ASM, ns, cls, …)).
     /// Optional for IL2CPP path — only the AOB scan uses ModuleName +
     /// pattern. Callers building Mono-targeted bags MUST set this.
@@ -210,26 +210,21 @@ public static class AobAaScriptGenerator
 
         // Mono JIT methods don't live inside any DLL module — the JIT
         // VirtualAllocs each method's code page on first compile, so
-        // ModuleName comes back empty from getMethodAobPattern. Two
-        // failure modes we already burnt through:
+        // ModuleName comes back empty from getMethodAobPattern. An AOB scan
+        // fails silently either way:
         //   1. `aobscanmodule(name, MODULE, pattern)` with empty MODULE
-        //      — CE accepts the syntax but never matches. Silent fail.
-        //      (Phase 22f live smoke #1 — fixed by falling back to
-        //      `aobscan` in commit 90...)
+        //      — CE accepts the syntax but never matches.
         //   2. `aobscan(name, pattern)` — works for unique patterns
         //      but Mono JIT routinely produces MULTIPLE instances of
         //      the same source method (different generic instantiations,
-        //      optimization tiers). Their prologues match, CE picks the
-        //      first hit which is rarely the right one. Silent wrong-
-        //      answer fail. (Phase 22f live smoke #2 against BongoCat
-        //      UnityEngine.Mathf.Abs returned 3 hits, only 1 real.)
+        //      optimization tiers). Their prologues match, and CE picks the
+        //      first hit, which is rarely the right one.
         //
-        // Real fix: for Mono JIT, don't AOB-scan at all. The DLL already
+        // So for Mono JIT don't AOB-scan at all. The DLL
         // resolves method addresses via mono_compile_method (server-side,
-        // server-authoritative, overload-precise). Phase 18d shipped
-        // `registerMethodSymbol` (in scripts/unity_symbols.lua, the
-        // single-overload variant added Phase 22f follow-up) which wraps
-        // findMethodInstances + signature filter + registerSymbol. The
+        // server-authoritative, overload-precise); `registerMethodSymbol`
+        // (scripts/unity_symbols.lua) wraps
+        // findMethodInstances + signature filter + registerSymbol, and the
         // AA's [ENABLE] block calls into the bridge instead of aobscan.
         //
         // Trade-off: the AA requires the bridge to be loaded first

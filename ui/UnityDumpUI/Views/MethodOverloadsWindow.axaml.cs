@@ -1,8 +1,8 @@
-// MethodOverloadsWindow.axaml.cs — Phase 18c modal dialog code-behind.
+// MethodOverloadsWindow.axaml.cs — modal dialog code-behind.
 //
 // Wires the VM's clipboard delegate to Avalonia's top-level Clipboard, kicks
-// off the initial findMethodInstances pass when the window opens, and (Phase
-// 19d) opens the MethodCallWindow when the user picks "Call method…" from
+// off the initial findMethodInstances pass when the window opens, and
+// opens the MethodCallWindow when the user picks "Call method…" from
 // the per-row context menu.
 
 using System.Collections;

@@ -1,4 +1,4 @@
-// PipeClientReliabilityTests.cs — C-M2 + C-M3 regression tests.
+// PipeClientReliabilityTests.cs — response ids, timeouts and teardown.
 //
 // Uses real in-process NamedPipeServerStream instances paired with PipeClient
 // to verify wire-level behavior end to end:

@@ -98,7 +98,7 @@ public static class UnityTypeMap
         => new(pointerSize, true, "Pointer", c);
 
     /// <summary>Component descriptor for built-in Unity math value structs
-    /// (used by template CE XML / CSX exporters for E-L5 expansion).</summary>
+    /// that the template CE XML / CSX exporters expand.</summary>
     public readonly record struct MathComponent(string Name, string ClrType, int Offset);
 
     private static readonly MathComponent[] s_vec2 =

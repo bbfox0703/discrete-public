@@ -1,4 +1,4 @@
-// FieldAcrossInstancesViewModel.cs — Phase 21a.
+// FieldAcrossInstancesViewModel.cs — one field over every instance.
 //
 // Drives the "List this field across instances" modal: heap-scans for every
 // live instance of a target class, decodes one specific field at each
@@ -103,7 +103,7 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
     /// <summary>
     /// Substring filter applied to <see cref="FilteredRows"/>. Matches the
     /// row's <see cref="FieldAcrossInstanceRow.Value"/> column
-    /// (case-insensitive). Empty = show all. Phase 21a polish — lets the
+    /// (case-insensitive). Empty = show all. Lets the
     /// user type e.g. <c>"99"</c> to find every instance whose chrNo is 99.
     /// </summary>
     [ObservableProperty] private string _valueFilter = string.Empty;

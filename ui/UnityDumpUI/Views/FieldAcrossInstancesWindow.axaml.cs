@@ -1,4 +1,4 @@
-// FieldAcrossInstancesWindow.axaml.cs — Phase 21a modal dialog code-behind.
+// FieldAcrossInstancesWindow.axaml.cs — modal dialog code-behind.
 //
 // Wires the VM clipboard delegate to Avalonia's clipboard, kicks off the
 // initial RPC on Opened, and installs the per-column CustomSortComparer

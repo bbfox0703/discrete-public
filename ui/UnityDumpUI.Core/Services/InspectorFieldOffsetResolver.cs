@@ -1,4 +1,4 @@
-// InspectorFieldOffsetResolver.cs — Phase 21a helper.
+// InspectorFieldOffsetResolver.cs — cumulative field offsets.
 //
 // Walks an Inspector tree node's parent chain and computes the cumulative
 // byte offset of the field's storage from the outer instance base. Used by

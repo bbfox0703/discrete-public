@@ -1,4 +1,4 @@
-// SpcQueryEngine — Phase 29d-1.
+// SpcQueryEngine — multi-snapshot predicate query.
 //
 // SPC = "statistical process control" in the loose sense: instead of
 // two-snapshot diff, give the user N snapshots + N predicates and find
@@ -27,7 +27,7 @@
 // Cross-session caveat: instance-keyed rows from different game launches
 // never share addresses, so the intersection of instance keys collapses
 // to empty across sessions. The ViewModel auto-enables StaticsOnly when
-// it detects mixed session_ids — same philosophy as Phase 29c-5 diff.
+// it detects mixed session_ids — same philosophy as the Snapshot diff.
 
 using System;
 using System.Collections.Generic;

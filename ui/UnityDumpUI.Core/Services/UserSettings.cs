@@ -1,9 +1,7 @@
-// UserSettings.cs — Phase 29c-2.
+// UserSettings.cs — JSON-persisted per-user preferences.
 //
-// JSON-persisted per-user preferences. Currently scoped to the snapshot
-// store (Phase 29c needs: custom DB directory, auto-save toggle, prune
-// threshold), but the file is meant to be the single home for any future
-// user-facing setting so we don't sprout one settings file per feature.
+// The single home for every user-facing setting, so features don't
+// sprout one settings file each.
 //
 // Schema is intentionally loose: every property is nullable / has a
 // default so a corrupt or partial JSON falls back cleanly. AOT-safe via

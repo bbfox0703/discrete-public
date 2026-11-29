@@ -1,4 +1,4 @@
-// InspectorWriteTypeMap.cs — Phase 21b. Pure-logic mapping from a CLR
+// InspectorWriteTypeMap.cs — pure-logic mapping from a CLR
 // type name (the value-typed field's `Type` as reported by walkInstance)
 // onto:
 //   • the wire-type tag the setInstanceField RPC accepts,
@@ -6,13 +6,13 @@
 //     CheckBox vs TextBox vs AutoCompleteBox),
 //   • the inclusive [Min, Max] range for sized-int editors.
 //
-// Mirror of pipe-protocol.md §"setInstanceField" and of Phase 19d-3's
+// Mirror of pipe-protocol.md §"setInstanceField" and of
 // MethodCallEditorKind — keep the editor selection rules in sync with both
 // when wire types change.
 //
 // Reference-type writes (System.String, pointer-to-class) are intentionally
-// out of scope for v1: they require allocating a managed string / object
-// and tracking the GC root, deferred to v2. This helper returns
+// out of scope: they require allocating a managed string / object
+// and tracking the GC root. This helper returns
 // Supported=false for those so the UI can hide the Write button.
 
 using System;
@@ -20,7 +20,7 @@ using System;
 namespace UnityDumpUI.Core.Services;
 
 /// <summary>
-/// Per-row UI flavor for the field-write editor. Mirrors Phase 19d-3's
+/// Per-row UI flavor for the field-write editor. Mirrors
 /// MethodCallEditorKind so the inspector and method-call paths render
 /// equivalent inputs for equivalent types.
 /// </summary>

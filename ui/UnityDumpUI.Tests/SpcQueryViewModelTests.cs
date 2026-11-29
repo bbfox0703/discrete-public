@@ -1,4 +1,4 @@
-// SpcQueryViewModelTests — Phase 29d-6.
+// SpcQueryViewModelTests — SPC Query tab view model.
 //
 // Exercises the SpcQueryViewModel above SpcQueryEngine — focuses on:
 //   * Selection-row sync with the shared snapshot pool
@@ -41,7 +41,7 @@ public class SpcQueryViewModelTests : IDisposable
 
     /// <summary>Build a SnapshotViewModel (the SPC VM depends on it)
     /// against a temp dir-scoped UserSettings. Same shape as the
-    /// Phase 29c persistence tests.</summary>
+    /// snapshot persistence tests.</summary>
     private (SnapshotViewModel snapVm, SpcQueryViewModel spc) BuildVms()
     {
         var settings = new UserSettings

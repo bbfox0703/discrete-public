@@ -74,7 +74,7 @@ public sealed class PipeClient : IAsyncDisposable
 
     public bool IsConnected => _pipe is { IsConnected: true };
 
-    /// <summary>Phase 30d telemetry — split of the most recent <see cref="SendAsync"/>
+    /// <summary>Split of the most recent <see cref="SendAsync"/>
     /// round-trip: <see cref="LastReadMs"/> = ReadLineAsync wall-time (it blocks until
     /// the DLL writes the WHOLE response, so it also covers the server-side handler +
     /// pipe transfer); <see cref="LastParseMs"/> = JSON deserialize; and
@@ -89,7 +89,7 @@ public sealed class PipeClient : IAsyncDisposable
     /// <summary>
     /// Resolve the PID of the process that owns the *server* end of this pipe.
     /// Our pipe server is the backend DLL running inside the target game, so
-    /// the server PID == the game's PID. Used to tell the AOBMaker app which
+    /// the server PID == the game's PID. Tells the AOBMaker app which
     /// process to scan for <c>GenerateAob</c>, without depending on the
     /// inject-time PID (works for plain Connect too). Returns false when not
     /// connected or the query fails — callers then fall back to letting the
@@ -277,7 +277,7 @@ public sealed class PipeClient : IAsyncDisposable
                 await DisposeStreamsAsync().ConfigureAwait(false);
                 throw new PipeDisconnectedException(disconnectInfo.Reason);
             }
-            // Phase 30d telemetry — record the read-wait (covers DLL handler + transfer)
+            // Record the read-wait (covers DLL handler + transfer)
             // and response size, then time the deserialize separately, so a caller can
             // split a slow round-trip into wire/server vs JSON-parse vs payload size.
             long readMs = readSw.ElapsedMilliseconds;

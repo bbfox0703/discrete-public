@@ -1,4 +1,4 @@
-// SnapshotFieldIndexLazyTests — Phase 29g-2.
+// SnapshotFieldIndexLazyTests — lazy FieldIndex.
 //
 // Verifies the lazy + releasable FieldIndex contract on SnapshotEnvelope:
 //   * a fresh envelope (Classes loaded, index NOT built) reports
@@ -12,8 +12,8 @@
 //     FieldIndex) while keeping Classes + the cached count, and the index
 //     rebuilds afterwards.
 //
-// This is the lazy/release coverage the Phase 29g plan calls for; the
-// Diff/SPC eviction behaviour is exercised in SnapshotViewModelPersistenceTests.
+// The Diff/SPC eviction behaviour is exercised in
+// SnapshotViewModelPersistenceTests.
 
 using System.Collections.Generic;
 using System.Globalization;

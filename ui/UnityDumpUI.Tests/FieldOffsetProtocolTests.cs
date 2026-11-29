@@ -1,10 +1,9 @@
-// FieldOffsetProtocolTests.cs — regression tests for C-H1:
+// FieldOffsetProtocolTests.cs — [ThreadStatic] field offsets.
 // [ThreadStatic] fields carry THREAD_STATIC_FIELD_OFFSET = (size_t)-1 on
-// IL2CPP (18446744073709551615 on x64, 4294967295 on x86). Before C-H1,
-// System.Text.Json threw JsonException when deserializing getClassInfo /
+// IL2CPP (18446744073709551615 on x64, 4294967295 on x86). getClassInfo /
 // dumpClassInfo / searchSymbols / whatIsAt / getStaticFieldData /
-// findFieldReferences payloads containing such fields, and PipeClient let
-// JsonException escape unwrapped instead of PipeProtocolException.
+// findFieldReferences payloads holding one must deserialize, and PipeClient
+// must wrap a JsonException as PipeProtocolException.
 
 using System;
 using System.IO;

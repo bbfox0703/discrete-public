@@ -109,7 +109,7 @@ internal static class Program
         AppBuilder.Configure<App>()
             // Windows-only build (see UnityDumpUI.csproj — Avalonia.Desktop
             // metapackage is intentionally NOT referenced). The three pieces
-            // UsePlatformDetect used to wire up automatically:
+            // UsePlatformDetect would wire up:
             //   * UseWin32     — windowing / input (Avalonia.Win32)
             //   * UseSkia      — rendering backend (Avalonia.Skia)
             //   * UseHarfBuzz  — text shaping (without this, AppBuilder.Setup

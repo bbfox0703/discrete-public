@@ -1,4 +1,4 @@
-// PivotViewModelTests — Phase 29e-2.
+// PivotViewModelTests — Class Pivot tab view model.
 //
 // Covers the ViewModel layer above PivotEngine:
 //   * SelectionRows mirror the shared snapshot pool in capture order

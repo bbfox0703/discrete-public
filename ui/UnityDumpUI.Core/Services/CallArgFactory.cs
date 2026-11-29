@@ -1,4 +1,4 @@
-// CallArgFactory.cs — Phase 19d helper for building CallArgRequest wire
+// CallArgFactory.cs — helper for building CallArgRequest wire
 // payloads from typed C# values.
 //
 // ProtocolJsonContext is internal (the source-gen registrations stay private

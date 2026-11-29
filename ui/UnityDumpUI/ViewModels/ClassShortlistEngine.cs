@@ -1,8 +1,8 @@
-// ClassShortlistEngine — Phase 29e-3 (Stage 0 of the Class Pivot funnel).
+// ClassShortlistEngine — Stage 0 of the Class Pivot funnel.
 //
 // A real Unity game has thousands of classes (活俠傳 Assembly-CSharp =
 // 3,647). Asking the user to know the FQN up front is the weak point of
-// the 29e-2 manual pivot. Stage 0 scores every class on "is this worth
+// a manual pivot. Stage 0 scores every class on "is this worth
 // pivoting?" so the user can shortlist by stability instead of memory.
 //
 // For each class C present across the selected snapshots we compute:

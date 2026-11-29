@@ -1,8 +1,8 @@
-// SceneEnumeratorTests.cs — Phase 20b fake-pipe smoke for SceneEnumerator.
+// SceneEnumeratorTests.cs — fake-pipe smoke for SceneEnumerator.
 //
 // Multi-RPC paths (EnumerateGameObjectAddressesAsync, GetChildrenAsync)
-// involve fanout to several pipe RPCs in sequence; those are covered by
-// Phase 20d live verification rather than fake-pipe (too much harness
+// involve fanout to several pipe RPCs in sequence and need a live
+// game rather than a fake pipe (too much harness
 // for too little signal). This file pins the wire shape of the single-
 // RPC entry points + the "every Unity icall sets main_thread=true"
 // invariant — the critical correctness contract.
@@ -60,7 +60,7 @@ public class SceneEnumeratorTests
     [Fact]
     public async Task GetNameAsync_CallsObjectGetName_WithMainThreadTrue()
     {
-        // The exact wire-shape pin Phase 20-MT cares about: every Scene
+        // The exact wire-shape pin: every Scene
         // Explorer icall routes through main_thread=true so a sustained
         // burst doesn't lock the game thread. If a future refactor
         // accidentally drops the flag, this test catches it.
@@ -92,7 +92,7 @@ public class SceneEnumeratorTests
             Assert.Equal("get_name",               args.GetProperty("method").GetString());
             Assert.Equal("()",                     args.GetProperty("signatureMatch").GetString());
             Assert.Equal("0x123456789ABCDEF0",     args.GetProperty("instance").GetString());
-            // Phase 20-MT invariant: main_thread:true must be in the args.
+            // main_thread:true must be in the args.
             Assert.True(args.TryGetProperty("main_thread", out var mt));
             Assert.Equal(JsonValueKind.True, mt.ValueKind);
         }

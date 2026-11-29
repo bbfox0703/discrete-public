@@ -1,4 +1,4 @@
-// AssemblyBrowserViewModel.cs — Phase 8 panels coordinator.
+// AssemblyBrowserViewModel.cs — browser panels coordinator.
 //
 // Owns three lists driven by selection cascading:
 //   1. Assemblies                       (left pane)
@@ -8,8 +8,8 @@
 //
 // Each list has its own substring filter (case-insensitive). The filtered
 // views are independent ObservableCollections recomputed on filter or source
-// changes — Avalonia's ListBox/DataGrid virtualizes them per Phase 8 perf
-// gate ("5000+ classes without UI freeze").
+// changes — Avalonia's ListBox/DataGrid virtualizes them, so 5000+ classes
+// don't freeze the UI.
 //
 // AOT mandate: CommunityToolkit.Mvvm source generators only. No reflection,
 // no LINQ-to-Reflection, no INotifyDataErrorInfo derivatives that would pull
@@ -314,7 +314,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         CopyCeFieldCommand.NotifyCanExecuteChanged();
     }
 
-    // Internal test seam for verifying E-M6 chain/selection synchronization
+    // Internal test seam for verifying chain/selection synchronization
     // without spinning up a live named pipe.
     internal void SetLoadedChainForTest(List<GetClassInfoResult> chain)
     {
@@ -663,9 +663,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
         // Build the working set: prefer the multi-select snapshot from the
         // View when more than one row is highlighted, fall back to the
-        // singular SelectedFieldRow otherwise. Preserves single-select
-        // behaviour byte-for-byte (RenderFieldsAsync with one entry produces
-        // the same output the old RenderFieldAsync did).
+        // singular SelectedFieldRow otherwise.
         IReadOnlyList<FieldRow> rows = GetSelectedFieldRows?.Invoke() ?? Array.Empty<FieldRow>();
         if (rows.Count == 0 && SelectedFieldRow is not null)
             rows = new[] { SelectedFieldRow };

@@ -1,4 +1,4 @@
-// InspectorFieldOffsetResolverTests.cs — Phase 21a offline coverage.
+// InspectorFieldOffsetResolverTests.cs — cumulative field offsets.
 //
 // Pins the cumulative-offset resolver contract used by the "List this field
 // across instances" right-click. The resolver walks the parent chain summing

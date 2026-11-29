@@ -1,8 +1,8 @@
-// CallMethodAaScriptGeneratorTests.cs — Phase 22e verification.
+// CallMethodAaScriptGeneratorTests.cs — shape of the generated script.
 //
 // Pin the lua-side shape of the generated AA script. We don't actually
-// run the script through a Lua interpreter — Phase 22f's E2E smoke
-// will do that live in CE — but we do assert every load-bearing
+// run the script through a Lua interpreter,
+// but we do assert every load-bearing
 // substring is present + correctly substituted: the bridge-loaded guard
 // prepends the [ENABLE], the args[] table is built from arg* helpers,
 // the call site uses the right namespace/class/method, the opts table
@@ -33,7 +33,7 @@ public class CallMethodAaScriptGeneratorTests
         Assert.True(s.IndexOf("[ENABLE]", StringComparison.Ordinal)
                   < s.IndexOf("[DISABLE]", StringComparison.Ordinal));
 
-        // Bridge-loaded guard — E-L2: aborts via error() so CE rejects enabling
+        // Bridge-loaded guard: aborts via error() so CE rejects enabling
         // the checkbox instead of ticking it enabled on precondition failure.
         Assert.Contains("if not _G.discrete_bridgeLoaded then", s);
         Assert.Contains("error('[Discrete] Enable \"Load Discrete Bridge\" first')", s);

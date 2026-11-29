@@ -2,8 +2,7 @@
 //
 // AOBMaker (https://github.com/.../AOBMaker) ships a Cheat Engine plugin
 // that listens on \\.\pipe\AOBMakerCEBridge and forwards JSON-RPC requests
-// into CE's runtime. Phase 18c started using CreateAAScript; Phase 22a
-// extends to the full set the bridge needs:
+// into CE's runtime. Commands:
 //
 //   * NavigateHexView / NavigateDisassembler — open Memory View on an addr
 //   * CreateAAScript                          — append vtAutoAssembler record
@@ -161,7 +160,7 @@ public interface IAobMakerBridge
     /// <summary>
     /// Push a primitive memory record (byte/word/dword/qword/
     /// single/double/string/byteArray/binary) into CE's address list.
-    /// Used by Phase 21 field write-back exposure.
+    /// Exposes a field for write-back in CE.
     /// </summary>
     /// <param name="description">CE entry description.</param>
     /// <param name="address">Address as hex literal or registered symbol name.</param>
@@ -173,7 +172,7 @@ public interface IAobMakerBridge
 
     /// <summary>
     /// Push one parent AA script with N pointer-chain child
-    /// memory records under it. Used for Phase 17 Address Lookup hand-off
+    /// memory records under it. Address Lookup hands off this way
     /// ("register the instance pointer + expose each field as a child
     /// dereference").
     /// </summary>

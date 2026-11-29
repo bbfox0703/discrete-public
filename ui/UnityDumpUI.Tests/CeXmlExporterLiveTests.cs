@@ -943,11 +943,11 @@ public class CeXmlExporterLiveTests
     [Fact]
     public async Task RenderLive_X86_NonEmptyList_ReadsFourByteItemsPointer()
     {
-        // Regression for E-H1: on 32-bit Mono targets (PointerSize == 4),
+        // On 32-bit Mono targets (PointerSize == 4),
         // List<T>._items sits at +0x8 (4 bytes) and _size sits right next to it
-        // at +0xC (4 bytes). Reading 8 bytes swept _size into the upper 32 bits
-        // of the pointer (_items | (_size << 32)), causing WalkArrayAsync to fail
-        // on every non-empty List<T>.
+        // at +0xC (4 bytes). Reading 8 bytes would sweep _size into the upper 32
+        // bits of the pointer (_items | (_size << 32)) and make WalkArrayAsync
+        // fail on every non-empty List<T>.
         const string baseAddr = "0x0000000010000000";
         const string listObj  = "0x0000000012340000";
         const string itemsArr = "0x0000000020001000";

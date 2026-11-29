@@ -1,4 +1,4 @@
-// BridgeInjectorTests.cs — Phase 22d verification.
+// BridgeInjectorTests.cs — bridge-inject orchestration.
 //
 // Drives BridgeInjector with a hand-rolled fake IAobMakerBridge that
 // records every method call + lets the test scenario script the

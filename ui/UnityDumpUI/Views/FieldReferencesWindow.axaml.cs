@@ -1,4 +1,4 @@
-// FieldReferencesWindow.axaml.cs — Phase 28 modal code-behind.
+// FieldReferencesWindow.axaml.cs — modal code-behind.
 //
 // Wires VM clipboard delegate, kicks off the initial RPC on Opened, and
 // installs per-column CustomSortComparer for AOT-safe DataGrid sort

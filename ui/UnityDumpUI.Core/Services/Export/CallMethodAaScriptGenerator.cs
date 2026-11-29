@@ -1,4 +1,4 @@
-// CallMethodAaScriptGenerator.cs — Phase 22e.
+// CallMethodAaScriptGenerator.cs — method call → repeatable AA script.
 //
 // Wraps the user's filled-in MethodCallWindow inputs into an AA script
 // whose [ENABLE] block fires the corresponding callUnityMethod() through
@@ -153,8 +153,8 @@ public static class CallMethodAaScriptGenerator
     public static string SuggestDescription(string className, string methodName,
                                             string? signatureMatch)
     {
-        // "ClassName.Method (System.Int32)" — matches the shape Phase 18c
-        // uses for AOB AA descriptions, just with the call-method tag.
+        // "ClassName.Method (System.Int32)" — matches the shape
+        // AobAaScriptGenerator uses, just with the call-method tag.
         string sig = string.IsNullOrEmpty(signatureMatch) ? "()" : signatureMatch!;
         return $"call: {className}.{methodName}{sig}";
     }

@@ -1,4 +1,4 @@
-// SnapshotStoreTests — Phase 29c-1.
+// SnapshotStoreTests — snapshot persistence.
 //
 // Exercises the per-game SQLite snapshot store end-to-end. Uses a real
 // SQLite file in a per-test temp directory rather than `:memory:` because
@@ -112,7 +112,7 @@ public class SnapshotStoreTests : IDisposable
         Assert.Equal(0, firstField.Offset);
     }
 
-    // ─── Layer B array-element inner fields ──────────────
+    // ─── Layer B array-element inner fields ────────────────────────────
 
     [Fact]
     public async Task SaveAndLoad_RoundTripsLayerBArrayElementInnerFields()
@@ -491,7 +491,7 @@ public class SnapshotStoreTests : IDisposable
         Assert.Contains("newer than this build supports", ex.Message);
     }
 
-    // ─── Prune + Vacuum ──────────────────────────────────
+    // ─── Prune + Vacuum ────────────────────────────────────────────────
 
     [Fact]
     public async Task PruneAsync_ThresholdZeroDisablesPruning()

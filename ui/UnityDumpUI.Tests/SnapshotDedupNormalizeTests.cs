@@ -1,4 +1,4 @@
-// SnapshotDedupNormalizeTests — Phase 30a.
+// SnapshotDedupNormalizeTests — deduped snapshot wire.
 //
 // Verifies SnapshotChunkResult.NormalizeDeduped() re-expands the deduped wire
 // (per-class schema-once + per-instance value-only arrays) back into the inline

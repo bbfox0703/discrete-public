@@ -1,4 +1,4 @@
-// BridgeInjector.cs — Phase 22d orchestrator for the
+// BridgeInjector.cs — orchestrator for the
 // "Inject Discrete Bridge into CE Table" Tools-menu action.
 //
 // Wraps the sequential AOBMaker pipe calls the bridge install consists

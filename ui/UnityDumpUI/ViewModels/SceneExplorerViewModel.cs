@@ -1,4 +1,4 @@
-// SceneExplorerViewModel.cs — Phase 20b Scene Explorer tab.
+// SceneExplorerViewModel.cs — Scene Explorer tab.
 //
 // Filter-driven Scene tree. The user types a name pattern, clicks Search;
 // the VM calls SceneEnumerator to fetch GameObject addresses, batches name
@@ -15,8 +15,7 @@
 // Cross-tab handoff: `NavigateToInspectorRequested(string address)` event
 // is raised by the code-behind context menu. MainWindowViewModel wires
 // that to `Inspector.FocusOnInstance(addr)` + `SelectedDetailTabIndex
-// = TabIndexInspector` — same pattern as the Phase 19d-2 Methods → Inspector
-// hop.
+// = TabIndexInspector`.
 
 using System;
 using System.Collections.Generic;
@@ -46,7 +45,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
 
     /// <summary>The underlying enumerator. Exposed so
     /// <see cref="MainWindowViewModel"/> can reuse it for cross-tab affordances
-    /// like the connection-bar "Enable runInBackground" banner (Phase 20-MT v2)
+    /// like the connection-bar "Enable runInBackground" banner
     /// without spinning up a second SceneEnumerator that would maintain its
     /// own (out-of-sync) <c>_resolvedUnityEngineAssembly</c> cache.</summary>
     public SceneEnumerator Enumerator => _enumerator;
@@ -61,7 +60,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     private int _limit = 200;
 
     /// <summary>
-    /// Phase 20-MT workaround — seconds to wait before issuing the
+    /// Focus-pause workaround — seconds to wait before issuing the
     /// first Unity icall when the user clicks Search. Lets the user
     /// alt-tab back to the game window so it regains focus and
     /// `Update()` resumes ticking before the
@@ -111,9 +110,9 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     private bool _isBusy;
 
     /// <summary>
-    /// Reveal toggle for the Phase 20-MT focus-fix strip (Focus delay +
-    /// "Enable runInBackground"). It is a one-shot fix per session, so it no
-    /// longer holds a permanent slot on the search toolbar; a docked strip
+    /// Reveal toggle for the focus-fix strip (Focus delay +
+    /// "Enable runInBackground"). It is a one-shot fix per session, so it
+    /// holds no permanent slot on the search toolbar; a docked strip
     /// gated on this bool costs 0 px while off.
     /// See docs/ui-spec.md -> Chrome density.
     /// </summary>
@@ -152,12 +151,12 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
             int limit = Math.Clamp(Limit, 1, 500);
             string pattern = (Pattern ?? string.Empty).Trim();
 
-            // Phase 20-MT workaround: countdown before issuing icalls so
+            // Focus-pause workaround: countdown before issuing icalls so
             // the user can alt-tab back to the game window. See
             // FocusDelaySeconds docs for why.
             int delay = Math.Clamp(FocusDelaySeconds, 0, 10);
 
-            // Phase 20-MT v2: pre-flight dispatcher check. Skipped when the
+            // Pre-flight dispatcher check. Skipped when the
             // user has already set up a workaround — Focus delay > 0 means
             // they're going to alt-tab during the countdown; the per-session
             // RunInBackgroundEnabled flag means we already toggled the
@@ -248,7 +247,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
 
     /// <summary>
     /// One-shot button: call <c>Application.set_runInBackground(true)</c>
-    /// on the target via the Phase 20-MT main-thread dispatcher. Removes
+    /// on the target via the main-thread dispatcher. Removes
     /// the engine-pause-on-focus-loss behaviour for the rest of the
     /// session so subsequent mainThread RPCs (Scene tab, MethodCallWindow,
     /// FieldWriteWindow, etc.) work without needing the game focused.

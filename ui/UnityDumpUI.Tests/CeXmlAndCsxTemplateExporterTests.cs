@@ -1,4 +1,4 @@
-// CeXmlAndCsxTemplateExporterTests.cs — regression coverage for E-H2:
+// CeXmlAndCsxTemplateExporterTests.cs — regression coverage for
 // template-mode CE XML (CeXmlExporter.RenderAsync / RenderFieldsAsync) and
 // CE Structure Dissect (CsxExporter.RenderAsync).
 //

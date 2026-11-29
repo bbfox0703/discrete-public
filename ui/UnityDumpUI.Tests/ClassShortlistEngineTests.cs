@@ -1,4 +1,4 @@
-// ClassShortlistEngineTests — Phase 29e-3.
+// ClassShortlistEngineTests — class shortlist scoring.
 //
 // Covers the Stage 0 class-scoring engine:
 //   * instance-count aggregation (incl. chunked class entries)

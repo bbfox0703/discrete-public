@@ -1,7 +1,7 @@
-// AddressLookupAaScriptGeneratorTests.cs — Phase 22e verification.
+// AddressLookupAaScriptGeneratorTests.cs — shape of the generated script.
 //
 // Pin every load-bearing piece of the parent AA script + the child
-// records: bridge guard, registersymbol/dq/dealloc shape, sanitized
+// records: no bridge guard, registersymbol/dq/dealloc shape, sanitized
 // symbol name (dots/slashes from class name don't leak through), CLR
 // → CE TVariableType mapping for primitives + enums + unknown,
 // exact-vs-nearest field labelling.
@@ -296,7 +296,7 @@ public class AddressLookupAaScriptGeneratorTests
     public void Build_PointerSizedTypes_RespectPointerSize(
         string clrType, int pointerSize, CeValueType expected)
     {
-        // X86 targets must map IntPtr/UIntPtr/reference fallback
+        // x86 targets must map IntPtr/UIntPtr/reference fallback
         // to 4-byte Dword instead of 8-byte Qword.
         var p = AddressLookupAaScriptGenerator.Build(BasicReq(
             field: new AddressLookupField

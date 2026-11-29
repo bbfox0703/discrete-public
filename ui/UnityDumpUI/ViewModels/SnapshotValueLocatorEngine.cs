@@ -1,4 +1,4 @@
-// SnapshotValueLocatorEngine — Phase 29i-4 (value-driven class location).
+// SnapshotValueLocatorEngine — value-driven class location.
 //
 // The inverse of the pivot funnel: the user already knows a VALUE they can
 // see in-game (money reads 9410; it dropped from 10160) but NOT which class

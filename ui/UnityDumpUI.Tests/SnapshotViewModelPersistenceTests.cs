@@ -1,4 +1,4 @@
-// SnapshotViewModelPersistenceTests — Phase 29c-3 / 29c-4 / 29c-5 / 29c-6.
+// SnapshotViewModelPersistenceTests — Snapshot tab persistence.
 //
 // Covers the integration glue between SnapshotViewModel + SnapshotStore +
 // UserSettingsStore + UserSettings:
@@ -388,7 +388,7 @@ public class SnapshotViewModelPersistenceTests : IDisposable
 
     // ─── ApplySettingsAsync ────────────────────────────────────────────
 
-    // ─── Auto-eviction (Phase 29c-eviction) ────────────────────────────
+    // ─── Auto-eviction ─────────────────────────────────────────────────
 
     [Fact]
     public async Task DiffAsync_EvictsLoadedNonSelectedPersistedEnvelopes()

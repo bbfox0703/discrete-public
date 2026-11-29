@@ -1,4 +1,4 @@
-// MethodCallWindow.axaml.cs — Phase 19d code-behind.
+// MethodCallWindow.axaml.cs — modal code-behind.
 
 using Avalonia.Controls;
 using Avalonia.Interactivity;

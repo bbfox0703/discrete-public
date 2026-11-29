@@ -1,4 +1,4 @@
-// ListFieldValuesAcrossInstancesTests.cs — Phase 21a fake-pipe smoke.
+// ListFieldValuesAcrossInstancesTests.cs — fake-pipe smoke.
 //
 // Spins up a NamedPipeServerStream that impersonates the injected DLL,
 // validates the request envelope the BackendAdapter sends, and replies with

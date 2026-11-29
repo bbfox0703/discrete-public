@@ -1,4 +1,4 @@
-// InspectorSortTreeTests — Phase 29e-8.
+// InspectorSortTreeTests — tree-aware Inspector sort.
 //
 // The Inspector Fields grid is a tree (WalkedFieldNode parent/children,
 // flattened into Fields with indent). Its column sort must reorder

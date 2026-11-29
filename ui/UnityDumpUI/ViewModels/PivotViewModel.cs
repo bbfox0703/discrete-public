@@ -1,4 +1,4 @@
-// PivotViewModel — Phase 29e-2.
+// PivotViewModel — Class Pivot tab.
 //
 // Drives the "Class Pivot" tab. Shares the Snapshot tab's envelope
 // pool — exactly like SpcQueryViewModel — so the user takes / saves /
@@ -212,9 +212,8 @@ public sealed partial class PivotViewModel : ObservableObject
     [ObservableProperty] private string _modeBanner   = string.Empty;
 
     /// <summary>
-    /// Gate for the merged status / error / mode banner. The three used to be
-    /// three stacked Borders, and the status one carried no IsVisible at all,
-    /// so it held ~27 px open even with nothing to say.
+    /// Gate for the merged status / error / mode banner: ungated, it would
+    /// hold ~27 px open with nothing to say.
     /// <para>
     /// It has to be an OR over all three, not a status-only gate: the
     /// "Pick at least 1 snapshot." preflight sets <see cref="ErrorMessage"/>

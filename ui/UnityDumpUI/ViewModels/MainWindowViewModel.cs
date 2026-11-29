@@ -127,21 +127,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         ClassPivot = new PivotViewModel(Snapshot, _logger);
         ClassPivot.NavigateToInspectorRequested += OnSpcNavigateToInspector;
         // Scene Explorer tab. SceneEnumerator wraps the
-        // UnityEngine.Object.FindObjects* + Transform-walk recipe (first
-        // prototyped in the now-retired unity_scene.lua); Phase 20-MT
-        // keeps main-thread routing on every icall so the game stays
+        // UnityEngine.Object.FindObjects* + Transform-walk recipe; every
+        // icall is main-thread-routed so the game stays
         // responsive under sustained burst.
         Scene = new SceneExplorerViewModel(new SceneEnumerator(_backend, _logger), _logger);
         Scene.NavigateToInspectorRequested += OnSceneNavigateToInspector;
         // Teleport tab (wave 1) — thin wrapper over the Core TeleportController.
         Teleport = new TeleportViewModel(_backend, _logger);
-        // Phase 22a/d: hoisted from Inspector to a top-level VM property.
-        // AobMaker is session-wide — the Inspector's per-row HEX/Disasm
-        // buttons, MethodOverloads' "Send AA script to CE" entries, and
-        // the Phase 22d "Inject Discrete Bridge into CE Table" Tools-menu
-        // command all consume the SAME instance. Inspector still gets the
-        // reference for backward-compat with code paths that read through
-        // it; new code paths should use vm.AobMaker directly.
+        // AobMaker is session-wide: every CE push
+        // consumes the SAME instance. Inspector also holds the
+        // reference; new code paths should use vm.AobMaker directly.
         _aobMaker = new AobMakerBridge(_logger);
         Inspector.AobMaker     = _aobMaker;
         // Inspector's instance / node "Copy CE XML" honours the same
@@ -156,7 +151,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         // Browser (done in LoadUserSettingsAsync) and write them back whenever a
         // knob changes (debounced, guarded until the initial load completes).
         Browser.ExportOptionsChanged += OnBrowserExportOptionsChanged;
-        AddressLookup.AobMaker = _aobMaker;  // Phase 22e Send-to-CE button
+        AddressLookup.AobMaker = _aobMaker;  // Send-to-CE button
         _aobMaker.AvailabilityChanged += OnAobMakerAvailabilityChanged;
         // Opportunistic startup probe so the connection-bar status text
         // can show "AOBMaker plugin: connected" without waiting for the
@@ -324,13 +319,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     public FileLogger     Logger         => _logger;
 
     /// <summary>
-    /// Phase 8 panels — assembly tree / class browser / field+method grids.
+    /// Browser panels — assembly tree / class browser / field+method grids.
     /// Populated automatically after a successful handshake.
     /// </summary>
     public AssemblyBrowserViewModel Browser { get; }
 
     /// <summary>
-    /// Phase 9 panels — instance finder + live walker. Targeted via
+    /// Inspector panels — instance finder + live walker. Targeted via
     /// <see cref="InspectSelectedClassCommand"/> from the class list selection.
     /// </summary>
     public LiveInspectionViewModel Inspector { get; }
@@ -371,8 +366,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Snapshot &amp; Diff tab. Captures the running game's
     /// managed state (statics + live instances + array elements) via
-    /// the Phase 29a DLL RPCs and diffs two snapshots locally. "全抓"
-    /// default scope per Phase 29 design — user doesn't have to pick a
+    /// the snapshot RPCs and diffs two snapshots locally. "全抓"
+    /// is the default scope, so the user doesn't have to pick a
     /// class. UI handles synthetic-type filtering locally (strategy C).
     /// </summary>
     public SnapshotViewModel Snapshot { get; }
@@ -466,7 +461,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Scene Explorer tab. Filter-driven TreeView walking
     /// Unity's authoritative scene graph via Object.FindObjects* +
-    /// Transform.GetChild. All icalls main-thread-routed (Phase 20-MT)
+    /// Transform.GetChild. All icalls are main-thread-routed
     /// so even big scenes (40k+ GameObjects on BongoCat) don't freeze
     /// the host.
     /// </summary>
@@ -514,10 +509,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// callers don't need magic numbers.
     /// </summary>
     // Must mirror the TabItem order in MainWindow.axaml. Symbol Finder
-    // sits before Address Lookup in the XAML (Phase 25 → Phase 17c
-    // ordering) — these two used to be swapped here, which silently
-    // mis-routed every Address Lookup cross-tab handoff into Symbol
-    // Finder. Caught 2026-05-26 by snapshot-diff right-click smoke.
+    // sits before Address Lookup in the XAML; swapping the two here
+    // silently mis-routes every Address Lookup cross-tab handoff into
+    // Symbol Finder.
     public const int TabIndexFields        = 0;
     public const int TabIndexInspector     = 1;
     public const int TabIndexMethods       = 2;
@@ -701,7 +695,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string? _errorMessage;
 
     // -----------------------------------------------------------------------
-    // Phase 20-MT v2 — auto-prompt "Enable runInBackground" banner.
+    // Auto-prompt "Enable runInBackground" banner.
     //
     // After a successful Connect, we read getDispatcherStats once. When the
     // hook is installed but is_healthy=false (typical Mono target with
@@ -916,11 +910,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 }
             }
 
-            // Phase 29-polish (2026-05-27) — hand the game-process
+            // Hand the game-process
             // bitness + current memory to the Snapshot VM. On 32-bit
             // targets this auto-clamps InstanceCap/ArrayCap downward
-            // to safe defaults (256 / 64) so the user doesn't trip
-            // the 4 GB OOM CTD that build #646 hit on 活俠傳. Also
+            // to safe defaults (256 / 64) so a capture doesn't run
+            // the game into its 4 GB address-space limit. Also
             // populates the "Game: 32-bit Mono — WorkingSet X GB"
             // banner that warns as memory climbs toward 3 GB.
             Snapshot.OnGameConnected(
@@ -959,7 +953,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // discovering it through garbled class names. Soft-fail.
             _ = LoadMetadataStatsAsync();
 
-            // Phase 20-MT v2: opportunistic dispatcher-health probe so the
+            // Opportunistic dispatcher-health probe so the
             // user sees the "Enable runInBackground" banner before their
             // first Scene/Method/Field RPC eats a 5-second timeout.
             // Soft-fail.
@@ -1679,7 +1673,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// Hand the currently selected class off to the inspector and kick a
-    /// `findInstances`. Wired to the "Inspect" button on the Phase 9 tab and
+    /// `findInstances`. Wired to the "Inspect" button on the inspector tab and
     /// the right-click menu on the Classes list.
     /// </summary>
     [RelayCommand]
@@ -1860,9 +1854,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Value Search → Inspector cross-tab handoff. Same plumbing
-    /// pattern as Phase 17c (Address Lookup → Inspector) and Phase 20c
-    /// (Scene → Inspector): set the inspector's target to the row's class,
+    /// Value Search → Inspector cross-tab handoff: set the
+    /// inspector's target to the row's class,
     /// focus on the instance address, switch tab.
     /// </summary>
     private void OnValueSearchNavigateToInspector(ValueSearchRow row)
@@ -1974,8 +1967,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// GameObject". We set the inspector's target to UnityEngine.GameObject,
     /// drop the address in as `SelectedInstance`, and flip the tab.
     ///
-    /// Same plumbing pattern as the Phase 19d-2 Methods → Inspector hop
-    /// (`OnInspectInstanceRequested`); we route through
+    /// We route through
     /// <see cref="LiveInspectionViewModel.SetTarget"/> + `FocusOnInstance`
     /// so the existing `walkInstance` cascade kicks off automatically.
     /// </summary>

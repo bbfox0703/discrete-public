@@ -1,6 +1,5 @@
 // ExportSettingsPersistenceTests — guards the CE-export-knob persistence
-// contracts the MainWindowViewModel debounced-save relies on (added with the
-// UE5-style collapse/flatten port). The confirmed review finding was that the
+// contracts the MainWindowViewModel debounced-save relies on: the
 // export save must NOT clobber the snapshot keys the Snapshot tab owns, and an
 // OLDER settings.json missing the new keys must NOT flip true-default toggles
 // off. These tests lock those data-model contracts (the VM wiring routes

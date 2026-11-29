@@ -1,17 +1,12 @@
-// AobAaScriptGeneratorTests.cs — regression coverage for the Phase 18c
-// generator, hardened mid-Phase-22f-live-smoke after a P1 surfaced
-// against BongoCat (Mono):
+// AobAaScriptGeneratorTests.cs — AOB-based AA script generation.
 //
-//   The original codepath always emitted `aobscanmodule(name, MODULE,
-//   pattern)`. For Mono JIT methods the runtime VirtualAllocs each
-//   compiled method's code page and getMethodAobPattern returns an
-//   empty ModuleName — the generated AA script became
-//   `aobscanmodule(name, , pattern)`, which CE accepts syntactically
-//   but never matches, so the symbol stays unresolved and the user
-//   sees `[discrete] <symbol> NOT FOUND (AOB scan failed)`.
-//
-// Fix: detect empty ModuleName and emit `aobscan(name, pattern)`
-// instead. Tests below pin both the IL2CPP-style (module present)
+// For Mono JIT methods the runtime VirtualAllocs each
+// compiled method's code page and getMethodAobPattern returns an
+// empty ModuleName; `aobscanmodule(name, , pattern)` is accepted
+// syntactically by CE but never matches, so the symbol stays unresolved
+// and the user sees `[discrete] <symbol> NOT FOUND (AOB scan failed)`.
+// Tests below pin both the IL2CPP-style (module present, AOB scan)
+// and the Mono-style (module empty, bridge call) outputs.
 // and the Mono-style (module empty) outputs.
 
 using System;
@@ -45,18 +40,14 @@ public class AobAaScriptGeneratorTests
         MethodName       = "Abs",
         ClassName        = "Mathf",
         Namespace        = "UnityEngine",
-        Assembly         = "UnityEngine.CoreModule",  // Phase 22f follow-up: needed for bridge-call AA
+        Assembly         = "UnityEngine.CoreModule",  // needed for bridge-call AA
         HumanSuffix      = "int32",
         Signature        = "(System.Int32)",
         Pattern          = "55 48 8B EC 48 83 EC 30 48 89 75 F8 48 8B F1 85 F6",
         // Mono JIT: ModuleName empty (JIT VirtualAllocs code pages; no
-        // .dll module owns the address). Two fix iterations:
-        //  - First fix (commit 90...): emit aobscan() instead of
-        //    aobscanmodule(name, , ...). Worked for unique patterns
-        //    but failed for multi-instance JIT (BongoCat live smoke).
-        //  - Second fix (this commit): switch entire Mono path to
-        //    bridge-call AA via registerMethodSymbol — DLL-side
-        //    mono_compile_method is overload-precise.
+        // .dll module owns the address). Takes the bridge-call AA via
+        // registerMethodSymbol — DLL-side
+        // mono_compile_method is overload-precise.
         ModuleName       = "",
         Address          = "0x0000018C5C470E30",
         ModuleOffset     = "0x0000000000000000",
@@ -100,14 +91,10 @@ public class AobAaScriptGeneratorTests
     [Fact]
     public void Build_MonoJitOverload_UsesBridgeCall_NotAobscan()
     {
-        // Phase 22f live-smoke regression (second iteration). Surfaced
-        // 2026-05-12 against BongoCat. First fix replaced
-        // `aobscanmodule(name, , pattern)` with `aobscan(name, pattern)`
-        // — worked for unique patterns but failed for multi-instance
-        // JIT (Mono routinely compiles the same source method N times
-        // with identical prologues). Real fix: switch the entire Mono
-        // path to a bridge-call AA — DLL's mono_compile_method is
-        // overload-precise.
+        // An AOB scan cannot pick the right method here: Mono routinely
+        // compiles the same source method N times with identical prologues.
+        // The Mono path is a bridge-call AA — the DLL's mono_compile_method
+        // is overload-precise.
         string s = AobAaScriptGenerator.Build(new[] { MonoJitOverload() });
 
         // Mono JIT path must NOT emit ANY aobscan/aobscanmodule for the

@@ -1,4 +1,4 @@
-// SdkHeaderExporterTests.cs — E-M7 + E-L4 regression suite.
+// SdkHeaderExporterTests.cs — C/C++ SDK header export.
 //
 // Verifies that generated C/C++ SDK headers are layout-accurate and
 // compile-ready:

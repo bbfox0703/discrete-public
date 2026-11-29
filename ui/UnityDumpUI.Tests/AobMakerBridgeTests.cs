@@ -1,8 +1,8 @@
-// AobMakerBridgeTests.cs — Phase 22a verification.
+// AobMakerBridgeTests.cs — AOBMaker pipe client.
 //
 // Spins up a fake NamedPipeServerStream per test (matches the
-// PipeClientLifecycleTests pattern) and exercises the 6 bridge methods
-// the rest of Phase 22 will rely on. Coverage:
+// PipeClientLifecycleTests pattern) and exercises the bridge methods.
+// Coverage:
 //
 //   * Wire-shape round-trip — every command serializes the right keys
 //     and the AOBMaker plugin would receive a parseable payload.
@@ -268,8 +268,7 @@ public class AobMakerBridgeTests
     [Fact]
     public async Task CreateAAScriptAsync_StillWorks_RegressionAfter22a()
     {
-        // Phase 18c was already shipping; confirm Phase 22a's wire-model
-        // refactor didn't change the existing CreateAAScript shape.
+        // Pin the CreateAAScript wire shape.
         CancellationToken ct = TestContext.Current.CancellationToken;
         string pipeName = $"AobMakerTest_{Guid.NewGuid():N}";
         await using var server = new NamedPipeServerStream(

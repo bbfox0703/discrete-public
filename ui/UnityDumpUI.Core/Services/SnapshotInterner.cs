@@ -9,10 +9,8 @@ namespace UnityDumpUI.Core.Services;
 /// Name / Type / declaring-type (From) and the owning class's Assembly /
 /// Namespace / Name — even though the distinct <em>values</em> number only a
 /// few thousand (<c>"System.Int32"</c>, <c>"MainGame/PLY_WORK"</c>, <c>"_hp"</c>…
-/// repeated across every instance). Phase 29g-0b measured ~5.2 GB of
-/// <see cref="string"/> across ~55M objects pre-29g-2; the bulk that survives
-/// the FieldIndex removal is these duplicated metadata strings in the Classes
-/// tree.
+/// repeated across every instance). These duplicates are the bulk of the
+/// strings retained by the Classes tree.
 /// <para/>
 /// <see cref="Intern"/> walks the tree once after deserialize and collapses each
 /// distinct metadata value to a single shared instance using a <em>local</em>

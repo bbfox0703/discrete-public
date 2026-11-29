@@ -1,4 +1,4 @@
-// PivotEngineTests — Phase 29e-1.
+// PivotEngineTests — class pivot engine.
 //
 // Covers the engine surface laid out in docs/class-pivot.md §5 + §10:
 //   * Input validation throws

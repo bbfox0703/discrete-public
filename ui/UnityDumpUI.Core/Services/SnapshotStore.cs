@@ -1,4 +1,4 @@
-// SnapshotStore.cs — Phase 29c.
+// SnapshotStore.cs — snapshot persistence.
 //
 // Per-game SQLite-backed persistence for SnapshotEnvelope. One DB file per
 // game build (keyed by FNV-1a `game_build_id` already produced by the DLL),
@@ -48,7 +48,7 @@ public sealed class SnapshotStore : IAsyncDisposable
     /// changes + add a migrator branch in <see cref="MigrateAsync"/>.</summary>
     public const int CurrentSchemaVersion = 1;
 
-    /// <summary>Log category shared by every Phase 29c service so all
+    /// <summary>Log category shared by every snapshot service so all
     /// snapshot-persistence activity ends up in one rotating log file
     /// the user can inspect from %LOCALAPPDATA%\discrete\Logs\ui\snapshot\.</summary>
     public const string LogCategory = "snapshot";
@@ -71,7 +71,7 @@ public sealed class SnapshotStore : IAsyncDisposable
     /// DB path is known.</summary>
     public string TargetProcess { get; }
 
-    /// <summary>Phase 30d perf telemetry — wall-clock ms spent gzip-compressing
+    /// <summary>Wall-clock ms spent gzip-compressing
     /// per-class blobs (<see cref="SerializeAndGzip"/>) vs. executing the SQLite
     /// INSERTs, accumulated across the current streaming capture's
     /// <see cref="AppendClassesAsync"/> calls. Reset by
@@ -303,7 +303,7 @@ public sealed class SnapshotStore : IAsyncDisposable
         }
     }
 
-    // ─── streaming save ────────────────────────────────────
+    // ─── Streaming save ────────────────────────────────────────────────
     //
     // The UI capture loop streams each snapshotChunk straight to disk instead
     // of accumulating the whole snapshot in memory: Begin (insert the metadata
@@ -398,7 +398,7 @@ public sealed class SnapshotStore : IAsyncDisposable
                 var pStat = cmd.Parameters.Add("$stat", SqliteType.Integer);
                 var pBlob = cmd.Parameters.Add("$blob", SqliteType.Blob);
                 pSnap.Value = snapshotId;
-                // Phase 30d telemetry — split gzip vs SQLite-insert wall-time so the
+                // Split gzip vs SQLite-insert wall-time so the
                 // VM's capture summary shows which dominates. GetTimestamp deltas
                 // avoid allocating a Stopwatch per class.
                 long gzipTicks = 0, insTicks = 0;

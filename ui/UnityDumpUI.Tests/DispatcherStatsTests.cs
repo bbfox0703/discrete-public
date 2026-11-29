@@ -1,4 +1,4 @@
-// DispatcherStatsTests.cs — Phase 20-MT v2 fake-pipe smoke.
+// DispatcherStatsTests.cs — getDispatcherStats fake-pipe smoke.
 //
 // Pins the wire shape that BackendAdapter.GetDispatcherStatsAsync emits
 // against the DLL, and verifies the source-gen deserializer round-trips

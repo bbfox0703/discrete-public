@@ -1,4 +1,4 @@
-// SetInstanceFieldTests.cs — Phase 21a fake-pipe smoke for the new
+// SetInstanceFieldTests.cs — fake-pipe smoke for the
 // setInstanceField RPC.
 //
 // Validates two contracts the BackendAdapter has with the DLL:

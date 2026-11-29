@@ -1,4 +1,4 @@
-// SetFieldValueFactory.cs — Phase 21a helper for building setInstanceField
+// SetFieldValueFactory.cs — helper for building setInstanceField
 // `value` payloads from typed C# values.
 //
 // Same pattern as CallArgFactory: each method returns a JsonElement
@@ -38,12 +38,10 @@ public static class SetFieldValueFactory
     /// <see cref="ulong"/> range.
     /// </summary>
     /// <remarks>
-    /// This used to cast to <c>long</c> and serialize through the Int64 context,
-    /// on the stated grounds that there was "no UInt64 context entry". There is
-    /// one — <c>[JsonSerializable(typeof(ulong))]</c> in ProtocolJsonContext — so
-    /// the cast was simply wrapping every value above <see cref="long.MaxValue"/>
-    /// to a negative number and shipping that, silently, for a field the user
-    /// asked to set to a large unsigned value.
+    /// Serializes through the UInt64 context entry
+    /// (<c>[JsonSerializable(typeof(ulong))]</c> in ProtocolJsonContext): a cast
+    /// to <c>long</c> would silently wrap every value above
+    /// <see cref="long.MaxValue"/> to a negative number.
     /// </remarks>
     public static JsonElement UInt(ulong value)
         => JsonSerializer.SerializeToElement(value, ProtocolJsonContext.Default.UInt64);

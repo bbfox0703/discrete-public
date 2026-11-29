@@ -1,4 +1,4 @@
-// ValueScanWireAndDtoContractTests.cs — C-M6 / C-M7 / C-M8 regression tests.
+// ValueScanWireAndDtoContractTests.cs — value-scan wire + DTO contracts.
 //
 // Verifies:
 //   * SearchSymbolsResult single-assembly truncated contract

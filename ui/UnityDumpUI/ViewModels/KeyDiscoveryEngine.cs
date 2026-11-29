@@ -1,4 +1,4 @@
-// KeyDiscoveryEngine — Phase 29e-4 (Stage 1 of the Class Pivot funnel).
+// KeyDiscoveryEngine — Stage 1 of the Class Pivot funnel.
 //
 // Once the user has picked a class (Stage 0), they still have to nominate
 // WHICH field is the stable business key and WHICH is the value to track.

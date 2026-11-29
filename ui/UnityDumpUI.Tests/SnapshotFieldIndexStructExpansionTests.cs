@@ -1,4 +1,4 @@
-// SnapshotFieldIndexStructExpansionTests — Phase 31 (31-1 / 31-3).
+// SnapshotFieldIndexStructExpansionTests — struct members in the index.
 //
 // Verifies that BuildFieldIndex fans out captured inline value-type struct
 // members (Vector3 x/y/z, Color32 r/g/b/a, custom / nested structs) as

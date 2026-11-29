@@ -19,7 +19,7 @@
 // Pure composition over BackendAdapter (same idiom as SceneEnumerator) — zero
 // DLL changes. Every signal degrades gracefully: a stripped / missing engine
 // API contributes no candidates instead of failing the run. All engine icalls
-// are mainThread:true (Phase 20-MT dispatcher); the run aborts early with the
+// are mainThread:true (main-thread dispatcher); the run aborts early with the
 // focus hint when the dispatcher drain-timeout fires (runInBackground pause).
 //
 // Calls are strictly sequential so the wire behaviour is deterministic and
@@ -632,7 +632,7 @@ public sealed class PlayerLocator
     // ------------------------------------------------------------------
 
     /// <summary>
-    /// Phase 1 of movement detection: build a pool of transforms (the static
+    /// Step 1 of movement detection: build a pool of transforms (the static
     /// signals' hits + the camera + a capped <c>FindObjectsByType(Transform)</c>
     /// sweep) and record each one's start position. The caller then lets the
     /// user move their character for a moment and calls
@@ -706,7 +706,7 @@ public sealed class PlayerLocator
     }
 
     /// <summary>
-    /// Phase 2 of movement detection: re-read every tracked transform's position
+    /// Step 2 of movement detection: re-read every tracked transform's position
     /// and rank by how far it moved. The camera transform is excluded (it moves
     /// on view rotation); movers below <see cref="MovementDetectOptions.MinMoveDistance"/>
     /// are dropped. The top movers are enriched with names + returned as
@@ -1539,10 +1539,9 @@ public sealed class PlayerLocator
                 // aliveOnly drops destroyed Unity shells, sane drops torn
                 // objects — both cut the heap-scan false positives
                 // that would otherwise crash the get_transform probe. limit:5
-                // (one past the accept gate's upper bound) so a shared/NPC class
-                // with many instances reports count>4 and is rejected — the DLL
-                // caps `matches` at `limit`, so limit:4 could never exceed 4 and
-                // the "too many = not the player" branch was dead.
+                // is one past the accept gate's upper bound: the DLL caps
+                // `matches` at `limit`, so a shared/NPC class with many
+                // instances reports count>4 and is rejected.
                 inst = await _backend.FindInstancesAsync(
                     cls.Assembly, cls.Namespace, cls.Name,
                     limit: 5, aliveOnly: true, sane: true, ct: ct).ConfigureAwait(false);
@@ -1794,7 +1793,7 @@ public sealed class PlayerLocator
     // ------------------------------------------------------------------
 
     /// <summary>Focus-hint message returned when a mainThread call hits the
-    /// Phase 20-MT drain timeout (runInBackground pause).</summary>
+    /// main-thread drain timeout (runInBackground pause).</summary>
     public const string DrainTimeoutHint =
         "Auto-detect aborted: the game's Update() loop isn't ticking (main-thread "
         + "dispatcher drain timeout). Unity pauses when the game window loses focus "

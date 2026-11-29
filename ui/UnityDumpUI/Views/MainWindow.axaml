@@ -11,7 +11,7 @@
         Title="{StaticResource App.Title}">
 
   <!-- ==================================================================
-       Chrome density (2026-08-18)
+       Chrome density
 
        FluentTheme sizes its controls for touch: TabItem is 24 pt / 48 px
        tall, Button / TextBox / ComboBox / CheckBox all sit on a 32 px
@@ -134,10 +134,7 @@
                 Click="OnOpenLogFolderClicked"
                 ToolTip.Tip="Open the log folder (%LOCALAPPDATA%\discrete\Logs) — UI logs under ui\, DLL logs under &lt;pid&gt;\." />
 
-        <!-- Tools menu. Currently houses one entry (Inject
-             Discrete Bridge); future entries (Phase 22e per-feature
-             "Send to CE Table" actions) will join here. The button
-             stays clickable even when AOBMaker isn't reachable; the
+        <!-- Tools menu. The button
              menu item itself surfaces the plugin-not-connected case
              via BridgeInjectStatus rather than greying out the menu
              (avoids a chicken-and-egg "open CE first to enable the
@@ -316,7 +313,7 @@
       </Panel>
     </Border>
 
-    <!-- Phase 20-MT v2: auto-prompt runInBackground banner. Surfaces after
+    <!-- Auto-prompt runInBackground banner. Surfaces after
          the connect-time dispatcher health probe (CheckDispatcherHealthAsync)
          sees hook_installed=true but is_healthy=false — i.e. the engine is
          alive but Update() isn't ticking, almost always because
@@ -827,17 +824,14 @@
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs off the
-                   right edge, which is why the toolbar used to be unreachable
-                   at 1080p unless the Assemblies / Classes panes were
-                   collapsed first. A WrapPanel wraps instead.
+                   right edge, which puts the toolbar out of reach at 1080p
+                   unless the Assemblies / Classes panes are collapsed
+                   first. A WrapPanel wraps instead.
 
-                   The tab used to stack SEVEN docked rows (toolbar, filter
-                   builder, field-filter JSON, auto-refresh, 3-line target
-                   header, bookmarks, related-objects expander) — ~300 px of
-                   permanent chrome above the walked-fields grid. Everything
-                   that is not part of the find → walk → read loop now hangs
-                   off a ToggleButton strip or a flyout and costs 0 px until
-                   the user asks for it. -->
+                   Everything that is not part of the find → walk → read loop
+                   hangs off a ToggleButton strip or a flyout and costs 0 px
+                   until the user asks for it: docked rows are permanent chrome
+                   taken from the walked-fields grid. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                 <WrapPanel.Styles>
                   <!-- WrapPanel has no Spacing; give every child a uniform gap
@@ -997,8 +991,7 @@
                    first walk.
 
                    Hidden behind the 🔍 Filter toggle — composing a predicate
-                   is a deliberate act, but these two rows used to cost ~76 px
-                   on every walk whether or not the user ever filtered. -->
+                   is a deliberate act, and these two rows cost ~76 px. -->
               <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,4"
                           IsVisible="{Binding Inspector.ShowFilterPanel}">
                 <StackPanel.Styles>
@@ -1009,10 +1002,10 @@
                 <WrapPanel>
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Filter builder" VerticalAlignment="Center" Opacity="0.7" />
-                    <!-- AutoCompleteBox (was ComboBox): fixed Width keeps the box +
+                    <!-- AutoCompleteBox, not ComboBox: fixed Width keeps the box +
                          dropdown from resizing per class, and FilterMode=Contains
                          lets the user type any part of the field NAME to narrow a
-                         long list instead of scrolling offset order (2026-06-08). -->
+                         long list instead of scrolling offset order. -->
                     <AutoCompleteBox Width="280"
                               ItemsSource="{Binding Inspector.FilterFieldOptions}"
                               SelectedItem="{Binding Inspector.SelectedFilterField, Mode=TwoWay}"
@@ -1505,22 +1498,18 @@
                 </Style>
               </DockPanel.Styles>
 
-              <!-- Symbol Finder toolbar (2026-08-18 density pass).
+              <!-- Symbol Finder toolbar.
 
-                   WrapPanel, not a horizontal StackPanel and not the two fixed
-                   Grids this replaces: a StackPanel hands every child its full
-                   desired width and simply runs off the right edge, and the old
-                   row 0 (assembly picker + "all user" toggle) / row 1 (pattern
-                   + kinds + static-only + limit + Search) each burned a whole
-                   docked row even on a wide window. One WrapPanel carries both
-                   and only wraps when the window is genuinely too narrow.
+                   WrapPanel, not a horizontal StackPanel and not fixed
+                   Grid rows: a StackPanel hands every child its full
+                   desired width and simply runs off the right edge, and a
+                   fixed row burns its height even on a wide window. One
+                   WrapPanel only wraps when the window is genuinely too narrow.
 
-                   The tab used to stack FIVE docked rows above the results grid
-                   — picker row, search row, two collapsed auto-find Expanders
-                   whose headers cost ~40 px each whether or not anyone opened
-                   them, and the busy bar. The auto-find panes are now
-                   ToggleButton reveal strips that cost 0 px until asked for,
-                   and the busy bar rides along here instead of owning a row. -->
+                   The auto-find panes are ToggleButton reveal strips that cost
+                   0 px until asked for (a collapsed Expander header still costs
+                   ~40 px), and the busy bar rides along here instead of owning
+                   a row. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                 <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                   <TextBlock Text="{StaticResource SymbolFinder.AssemblyLabel}"
@@ -1593,8 +1582,8 @@
 
                    Behind the 🎯 Auto fields toggle — a one-shot reconnaissance
                    sweep, never part of the pattern → Search → read loop, so it
-                   has no claim on permanent height. FindingsStatus used to be
-                   its own line above this grid; it rides the action row now. -->
+                   has no claim on permanent height. FindingsStatus rides the
+                   action row for the same reason. -->
               <StackPanel DockPanel.Dock="Top" Margin="0,0,0,4"
                           IsVisible="{Binding SymbolFinder.ShowGameplayFieldsPanel}">
                 <WrapPanel>
@@ -1682,9 +1671,8 @@
               </StackPanel>
 
               <!-- Error banner. Gated on ErrorMessage so it holds no height in
-                   the normal case. The informational StatusMessage that used to
-                   sit in a permanent Dock=Bottom line was folded into the
-                   result-filter row below rather than stacking a second banner
+                   the normal case. The informational StatusMessage lives in the
+                   result-filter row below rather than in a second banner
                    here — an ungated status strip is open forever. -->
               <Border DockPanel.Dock="Top"
                       IsVisible="{Binding SymbolFinder.ErrorMessage, Converter={x:Static ObjectConverters.IsNotNull}}"
@@ -1819,13 +1807,9 @@
           <TabItem Header="{StaticResource AddrLookup.Tab}">
             <DockPanel Margin="0,4,0,0">
 
-              <!-- Address Lookup toolbar (2026-08-18 density pass).
-
-                   Was TWO docked rows: the address Grid, then a "Backward
-                   scan (bytes)" row carrying a label + NumericUpDown +
-                   progress bar. That is ~70 px of permanent chrome sitting on
-                   top of a result panel which is empty until the first
-                   Lookup. They are one row now.
+              <!-- Address Lookup toolbar, one row: the result panel below it
+                   is empty until the first Lookup, so it must not pay for
+                   permanent chrome.
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs the
@@ -1918,13 +1902,12 @@
                     <StackPanel Spacing="4">
                       <TextBlock Text="{StaticResource AddrLookup.NoResult}"
                                  TextWrapping="Wrap" Opacity="0.85" />
-                      <!-- Reason + scan summary share one wrapping row (was two
-                           stacked lines). The reason string comes straight from
+                      <!-- Reason + scan summary share one wrapping row.
+                           The reason string comes straight from
                            the backend and can be long, so a horizontal
-                           StackPanel would have run it off the right edge
+                           StackPanel would run it off the right edge
                            instead of wrapping. Each reason part carries its own
-                           IsVisible gate now that the wrapper StackPanel that
-                           used to hold that gate is gone. -->
+                           IsVisible gate. -->
                       <WrapPanel>
                         <TextBlock Text="{StaticResource AddrLookup.NotFoundReason}"
                                    Opacity="0.7" VerticalAlignment="Center"
@@ -2044,22 +2027,18 @@
 
               <!-- Scene toolbar.
 
-                   WrapPanel, not the old
-                   ColumnDefinitions="*,Auto,140,Auto,140,Auto,Auto" Grid: a
+                   WrapPanel, not a Grid with a star column: a
                    Grid only ever shrinks its star column, so once the pattern
-                   box had collapsed to nothing the two 140 px spinners plus
-                   the wide "Enable runInBackground" button still demanded
-                   their full width and pushed Search clean off the right edge
+                   box has collapsed to nothing the fixed-width spinners and
+                   buttons push Search clean off the right edge
                    at 1080p. A WrapPanel wraps instead.
 
-                   The Phase 20-MT focus workaround (Focus delay + Enable
+                   The focus workaround (Focus delay + Enable
                    runInBackground) is set-once-per-session — the button greys
-                   out for the rest of the session once it lands — so it no
-                   longer holds ~400 px of the permanent row; it hangs off the
-                   ⏱ Focus fix toggle and costs 0 px until asked for. That is
-                   what keeps this toolbar on ONE row at 1080p instead of two.
-                   The busy ProgressBar had a docked row of its own (3 px +
-                   4 px margin); it rides the toolbar now. -->
+                   out for the rest of the session once it lands — so it
+                   hangs off the ⏱ Focus fix toggle and costs 0 px until asked
+                   for. That is what keeps this toolbar on ONE row at 1080p
+                   instead of two. The busy ProgressBar rides the toolbar. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                 <WrapPanel.Styles>
                   <!-- WrapPanel has no Spacing; give every child a uniform gap
@@ -2086,11 +2065,9 @@
                   <TextBlock Text="{StaticResource Scene.LimitLabel}"
                              VerticalAlignment="Center" Opacity="0.7"
                              Margin="6,0,4,0" />
-                  <!-- Width 140 / MinWidth 120, carried over from the Grid
-                       column it used to sit in — narrower NumericUpDowns hide
+                  <!-- Width 140 / MinWidth 120: narrower NumericUpDowns hide
                        the numeric value behind the up/down spinner widget
-                       (Phase 25 Symbol Finder Limit hit this trap; recorded in
-                       lessons-learned.md). -->
+                       (recorded in lessons-learned.md). -->
                   <NumericUpDown Value="{Binding Scene.Limit, Mode=TwoWay}"
                                  Minimum="1" Maximum="500" Increment="50"
                                  FormatString="0"
@@ -2110,7 +2087,7 @@
                              Width="80" Height="4" VerticalAlignment="Center" />
               </WrapPanel>
 
-              <!-- Phase 20-MT runInBackground strip (behind ⏱ Focus fix).
+              <!-- runInBackground strip (behind ⏱ Focus fix).
 
                    Focus delay is the per-call countdown: click Search, alt-tab
                    back to the game window, and the first Unity icall fires
@@ -2210,20 +2187,17 @@
           <TabItem Header="Value Search">
             <DockPanel Margin="6">
 
-              <!-- Value Search chrome compaction (2026-08-18).
+              <!-- Value Search toolbar.
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs off the
                    right edge — which is why First Scan / End Session sat past
                    the window edge at 1080p. A WrapPanel wraps instead.
 
-                   The tab used to stack SIX docked rows above the results grid
-                   (mode ToggleSwitch, three rows of the scan Grid, an ungated
-                   status band, the error band, the results-filter bar) — ~180 px
-                   of permanent chrome. Only the scan loop (type → value →
-                   First / Next Scan) keeps a row now; the set-once knobs live
+                   Only the scan loop (type → value →
+                   First / Next Scan) keeps a row; the set-once knobs live
                    behind the ⚙ Options toggle and cost 0 px until asked for,
-                   and the standalone mode row is gone: the SAME ToggleSwitch
+                   and there is no standalone mode row: the SAME ToggleSwitch
                    (same IsGroupMode binding) leads each mode panel's first row. -->
 
               <!-- Single-value mode: the scan loop plus the revealed knob
@@ -2283,9 +2257,8 @@
 
                   <!-- Encoding / match are string-mode only, so they ride this
                        row gated on IsStringMode and cost 0 px in the numeric
-                       default instead of owning the old Grid row 2. The
-                       "(string scans are one-shot)" note that used to sit next
-                       to them was pure instruction — it is a ToolTip now. -->
+                       default. The "(string scans are one-shot)" note is pure
+                       instruction, so it is a ToolTip. -->
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Encoding:" VerticalAlignment="Center" Opacity="0.7"
                                IsVisible="{Binding ValueSearch.IsStringMode}"/>
@@ -2308,8 +2281,8 @@
                           Command="{Binding ValueSearch.FirstScanCommand}"
                           MinWidth="100"/>
 
-                  <!-- Refine (Next Scan) is numeric-only; the pair used to be
-                       the old Grid row 2 and now rides beside First Scan. -->
+                  <!-- Refine (Next Scan) is numeric-only; it rides beside
+                       First Scan. -->
                   <ComboBox ItemsSource="{Binding ValueSearch.RefineTypes}"
                             SelectedItem="{Binding ValueSearch.SelectedRefineType, Mode=TwoWay}"
                             IsVisible="{Binding ValueSearch.IsNumericMode}"
@@ -2344,8 +2317,8 @@
 
                   <!-- Results filter: hide engine / framework hits + substring
                        filter. Both re-derive the grid view from the unfiltered
-                       scan results client-side (no re-scan). They used to own a
-                       docked row of their own; on a WrapPanel they just wrap. -->
+                       scan results client-side (no re-scan). On a WrapPanel
+                       they just wrap. -->
                   <CheckBox Content="Ignore system assemblies (Unity*/System*/…)"
                             IsChecked="{Binding ValueSearch.IgnoreSystemAssemblies, Mode=TwoWay}"
                             VerticalAlignment="Center"/>
@@ -2388,9 +2361,8 @@
 
               <!-- Group mode: 2..4 slot input rows + the group scan loop.
                    The action row leads (mode switch, slot add / remove, the
-                   scan buttons, and the "Ignore system assemblies" filter that
-                   used to hang below the slots on a line of its own); the slot
-                   rows follow. -->
+                   scan buttons, and the "Ignore system assemblies" filter);
+                   the slot rows follow. -->
               <StackPanel DockPanel.Dock="Top" Margin="0,0,0,4" Spacing="4"
                           IsVisible="{Binding ValueSearch.IsGroupMode}">
                 <StackPanel.Styles>
@@ -2580,12 +2552,12 @@
                any two snapshots in memory. UI strategy C: synthetic-type
                filtering is local (checkbox), not DLL-side. -->
           <TabItem Header="Snapshot" IsVisible="{Binding ExperimentalEnabled}">
-            <!-- Single-cell Grid (2026-08-18): the Diff / Group panels are
+            <!-- Single-cell Grid: the Diff / Group panels are
                  mutually exclusive, so they overlap in one cell. The shared
-                 mode ToggleSwitch used to own RowDefinitions="Auto" above
-                 both of them — a whole row (~36 px off the result grid) for
+                 mode ToggleSwitch rides each panel's own toolbar: a row above
+                 both would take ~36 px off the result grid for
                  one control that is only touched when the user switches
-                 modes. It now rides each panel's own toolbar instead. -->
+                 modes. -->
             <Grid>
             <DockPanel Margin="6" IsVisible="{Binding !Snapshot.IsGroupMode}">
 
@@ -2593,18 +2565,15 @@
 
                    WrapPanel, not a horizontal StackPanel: a StackPanel hands
                    every child its full desired width and simply runs off the
-                   right edge, which is why the Snapshot-debug button used to
-                   be unreachable at 1080p. A WrapPanel wraps instead.
+                   right edge, which puts the Snapshot-debug button out of
+                   reach at 1080p. A WrapPanel wraps instead.
 
-                   Capture config moved to the modeless CaptureWindow
-                   (📸 New snapshot…) on 2026-06-05; progress + Cancel live
+                   Capture config lives in the modeless CaptureWindow
+                   (📸 New snapshot…); progress + Cancel live
                    there and the status strip below mirrors it.
 
-                   The tab used to stack SIX docked rows above the diff grid
-                   (mode switch, actions, 2-line status, DB strip, A/B +
-                   persistence + persistence-status, Filters expander header).
                    Anything that is not part of the capture → diff → read loop
-                   now hangs off a ToggleButton strip and costs 0 px until the
+                   hangs off a ToggleButton strip and costs 0 px until the
                    user asks for it — a collapsed Expander does NOT, it still
                    charges ~40 px for its header. -->
               <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
@@ -2784,13 +2753,11 @@
               </Border>
 
               <!-- Snapshot store strip — behind the 🗄 Store toggle, 0 px when
-                   closed. Merges what used to be THREE permanently docked rows
-                   (~90 px charged to the diff grid on every diff):
+                   closed. Merges three strips:
 
-                     * Phase 29c-7 DB status line + 📁 folder / ⚙ settings,
-                       plus the cumulative held-snapshot memory banner that was
-                       folded in on 2026-06-05;
-                     * Phase 29c-4 per-side persistence row — Save flips the
+                     * DB status line + 📁 folder / ⚙ settings,
+                       plus the cumulative held-snapshot memory banner;
+                     * per-side persistence row — Save flips the
                        envelope from in-memory only ("💾 not saved") to on-disk
                        ("✓ saved"); Delete removes from BOTH memory AND the DB,
                        whereas Drop A/B on the row above only frees memory;
@@ -2867,13 +2834,12 @@
                 </WrapPanel>
               </Border>
 
-              <!-- Filter bar — Phase 29 polish: noise-reduction filters
+              <!-- Filter bar — noise-reduction filters
                    layered over Strategy C synthetic-type masking. Row 1 =
                    structural toggles; Row 2 = textual / numeric narrowing.
-                   Was an Expander (IsExpanded=False), which STILL charged
-                   ~40 px for its header on every diff even while collapsed.
-                   It now hangs off the 🔍 Filters toggle on the toolbar and
-                   costs 0 px when off. Body unchanged. -->
+                   It hangs off the 🔍 Filters toggle on the toolbar and
+                   costs 0 px when off (a collapsed Expander still charges
+                   ~40 px for its header). -->
               <Border DockPanel.Dock="Top" Margin="0,0,0,6" Padding="6"
                       Background="#1F808080" CornerRadius="3"
                       IsVisible="{Binding Snapshot.ShowFiltersPanel}">
@@ -2881,7 +2847,7 @@
                   <StackPanel.Styles>
                     <!-- WrapPanel has no Spacing; give wrapped children a uniform
                          gap so the filter rows WRAP instead of overflowing the
-                         window at high DPI (2026-06-05). -->
+                         window at high DPI. -->
                     <Style Selector="WrapPanel > :is(Control)">
                       <Setter Property="Margin" Value="0,0,12,4"/>
                     </Style>
@@ -2890,8 +2856,8 @@
                     <CheckBox Content="Hide synthetic types"
                               IsChecked="{Binding Snapshot.HideSyntheticTypes, Mode=TwoWay}"
                               ToolTip.Tip="Hide rows whose class name starts with '&lt;' (compiler-generated: &lt;Module&gt;, &lt;&gt;f__AnonymousType*, &lt;&gt;c, &lt;Start&gt;d__N, async-state-machines). These are usually false-positive 'instances' from wide-scan picking up metadata references — not real game objects."/>
-                    <!-- "Changed" trichotomy (Phase 29-polish 2026-05-29):
-                         the single Changed checkbox was split into three
+                    <!-- "Changed" trichotomy:
+                         Changed is split into three
                          sub-toggles so the user can express direction
                          filters via set unions with Unchanged:
                            ≥  →  Unchanged + Increased
@@ -3072,11 +3038,8 @@
             <!-- Group mode: find objects holding 2–4 values at distinct fields -->
             <DockPanel Margin="6" IsVisible="{Binding Snapshot.IsGroupMode}">
 
-              <!-- Group toolbar (2026-08-18). The run controls were a
-                   horizontal StackPanel sitting BELOW the value slots, so
-                   Group mode paid for the shared mode row on top AND a
-                   separate action row further down. Both collapse into this
-                   one WrapPanel: the mode ToggleSwitch rides along, and a
+              <!-- Group toolbar: one WrapPanel carries the mode ToggleSwitch
+                   and the run controls, and a
                    WrapPanel wraps instead of running the buttons off the
                    right edge at 1080p the way a StackPanel does.
 
@@ -3106,7 +3069,7 @@
                           VerticalAlignment="Center"/>
               </WrapPanel>
 
-              <!-- Gated (2026-08-18): an ungated status Border holds its strip
+              <!-- Gated: an ungated status Border holds its strip
                    open forever, including before the first group run. -->
               <Border DockPanel.Dock="Top" Margin="0,0,0,6" Padding="6,3"
                       Background="#1F808080" CornerRadius="3"
@@ -3200,17 +3163,10 @@
                GameStat by its spending pattern, no matter how much
                noise is in the heap). -->
           <TabItem Header="SPC Query" IsVisible="{Binding ExperimentalEnabled}">
-            <!-- SPC Query chrome pass (2026-08-18).
+            <!-- SPC Query chrome: the tab's entire job is reading two
+                 DataGrids, so permanent rows above them are kept to a minimum.
 
-                 The tab used to open with a docked ToggleSwitch row, then FOUR
-                 stacked banners (busy / status / error / mode — three of them
-                 ungated, so ~90 px of strip stayed open on an idle tab), then
-                 an always-IsExpanded "🔍 Filters" Expander, then a Run row,
-                 then a SemiBold caption above each of the two grids. That is
-                 ~230 px of permanent chrome on a tab whose entire job is
-                 reading two DataGrids.
-
-                 Single and Group are mutually exclusive panels, so each now
+                 Single and Group are mutually exclusive panels, so each
                  owns one wrapping toolbar and one banner strip. The mode
                  ToggleSwitch rides on BOTH toolbars instead of holding a
                  docked row of its own: two controls, one TwoWay source, only
@@ -3247,10 +3203,9 @@
                                 ToolTip.Tip="Single = one field's value sequence vs a per-snapshot predicate chain. Group = find objects where 2–4 fields EACH follow their own chain across the snapshots, at distinct offsets."/>
 
                   <!-- The "Tip: at least 2 snapshots; first predicate must be
-                       absolute…" caption that used to sit beside this button
-                       said the same thing as the idle status line and as the
-                       preflight error the VM raises anyway — it is a ToolTip
-                       now instead of a permanent half-row. -->
+                       absolute…" text says the same thing as the idle status
+                       line and as the preflight error the VM raises, so it is a
+                       ToolTip instead of a permanent half-row. -->
                   <Button Content="▶ Run SPC Query"
                           Command="{Binding SpcQuery.RunCommand}"
                           MinWidth="180" Padding="10,4"
@@ -3647,13 +3602,11 @@
                    one banner + the Results grid, so results get the whole height
                    instead of being squeezed under stacked panels.
 
-                   2026-08-18 density pass: this toolbar was a WrapPanel already,
-                   but it carried SEVEN dialog launchers, so it wrapped to two
-                   rows at 1080p before the user had done anything. Only the two
+                   Only the two
                    steps of the core loop keep a permanent slot — pick snapshots,
                    then run the query. The five helpers that answer "which class
                    / which field?" are discovery aids used once at the start of a
-                   hunt, so they moved into the “Discover” flyout and now cost
+                   hunt, so they live in the “Discover” flyout and cost
                    nothing but that one button's width. -->
               <Border DockPanel.Dock="Top" Margin="0,0,0,6" Padding="6,4"
                       Background="#1F808080" CornerRadius="3">
@@ -3696,13 +3649,11 @@
                     </Button.Flyout>
                   </Button>
 
-                  <!-- Wave A — busy indicator. Engine compute runs off the UI
+                  <!-- Busy indicator. Engine compute runs off the UI
                        thread (Task.Run), so this indeterminate bar actually
                        animates and the rest of the app stays responsive while a
-                       snapshot query is running. It used to be its own docked
-                       Border with the bar stacked under a caption (~46 px while
-                       running); riding along on the toolbar row says the same
-                       thing and docks nothing. Still gated on IsRunning, so it
+                       snapshot query is running. It rides along on the toolbar
+                       row and docks nothing; gated on IsRunning, so it
                        is 0 px when idle. -->
                   <ProgressBar IsIndeterminate="True" Width="90" Height="4"
                                Minimum="0" Maximum="100"
@@ -3717,12 +3668,11 @@
 
               <!-- One banner, three voices.
 
-                   The tab used to dock THREE strips in a row — status, error,
-                   mode — each with its own padding + 6 px margin, ~80 px of
-                   chrome the moment a cross-build pivot had anything to say.
-                   They are mutually informative (mode explains what the run did,
+                   Status, error and mode are mutually informative (mode
+                   explains what the run did,
                    error explains why it did nothing, status carries the result
-                   line), so they are one Border now with a gated line each.
+                   line), so they are one Border with a gated line each, not
+                   three docked strips.
 
                    The Border's gate is a VM bool, not a converter: XAML has no
                    OR without a MultiBinding converter, and gating the whole
@@ -3749,13 +3699,10 @@
                 </StackPanel>
               </Border>
 
-              <!-- Wave B — the Results grid is the whole tab body (the snapshot
-                   picker + all config panels moved into the toolbar dialogs
-                   above). The "Pivot results — configure via the toolbar above,
-                   then Run from Pivot query…" header that used to sit here was
-                   pure instruction the toolbar tooltips already give, and it
-                   cost ~24 px on every visit — deleted along with the DockPanel
-                   that existed only to hold it above the grid. -->
+              <!-- The Results grid is the whole tab body (the snapshot
+                   picker + all config panels live in the toolbar dialogs
+                   above). No header above it: the toolbar tooltips already
+                   give the instruction one would carry. -->
               <Border Padding="0"
                       Background="#1F808080" CornerRadius="3">
                 <!-- Collision + key columns are sortable via the
@@ -3824,13 +3771,11 @@
                universal player chain. -->
           <TabItem Header="Teleport" IsVisible="{Binding ExperimentalEnabled}">
             <!-- ==================================================================
-                 Density pass (2026-08-18)
+                 Chrome density
 
-                 No DataGrid on this tab, so the chrome problem showed up as
-                 ~1700 px of stacked cards (about two screens) inside a
-                 ScrollViewer: World tweaks and the hotkey table sat below the
-                 fold, and their fixed-column Grids (8 and 6 columns) ran off
-                 the right edge before the window was narrow enough to matter.
+                 No DataGrid on this tab: the chrome is stacked cards inside a
+                 ScrollViewer, and fixed-column Grids would run off the right
+                 edge of a narrow window.
 
                  Same three moves as the Inspector tab:
                    * every control row is a WrapPanel — a horizontal StackPanel

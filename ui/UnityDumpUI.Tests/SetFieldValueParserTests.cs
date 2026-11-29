@@ -60,7 +60,7 @@ public class SetFieldValueParserTests
         Assert.NotNull(err);
     }
 
-    // ── Audit 2026-08-13 batch I (F29): ulong must not wrap through long ──
+    // ── ulong must not wrap through long ───────────────────────────────
 
     [Theory]
     [InlineData("18446744073709551615")]   // ulong.MaxValue
@@ -70,8 +70,8 @@ public class SetFieldValueParserTests
     {
         Assert.True(Parse("System.UInt64", input, out JsonElement value, out string? err));
         Assert.Null(err);
-        // Previously this went out as (long)value — a NEGATIVE number — so the
-        // DLL received a completely different value than the user typed.
+        // A (long) cast would send a NEGATIVE number, a completely
+        // different value than the user typed.
         Assert.Equal(ulong.Parse(input), value.GetUInt64());
         Assert.DoesNotContain("-", value.GetRawText());
     }

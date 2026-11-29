@@ -1,4 +1,4 @@
-// FieldWriteWindow.axaml.cs — Phase 21b code-behind.
+// FieldWriteWindow.axaml.cs — modal code-behind.
 //
 // Modal dialog for writing a primitive Inspector field's storage in the
 // host process. The VM owns the editor state + WriteCommand; the view's

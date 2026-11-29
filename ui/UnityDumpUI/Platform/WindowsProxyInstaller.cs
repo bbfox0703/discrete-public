@@ -308,7 +308,7 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
             return new ProxyOperationResult(false, $"copy failed: {ex.Message}", st0);
         }
 
-        // Nothing to go back to any more. What a running game still maps stays for now.
+        // Past this point there is no rollback. What a running game still maps is left in place.
         RemoveLeftovers(dstDir);
 
         var st = DetectSync(gameExePath);

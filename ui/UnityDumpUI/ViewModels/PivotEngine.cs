@@ -1,4 +1,4 @@
-// PivotEngine — Phase 29e-1.
+// PivotEngine — class pivot engine.
 //
 // Class-centric Key/Value pivot. The complement to SpcQueryEngine:
 //
@@ -121,7 +121,7 @@ public sealed class PivotRow
 
 public static class PivotEngine
 {
-    // Unit Separator — invisible delimiter used to join key parts into
+    // Unit Separator — invisible delimiter that joins key parts into
     // a single hashable dictionary key. Real field values cannot
     // contain this byte (FormatFieldValue produces printable text only),
     // so it's a safe separator.

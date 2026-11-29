@@ -1,15 +1,11 @@
-// SceneEnumerator.cs — Phase 20b helper for Scene Explorer UI.
+// SceneEnumerator.cs — scene walk for the Scene Explorer UI.
 //
-// Ports the scene-walk recipe into C# so DiscreteUI's Scene tab can
-// drive the enumeration directly (the CE Lua prototype this grew from,
-// scripts/unity_scene.lua, has since been retired as UI-only).
 // Pure composition over BackendAdapter.CallMethodAsync +
-// WalkArrayAsync; no DLL changes needed — the heavy lifting lives in
-// the existing Phase 19 callMethod RPC.
+// WalkArrayAsync; the heavy lifting lives in the callMethod RPC.
 //
-// All Unity engine icalls are made with `mainThread: true` (Phase 20-MT
+// All Unity engine icalls are made with `mainThread: true` (main-thread
 // dispatcher) — calling them on the worker thread freezes the game on
-// any non-trivial scene (the original Phase 20a discovery).
+// any non-trivial scene.
 //
 // Cross-Unity-version note: the FindObjects* API surface drifted three
 // times across the Unity 2017 → 2022 → 6000 timeline. We probe in
@@ -50,8 +46,7 @@ public sealed class SceneEnumerator
     // Last underlying error from ResolveGameObjectTypeAsync's probe loop.
     // Surfaced in the EnumerateResult.Failure message so the user sees
     // the actual cause (e.g. "main-thread queue drain timeout") rather
-    // than a generic "Type.GetType returned null". Phase 20e live-smoke
-    // on 活俠傳 hit this and got a misleading error before the upgrade.
+    // than a generic "Type.GetType returned null".
     private string? _lastResolveError;
 
     private const string MscorlibAssembly             = "mscorlib";
@@ -92,7 +87,7 @@ public sealed class SceneEnumerator
         if (typeAddr is null)
         {
             // Hint specialization — the most common real cause is the
-            // Phase 20-MT main-thread dispatcher timing out because the
+            // main-thread dispatcher timing out because the
             // game window isn't focused. Unity's `Application.runInBackground`
             // defaults to `false`, so when DiscreteUI is foreground the
             // engine stops ticking → `mono_runtime_invoke` stops being
@@ -224,7 +219,7 @@ public sealed class SceneEnumerator
     }
 
     /// <summary>
-    /// Phase 20-MT v2 pre-flight — read dispatcher stats and return a
+    /// Dispatcher pre-flight — read dispatcher stats and return a
     /// human-readable error string if the hook is installed but the
     /// engine isn't ticking (`hook_installed=true && is_healthy=false`,
     /// the classic focus-pause case). Returns null when the dispatcher
@@ -268,7 +263,7 @@ public sealed class SceneEnumerator
     /// on the target. The property defaults to <c>false</c> — when the user
     /// switches focus from the game window to DiscreteUI, Unity pauses
     /// <c>Update()</c>, which stops <c>mono_runtime_invoke</c> from firing,
-    /// which prevents the Phase 20-MT dispatcher hook from draining its
+    /// which prevents the main-thread dispatcher hook from draining its
     /// queue, which makes every <c>mainThread:true</c> RPC time out.
     /// Setting it to <c>true</c> once flips that off for the rest of the
     /// process lifetime.
@@ -284,7 +279,7 @@ public sealed class SceneEnumerator
     /// <para>Tries the resolved Unity assembly first if we've already
     /// resolved one (via <see cref="EnumerateGameObjectAddressesAsync"/>);
     /// otherwise probes <c>UnityEngine.CoreModule</c> then monolithic
-    /// <c>UnityEngine</c>, same fallback chain Phase 20e uses.</para>
+    /// <c>UnityEngine</c>, the same fallback chain.</para>
     /// </summary>
     public async Task<SetRunInBackgroundResult> SetApplicationRunInBackgroundAsync(
         bool value, CancellationToken ct = default)
@@ -383,7 +378,7 @@ public sealed class SceneEnumerator
     /// without a second pass.
     ///
     /// Cost: 2 + 2N icalls (get_transform + get_childCount + N × GetChild
-    /// + N × get_gameObject + N × get_name). At Phase 20-MT's typical
+    /// + N × get_gameObject + N × get_name). At the dispatcher's typical
     /// ~5-15 ms per call this is fine for 0-30 children but pessimistic
     /// past that — fortunately gameplay GameObjects rarely have more
     /// than that under one parent.

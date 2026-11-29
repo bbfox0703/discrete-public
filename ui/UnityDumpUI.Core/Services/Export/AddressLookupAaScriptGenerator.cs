@@ -1,4 +1,4 @@
-// AddressLookupAaScriptGenerator.cs — Phase 22e.
+// AddressLookupAaScriptGenerator.cs — Address Lookup result → CE table.
 //
 // Wraps a WhatIsAtResult into payloads for the AOBMaker plugin's
 // CreateAAScriptWithRecords command. Pushed via
@@ -11,10 +11,6 @@
 //
 //   parent: "Discrete: PLY_WORK at 0x000002201761E3D0"  (vtAutoAssembler)
 //     [ENABLE]
-//       {$lua} guard: aborts if discrete_bridgeLoaded is false (the
-//                     parent's AA itself works without the bridge, but
-//                     the bootstrap presence is a useful "did the user
-//                     actually set this up?" check).
 //       {$asm}  registersymbol(DiscreteAt_PLY_WORK_2201761E3D0)
 //                DiscreteAt_PLY_WORK_2201761E3D0:
 //                dq 2201761E3D0

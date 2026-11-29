@@ -1,4 +1,4 @@
-// ClassInterestEngine — Phase 29i-3 (unsupervised "likely game-state" rank).
+// ClassInterestEngine — unsupervised "likely game-state" rank.
 //
 // Stage 0 ranks classes by population STABILITY (instance-count CV). But
 // "stable" != "holds the data I care about": a class that never changes and

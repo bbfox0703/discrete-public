@@ -1,4 +1,4 @@
-// SpcValueSequenceConverter — Phase 29d-2.
+// SpcValueSequenceConverter — SPC result value cell.
 //
 // Renders a SpcMatch's per-snapshot value array as "v0 → v1 → v2"
 // for the SPC Query results DataGrid. AOT-friendly: no reflection,

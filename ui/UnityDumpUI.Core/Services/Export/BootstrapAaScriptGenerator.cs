@@ -1,8 +1,8 @@
-// BootstrapAaScriptGenerator.cs — Phase 22c.
+// BootstrapAaScriptGenerator.cs — the bridge bootstrap AA script.
 //
 // Builds the "Load Discrete Bridge" Auto-Assembler script that the
-// Phase 22d Tools-menu RelayCommand will push into CE via
-// AobMakerBridge.CreateAAScriptAsync (after the 7 InjectTableFile
+// "Inject Discrete Bridge" Tools-menu action pushes into CE via
+// AobMakerBridge.CreateAAScriptAsync (after the InjectTableFile
 // calls). End-users see a single checkbox in CE's
 // address list — toggling it loads the entire Discrete bridge.
 //
@@ -22,8 +22,8 @@
 //      NOT pre-validate the DLL pipe — unity_dump's error messages
 //      ("No process attached. File → Open Process first." etc.) are
 //      better than anything we'd write here.
-//   5. Loads the 5 standalone bridge modules (no inter-module
-//      dependencies — verified 2026-05-12 by repo-wide grep).
+//   5. Loads the standalone bridge modules in the list (no
+//      inter-module dependencies).
 //   6. Smoke-tests Discrete_GetBuildNumber — confirms the DLL is
 //      actually injected and CE's symbolhandler has scanned it.
 //      Failure here is a soft warn (the bridge can still be useful
@@ -57,16 +57,16 @@ namespace UnityDumpUI.Core.Services.Export;
 public static class BootstrapAaScriptGenerator
 {
     /// <summary>
-    /// CE memory-record description for the bootstrap entry. Phase 22d
-    /// passes this to <c>AobMakerBridge.CreateAAScriptAsync</c>.
+    /// CE memory-record description for the bootstrap entry, passed
+    /// to <c>AobMakerBridge.CreateAAScriptAsync</c>.
     /// Stable string — duplicate-detection downstream (when AOBMaker
     /// gains it) will key on this.
     /// </summary>
     public const string EntryDescription = "Load Discrete Bridge";
 
     /// <summary>
-    /// Build the AA script using <see cref="BridgeLuaResources.LoadOrder"/>
-    /// as the file list. This is the production overload Phase 22d calls.
+    /// Build the AA script using <see cref="BridgeLuaResources.CoreFiles"/>
+    /// as the file list.
     /// </summary>
     public static string Build() => Build(BridgeLuaResources.CoreFiles);
 
@@ -83,8 +83,8 @@ public static class BootstrapAaScriptGenerator
             throw new ArgumentException("fileNames must contain at least one file", nameof(fileNames));
 
         // utils.lua MUST be present — the preload trick depends on it.
-        // (unity_dump.lua, the only consumer of the preload, may or may
-        // not be in the list — tests use shorter lists.)
+        // (unity_dump.lua, which requires it, may or may
+        // not be in the list.)
         if (!fileNames.Contains("utils.lua", StringComparer.Ordinal))
             throw new ArgumentException(
                 "fileNames must contain 'utils.lua' — bootstrap pre-populates package.preload[utils] from it",

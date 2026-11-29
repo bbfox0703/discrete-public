@@ -561,8 +561,7 @@ public partial class MainWindow : Window
     // the XAML's <DataGridTextColumn SortMemberPath="…"> values. Note
     // that Old/New/Delta sort as strings — they hold heterogeneous
     // shapes (int/float/ptr/quoted string), and a single numeric
-    // comparer would mis-sort the non-numeric rows. Future polish
-    // could expose typed delta filters.
+    // comparer would mis-sort the non-numeric rows.
     private static readonly IReadOnlyDictionary<string, IComparer> SnapshotDiffSortComparers =
         new Dictionary<string, IComparer>
         {
@@ -766,7 +765,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Write text to the system clipboard via the top-level's Clipboard.
-    /// Wired into AssemblyBrowserViewModel for the Phase 10c "Copy CE XML"
+    /// Wired into AssemblyBrowserViewModel for the "Copy CE XML"
     /// / "Copy CE field" commands.
     /// </summary>
     private async Task CopyToClipboardAsync(string text)
@@ -842,7 +841,7 @@ public partial class MainWindow : Window
         await vm.SpcQuery.CopyValueSequenceAsync(m).ConfigureAwait(true);
     }
 
-    // ── 2 Class Pivot tab — context menu + DoubleTapped ────
+    // ── Class Pivot tab — context menu + DoubleTapped ──────────────────
 
     private UnityDumpUI.ViewModels.PivotResultRow? GetSelectedPivotRow()
     {
@@ -936,7 +935,7 @@ public partial class MainWindow : Window
         await new PivotArrayWindow(vm).ShowDialog(this);
     }
 
-    // ── Inspector tree-aware sort ────────────────────────
+    // ── Inspector tree-aware sort ───────────────────────────────────────
     //
     // Every flat grid uses the established CustomSortComparer mechanism
     // (DataGridSortComparers + WireSortComparers — keeps the native arrow
@@ -1222,7 +1221,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Phase 18e-B — right-click a Methods row → jump CE's disassembler to
+    /// Right-click a Methods row → jump CE's disassembler to
     /// that method's native entry, JIT-compiling on demand for Mono.
     /// IL2CPP rows already carry the AOT entry (<see cref="MethodRow.Address"/>),
     /// so we jump straight there. Mono rows have no address until compiled, so
@@ -1358,11 +1357,8 @@ public partial class MainWindow : Window
         return new MethodOverloadsViewModel(
             vm.BackendAdapter, vm.Logger,
             asm, ns, cls, targetRow.Name,
-            // Phase 22a/d: session-wide AOBMaker bridge. Hoisted from
-            // Inspector to a top-level VM property so the Phase 22d
-            // Tools-menu Inject command, Inspector HEX/Disasm buttons,
-            // and this Methods-grid context all share one pipe-client
-            // lifetime + one log stream. Bridge no-ops cleanly when
+            // The session-wide AOBMaker bridge: every CE push shares one
+            // pipe-client lifetime + one log stream. No-ops cleanly when
             // AOBMaker / CE aren't running.
             vm.AobMaker,
             // Thread the inspector's selected instance through
@@ -2108,7 +2104,7 @@ public partial class MainWindow : Window
         await CopyBrowserTextAsync(row.Member).ConfigureAwait(true);
     }
 
-    // -------- Scene Explorer tab handlers --------------------
+    // -------- Scene Explorer tab handlers --------------------------------
     //
     // The Scene TreeView's selected node lives on the VM
     // (Scene.SelectedNode); these handlers read it + dispatch the

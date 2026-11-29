@@ -1,4 +1,4 @@
-// SearchSymbolsTests.cs — Phase 25 fake-pipe smoke.
+// SearchSymbolsTests.cs — searchSymbols fake-pipe smoke.
 //
 // Verifies the wire shape that BackendAdapter.SearchSymbolsAsync emits
 // against the DLL, and that the source-gen deserializer round-trips
@@ -163,7 +163,7 @@ public class SearchSymbolsTests
     [Fact]
     public async Task SearchSymbols_MultiAssembly_EmitsAssembliesArrayInsteadOfSingleAssembly()
     {
-        // Phase 25 multi-assembly extension: the IReadOnlyList<string>
+        // Multi-assembly search: the IReadOnlyList<string>
         // overload must send `assemblies` as a JSON array AND must NOT
         // include the legacy `assembly` string. Wire shape pin.
         CancellationToken ct = TestContext.Current.CancellationToken;

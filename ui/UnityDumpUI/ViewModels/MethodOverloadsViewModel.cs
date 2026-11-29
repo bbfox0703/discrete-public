@@ -1,4 +1,4 @@
-// MethodOverloadsViewModel.cs — Phase 18c.
+// MethodOverloadsViewModel.cs — overload picker dialog.
 //
 // Drives the MethodOverloadsWindow modal. Wraps `findMethodInstances` +
 // `getMethodAobPattern` and produces:
@@ -217,11 +217,11 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
                 Overloads.Add(row);
             }
             // Single-overload fast-path: tick the only row so the bottom-bar
-            // commands enable without a manual click. Mirrors the Phase 19d-2
+            // commands enable without a manual click. Mirrors the
             // auto-skip in the "Call method…" Methods-grid context menu, just
             // here we open the picker anyway (this entry point is "Find
             // overloads…", which surfaces the Copy/Push buttons). Multi-row
-            // results keep the legacy "user must tick" gating.
+            // results keep the "user must tick" gating.
             if (Overloads.Count == 1)
                 Overloads[0].IsSelected = true;
             StatusMessage = result.Count == 0
@@ -357,7 +357,7 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
                 MethodName       = MethodName,
                 ClassName        = ClassName,
                 Namespace        = Namespace,
-                Assembly         = Assembly,  // Phase 22f follow-up: Mono JIT path needs this for registerMethodSymbol
+                Assembly         = Assembly,  // Mono JIT path needs this for registerMethodSymbol
                 HumanSuffix      = row.HumanSuffix ?? "T",
                 Signature        = row.SignatureLabel,
                 Pattern          = pattern,

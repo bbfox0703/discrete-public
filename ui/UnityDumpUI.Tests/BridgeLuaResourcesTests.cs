@@ -175,7 +175,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void CeTableBootstrap_ChecksInjectDllAsBoolean_AndMatchesUtilsBackendDetection()
     {
-        // E-M3 + E-L9 regression test for scripts/ce_table_bootstrap.lua (Mode-B CT template):
+        // Pins scripts/ce_table_bootstrap.lua (Mode-B CT template):
         // - Must NOT check `injectDLL(...) == nil` (CE returns boolean `false` on failure).
         // - Must use basename extraction + full IL2CPP/Mono module list matching utils.lua.
         // - Must reset DISCRETE_HAD_ERROR on bootstrap() and teardown() entry.
@@ -212,7 +212,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void MonoRegisterSymbolHelpers_HasPrimitiveAliases_PositionalSigSplit_AndAmbiguityReject()
     {
-        // E-M5 regression check on the embedded mono_registersymbol_helpers.lua:
+        // Pins the embedded mono_registersymbol_helpers.lua:
         // - Primitive alias table maps Mono shorthands (int/single/string/bool) to System.*.
         // - Positional signature parser splits parameter lists instead of unordered substring matching.
         // - Both discrete_mono_registerSymbolEx and discrete_mono_registerSymbolBySignatureMatch
@@ -235,7 +235,7 @@ public class BridgeLuaResourcesTests
     [InlineData("unity_invoke.lua")]
     public void PipeRpcScripts_UseBoundedTimeout_ConnectToPipe_AndWorkerThreadPump(string fileName)
     {
-        // E-M4 regression check: CE Lua bridge pipe RPC must never block CE's GUI
+        // CE Lua bridge pipe RPC must never block CE's GUI
         // thread without a finite timeout. Verify all three pipe-speaking scripts
         // use CE's connectToPipe (native overlapped timeout + OnTimeout + destroy),
         // createThread + pump polling, and explicit timeout errors.
@@ -254,7 +254,7 @@ public class BridgeLuaResourcesTests
     [Fact]
     public void UnityInvoke_ScalesRpcTimeout_WithMainThreadTimeoutMs()
     {
-        // CallMethod with main_thread=true must grant mainThreadTimeoutMs + headroom
+        // callMethod with main_thread=true must grant mainThreadTimeoutMs + headroom
         // (and clamp main_thread_timeout_ms to [1, 60000]) so legitimate main-thread
         // waits don't spuriously time out on the Lua side while stalled games still abort.
         string content = BridgeLuaResources.Read("unity_invoke.lua");

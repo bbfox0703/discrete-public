@@ -108,7 +108,7 @@ public sealed class BackendAdapter : ILiveExportSource
 
     /// <summary>
     /// PID of the connected game process, resolved from the interactive pipe's
-    /// server end (our backend DLL lives inside the game). Used to target the
+    /// server end (our backend DLL lives inside the game). Targets the
     /// AOBMaker app's <c>GenerateAob</c> scan at the right process. Returns
     /// false when disconnected or the OS query fails.
     /// </summary>
@@ -204,7 +204,7 @@ public sealed class BackendAdapter : ILiveExportSource
 
     /// <summary>
     /// `getMetadataStats` — name-shape statistics over the loaded metadata.
-    /// Phase 14b uses the <c>verdict</c> field to surface a stripped /
+    /// The <c>verdict</c> field surfaces a stripped /
     /// obfuscated banner. Soft-fails to <c>null</c> on pipe errors so a
     /// post-handshake call doesn't gate the rest of the connect flow.
     /// </summary>
@@ -293,10 +293,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `searchSymbols` — Phase 25. Walks every class in the supplied
+    /// `searchSymbols` — walks every class in the supplied
     /// assembly, iterates fields + methods, returns rows whose name contains
-    /// the supplied substring (ASCII case-insensitive). Replaces the
-    /// "click each class in turn" loop the user had to do when hunting a
+    /// the supplied substring (ASCII case-insensitive), for a
     /// property like "MaxHP" that could live anywhere.
     ///
     /// `kinds` filters by row type (`"field"` / `"method"`); leave empty/null
@@ -372,12 +371,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// Phase 20-MT diagnostics — read-only snapshot of the DLL's main-thread
-    /// dispatcher counters. Useful for: (1) the connection-bar banner that
-    /// proactively offers Enable runInBackground when the engine is paused
-    /// (Phase 20-MT v2), (2) pre-flight health checks before mainThread RPCs
-    /// (avoid 5-second timeouts when we can already tell the dispatcher is
-    /// stuck), (3) the stress smoke <c>Test-MainThreadBurst.ps1</c>.
+    /// Read-only snapshot of the DLL's main-thread
+    /// dispatcher counters: shows that the engine is paused before a
+    /// mainThread RPC runs into its 5-second timeout.
     /// </summary>
     public async Task<DispatcherStatsResult> GetDispatcherStatsAsync(CancellationToken ct = default)
     {
@@ -604,7 +600,7 @@ public sealed class BackendAdapter : ILiveExportSource
     /// <paramref name="address"/> for the given class spec.
     /// <paramref name="address"/> is passed through verbatim; string addresses
     /// are strictly hexadecimal (with or without `0x` prefix; non-negative JSON
-    /// integers are also accepted on the wire — see C-L4 / docs/pipe-protocol.md).
+    /// integers are also accepted on the wire — see docs/pipe-protocol.md).
     /// </summary>
     public async Task<WalkInstanceResult> WalkInstanceAsync(
         string address, string assembly, string? @namespace, string name,
@@ -706,7 +702,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `whatIsAt` — Phase 17a + 17b reverse address lookup. Strategy A
+    /// `whatIsAt` — reverse address lookup. Strategy A
     /// backward 8-byte stride scan from <paramref name="address"/> until a
     /// managed object header turns up; the resolver then walks the parent
     /// chain to locate the declared field whose
@@ -754,7 +750,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `findMethodInstances` — Phase 18a-2. Walks the supplied class's
+    /// `findMethodInstances` — walks the supplied class's
     /// declared methods and returns every overload of <paramref name="method"/>
     /// with native address + decoded signature. Pass
     /// <paramref name="signatureMatch"/> as a substring to narrow when a
@@ -781,7 +777,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `getMethodAobPattern` — Phase 18a-3. Reads <paramref name="length"/>
+    /// `getMethodAobPattern` — reads <paramref name="length"/>
     /// bytes (default 32, capped 128) from <paramref name="address"/>,
     /// disassembles them, returns a CE-style AOB pattern with rel8/rel32
     /// immediates and RIP-relative ModRM disp32 fields wildcarded. Soft
@@ -804,7 +800,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `listFieldValuesAcrossInstances` — Phase 21a reverse-property lookup.
+    /// `listFieldValuesAcrossInstances` — reverse-property lookup.
     /// Heap-scans for every live instance of the class spec (same scan as
     /// <see cref="FindInstancesAsync"/>), then decodes the field at
     /// <c>instance + fieldOffset</c> for each. <paramref name="fieldOffset"/>
@@ -839,7 +835,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `setInstanceField` — Phase 21a Inspector field write-back. Writes
+    /// `setInstanceField` — Inspector field write-back. Writes
     /// <paramref name="value"/> as <paramref name="type"/> at
     /// <c>instance + fieldOffset</c> via SEH-protected SafeWriteBytes.
     /// <paramref name="value"/> must be a <see cref="JsonElement"/> already
@@ -887,7 +883,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `callMethod` — Phase 19. Invokes a managed method via the runtime's
+    /// `callMethod` — invokes a managed method via the runtime's
     /// runtime_invoke entry point with marshaled args + a typed return.
     /// Pass <paramref name="instanceAddress"/> = null/empty for static
     /// methods; the DLL silently ignores it on a static overload but
@@ -930,8 +926,8 @@ public sealed class BackendAdapter : ILiveExportSource
         };
         if (!string.IsNullOrEmpty(signatureMatch)) d["signatureMatch"] = Str(signatureMatch);
         if (!string.IsNullOrEmpty(instanceAddress)) d["instance"]      = Str(instanceAddress);
-        // Phase 20-MT: opt-in main-thread marshaling. Off by default to
-        // preserve Phase 19 caller behaviour (pure-managed math methods
+        // Opt-in main-thread marshaling. Off by default
+        // (pure-managed math methods
         // run faster on the worker thread). MethodCallWindow's "Run on
         // main thread" checkbox flips it on for Unity engine API calls.
         if (mainThread)
@@ -959,9 +955,9 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `getEnumValues` — Phase 6 segment D. Returns the named enum members of
-    /// a managed enum class plus the underlying integer type, used by Phase
-    /// 19d-3's MethodCallWindow to render a ComboBox for enum-typed
+    /// `getEnumValues` — returns the named enum members of
+    /// a managed enum class plus the underlying integer type, so the UI can
+    /// render a ComboBox for enum-typed
     /// parameters. Soft outcomes (class not an enum, mono missing exports,
     /// metadata not loaded) land in
     /// <see cref="GetEnumValuesResult.Error"/>; pipe-level errors still throw.
@@ -1010,7 +1006,7 @@ public sealed class BackendAdapter : ILiveExportSource
 
     /// <summary>
     /// `beginValueScan` — initial scan, opens a session for `refineValueScan`.
-    /// C-M8 lossless overload accepting a pre-encoded <see cref="JsonElement"/>
+    /// Lossless overload accepting a pre-encoded <see cref="JsonElement"/>
     /// (Int64/UInt64 for integer widths, Double for float/double) so 64-bit
     /// integers > 2^53 never lose precision through double.
     /// </summary>
@@ -1120,7 +1116,7 @@ public sealed class BackendAdapter : ILiveExportSource
     }
 
     /// <summary>
-    /// `refineValueScan` — C-M8 lossless overload accepting pre-encoded
+    /// `refineValueScan` — lossless overload accepting pre-encoded
     /// <see cref="JsonElement"/> bounds so 64-bit integers never pass through double.
     /// </summary>
     public async Task<RefineValueScanResult> RefineValueScanAsync(
@@ -1346,7 +1342,7 @@ public sealed class BackendAdapter : ILiveExportSource
         // Re-expand the deduped wire (schema-once + per-instance value
         // arrays) back into the inline SnapshotFieldEntry model the rest of the UI
         // + SQLite expect. No-op for old (non-deduped) chunks.
-        // Phase 30d telemetry — time the re-expansion so the capture summary can
+        // Time the re-expansion so the capture summary can
         // tell it apart from the server-decode + pipe cost inside `fetch`.
         var expandSw = Stopwatch.StartNew();
         result.NormalizeDeduped();

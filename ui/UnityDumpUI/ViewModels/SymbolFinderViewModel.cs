@@ -1,4 +1,4 @@
-// SymbolFinderViewModel.cs — Phase 25.
+// SymbolFinderViewModel.cs — Symbol Finder tab.
 //
 // Cross-class field + method finder. Wraps the `searchSymbols` pipe RPC
 // so the user can hunt a property like "MaxHP" across every class in an

@@ -1,4 +1,4 @@
-// ArrayPivotEngineTests — Phase 29f-3 (Layer B).
+// ArrayPivotEngineTests — reference-array element pivot (Layer B).
 //
 // Mirrors PivotEngineTests for the reference-array element pivot:
 //   * Input validation throws

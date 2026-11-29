@@ -1,4 +1,4 @@
-// SnapshotStoreStreamingTests — Phase 30c.
+// SnapshotStoreStreamingTests — streaming save.
 //
 // The UI capture loop streams each snapshotChunk straight to disk
 // (BeginStreamingSaveAsync → AppendClassesAsync per chunk →

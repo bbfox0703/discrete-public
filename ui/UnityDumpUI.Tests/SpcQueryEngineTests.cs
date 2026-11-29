@@ -1,6 +1,6 @@
-// SpcQueryEngineTests — Phase 29d-1.
+// SpcQueryEngineTests — SPC query engine.
 //
-// Detailed coverage as requested:
+// Coverage:
 //   * Every predicate kind (absolute + relative)
 //   * Per-snap predicate alignment (mismatched count throws)
 //   * Cross-session: instance-keyed rows drop when StaticsOnly set

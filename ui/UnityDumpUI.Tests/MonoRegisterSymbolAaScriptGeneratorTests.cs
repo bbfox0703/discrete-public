@@ -257,7 +257,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
     {
         // Synthetic — real Mono class names don't carry apostrophes, but
         // defensive-escape is cheap and stops a single mis-typed input
-        // from breaking the entire AA chunk parse (Phase 22 P0 bug #3).
+        // from breaking the entire AA chunk parse.
         var ov = MonoOverload(cls: "Foo'Bar", ns: "Game'NS", method: "M'eth",
             suffix: "weird");
         string s = MonoRegisterSymbolAaScriptGenerator.Build(new[] { ov });
@@ -289,7 +289,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
     {
         // ModuleName populated = IL2CPP method. CE's Active Mono features drives
         // the mono_* API on IL2CPP too, so positional registration works here —
-        // the generator must NOT throw (it used to assert Mono-only) and must
+        // the generator must NOT throw and must
         // emit the same discrete_mono_registerSymbolEx call, ignoring the
         // GameAssembly.dll module name.
         var il2cpp = new AaScriptOverload

@@ -50,11 +50,10 @@ public sealed class HandshakeResult
     /// and mark old snapshots stale.</summary>
     [JsonPropertyName("game_build_id")]     public string? GameBuildId     { get; set; }
 
-    /// <summary>Phase 29-polish (2026-05-27) — sizeof(void*) inside the
+    /// <summary>sizeof(void*) inside the
     /// game process. 4 on WOW64 / x86 targets, 8 on x64. UI uses this
     /// to auto-clamp snapshot caps on 32-bit games where the DLL-side
-    /// JSON cache can push past the 4 GB user-space ceiling (build #646
-    /// 活俠傳 CTD).</summary>
+    /// JSON cache can push past the 4 GB user-space ceiling.</summary>
     [JsonPropertyName("game_pointer_size")]  public int?  GamePointerSize  { get; set; }
 
     /// <summary>Current game-process WorkingSet in bytes (physical
@@ -258,7 +257,7 @@ public sealed class WalkedField
     [JsonPropertyName("string_error")]  public string?      StringError  { get; set; }
     [JsonPropertyName("error")]         public string?      Error        { get; set; }
 
-    // Phase 11.5 follow-up: server-side type classification so the inspector
+    // Server-side type classification so the inspector
     // can route enums to a Leaf row (showing the int) and reserve ValueStruct
     // expansion for actual value-type structs (Vector3, custom structs, …).
     // Both default to false; populated only when the runtime resolver has
@@ -318,7 +317,7 @@ public sealed class ReadMemoryResult
 }
 
 /// <summary>
-/// `setInstanceField` result — Phase 21a Inspector field write-back.
+/// `setInstanceField` result — Inspector field write-back.
 /// <see cref="Ok"/> is true on a successful write of <see cref="Written"/>
 /// bytes at <see cref="FieldAddress"/>. Soft errors (memory not writable,
 /// value out of range, unsupported type) land in <see cref="Error"/>; the
@@ -453,7 +452,7 @@ public sealed class ListFieldValueRow
 /// <summary>
 /// `whatIsAt` result. <see cref="Found"/> = true means the backward scan
 /// landed inside a managed instance; <see cref="Field"/> /
-/// <see cref="NearestField"/> carry the Phase 17b field-offset resolution.
+/// <see cref="NearestField"/> carry the field-offset resolution.
 /// </summary>
 public sealed class WhatIsAtResult
 {
@@ -518,7 +517,7 @@ public sealed class ClassRangeStatsResult
 
 /// <summary>
 /// `getMetadataStats` result — name-shape stats over all type definitions
-/// the backend can see. Drives the Phase 14b stripped-metadata banner;
+/// the backend can see. Drives the stripped-metadata banner;
 /// <see cref="Verdict"/> is one of "clean" / "partial_strip" /
 /// "heavy_strip" (or null when the metadata isn't loaded).
 /// </summary>
@@ -705,7 +704,7 @@ public sealed class SymbolDumpRow
     [JsonPropertyName("address")]     public string  Address     { get; set; } = string.Empty;
     /// <summary>Overload-disambiguating suffix (method rows only) — same
     /// shape as <c>findMethodInstances</c>: "noargs" / "int" / "3float" /
-    /// "string_Card_Point". Used to keep label collisions out of the
+    /// "string_Card_Point". Keeps label collisions out of the
     /// generated debugger symbols.</summary>
     [JsonPropertyName("humanSuffix")] public string? HumanSuffix { get; set; }
 }
@@ -755,7 +754,7 @@ public sealed class FieldReferenceFieldInfo
     public long? Offset { get; set; }
     [JsonPropertyName("isStatic")]      public bool    IsStatic      { get; set; }
     /// <summary>Mono only — the field's FieldDef metadata token (0x04xxxxxx)
-    /// used to identify the field while walking IL operand immediates.</summary>
+    /// that identifies the field while walking IL operand immediates.</summary>
     [JsonPropertyName("token")]         public uint?   Token         { get; set; }
     /// <summary>IL2CPP only — resolved static storage absolute address that
     /// drove the RIP scan. Surface this in the UI so the user can confirm
@@ -778,8 +777,7 @@ public sealed class FieldReferenceRow
     /// <summary>"read" or "write".</summary>
     [JsonPropertyName("kind")]           public string  Kind           { get; set; } = string.Empty;
     /// <summary>"exact" for both Mono (IL token match) and IL2CPP
-    /// (RIP-relative decode). Reserved for a future "heuristic" badge if
-    /// Phase 28c instance-field AOB scanning ships.</summary>
+    /// (RIP-relative decode).</summary>
     [JsonPropertyName("confidence")]     public string  Confidence     { get; set; } = string.Empty;
     /// <summary>Enclosing method's AOT entry address as uppercase "0x..."
     /// hex (IL2CPP). Null on Mono — JIT addresses don't survive restarts
@@ -794,10 +792,10 @@ public sealed class FieldReferenceRow
 }
 
 // ---------------------------------------------------------------------------
-// Phase 20-MT — main-thread dispatcher diagnostics.
+// Main-thread dispatcher diagnostics.
 //
 // Read-only snapshot of the DLL's main-thread queue counters. Drives the
-// connection-bar "Enable runInBackground" banner (Phase 20-MT v2): if
+// connection-bar "Enable runInBackground" banner: if
 // <see cref="DispatcherStatsResult.IsHealthy"/> is false but
 // <see cref="DispatcherStatsResult.HookInstalled"/> is true, the engine
 // is alive but stopped ticking — almost always means
@@ -1044,7 +1042,7 @@ public sealed class AobPatternStats
 }
 
 // ---------------------------------------------------------------------------
-// CallMethod (Lua-callable Unity methods).
+// callMethod (Lua-callable Unity methods).
 //
 // Wire shape mirrors docs/lua-invoke.md. Request carries:
 //   * class triple (assembly + namespace + name) — same as getClassInfo
@@ -1233,11 +1231,11 @@ public sealed class SnapshotBeginResult
     [JsonPropertyName("cancelled")]       public bool                    Cancelled   { get; set; }
     [JsonPropertyName("error")]           public string?                 Error       { get; set; }
 
-    /// <summary>Phase P1-fix — true when the decode stopped early because the
+    /// <summary>True when the decode stopped early because the
     /// game's private usage crossed the memory budget (snapshot is partial).</summary>
     [JsonPropertyName("truncatedByMemory")] public bool TruncatedByMemory { get; set; }
 
-    /// <summary>Phase P1-fix — true when the decode stopped early because the
+    /// <summary>True when the decode stopped early because the
     /// total decoded-instance budget was reached. The ascending-population
     /// plan sort means the dropped classes are the high-population ones.</summary>
     [JsonPropertyName("truncatedByCount")]  public bool TruncatedByCount  { get; set; }
@@ -1253,7 +1251,7 @@ public sealed class SnapshotBeginResult
     /// missing from any class.</summary>
     [JsonPropertyName("scanIncomplete")]          public bool ScanIncomplete          { get; set; }
 
-    /// <summary>Phase 29-polish — game-process pointer size echoed back
+    /// <summary>Game-process pointer size echoed back
     /// from the DLL on every snapshotBegin. 4 = x86 (32-bit OOM risk),
     /// 8 = x64. Populated even when Error is set (the 32-bit OOM
     /// refusal includes it so the UI can show the right banner).</summary>
@@ -1322,7 +1320,7 @@ public sealed class SnapshotFieldEntry
                        | (value is bool b ? VtKnown | (b ? VtTrue : 0) : 0));
     }
 
-    /// <summary>Phase 30a-2 value compaction — the field's scalar value as raw
+    /// <summary>Value compaction — the field's scalar value as raw
     /// JSON text (e.g. <c>325</c>, <c>true</c>, <c>"hi"</c>). Stored as a small
     /// string instead of a <see cref="JsonElement"/> so the model doesn't retain
     /// a standalone <c>JsonDocument</c> per value. Serializes under the wire key
@@ -1395,10 +1393,10 @@ public sealed class SnapshotFieldEntry
     /// Quaternion x/y/z/w, custom struct fields), one level deep, captured at
     /// snapshot time by the DLL's value-struct decode. Each member is itself a
     /// <see cref="SnapshotFieldEntry"/> (name/type/offset + a scalar value).
-    /// Null on primitives, references, arrays, and pre-Phase-31 captures.
-    /// Mirrors <see cref="SnapshotArrayElement.Fields"/>; rides through the
-    /// Phase 30a deduped <c>V</c> path + <c>payload_gzip</c> as a value key, so
-    /// old <c>.db</c> files stay compatible (no members ⇒ shown as before).</summary>
+    /// Null on primitives, references, arrays, and captures without
+    /// struct members. Mirrors <see cref="SnapshotArrayElement.Fields"/>;
+    /// rides through the deduped <c>V</c> path + <c>payload_gzip</c> as a
+    /// value key, so old <c>.db</c> files stay compatible.</summary>
     [JsonPropertyName("fields")]
     public List<SnapshotFieldEntry>? Fields
     {
@@ -1472,7 +1470,7 @@ public sealed class SnapshotArrayElement
 
     [JsonPropertyName("index")]   public int          Index   { get; set; }
 
-    /// <summary>Phase 30a-2 value compaction — see
+    /// <summary>Value compaction — see
     /// <see cref="SnapshotFieldEntry.ValueRaw"/>. Raw JSON text backing store.</summary>
     [JsonPropertyName("value")]
     [JsonConverter(typeof(RawJsonStringConverter))]
@@ -1580,7 +1578,7 @@ public sealed class SnapshotInstanceEntry
     [JsonPropertyName("address")] public string                     Address { get; set; } = string.Empty;
     [JsonPropertyName("fields")]  public List<SnapshotFieldEntry>   Fields  { get; set; } = new();
 
-    /// <summary>Phase 30a deduped wire — value-only field objects aligned to the
+    /// <summary>Deduped wire — value-only field objects aligned to the
     /// owning class's <see cref="SnapshotClassEntry.Schema"/>. Each entry carries
     /// only the value keys (address/value/ptr/string/arrayElements/…); the schema
     /// keys (name/type/offset/from) are filled from the class schema by
@@ -1608,7 +1606,7 @@ public sealed class SnapshotClassEntry
     /// budget pressure ("memory_budget" or "instance_budget").</summary>
     [JsonPropertyName("truncated")] public string?                      Truncated { get; set; }
 
-    /// <summary>Phase 30a deduped wire — field metadata emitted once per class.
+    /// <summary>Deduped wire — field metadata emitted once per class.
     /// When non-null, each instance's <see cref="SnapshotInstanceEntry.V"/> is
     /// re-expanded against this into <see cref="SnapshotInstanceEntry.Fields"/>
     /// by <see cref="SnapshotChunkResult.NormalizeDeduped"/>. Null = old format
@@ -1639,13 +1637,13 @@ public sealed class SnapshotChunkResult
     [JsonPropertyName("gamePrivateUsage")]  public ulong?               GamePrivateUsage  { get; set; }
     [JsonPropertyName("gamePointerSize")]   public int?                 GamePointerSize   { get; set; }
 
-    /// <summary>Phase 30d telemetry — wall-clock ms spent in
+    /// <summary>Wall-clock ms spent in
     /// <see cref="NormalizeDeduped"/> re-expanding this chunk, set C#-side by the
     /// adapter (NOT a wire field). Lets the capture summary split the SnapshotChunk
     /// round-trip into server-decode+pipe ("rest") vs the C# re-expansion.</summary>
     [JsonIgnore] public long ExpandMs { get; set; }
 
-    /// <summary>Phase 30d telemetry — the pipe round-trip split for this chunk, copied
+    /// <summary>The pipe round-trip split for this chunk, copied
     /// from the <see cref="PipeClient"/> by the adapter (NOT wire fields).
     /// <see cref="ReadMs"/> = ReadLineAsync wall (DLL handler + transfer);
     /// <see cref="ParseMs"/> = JSON deserialize; <see cref="ResponseChars"/> = raw

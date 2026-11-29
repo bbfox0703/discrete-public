@@ -1,4 +1,4 @@
-// MethodCallViewModel.cs — Phase 19d.
+// MethodCallViewModel.cs — method call dialog.
 //
 // Drives the MethodCallWindow modal. Wraps `callMethod` with one input row
 // per declared parameter (typed by formal parameter type), validates user
@@ -161,11 +161,11 @@ public sealed partial class MethodCallViewModel : ObservableObject
     private string _instanceAddress = string.Empty;
 
     /// <summary>
-    /// Phase 20-MT toggle. When true, the call is queued onto the Unity
+    /// When true, the call is queued onto the Unity
     /// main thread (via the runtime_invoke hook in MainThreadDispatcher);
-    /// when false, it runs synchronously on the pipe worker thread (the
-    /// Phase 19 legacy path). Default false to preserve fast Phase 19
-    /// behaviour on pure-managed methods (Math.Abs / String.Concat).
+    /// when false, it runs synchronously on the pipe worker thread.
+    /// Default false: pure-managed methods (Math.Abs / String.Concat)
+    /// are faster there.
     /// User flips on for Unity engine APIs that touch the scene graph.
     /// </summary>
     [ObservableProperty]
@@ -389,7 +389,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
 
     /// <summary>
     /// True for primitive CLR types <see cref="TryBuildArg"/> already handles
-    /// natively. Used to skip the <c>getEnumValues</c> probe for these — no
+    /// natively. Skips the <c>getEnumValues</c> probe for these — no
     /// point round-tripping the DLL for <c>System.Int32</c>.
     /// </summary>
     private static bool IsKnownPrimitive(string typeName) => typeName switch
@@ -409,8 +409,8 @@ public sealed partial class MethodCallViewModel : ObservableObject
     /// address list as an AA-script entry. End-user toggles the entry's
     /// checkbox to repeat the call. Generates the script via
     /// <see cref="CallMethodAaScriptGenerator"/> (which prepends the
-    /// _G.discrete_bridgeLoaded guard so the entry abort cleanly when
-    /// the user hasn't loaded the Phase 22c bootstrap yet).
+    /// _G.discrete_bridgeLoaded guard so the entry aborts cleanly when
+    /// the user hasn't loaded the bridge bootstrap yet).
     /// </summary>
     [RelayCommand(CanExecute = nameof(CanSendToCeTable))]
     private async Task SendToCeTableAsync()
@@ -736,7 +736,7 @@ public sealed partial class MethodCallParamRow : ObservableObject
     public bool IsEditorBool    => EditorKind == MethodCallEditorKind.Bool;
 
     /// <summary>
-    /// Phase 19d-3 polish — suggestion list bound to the Boolean
+    /// Suggestion list bound to the Boolean
     /// AutoCompleteBox's <c>ItemsSource</c>. Two entries so the dropdown
     /// surfaces the common values, but the user can still type any text
     /// the existing <c>bool.TryParse</c> path accepts (case-insensitive

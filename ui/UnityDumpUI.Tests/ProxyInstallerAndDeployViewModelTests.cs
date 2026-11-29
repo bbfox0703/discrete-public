@@ -1,4 +1,4 @@
-// ProxyInstallerAndDeployViewModelTests.cs — A-M9 + A-M10 regression tests.
+// ProxyInstallerAndDeployViewModelTests.cs — proxy install + bulk deploy.
 //
 // Covers:
 //   * WindowsProxyInstaller Detect/Install/Uninstall coexistence with
@@ -355,7 +355,7 @@ public class ProxyInstallerAndDeployViewModelTests
         Assert.True(vm.CanRunBulk);
     }
 
-    // ---------- A-L17 regression tests -----------------------------------
+    // ---------- Bulk scope and scan lifetime ------------------------------
 
     [Fact]
     public async Task InstallSelected_AndUninstallSelected_OnlyActOnFilteredVisibleRows()
@@ -595,7 +595,7 @@ public class ProxyInstallerAndDeployViewModelTests
             .ConfigureAwait(true);
     }
 
-    // ---------- A-L8 regression tests ------------------------------------
+    // ---------- Injector arch / module checks -----------------------------
 
     [Fact]
     public void WindowsDllInjector_TryReadPeMachine_AndValidateDllMachineForTarget()

@@ -1,5 +1,5 @@
 // ProxyDeployViewModel.cs — backs the dedicated Proxy Deploy window
-// (replaces the per-game flyout from earlier Phase 12c). UE5CEDumper-style
+// in a UE5CEDumper-style
 // layout: top toolbar (Scan / Refresh / SelectAll / UnselectAll / Invert
 // + default-kind radios), a multi-select DataGrid of detected games, and
 // a bottom action row (Install / Uninstall / UpdateAll).

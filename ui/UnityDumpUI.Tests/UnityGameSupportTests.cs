@@ -18,7 +18,7 @@ public class UnityGameSupportTests
     [Theory]
     [InlineData(UnityBackend.Mono,   ExeBitness.X64, true)]   // x64 Mono
     [InlineData(UnityBackend.IL2CPP, ExeBitness.X64, true)]   // x64 IL2CPP
-    [InlineData(UnityBackend.Mono,   ExeBitness.X86, true)]   // x86 Mono — Phase 12e
+    [InlineData(UnityBackend.Mono,   ExeBitness.X86, true)]   // x86 Mono
     [InlineData(UnityBackend.IL2CPP, ExeBitness.X86, false)]  // no 32-bit IL2CPP backend
     [InlineData(UnityBackend.None,   ExeBitness.X64, false)]  // unknown backend
     [InlineData(UnityBackend.Mono,   ExeBitness.Unknown, false)] // ARM64 / corrupt PE

@@ -1,4 +1,4 @@
-// AddressLookupViewModel.cs — Phase 17c.
+// AddressLookupViewModel.cs — Address Lookup tab.
 //
 // Drives the *Address Lookup* tab on MainWindow. Wraps the BackendAdapter's
 // `whatIsAt` RPC and surfaces the resolved instance + class + declared field

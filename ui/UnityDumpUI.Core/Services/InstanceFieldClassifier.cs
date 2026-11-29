@@ -1,5 +1,5 @@
 // InstanceFieldClassifier.cs — kind-routing for the Inspector's hierarchical
-// field grid. Extracted from LiveInspectionViewModel.cs (2026-05-08) so the
+// field grid. Separate from LiveInspectionViewModel.cs so the
 // classifier can be unit-tested offline without spinning up an Avalonia VM.
 //
 // The classifier maps a wire-protocol `WalkedField` (per pipe-protocol.md
@@ -8,8 +8,7 @@
 //   * whether the row is expandable at all (Children load on demand for
 //     PointerToClass / ValueStruct / Collection),
 //   * what address to seed the next walkInstance / walkArray from
-//     (`ComputeEffectiveAddress` on the VM side, kept there because it's
-//     trivial and only used by the VM).
+//     (`ComputeEffectiveAddress`, on the VM side).
 //
 // Routing rules (precedence top→bottom):
 //   1. Server-side `IsEnum` ⇒ Leaf, regardless of any other signal. Without
@@ -63,7 +62,7 @@ public enum WalkedFieldKind
     /// <summary>Pointer slot inside an expanded array — recursively expandable like PointerToClass.</summary>
     ArraySlotPointer,
 
-    /// <summary>Value-type slot inside an expanded array — primitive leaf for now.</summary>
+    /// <summary>Value-type slot inside an expanded array — a primitive leaf.</summary>
     ArraySlotLeaf,
 
     /// <summary>

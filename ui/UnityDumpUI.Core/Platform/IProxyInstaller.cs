@@ -1,4 +1,4 @@
-// IProxyInstaller.cs — Phase 12c. UI-side service that copies the
+// IProxyInstaller.cs — UI-side service that copies the
 // version.dll / winmm.dll proxy + both Discrete-{Backend}.dll files
 // next to the game .exe, so the next game launch auto-loads our pipe
 // server with no runtime injection needed.

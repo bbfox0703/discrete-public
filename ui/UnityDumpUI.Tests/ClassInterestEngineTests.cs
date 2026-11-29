@@ -1,4 +1,4 @@
-// ClassInterestEngineTests — Phase 29i-3.
+// ClassInterestEngineTests — class interest ranking.
 //
 // Covers the unsupervised "likely game-state" ranking:
 //   * a stable-key + drifting-value class ranks above a constant class

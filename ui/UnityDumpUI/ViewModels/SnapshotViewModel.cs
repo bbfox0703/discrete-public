@@ -1,6 +1,6 @@
-// SnapshotViewModel.cs — Phase 29b.
+// SnapshotViewModel.cs — Snapshot tab.
 //
-// In-memory snapshot store + diff workflow built on the Phase 29a DLL
+// In-memory snapshot store + diff workflow built on the snapshot
 // RPCs (snapshotBegin / snapshotChunk / snapshotEnd). User clicks
 // "Take Snapshot" → VM fires Begin (server runs the wide heap walk +
 // per-class decode under one outer attach guard) → loops Chunk until
@@ -82,7 +82,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     private const int kDefaultInstanceCapX86 = 256;
     private const int kDefaultArrayCapX86    = 64;
 
-    // ── Phase 29c persistence layer ────────────────────────────────────
+    // ── Persistence layer ──────────────────────────────────────────────
     private readonly UserSettingsStore?  _settingsStore;
     private          UserSettings        _settings;
     private          SnapshotStore?      _store;
@@ -190,8 +190,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
             await RefreshDbStatusAsync(ct).ConfigureAwait(true);
             // The DB name / saved-count / size already shows in the persistent
-            // DbStatusLine strip on the tab, so don't restate it here (it used to
-            // duplicate that row). Keep StatusMessage for capture/diff feedback.
+            // DbStatusLine strip on the tab, so don't restate it here.
+            // Keep StatusMessage for capture/diff feedback.
             StatusMessage = "Open “📸 New snapshot…” to capture; pick A and B to diff.";
             _logger.Write(SnapshotStore.LogCategory,
                 $"opened per-game DB {fileName} for buildId={gameBuildId} ({Snapshots.Count} saved)");
@@ -464,7 +464,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// <summary>Flip <see cref="SnapshotEnvelope.IsStale"/> on every
     /// envelope whose <c>GameBuildId</c> differs from the active game.
     /// Same-build envelopes from prior sessions stay NOT stale (cross-
-    /// session diff still works for statics — see Phase 29c-5).</summary>
+    /// session diff still works for statics).</summary>
     private void RecomputeStaleFlags(string activeBuildId, string? currentSessionId)
     {
         foreach (var s in Snapshots)
@@ -513,7 +513,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     // -----------------------------------------------------------------------
 
     /// <summary>Optional comma-separated assembly filter. Empty → all
-    /// visible assemblies (the design rule from Phase 29 plan: user
+    /// visible assemblies (the user
     /// shouldn't have to know where data lives). On connect, defaults to
     /// "Assembly-CSharp" when that assembly exists (the usual gameplay
     /// assembly) so the common case doesn't capture the whole heap.</summary>
@@ -635,9 +635,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// <summary>When unchecked (default), the server skips
     /// mscorlib / System.* / Microsoft.* / netstandard / Mono.* /
     /// UnityEngine.* / Unity.* / Fungus assemblies on 全抓 mode.
-    /// Per Phase 29a-v3 live-smoke on 活俠傳: capturing all 15K
-    /// classes including system noise made the snapshot too heavy
-    /// (game freeze + drown user data in metadata). Checking this
+    /// Capturing every class including system noise makes the snapshot
+    /// too heavy on large games (game freeze, user data drowned in
+    /// metadata). Checking this
     /// box passes <c>includeSystemAssemblies: true</c> to keep
     /// everything (useful for diagnostic / advanced workflows).</summary>
     [ObservableProperty] private bool _includeSystemAssemblies;
@@ -682,7 +682,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// captured state, not just what differed between A and B.</summary>
     [ObservableProperty] private bool _includeUnchangedRows;
 
-    // ----- Game-process memory + bitness (Phase 29-polish 2026-05-27) -----
+    // ----- Game-process memory + bitness ------------------------------------
 
     /// <summary>Game-process pointer size, populated from the handshake.
     /// <c>4</c> = 32-bit Mono target (where DLL-side JSON cache risks
@@ -812,8 +812,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
     [ObservableProperty] private bool _showFiltersPanel;
     [ObservableProperty] private bool _showStorePanel;
 
-    // ── "Changed" trichotomy (Phase 29-polish, 2026-05-29) ─────────────
-    // The single ShowChanged toggle was split into three independent
+    // ── "Changed" trichotomy ────────────────────────────────────────────
+    // "Changed" is three independent
     // sub-toggles so the user can express direction-based filters
     // naturally as set unions:
     //
@@ -1084,7 +1084,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     "(32-bit target needs explicit targets — set \"Array element targets\" to a " +
                     "class.field, e.g. Mortal.Core.GameStat._statAdditionData).";
             }
-            StopElapsedTimer();  // Phase 1 done; manual status from here.
+            StopElapsedTimer();  // snapshotBegin done; manual status from here.
 
             // Refresh game-process memory + bitness from the response,
             // even on the error path — the DLL's 32-bit OOM refusal
@@ -1166,7 +1166,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     IncludeUnchanged  = IncludeUnchangedRows,
                     AssemblyFilter    = string.IsNullOrWhiteSpace(ScopeAssembliesText) ? null : ScopeAssembliesText.Trim(),
                 }, ct).ConfigureAwait(true);
-                // Phase 30d telemetry — fresh gzip/insert accumulators for this capture.
+                // Fresh gzip/insert accumulators for this capture.
                 _store!.ResetCaptureTelemetry();
             }
 
@@ -1188,7 +1188,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             ulong? streamGameWs     = null;
             ulong? streamGamePu     = null;
             int?   streamGamePs     = null;
-            // Phase 30d telemetry — per-capture cost split, emitted as one line at
+            // Per-capture cost split, emitted as one line at
             // completion. fetch = SnapshotChunkAsync round-trip (pipe + JSON parse +
             // NormalizeDeduped re-expansion); write = the off-thread gzip+SQLite
             // AppendClassesAsync (its gzip-vs-insert split is read back from the store).
@@ -1460,7 +1460,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             StatusMessage = $"Snapshot #{Snapshots.Count} {label} — {env.TotalClasses:N0} classes, {env.TotalInstances:N0} instances, {fieldValueCountForStatus:N0} field-values (captured in {sw.Elapsed.TotalSeconds:F1}s across {chunkCount} chunks{excluded}{genericNote}{cacheNote}{memNote}{gameMemNote}{streamNote}).{truncNote}";
             _logger.Write(Constants.LogCategoryView,
                 $"Snapshot: id={begin.SnapshotId} classes={env.TotalClasses} instances={env.TotalInstances} fieldValues={fieldValueCountForStatus} streamed={stream} elapsed={sw.Elapsed.TotalSeconds:F1}s excluded={begin.ExcludedSystemAssemblies} workingSet={wsEnd} workingSetDelta={wsEnd - _captureStartWorkingSet} gameWorkingSet={GameWorkingSet} gamePrivateUsage={GamePrivateUsage}");
-            // Phase 30d telemetry — per-capture cost split (always one line) so a perf
+            // Per-capture cost split (always one line) so a perf
             // regression or the "is SmallestSize gzip the bottleneck?" question is
             // answerable straight from the log. fetch = pipe round-trip + re-expand;
             // write = off-thread gzip + SQLite insert (streaming only).
@@ -1612,7 +1612,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         RebuildFilteredRows();
         UpdateCrossSessionBanner(sessionMode, staticsOnly, suppressed);
 
-        // Phase 29c-eviction: Diff is the natural "done with the old
+        // Diff is the natural "done with the old
         // pair" moment. Unload every persisted envelope that isn't the
         // current A or B so the user can keep 10+ saved snapshots
         // without paying their FieldIndex cost in memory all the time.
@@ -1635,14 +1635,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
         StatusMessage = $"Diff {a.ShortLabel} → {b.ShortLabel}: {changed:N0} changed, {added:N0} added, {removed:N0} removed{unchangedNote}{suppressedNote} (in {sw.ElapsedMilliseconds} ms){evictionNote}.";
     }
 
-    /// <summary>Phase 29c-eviction + 29g-2: free memory from every envelope
+    /// <summary>Free memory from every envelope
     /// that isn't the active diff A/B pair. Persisted envelopes are fully
     /// unloaded (Classes + FieldIndex dropped; <c>EnsureLoadedAsync</c>
     /// re-hydrates on demand). Dirty/in-memory-only envelopes are NEVER
     /// unloaded — that would lose the user's unsaved snapshot — but their
     /// FieldIndex is a rebuildable cache, so it's released while
-    /// <see cref="SnapshotEnvelope.Classes"/> stays put (the
-    /// FieldIndex was the #2 resident cost, ~2.5-3 GB across snapshots).
+    /// <see cref="SnapshotEnvelope.Classes"/> stays put.
     /// Returns the number of fully-evicted (unloaded) envelopes for the diff
     /// status line.</summary>
     private int EvictUnusedEnvelopes()
@@ -1738,7 +1737,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         StatusMessage = $"Snapshot {slotLabel} dropped (~{FormatMemory(freed)} freed). {Snapshots.Count:N0} remaining.";
     }
 
-    // ── persistence commands ──────────────────────────────
+    // ── Persistence commands ───────────────────────────────────────────
 
     /// <summary>Snapshots present in the in-memory list that have NOT
     /// been persisted to disk yet. Caller (UI / app-close handler)
@@ -1836,7 +1835,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     }
 
     /// <summary>Sum of payload_bytes for every snapshot EXCEPT the given
-    /// id — used to back out the freshly-saved envelope's own bytes
+    /// id — backs out the freshly-saved envelope's own bytes
     /// when computing its PersistedBytes display value.</summary>
     private async Task<long> SumOtherPersistedBytesAsync(long excludeId)
     {
@@ -1967,7 +1966,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     }
 
     /// <summary>Filter-pass kind counts from the last
-    /// <see cref="RebuildFilteredRows"/>. Used to surface a
+    /// <see cref="RebuildFilteredRows"/>. Surfaces a
     /// "(X changed, Y added, Z removed, W unchanged)" breakdown in
     /// the status line so the user can tell at a glance which
     /// bucket their value-range / class / field filter narrowed to.
@@ -2024,7 +2023,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         {
             if (HideSyntheticTypes && r.IsSynthetic) continue;
 
-            // ChangeKind dispatch (Phase 29-polish 2026-05-29): the
+            // ChangeKind dispatch: the
             // single "changed" lane is partitioned into three sub-kinds
             // — Increased / Decreased / OtherChanged — so the user can
             // express direction filters as set unions with Unchanged.
@@ -2133,11 +2132,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
         return parts.Count == 0 ? "0 rows" : string.Join(", ", parts);
     }
 
-    // ----- Instance lookup diagnostic (Phase 29-polish, 2026-05-28) -----
+    // ----- Instance lookup diagnostic ---------------------------------------
     //
-    // User-driven diagnostic: given a known instance address (e.g. the
-    // CE-pinned "銀兩 GameStat at 0x2986ACC0" case that wasn't surfacing in
-    // diff results despite the address being stable across snapshots),
+    // User-driven diagnostic: given a known instance address (e.g. one
+    // pinned in CE that is stable across snapshots yet missing from the
+    // diff results),
     // dump every FieldIndex entry from both selected snapshots that
     // touches that address. Answers "was the instance captured at all?
     // what value was recorded for each field? does the diff key match
@@ -2155,7 +2154,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// <summary>Class name pattern for the class-listing diagnostic. Substring
     /// match against <c>"{ns}.{name}"</c>, case-insensitive. E.g.
     /// "Mortal.Core.GameStat" or just "GameStat" both match the 銀兩 class.
-    /// Used to answer "did the snapshot actually capture every instance
+    /// Answers "did the snapshot actually capture every instance
     /// of this class, or only a subset?" — typing a class name then
     /// "List instances" dumps every captured address in A and B sorted
     /// numerically, so a missing address (e.g. 0x2962ACC0 that the live
@@ -2595,7 +2594,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     // reader keeps safely enumerating its old list.
     public List<SnapshotClassEntry> Classes { get; set; } = new();
 
-    // ── Phase 29c persistence flags ────────────────────────────────────
+    // ── Persistence flags ──────────────────────────────────────────────
 
     /// <summary>SQLite row id this envelope was last persisted as, or
     /// <c>null</c> if it lives only in memory. Surfaced in the per-row
@@ -2658,11 +2657,10 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     /// address-lookup / field-stats) calls <see cref="EnsureFieldIndex"/>;
     /// released back to <c>null</c> by <see cref="ReleaseFieldIndex"/> /
     /// <see cref="Unload"/> for any snapshot that isn't the active diff A/B
-    /// pair. **Not built at capture or lazy-load** — Phase 29g-0b
-    /// (dotnet-dump) measured 12.2M <see cref="SnapshotFieldValue"/> = 1.17 GB
-    /// + 432 MB of dictionary bucket arrays + the per-field composite-key and
-    /// ValueDisplay strings, all three snapshots resident, as the #2
-    /// structural cost. <see cref="Classes"/> stays loaded so the index
+    /// pair. **Not built at capture or lazy-load** — on a large heap the
+    /// entries, the dictionary buckets and the composite-key and
+    /// ValueDisplay strings are gigabytes across resident snapshots.
+    /// <see cref="Classes"/> stays loaded so the index
     /// rebuilds without a disk reload.</summary>
     private Dictionary<string, SnapshotFieldValue>? _fieldIndex;
 
@@ -2718,7 +2716,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         _fieldValueCount = map.Count;
     }
 
-    /// <summary>Phase 29c-eviction: clear the in-memory class + field
+    /// <summary>Clear the in-memory class + field
     /// index, returning this envelope to the metadata-only state it had
     /// after <c>BuildEnvelopeFromMeta</c>. Caller MUST have a persisted
     /// id so the data can be reloaded later via
@@ -2769,7 +2767,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
             string body = string.IsNullOrEmpty(Label)
                 ? $"{CapturedAt:HH:mm:ss} — {TotalClasses:N0} cls / {TotalInstances:N0} inst / ~{FormatMb(EstimatedMemoryBytes)}"
                 : $"{Label} — {CapturedAt:HH:mm:ss} — {TotalClasses:N0} cls / {TotalInstances:N0} inst / ~{FormatMb(EstimatedMemoryBytes)}";
-            // Phase 29c-4 polish: prefix a "● unsaved" badge when the
+            // Prefix a "● unsaved" badge when the
             // envelope is in-memory only, so the snapshot dropdown shows
             // at a glance which entries would be lost on app close.
             // Stale flag (different game build) takes precedence — both
@@ -3152,9 +3150,9 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     {
         if (!string.IsNullOrEmpty(f.Error))
         {
-            // Phase 29a-v4 round 4: Mono static fields capture metadata
-            // only — value reads removed to eliminate mono_class_vtable
-            // calls that wedge the game's main thread post-RPC. Give
+            // Mono static fields capture metadata
+            // only — a value read needs mono_class_vtable, which can
+            // wedge the game's main thread post-RPC. Give
             // the row a friendly label instead of the raw error code.
             if (f.Error == "static_value_skipped_mono") return "(static, value not captured on Mono)";
             if (f.Error == "static_value_not_captured") return "(static, value capture disabled)";
