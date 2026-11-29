@@ -1904,6 +1904,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
+    /// Split a snapshot row's "Namespace.Class" display name. Dots inside the type
+    /// arguments of a generic instantiation ("Game.Pool`1&lt;Game.Bullet&gt;") belong
+    /// to the class name.
+    /// </summary>
+    internal static (string Ns, string Name) SplitClassDisplay(string display)
+    {
+        int args = display.IndexOf('<');
+        int lastDot = args < 0 ? display.LastIndexOf('.')
+                    : args == 0 ? -1 : display.LastIndexOf('.', args - 1);
+        return lastDot > 0 && lastDot < display.Length - 1
+            ? (display.Substring(0, lastDot), display.Substring(lastDot + 1))
+            : (string.Empty, display);
+    }
+
+    /// <summary>
     /// Snapshot diff row → Inspector handoff. Pulls the
     /// (assembly, ns, class, instance address) tuple off the diff row,
     /// drops the Inspector on that instance, switches tab. Diff rows
@@ -1918,14 +1933,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // ClassDisplay = "Namespace.ClassName" (or just ClassName for
             // global-namespace types). Split off the namespace prefix —
             // Inspector.SetTarget expects the bare class name.
-            string ns = string.Empty;
-            string name = row.ClassDisplay;
-            int lastDot = row.ClassDisplay.LastIndexOf('.');
-            if (lastDot > 0 && lastDot < row.ClassDisplay.Length - 1)
-            {
-                ns   = row.ClassDisplay.Substring(0, lastDot);
-                name = row.ClassDisplay.Substring(lastDot + 1);
-            }
+            (string ns, string name) = SplitClassDisplay(row.ClassDisplay);
             Inspector.SetTarget(row.Assembly, ns, name);
             if (!string.IsNullOrEmpty(row.InstanceAddress))
                 Inspector.FocusOnInstance(row.InstanceAddress);

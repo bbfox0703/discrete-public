@@ -1241,6 +1241,17 @@ public sealed class SnapshotBeginResult
     /// plan sort means the dropped classes are the high-population ones.</summary>
     [JsonPropertyName("truncatedByCount")]  public bool TruncatedByCount  { get; set; }
 
+    /// <summary>Rows added for closed generic instantiations (Pool&lt;Bullet&gt;).</summary>
+    [JsonPropertyName("genericClasses")]          public int  GenericClasses          { get; set; }
+
+    /// <summary>Some generic instantiations may have no row (cap, or a scan that
+    /// cannot find them).</summary>
+    [JsonPropertyName("genericClassesTruncated")] public bool GenericClassesTruncated { get; set; }
+
+    /// <summary>The heap walk ran out of memory somewhere, so instances may be
+    /// missing from any class.</summary>
+    [JsonPropertyName("scanIncomplete")]          public bool ScanIncomplete          { get; set; }
+
     /// <summary>Phase 29-polish — game-process pointer size echoed back
     /// from the DLL on every snapshotBegin. 4 = x86 (32-bit OOM risk),
     /// 8 = x64. Populated even when Error is set (the 32-bit OOM

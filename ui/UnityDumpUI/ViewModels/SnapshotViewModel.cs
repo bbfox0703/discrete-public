@@ -1451,8 +1451,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
             else if (truncCount)
                 truncNote = "  ⚠ PARTIAL: instance budget reached — high-population classes dropped. " +
                             "Narrow the assembly scope to capture specific classes fully.";
+            if (begin.ScanIncomplete)
+                truncNote += "  ⚠ PARTIAL: the game ran low on memory during the heap scan — instances may be missing.";
+            string genericNote = begin.GenericClasses > 0
+                ? $", {begin.GenericClasses:N0} generic classes{(begin.GenericClassesTruncated ? " (capped)" : string.Empty)}"
+                : string.Empty;
             string streamNote = stream ? ", streamed to disk" : string.Empty;
-            StatusMessage = $"Snapshot #{Snapshots.Count} {label} — {env.TotalClasses:N0} classes, {env.TotalInstances:N0} instances, {fieldValueCountForStatus:N0} field-values (captured in {sw.Elapsed.TotalSeconds:F1}s across {chunkCount} chunks{excluded}{cacheNote}{memNote}{gameMemNote}{streamNote}).{truncNote}";
+            StatusMessage = $"Snapshot #{Snapshots.Count} {label} — {env.TotalClasses:N0} classes, {env.TotalInstances:N0} instances, {fieldValueCountForStatus:N0} field-values (captured in {sw.Elapsed.TotalSeconds:F1}s across {chunkCount} chunks{excluded}{genericNote}{cacheNote}{memNote}{gameMemNote}{streamNote}).{truncNote}";
             _logger.Write(Constants.LogCategoryView,
                 $"Snapshot: id={begin.SnapshotId} classes={env.TotalClasses} instances={env.TotalInstances} fieldValues={fieldValueCountForStatus} streamed={stream} elapsed={sw.Elapsed.TotalSeconds:F1}s excluded={begin.ExcludedSystemAssemblies} workingSet={wsEnd} workingSetDelta={wsEnd - _captureStartWorkingSet} gameWorkingSet={GameWorkingSet} gamePrivateUsage={GamePrivateUsage}");
             // Phase 30d telemetry — per-capture cost split (always one line) so a perf
