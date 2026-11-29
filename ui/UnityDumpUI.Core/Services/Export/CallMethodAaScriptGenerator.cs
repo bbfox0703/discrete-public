@@ -12,8 +12,8 @@
 //   {$lua}
 //   if syntaxcheck then return end
 //   if not _G.discrete_bridgeLoaded then
-//     print('[Discrete] Enable "Load Discrete Bridge" first')
-//     return
+//     _G.DISCRETE_HAD_ERROR = true
+//     error('[Discrete] Enable "Load Discrete Bridge" first')
 //   end
 //   local args = {
 //     argInt32(7),
@@ -30,11 +30,9 @@
 //   -- callMethod has no teardown — re-disable the entry to clear it from
 //   -- CE's "active scripts" view.
 //
-// Bridge-loaded guard: every generated [ENABLE] short-circuits if
-// _G.discrete_bridgeLoaded is false. Flag is set by the Phase 22c
-// bootstrap script. Scripts emitted here are useless without the bridge
-// (callUnityMethod / argInt32 / etc. live inside unity_invoke.lua), so
-// the early return + diagnostic print is the right failure mode.
+// Bridge-loaded guard: every generated [ENABLE] raises an error when
+// _G.discrete_bridgeLoaded is false (the bootstrap script sets it). error()
+// rather than print + return, because CE ticks an entry whose script returns.
 
 using System;
 using System.Collections.Generic;
@@ -165,7 +163,7 @@ public static class CallMethodAaScriptGenerator
 
     private static void AppendBridgeGuard(StringBuilder sb)
     {
-        // E-L2: error() makes CE reject enabling the entry when the bridge is
+        // error() makes CE reject enabling the entry when the bridge is
         // not loaded (print + return would tick the checkbox as enabled).
         sb.AppendLine("if not _G.discrete_bridgeLoaded then");
         sb.AppendLine("  _G.DISCRETE_HAD_ERROR = true");
@@ -198,16 +196,23 @@ public static class CallMethodAaScriptGenerator
         case "System.UInt16": return $"argUInt16({UInt(raw, ushort.MaxValue, a.TypeName)})";
         case "System.Int32":  return $"argInt32({Int(raw,  int.MinValue,    int.MaxValue,   a.TypeName)})";
         case "System.UInt32": return $"argUInt32({UInt(raw, uint.MaxValue,   a.TypeName)})";
+        // A decimal literal beyond Lua's signed 64-bit range does not keep its value
+        // (and -9223372036854775808 is one: Lua negates the positive literal), so
+        // those go as hex literals, which keep their bit pattern.
         case "System.Int64":
             if (!long.TryParse(raw, NumberStyles.Integer, inv, out long lv))
                 throw new ArgumentException(
                     $"Invalid System.Int64 argument value: '{raw}'", nameof(a));
-            return $"argInt64({lv.ToString(inv)})";
+            return lv == long.MinValue
+                ? $"argInt64(0x{lv.ToString("X", inv)})"
+                : $"argInt64({lv.ToString(inv)})";
         case "System.UInt64":
             if (!ulong.TryParse(raw, NumberStyles.Integer, inv, out ulong uv))
                 throw new ArgumentException(
                     $"Invalid System.UInt64 argument value: '{raw}'", nameof(a));
-            return $"argUInt64({uv.ToString(inv)})";
+            return uv > long.MaxValue
+                ? $"argUInt64(0x{uv.ToString("X", inv)})"
+                : $"argUInt64({uv.ToString(inv)})";
 
         case "System.Single":
             if (!double.TryParse(raw, NumberStyles.Float, inv, out double f))
@@ -248,7 +253,7 @@ public static class CallMethodAaScriptGenerator
     }
 
     /// <summary>
-    /// E-L3: Emit valid Lua numeric literals for non-finite IEEE-754 values
+    /// Emit valid Lua numeric literals for non-finite IEEE-754 values
     /// (<c>0/0</c>, <c>1/0</c>, <c>-1/0</c>) instead of bare <c>NaN</c> /
     /// <c>Infinity</c> identifiers (which evaluate to <c>nil</c> in Lua).
     /// </summary>
@@ -282,7 +287,7 @@ public static class CallMethodAaScriptGenerator
     /// <summary>
     /// Escape a string for embedding inside a Lua single-quoted literal
     /// (<c>'...'</c>). Conservative — backslash, single quote, CR, LF,
-    /// NUL (3-digit <c>\000</c> per E-L3 so adjacent digits don't merge into
+    /// NUL (3-digit <c>\000</c> so adjacent digits don't merge into
     /// <c>\012</c> etc.). Other bytes pass through.
     /// </summary>
     internal static string EscapeSq(string s)

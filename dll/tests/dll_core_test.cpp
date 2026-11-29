@@ -2576,6 +2576,27 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         }
     }
 
+    // callMethod float / double `value`: numbers and the non-finite tags only.
+    {
+        using Discrete::ExportHelpers::ParseCallFloatArg;
+        using nlohmann::json;
+        double d = 5.0;
+        CHECK(ParseCallFloatArg(json{{"value", 1.25}}, d) && d == 1.25);
+        CHECK(ParseCallFloatArg(json{{"value", -3}}, d) && d == -3.0);
+        CHECK(ParseCallFloatArg(json{{"value", "NaN"}}, d) && std::isnan(d));
+        CHECK(ParseCallFloatArg(json{{"value", "Infinity"}}, d) && std::isinf(d) && d > 0);
+        CHECK(ParseCallFloatArg(json{{"value", "-Infinity"}}, d) && std::isinf(d) && d < 0);
+
+        d = 5.0;
+        CHECK(!ParseCallFloatArg(json{{"type", "float"}}, d));     // missing
+        CHECK(!ParseCallFloatArg(json{{"value", nullptr}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", true}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", "1.5"}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", "inf"}}, d));
+        CHECK(!ParseCallFloatArg(json{{"value", json::array({1.0})}}, d));
+        CHECK(d == 5.0);                                           // refused: out untouched
+    }
+
     // 2. C-L5: UTF-8 -> first UTF-16 code unit (System.Char)
     {
         std::uint16_t ch = 0;

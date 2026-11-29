@@ -102,6 +102,11 @@ public class CallMethodAaScriptGeneratorTests
     [InlineData("System.Int32",   "-7",     "argInt32(-7)")]
     [InlineData("System.UInt32",  "4000000000", "argUInt32(4000000000)")]
     [InlineData("System.Int64",   "9000000000", "argInt64(9000000000)")]
+    [InlineData("System.Int64",   "9223372036854775807",  "argInt64(9223372036854775807)")]
+    [InlineData("System.Int64",   "-9223372036854775808", "argInt64(0x8000000000000000)")]
+    [InlineData("System.UInt64",  "9223372036854775807",  "argUInt64(9223372036854775807)")]
+    [InlineData("System.UInt64",  "9223372036854775808",  "argUInt64(0x8000000000000000)")]
+    [InlineData("System.UInt64",  "18446744073709551615", "argUInt64(0xFFFFFFFFFFFFFFFF)")]
     [InlineData("System.IntPtr",  "0xDEADBEEF", "argAddress('0xDEADBEEF')")]
     public void Build_PrimitiveArg_MapsToCorrectArgBuilder(string clrType, string raw, string expected)
     {

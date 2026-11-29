@@ -219,8 +219,9 @@ that the legacy parser is gone: `metadata_golden.py --record` it from the
 Rust build, then run `build.cmd cli` in a checkout of `5748299` (the last
 commit with the legacy parser) and pass its `metadata-cli-legacy.exe` to
 `metadata_golden.py --exe <path> <fixture>` — it must match every hash
-except the four `symbols*` ones and the string defaults in `dump-parser` and `type[...]`, which that build computes from the wrong
-method-pointer index (see [Fallback / removal](#fallback--removal)).
+except the four `symbols*` ones, which that build computes from the wrong
+method-pointer index (see [Fallback / removal](#fallback--removal)), and the
+string defaults in `dump-parser` and `type[...]`, which it misreads.
 
 How the port was checked before the harness ran: one writer, then five
 area reviewers (header, type definitions, fields/strings, methods/images,

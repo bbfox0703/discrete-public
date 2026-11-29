@@ -51,24 +51,27 @@ public static class CallArgFactory
     };
 
     /// <summary>
-    /// Unsigned integer arg up to <see cref="long.MaxValue"/>. Caller picks
-    /// the wire type tag (`byte` / `uint16` / `uint32` / `uint64`).
-    /// Values above <see cref="long.MaxValue"/> would need a UInt64 context
-    /// entry — no Unity API in the wild takes one as a useful argument.
+    /// Unsigned integer arg over the full UInt64 range. Caller picks the wire
+    /// type tag (`byte` / `uint16` / `uint32` / `uint64`).
     /// </summary>
     public static CallArgRequest UInt(string typeTag, ulong value) => new()
     {
         Type  = typeTag,
-        Value = JsonSerializer.SerializeToElement((long)value,
-            ProtocolJsonContext.Default.Int64),
+        Value = JsonSerializer.SerializeToElement(value,
+            ProtocolJsonContext.Default.UInt64),
     };
 
-    /// <summary>Wire `type: "float"` or `"double"`. Serialized as JSON number.</summary>
+    /// <summary>Wire `type: "float"` or `"double"`. Serialized as a JSON number;
+    /// NaN and the infinities, which JSON has no number for, go as the string
+    /// tags the DLL reads (docs/lua-invoke.md).</summary>
     public static CallArgRequest Float(string typeTag, double value) => new()
     {
         Type  = typeTag,
-        Value = JsonSerializer.SerializeToElement(value,
-            ProtocolJsonContext.Default.Double),
+        Value = double.IsFinite(value)
+            ? JsonSerializer.SerializeToElement(value, ProtocolJsonContext.Default.Double)
+            : JsonSerializer.SerializeToElement(
+                double.IsNaN(value) ? "NaN" : value > 0 ? "Infinity" : "-Infinity",
+                ProtocolJsonContext.Default.String),
     };
 
     /// <summary>UTF-8 string arg. Wire `type: "string"`.</summary>

@@ -7060,11 +7060,11 @@ void RegisterCoreHandlers() {
               else if (ty == "uint32" || ty == "uint")   { out.kind = CallArgKind::UInt32; out.u64 = a.value("value", std::uint64_t{0}); }
               else if (ty == "int64"  || ty == "long")   { out.kind = CallArgKind::Int64;  out.i64 = a.value("value", std::int64_t{0}); }
               else if (ty == "uint64" || ty == "ulong")  { out.kind = CallArgKind::UInt64; out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "float"  || ty == "single") { out.kind = CallArgKind::Float;
-                  if (a.contains("value") && a["value"].is_number()) out.f = a["value"].get<double>();
-              }
-              else if (ty == "double") { out.kind = CallArgKind::Double;
-                  if (a.contains("value") && a["value"].is_number()) out.f = a["value"].get<double>();
+              else if (ty == "float"  || ty == "single" || ty == "double") {
+                  out.kind = (ty == "double") ? CallArgKind::Double : CallArgKind::Float;
+                  if (!Discrete::ExportHelpers::ParseCallFloatArg(a, out.f)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a number"}};
+                  }
               }
               else if (ty == "char")   { out.kind = CallArgKind::Char;
                   if (a.contains("value")) {
@@ -10347,11 +10347,11 @@ void RegisterCoreHandlers() {
               else if (ty == "uint32" || ty == "uint")   { out.kind = CallArgKind::UInt32; out.u64 = a.value("value", std::uint64_t{0}); }
               else if (ty == "int64"  || ty == "long")   { out.kind = CallArgKind::Int64;  out.i64 = a.value("value", std::int64_t{0}); }
               else if (ty == "uint64" || ty == "ulong")  { out.kind = CallArgKind::UInt64; out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "float"  || ty == "single") { out.kind = CallArgKind::Float;
-                  if (a.contains("value") && a["value"].is_number()) out.f = a["value"].get<double>();
-              }
-              else if (ty == "double") { out.kind = CallArgKind::Double;
-                  if (a.contains("value") && a["value"].is_number()) out.f = a["value"].get<double>();
+              else if (ty == "float"  || ty == "single" || ty == "double") {
+                  out.kind = (ty == "double") ? CallArgKind::Double : CallArgKind::Float;
+                  if (!Discrete::ExportHelpers::ParseCallFloatArg(a, out.f)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a number"}};
+                  }
               }
               else if (ty == "char")   { out.kind = CallArgKind::Char;
                   if (a.contains("value")) {

@@ -429,7 +429,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
         {
             args.Add(new CallMethodArg
             {
-                TypeName  = p.TypeName,
+                TypeName  = WireTypeName(p),
                 ValueText = p.ValueText ?? string.Empty,
                 IsNull    = p.IsNull,
             });
@@ -487,6 +487,16 @@ public sealed partial class MethodCallViewModel : ObservableObject
     private bool CanSendToCeTable() => !IsBusy && _aobMaker is not null;
 
     /// <summary>
+    /// The CLR type a row's value is sent as. An enum parameter's TypeName is the
+    /// enum class, but the DLL expects its underlying integer type; every path that
+    /// turns a row into an argument must go through here.
+    /// </summary>
+    internal static string WireTypeName(MethodCallParamRow p)
+        => p.EditorKind == MethodCallEditorKind.Enum && !string.IsNullOrEmpty(p.EnumUnderlyingType)
+            ? p.EnumUnderlyingType!
+            : p.TypeName;
+
+    /// <summary>
     /// Convert a single param row's user input into a typed
     /// <see cref="CallArgRequest"/>. Returns false on parse failure with the
     /// reason in <paramref name="err"/>. The wire `type` tags map exactly
@@ -508,15 +518,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
 
         string raw = p.ValueText ?? string.Empty;
 
-        // Phase 19d-3: enum params carry the CLR enum class name (e.g.
-        // "UnityEngine.CameraType") as TypeName, but on the wire the DLL
-        // expects the underlying integer type tag (`int32` / `uint64` /
-        // etc.). When the enum-probe populated EnumUnderlyingType, dispatch
-        // through that instead so the call lands with the right shape.
-        string typeName = (p.EditorKind == MethodCallEditorKind.Enum &&
-                           !string.IsNullOrEmpty(p.EnumUnderlyingType))
-                            ? p.EnumUnderlyingType!
-                            : p.TypeName;
+        string typeName = WireTypeName(p);
 
         switch (typeName)
         {

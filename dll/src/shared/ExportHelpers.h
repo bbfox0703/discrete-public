@@ -534,6 +534,26 @@ inline bool CompareToJsonOperand(T v, const nlohmann::json& operand, int& cmp) n
     return ParseStrictJsonDouble(operand, w) && asDouble(w);
 }
 
+// `value` of a callMethod float / double argument. Takes a JSON number, or one
+// of the tags "NaN" / "Infinity" / "-Infinity" for the values JSON has no number
+// form for. A missing or any other value is refused: the invoker must never run
+// with a 0.0 the caller did not send.
+inline bool ParseCallFloatArg(const nlohmann::json& arg, double& out) {
+    const auto it = arg.find("value");
+    if (it == arg.end()) return false;
+    if (it->is_number()) {
+        out = it->get<double>();
+        return true;
+    }
+    if (!it->is_string()) return false;
+    const std::string& s = it->get_ref<const std::string&>();
+    if (s == "NaN")            out = std::numeric_limits<double>::quiet_NaN();
+    else if (s == "Infinity")  out = std::numeric_limits<double>::infinity();
+    else if (s == "-Infinity") out = -std::numeric_limits<double>::infinity();
+    else return false;
+    return true;
+}
+
 // Exact snapshot array-element layout resolution: no guessed pointer stride for
 // struct/enum arrays, so the reference capturers never run on value-type slot
 // bytes.
