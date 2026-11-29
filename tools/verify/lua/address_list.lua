@@ -290,6 +290,7 @@ for what, other in pairs({
   ["a hook at the symbol"]     = { "[ENABLE]\n" .. SYM .. "+3:\njmp newmem\n[DISABLE]\n" },
   ["an entry that removes it"] = { "[ENABLE]\n[DISABLE]\nunregistersymbol(" .. SYM .. ")\n" },
   ["a similar symbol"]         = { "[ENABLE]\nregistersymbol(" .. SYM .. "_2)\n[DISABLE]\n" },
+  ["another verb"]             = { "[ENABLE]\nsymbolregister(" .. SYM .. ")\n[DISABLE]\n" },
   ["a value"]                  = { "registersymbol(" .. SYM .. ")", { type = 2 } },
 }) do
   fresh()
@@ -305,6 +306,52 @@ r2 = newRecord("[ENABLE]\nREGISTERSYMBOL( " .. SYM:upper() .. " )\n[DISABLE]\n")
 state[r2].active = true
 tick(r1); untick(r1)
 check(has(), "case and spaces do not matter")
+
+-- What an entry may look like, and what is found in it.
+for what, other in pairs({
+  ["a list"]               = "[ENABLE]\nregistersymbol(a, b\t" .. SYM .. " c)\n[DISABLE]\n",
+  ["a nested call"]        = "[ENABLE]\n{$lua}\nprint(registerSymbol('" .. SYM .. "', 1, true))\n[DISABLE]\n",
+  ["a call in a call"]     = "[ENABLE]\n{$lua}\nif ok(registerSymbol(\"" .. SYM .. "\", 1)) then end\n[DISABLE]\n",
+  ["a member"]             = "[ENABLE]\n{$lua}\nmy.mono_registerSymbolEx( '" .. SYM .. "', '', '(' )\n[DISABLE]\n",
+  ["a second registration"] = "[ENABLE]\nregistersymbol(x)\nregistersymbol(" .. SYM .. ")\n[DISABLE]\n",
+}) do
+  fresh()
+  r1 = newRecord(kinds.aob)
+  r2 = newRecord(other)
+  state[r2].active = true
+  tick(r1); untick(r1)
+  check(has(), what .. " holds it")
+end
+
+-- The untick runs on CE's GUI thread: whatever the other entries hold, it is quick. The
+-- mildest comes first, so that a scan that is not linear fails here and does not hang.
+local K = 1024
+for _, case in ipairs({
+  { "a long word", "register symbol " .. ("a"):rep(24 * K) },
+  { "a long word of the verb", ("register"):rep(3 * K) },
+  { "verb and noun repeated", ("registersymbol"):rep(2 * K) },
+  { "hex", "registersymbol" .. ("0123456789abcdef"):rep(2 * K) },
+  { "blanks", "registersymbol" .. (" "):rep(24 * K) },
+  { "words and blanks", ("register symbol  "):rep(2 * K) },
+  { "open brackets", ("registersymbol("):rep(2 * K) },
+  { "lists", ("registersymbol(a, b, c "):rep(1 * K) },
+  { "quotes", ("registersymbol('"):rep(2 * K) },
+  { "a long list", "registersymbol(" .. ("ab, "):rep(6 * K) },
+  { "without the symbol", false },
+}) do
+  local what, filler = table.unpack(case)
+  fresh()
+  r1 = newRecord(kinds.aob)
+  for _ = 1, 3 do
+    r2 = newRecord(filler and filler .. "\n" .. SYM or ("registersymbol"):rep(2 * K))
+    state[r2].active = true
+  end
+  tick(r1)
+  local began = os.clock()
+  untick(r1)
+  local took = os.clock() - began
+  check(took < 0.5, string.format("%s: three entries of 24 KB take %.2f s", what, took))
+end
 
 -- A registration that fails undoes its own, not another entry's.
 fresh()

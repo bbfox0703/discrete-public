@@ -12,7 +12,8 @@ public sealed partial class GamePickerViewModel : ObservableObject
     public GamePickerViewModel(IReadOnlyList<PipeTarget> targets)
     {
         Games = targets.Select(t => new GamePickerRow(t)).ToList();
-        Selected = Games.FirstOrDefault();
+        // One entry needs no decision; among several, none is taken for the user.
+        Selected = Games.Count == 1 ? Games[0] : null;
     }
 
     public IReadOnlyList<GamePickerRow> Games { get; }

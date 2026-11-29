@@ -128,7 +128,9 @@ public static class AaLuaLoader
     /// entry counts as a holder when its script calls anything named
     /// <c>…register…symbol…</c> with the symbol first, the assembler's
     /// <c>registersymbol(a b)</c> included, so entries of older tables and hand-written
-    /// ones count as well.
+    /// ones count as well. The scan is linear in the script whatever it holds (the word
+    /// is anchored at its start, so a long run of word characters is walked once), because
+    /// it runs on CE's GUI thread.
     /// </summary>
     /// <param name="sb">Target builder: a {$lua} block where <c>memrec</c> is in scope.</param>
     /// <param name="symbolLiterals">The symbols, already escaped for a single-quoted
@@ -137,21 +139,7 @@ public static class AaLuaLoader
     {
         sb.AppendLine("do");
         sb.AppendLine("  -- A symbol that another ticked entry registers too stays.");
-        sb.AppendLine("  local held = {}");
-        sb.AppendLine("  pcall(synchronize, function()");
-        sb.AppendLine("    local list, own = getAddressList(), memrec and memrec.ID");
-        sb.AppendLine("    for i = 0, list.Count - 1 do");
-        sb.AppendLine("      local r = list.getMemoryRecord(i)");
-        sb.AppendLine("      if r.Type == vtAutoAssembler and r.Active and r.ID ~= own then");
-        sb.AppendLine("        for call, args in r.Script:lower():gmatch('([%w_]*register[%w_]*symbol[%w_]*)%s*%(%s*[\"\\']?([%w_,%s]*)') do");
-        sb.AppendLine("          if not call:find('unregister', 1, true) then");
-        sb.AppendLine("            for name in args:gmatch('[%w_]+') do held[name] = true end");
-        sb.AppendLine("          end");
-        sb.AppendLine("        end");
-        sb.AppendLine("      end");
-        sb.AppendLine("    end");
-        sb.AppendLine("  end)");
-        sb.Append("  for _, name in ipairs({ ");
+        sb.Append("  local names, held = { ");
         bool first = true;
         foreach (string s in symbolLiterals)
         {
@@ -159,7 +147,30 @@ public static class AaLuaLoader
             sb.Append('\'').Append(s).Append('\'');
             first = false;
         }
-        sb.AppendLine(" }) do");
+        sb.AppendLine(" }, {}");
+        sb.AppendLine("  pcall(synchronize, function()");
+        sb.AppendLine("    local list, own = getAddressList(), memrec and memrec.ID");
+        sb.AppendLine("    local function names_one(text)");
+        sb.AppendLine("      for _, name in ipairs(names) do");
+        sb.AppendLine("        if text:find(name:lower(), 1, true) then return true end");
+        sb.AppendLine("      end");
+        sb.AppendLine("      return false");
+        sb.AppendLine("    end");
+        sb.AppendLine("    for i = 0, list.Count - 1 do");
+        sb.AppendLine("      local r = list.getMemoryRecord(i)");
+        sb.AppendLine("      local text = r.Type == vtAutoAssembler and r.Active and r.ID ~= own and r.Script:lower() or ''");
+        sb.AppendLine("      if names_one(text) and text:find('register', 1, true) and text:find('symbol', 1, true) then");
+        sb.AppendLine("        for call, at in text:gmatch('%f[%w_]([%w_]+)%s*%(()') do");
+        sb.AppendLine("          local verb = call:find('register', 1, true)");
+        sb.AppendLine("          if verb and call:find('symbol', verb, true) and not call:find('unregister', 1, true) then");
+        sb.AppendLine("            local args = text:match('^%s*[\"\\']?([%w_,%s]*)', at)");
+        sb.AppendLine("            for name in args:gmatch('[%w_]+') do held[name] = true end");
+        sb.AppendLine("          end");
+        sb.AppendLine("        end");
+        sb.AppendLine("      end");
+        sb.AppendLine("    end");
+        sb.AppendLine("  end)");
+        sb.AppendLine("  for _, name in ipairs(names) do");
         sb.AppendLine("    if not held[name:lower()] then pcall(unregisterSymbol, name) end");
         sb.AppendLine("  end");
         sb.AppendLine("end");

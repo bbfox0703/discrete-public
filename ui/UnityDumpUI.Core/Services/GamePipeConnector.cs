@@ -39,8 +39,8 @@ public sealed class GamePipeConnector
     public TimeSpan FindTimeout { get; init; } = TimeSpan.FromSeconds(3);
     /// <summary>How long one attempt waits for a pipe to appear and have room.</summary>
     public int ConnectTimeoutMs { get; init; } = 3000;
-    /// <summary>The wait for the first answer. A client is connected before the DLL has a
-    /// slot for it, so without a limit a full DLL would be waited for indefinitely.</summary>
+    /// <summary>The wait for the first answer on each connection. A game that is suspended
+    /// takes a connection and never answers.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
     /// <summary>Retries cover a proxy DLL that looks for the engine for up to 5 s before it
     /// loads the backend, and a pipe of a process on its way out that still takes
@@ -223,6 +223,7 @@ public sealed class GamePipeConnector
             try
             {
                 hs = await _backend.HandshakeAsync(HandshakeTimeout, ct).ConfigureAwait(false);
+                await _backend.PingBulkAsync(HandshakeTimeout, ct).ConfigureAwait(false);
             }
             catch (PipeDisconnectedException ex) when (ex.InnerException is OperationCanceledException)
             {

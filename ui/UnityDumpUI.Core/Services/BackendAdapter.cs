@@ -105,6 +105,10 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         }
     }
 
+    /// <summary>The longest <see cref="CancelScanAsync"/> waits for the answer on a
+    /// connection of its own.</summary>
+    internal TimeSpan CancelReadTimeout { get; init; } = TimeSpan.FromSeconds(3);
+
     /// <summary>Connected only when BOTH connections are up (a half-open
     /// state can't serve the full command surface).</summary>
     public bool IsConnected
@@ -225,6 +229,26 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
             ProtocolJsonContext.Default.RpcEnvelopePingResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         return env.Result?.Pong == true;
+    }
+
+    /// <summary>
+    /// Proves that the second connection is served, not only open. A handshake goes over
+    /// the interactive connection and says nothing about the other one.
+    /// </summary>
+    public async Task PingBulkAsync(TimeSpan readTimeout, CancellationToken ct)
+    {
+        if (ReferenceEquals(_bulk, _pipe)) return;
+        RpcEnvelope<PingResult> env;
+        try
+        {
+            env = await _bulk.SendAsync(PipeCommands.Ping, null,
+                ProtocolJsonContext.Default.RpcEnvelopePingResult, ct, readTimeout).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new PipeDisconnectedException(ex.Message, ex);
+        }
+        ThrowIfError(env.Error);
     }
 
     /// <summary>
@@ -1201,7 +1225,7 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
             await cancelPipe.ConnectAsync(2000, ct).ConfigureAwait(false);
             await cancelPipe.SendAsync(
                 PipeCommands.CancelScan, null,
-                ProtocolJsonContext.Default.RpcEnvelopeCancelScanResult, ct).ConfigureAwait(false);
+                ProtocolJsonContext.Default.RpcEnvelopeCancelScanResult, ct, CancelReadTimeout).ConfigureAwait(false);
         }
         catch { /* best-effort: the scan will still time out / disconnect-abort */ }
     }

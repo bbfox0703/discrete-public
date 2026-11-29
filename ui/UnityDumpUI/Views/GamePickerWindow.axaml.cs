@@ -40,12 +40,13 @@ public partial class GamePickerWindow : Window
 
     private void OnCancelClicked(object? sender, RoutedEventArgs e) => Close(null);
 
-    private void OnAcceptClicked(object? sender, RoutedEventArgs e) => Accept();
-
-    private void OnGameRowDoubleTapped(object? sender, TappedEventArgs e) => Accept();
-
-    private void Accept()
+    private void OnAcceptClicked(object? sender, RoutedEventArgs e)
     {
         if (DataContext is GamePickerViewModel { Selected: { } row }) Close(row.Target);
+    }
+
+    private void OnGameRowDoubleTapped(object? sender, TappedEventArgs e)
+    {
+        if (DataGridHit.Row<GamePickerRow>(e.Source) is { } row) Close(row.Target);
     }
 }

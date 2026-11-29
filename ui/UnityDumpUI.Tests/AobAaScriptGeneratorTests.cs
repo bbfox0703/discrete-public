@@ -82,7 +82,7 @@ public class AobAaScriptGeneratorTests
         int guard = enable.IndexOf("if _G.discrete_bridgeLoaded ~= true and _G.discrete_bridgeLoaded ~= getOpenedProcessID() then", StringComparison.Ordinal);
         int call  = enable.IndexOf("registered = registerMethodSymbol('Mathf_Abs_int32'", StringComparison.Ordinal);
         int fail  = enable.IndexOf("if not registered then", StringComparison.Ordinal);
-        int undo  = enable.IndexOf("ipairs({ 'Mathf_Abs_int32' })", StringComparison.Ordinal);
+        int undo  = enable.IndexOf("local names, held = { 'Mathf_Abs_int32' }, {}", StringComparison.Ordinal);
         int err   = enable.IndexOf("error('[Discrete] a symbol could not be registered", StringComparison.Ordinal);
         int defer = enable.IndexOf("runAfterAsm(function()", StringComparison.Ordinal);
         Assert.True(guard >= 0 && guard < call && call < fail && fail < undo && undo < err && err < defer, s);
@@ -139,7 +139,7 @@ public class AobAaScriptGeneratorTests
         Assert.Contains("[DISABLE]", s);
         int disableIdx = s.IndexOf("[DISABLE]", StringComparison.Ordinal);
         string disableBlock = s.Substring(disableIdx);
-        Assert.Contains("ipairs({ 'Mathf_Abs_int32' })", disableBlock);
+        Assert.Contains("local names, held = { 'Mathf_Abs_int32' }, {}", disableBlock);
         Assert.Contains("pcall(unregisterSymbol, name)", disableBlock);
         // The {$asm} directive removes a symbol whoever else has it.
         Assert.DoesNotContain("unregistersymbol(", disableBlock);
@@ -302,7 +302,7 @@ public class AobAaScriptGeneratorTests
         Assert.Contains("getAddressSafe(\"Mathf_Abs_int32_aob\")", s);
         Assert.Contains("registerSymbol(\"Mathf_Abs_int32\", b + 5, true)", s);
         // DISABLE tears down both the entry symbol and the anchor.
-        Assert.Contains("ipairs({ 'Mathf_Abs_int32', 'Mathf_Abs_int32_aob' })", s);
+        Assert.Contains("local names, held = { 'Mathf_Abs_int32', 'Mathf_Abs_int32_aob' }, {}", s);
         Assert.DoesNotContain("unregistersymbol(", s);
     }
 

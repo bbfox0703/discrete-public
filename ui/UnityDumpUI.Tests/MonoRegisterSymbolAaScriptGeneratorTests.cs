@@ -64,7 +64,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
         int c1   = enable.IndexOf("registered = _G.discrete_mono_registerSymbolEx('Mathf_Abs_int32'", StringComparison.Ordinal);
         int c2   = enable.IndexOf("registered = _G.discrete_mono_registerSymbolEx('Mathf_Abs_single'", StringComparison.Ordinal);
         int fail = enable.IndexOf("if not registered then", StringComparison.Ordinal);
-        int un   = enable.IndexOf("ipairs({ 'Mathf_Abs_int32', 'Mathf_Abs_single' })", StringComparison.Ordinal);
+        int un   = enable.IndexOf("local names, held = { 'Mathf_Abs_int32', 'Mathf_Abs_single' }, {}", StringComparison.Ordinal);
         int flag = enable.IndexOf("_G.DISCRETE_HAD_ERROR = true", fail, StringComparison.Ordinal);
         int err  = enable.IndexOf("error(", flag, StringComparison.Ordinal);
         int tail = enable.IndexOf("getLuaEngine()", StringComparison.Ordinal);
@@ -188,7 +188,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
             "_G.discrete_mono_registerSymbolEx('ItemBundle_AddItems_ItemBundle', '', 'ItemBundle', 'AddItems', { 'ItemBundle' })",
             s);
 
-        Assert.Contains("ipairs({ 'ItemBundle_AddItems_uint_uint', 'ItemBundle_AddItems_ItemBundle' })", s);
+        Assert.Contains("local names, held = { 'ItemBundle_AddItems_uint_uint', 'ItemBundle_AddItems_ItemBundle' }, {}", s);
     }
 
     [Fact]
@@ -276,7 +276,7 @@ public class MonoRegisterSymbolAaScriptGeneratorTests
         string s = MonoRegisterSymbolAaScriptGenerator.Build(new[] { ov1, ov2 });
 
         string disable = s.Substring(s.IndexOf("[DISABLE]", StringComparison.Ordinal));
-        Assert.Contains("ipairs({ 'Mathf_Abs_int32', 'Mathf_Abs_float' })", disable);
+        Assert.Contains("local names, held = { 'Mathf_Abs_int32', 'Mathf_Abs_float' }, {}", disable);
         Assert.Contains("pcall(unregisterSymbol, name)", disable);
     }
 

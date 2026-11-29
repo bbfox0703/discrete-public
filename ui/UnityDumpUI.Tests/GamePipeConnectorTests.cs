@@ -15,6 +15,7 @@ using UnityDumpUI.Core.Platform;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Platform;
 using UnityDumpUI.ViewModels;
+using UnityDumpUI.Views;
 using Xunit;
 
 namespace UnityDumpUI.Tests;
@@ -129,7 +130,6 @@ public class GamePipeConnectorTests
         Assert.Null(await Connector(found).FindTargetAsync(false, null, ct));
 
         var rowsVm = new GamePickerViewModel(shown!);
-        Assert.True(rowsVm.HasSelection);
         Assert.Equal(new[] { "10", "20", "—" }, rowsVm.Games.Select(g => g.PidLabel));
         Assert.Contains("older DLL", rowsVm.Games[2].Game, StringComparison.Ordinal);
     }
@@ -290,6 +290,85 @@ public class GamePipeConnectorTests
         Assert.False(rig.Backend.IsConnected);
     }
 
+    [Fact]
+    public async Task AConnectionThatIsNeverServed_IsNotCalledConnected()
+    {
+        // The handshake goes over the first connection; the second one is only open.
+        await using var game = new FakeGame(PipeTargets.NameFor(OwnPid), (uint)OwnPid) { MuteFrom = 2 };
+        await using var rig = new Rig(new FakeDiscovery { Games = { [OwnPid] = "Own.exe" } });
+        var ex = await Assert.ThrowsAsync<PipeConnectException>(
+            () => rig.Connector.ConnectAsync(PipeTarget.ForProcess(OwnPid, "Own.exe"), null, TestContext.Current.CancellationToken));
+        Assert.Contains("does not answer", ex.Message, StringComparison.Ordinal);
+        Assert.False(rig.Backend.IsConnected);
+        Assert.Null(rig.Connector.ConnectedGame);
+    }
+
+    [Fact]
+    public async Task CancelOnAConnectionOfItsOwn_DoesNotWaitForEver()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string name = LegacyName();
+        await using var game = new FakeGame(name, (uint)OwnPid) { Mute = true };
+        await using var client = new PipeClient(name);
+        var backend = new BackendAdapter(client) { CancelReadTimeout = TimeSpan.FromMilliseconds(300) };
+        await backend.CancelScanAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+        Assert.Equal(1, game.Connections);
+    }
+
+    [Fact]
+    public void AmongSeveralGames_NoneIsPreselected()
+    {
+        var one = new GamePickerViewModel(new[] { PipeTarget.ForProcess(1, "A.exe") });
+        Assert.Equal(1, one.Selected?.Pid);
+        var two = new GamePickerViewModel(new[] { PipeTarget.ForProcess(1, "A.exe"), PipeTarget.ForProcess(2, "B.exe") });
+        Assert.False(two.HasSelection);
+    }
+
+    [Fact]
+    public void ADoubleClickCountsOnlyOnARow()
+    {
+        var row = new GamePickerRow(PipeTarget.ForProcess(1, "A.exe"));
+        Assert.Same(row, DataGridHit.Row<GamePickerRow>(new Avalonia.Controls.DataGridRow { DataContext = row }));
+        // A header, the empty area: controls that know the row only as data.
+        Assert.Null(DataGridHit.Row<GamePickerRow>(new Avalonia.Controls.Border { DataContext = row }));
+        Assert.Null(DataGridHit.Row<GamePickerRow>(new Avalonia.Controls.DataGridRow { DataContext = "something else" }));
+        Assert.Null(DataGridHit.Row<GamePickerRow>(null));
+    }
+
+    [Fact]
+    public void TheConnectCommands_FollowTheConnection()
+    {
+        // Without the constructor, which probes pipes and starts a log.
+        var vm = (MainWindowViewModel)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(MainWindowViewModel));
+        var commands = new Dictionary<string, System.Windows.Input.ICommand>
+        {
+            ["connect"] = vm.ConnectCommand, ["choose"] = vm.ChooseGameCommand, ["inject"] = vm.InjectAndConnectCommand,
+        };
+        // A button reads CanExecute only when it is told to.
+        var shown = commands.ToDictionary(c => c.Key, c => c.Value.CanExecute(null));
+        foreach ((string key, System.Windows.Input.ICommand command) in commands)
+            command.CanExecuteChanged += (_, _) => shown[key] = command.CanExecute(null);
+        void Expect(bool enabled, string when)
+        {
+            foreach (string key in commands.Keys) Assert.True(shown[key] == enabled, $"{key} {when}");
+        }
+        Expect(true, "at the start");
+        for (int round = 0; round < 2; ++round)
+        {
+            vm.IsBusy = true;
+            Expect(false, "while connecting");
+            vm.IsConnected = true;
+            vm.IsBusy = false;
+            Expect(false, "while connected");
+            vm.IsConnected = false;
+            Expect(true, "after a disconnect");
+        }
+        vm.IsBusy = true;
+        vm.ConnectionStatus = "Error";
+        vm.IsBusy = false;
+        Expect(true, "after a failed connect");
+    }
+
     // ---- fakes ----------------------------------------------------------------
 
     private static string LegacyName() => $"DiscreteUITest_legacy_{Guid.NewGuid():N}";
@@ -373,6 +452,8 @@ public class GamePipeConnectorTests
         /// <summary>Connections to drop before any is served.</summary>
         public int HangUps { get; set; }
         public bool Mute { get; init; }
+        /// <summary>The first connection that gets no answers.</summary>
+        public int MuteFrom { get; init; } = int.MaxValue;
 
         private async Task AcceptAsync()
         {
@@ -384,20 +465,20 @@ public class GamePipeConnectorTests
                         NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                     try { await server.WaitForConnectionAsync(_stop.Token).ConfigureAwait(false); }
                     catch { await server.DisposeAsync().ConfigureAwait(false); throw; }
-                    Interlocked.Increment(ref _connections);
+                    int number = Interlocked.Increment(ref _connections);
                     if (HangUps > 0)
                     {
                         HangUps--;
                         await server.DisposeAsync().ConfigureAwait(false);
                         continue;
                     }
-                    lock (_clients) _clients.Add(ServeAsync(server));
+                    lock (_clients) _clients.Add(ServeAsync(server, Mute || number >= MuteFrom));
                 }
             }
             catch (OperationCanceledException) { }
         }
 
-        private async Task ServeAsync(NamedPipeServerStream server)
+        private async Task ServeAsync(NamedPipeServerStream server, bool mute)
         {
             await using (server)
             {
@@ -406,7 +487,7 @@ public class GamePipeConnectorTests
                     using var reader = new StreamReader(server, Encoding.UTF8, false, 4096, leaveOpen: true);
                     while (await reader.ReadLineAsync(_stop.Token).ConfigureAwait(false) is { } line)
                     {
-                        if (Mute) continue;
+                        if (mute) continue;
                         byte[] answer = Encoding.UTF8.GetBytes(TeleportFakePipe.WrapEnvelope(line, _result) + "\n");
                         await server.WriteAsync(answer, _stop.Token).ConfigureAwait(false);
                     }
