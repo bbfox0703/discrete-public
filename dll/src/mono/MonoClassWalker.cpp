@@ -1,6 +1,7 @@
 // MonoClassWalker.cpp — implementation.
 
 #include "MonoClassWalker.h"
+#include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
 #include "../shared/Logger.h"
@@ -342,6 +343,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     if (!KlassLooksValid_Attached(klass)) return result;
 
     DescribeClass(klass, 0, result.info.self);
+    const bool maybeOpenGeneric = result.info.self.name.find('`') != std::string::npos;
 
     if (r.class_get_parent != nullptr) {
         if (MonoClass* parent = SehParent(r.class_get_parent, klass)) {
@@ -394,6 +396,14 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
                     // decode-site gate excludes them (they decode to a scalar
                     // value, never a bare pointer).
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
+
+                    // A generic definition has no layout to ask for, and its name does not
+                    // tell it from an instantiation.
+                    if (fe.isValueType && !maybeOpenGeneric && (fe.flags & 0x10u) == 0
+                        && r.class_value_size != nullptr) {
+                        fe.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+                            SehClassValueSize(r.class_value_size, fc));
+                    }
 
                     // For 1D array fields (`T[]`), resolve element class metadata
                     // once here so snapshot array walks know the exact stride +
@@ -450,6 +460,13 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
         if (SehVTable(r.class_vtable, domain, klass) != nullptr) {
             collectFields();
         }
+    }
+
+    if (!maybeOpenGeneric && !result.info.fields.empty()
+        && r.class_is_valuetype != nullptr && r.class_value_size != nullptr
+        && SehClassIsValueType(r.class_is_valuetype, klass) != 0) {
+        result.info.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+            SehClassValueSize(r.class_value_size, klass));
     }
 
     if (r.class_get_methods != nullptr) {

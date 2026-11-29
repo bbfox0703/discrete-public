@@ -160,7 +160,8 @@ Il2CppClass* SehClassFromTypeProbe(fn_class_from_il2cpp_type fn, const Il2CppTyp
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehIsValueTypeProbe(fn_class_is_valuetype fn, Il2CppClass* k) {
-    __try { return fn(k); }
+    // The export returns a C++ bool: only its low byte is defined.
+    __try { return fn(k) & 0xFF; }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 int SehValueSizeProbe(fn_class_value_size fn, Il2CppClass* k) {

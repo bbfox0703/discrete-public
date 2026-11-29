@@ -30,6 +30,8 @@ struct FieldEntry {
     // For enum fields: the underlying integer type name (e.g.
     // "System.Int32"). Empty when isEnum=false or detection failed.
     std::string   underlyingTypeName;
+    // Inline size of a value-type instance field, enums included. 0 = not known.
+    std::size_t   valueSize          = 0;
     // For an inline value-type STRUCT field (isValueType && !isEnum, not a
     // primitive), the field's runtime class, captured during ReadClassInfo so the
     // snapshot / walkInstance decode can recurse into its members WITHOUT
@@ -57,6 +59,7 @@ struct MethodEntry {
 struct ClassInfo {
     ClassEntry               self;
     ClassEntry               parent;       // empty if no parent
+    std::size_t              valueSize = 0;  // inline size of a value type; 0 = not one, or not known
     std::vector<FieldEntry>  fields;
     std::vector<MethodEntry> methods;
 };

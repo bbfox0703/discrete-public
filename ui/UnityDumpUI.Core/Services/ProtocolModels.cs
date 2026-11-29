@@ -167,6 +167,9 @@ public sealed class GetClassInfoResult
     [JsonPropertyName("parent")]    public ClassRef?               Parent    { get; set; }
     [JsonPropertyName("fields")]    public List<FieldEntry>?       Fields    { get; set; }
     [JsonPropertyName("methods")]   public List<MethodEntry>?      Methods   { get; set; }
+    /// <summary>Inline size of a value type as the runtime reports it; null when it
+    /// is not one, or not known.</summary>
+    [JsonPropertyName("value_size")] public int?                   ValueSize { get; set; }
     [JsonPropertyName("error")]     public string?                 Error     { get; set; }
 }
 
@@ -184,6 +187,13 @@ public sealed class FieldEntry
     public int Offset { get; set; }
     [JsonPropertyName("flags")]  public uint    Flags  { get; set; }
     [JsonPropertyName("static")] public bool    Static { get; set; }
+
+    // The runtime's own answer about an instance field's type, sent where the type
+    // name does not give it. Absent = false / not known.
+    [JsonPropertyName("is_enum")]         public bool    IsEnum         { get; set; }
+    [JsonPropertyName("is_value_type")]   public bool    IsValueType    { get; set; }
+    [JsonPropertyName("underlying_type")] public string? UnderlyingType { get; set; }
+    [JsonPropertyName("value_size")]      public int?    ValueSize      { get; set; }
 }
 
 public sealed class MethodEntry
@@ -267,6 +277,8 @@ public sealed class WalkedField
     [JsonPropertyName("is_enum")]         public bool    IsEnum         { get; set; }
     [JsonPropertyName("is_value_type")]   public bool    IsValueType    { get; set; }
     [JsonPropertyName("underlying_type")] public string? UnderlyingType { get; set; }
+    /// <summary>Inline size of a value-type field; null when not known.</summary>
+    [JsonPropertyName("value_size")]      public int?    ValueSize      { get; set; }
 
     // Dictionary<K,V> walk: the DLL emits key→value pairs as embedded child
     // <see cref="Fields"/> (each named "[key]" with its value decode merged) and
@@ -681,6 +693,8 @@ public sealed class DumpedClassRow
     [JsonPropertyName("parent")]    public ClassRef?               Parent    { get; set; }
     [JsonPropertyName("fields")]    public List<FieldEntry>?       Fields    { get; set; }
     [JsonPropertyName("methods")]   public List<MethodEntry>?      Methods   { get; set; }
+    /// <summary>See <see cref="GetClassInfoResult.ValueSize"/>.</summary>
+    [JsonPropertyName("value_size")] public int?                   ValueSize { get; set; }
     /// <summary>When set, this row failed server-side (e.g. ReadClassInfo
     /// returned !ok). Fields / Methods are then empty. UI consumers treat
     /// this the same as a null getClassInfo result — emit a `// SKIPPED`

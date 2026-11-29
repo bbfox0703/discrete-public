@@ -107,6 +107,33 @@ void Test_CH1_NormalizeFieldOffset() {
 // ============================================================================
 // walkArray element layout (reference types never take class_value_size)
 // ============================================================================
+void Test_FieldShape() {
+    using Discrete::ExportHelpers::AddFieldShape;
+    using Discrete::ExportHelpers::PlausibleValueSize;
+    struct Field {
+        std::string typeName, underlyingTypeName;
+        std::uint32_t flags = 0;
+        bool isEnum = false, isValueType = false;
+        std::size_t valueSize = 0;
+    };
+    auto shape = [](Field f) { nlohmann::json j = nlohmann::json::object(); AddFieldShape(j, f); return j; };
+
+    CHECK(shape({"UnityEngine.KeyCode", "System.Int32", 0, true, true, 4}) ==
+          (nlohmann::json{{"is_enum", true}, {"is_value_type", true}, {"underlying_type", "System.Int32"}, {"value_size", 4}}));
+    CHECK(shape({"Game.Packed", "", 0, false, true, 5}) ==
+          (nlohmann::json{{"is_value_type", true}, {"value_size", 5}}));
+    CHECK(shape({"Game.Open", "", 0, false, true, 0}) == (nlohmann::json{{"is_value_type", true}}));
+    CHECK(shape({"UnityEngine.Transform", "", 0, false, false, 0}).empty());   // a reference
+    CHECK(shape({"System.Int32", "", 0, false, true, 4}).empty());             // its name says it
+    CHECK(shape({"Game.Kind", "System.Int32", 0x10, true, true, 4}).empty());  // an enum constant
+
+    CHECK(PlausibleValueSize(0) == 0);
+    CHECK(PlausibleValueSize(-16) == 0);
+    CHECK(PlausibleValueSize(1) == 1);
+    CHECK(PlausibleValueSize(1 << 20) == (std::size_t{1} << 20));
+    CHECK(PlausibleValueSize((1 << 20) + 1) == 0);
+}
+
 void Test_CH2_ResolveArrayElementLayout() {
     using Discrete::ExportHelpers::ResolveArrayElementLayout;
 
@@ -3207,6 +3234,7 @@ int main(int argc, char** argv) {
     if (argc == 2) return RunPipeServerChildMode(argv[1]);
 
     Test_CH1_NormalizeFieldOffset();
+    Test_FieldShape();
     Test_CH2_ResolveArrayElementLayout();
     Test_CH3_Il2CppFieldDefaultDecoder();
     Test_RpcNumericOperands();

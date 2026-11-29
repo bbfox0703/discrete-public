@@ -1,6 +1,7 @@
 // IL2CPPClassWalker.cpp — implementation.
 
 #include "IL2CPPClassWalker.h"
+#include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
 #include "../shared/Logger.h"
@@ -156,7 +157,8 @@ Il2CppClass* SehClassFromIl2CppType(fn_class_from_il2cpp_type fn, const Il2CppTy
     __try { return fn(t); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 int SehClassIsValueType(fn_class_is_valuetype fn, Il2CppClass* k) {
-    __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+    // The export returns a C++ bool: only its low byte is defined.
+    __try { return fn(k) & 0xFF; } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
 }
 int SehClassValueSize(fn_class_value_size fn, Il2CppClass* k) {
     __try { std::uint32_t align = 0; return fn(k, &align); }
@@ -256,9 +258,8 @@ std::string ClassNamespace(Il2CppClass* klass) {
 
 bool ClassIsValueType(Il2CppClass* klass) {
     const auto& r = GetResolver();
-    // The export returns a C++ bool: only its low byte is defined.
     return klass != nullptr && r.class_is_valuetype != nullptr &&
-           (SehClassIsValueType(r.class_is_valuetype, klass) & 0xFF) != 0;
+           SehClassIsValueType(r.class_is_valuetype, klass) != 0;
 }
 
 bool ProbeKlassValid(Il2CppClass* klass) {
@@ -417,6 +418,7 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
     if (!KlassLooksValid_Attached(klass)) return result;
 
     DescribeClass(klass, result.info.self);
+    const bool maybeOpenGeneric = result.info.self.name.find('`') != std::string::npos;
     if (r.class_get_parent != nullptr) {
         if (Il2CppClass* p = SehParent(r.class_get_parent, klass)) {
             DescribeClass(p, result.info.parent);
@@ -481,6 +483,14 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
                     // enums don't keep a class.
                     if (fe.isValueType && !fe.isEnum) fe.valueTypeClass = fc;
 
+                    // A generic definition has no layout to ask for, and its name does not
+                    // tell it from an instantiation.
+                    if (fe.isValueType && !maybeOpenGeneric && (fe.flags & 0x10u) == 0
+                        && r.class_value_size != nullptr) {
+                        fe.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+                            SehClassValueSize(r.class_value_size, fc));
+                    }
+
                     // For 1D array fields (`T[]`), resolve element class metadata
                     // once here so snapshot array walks know the exact stride +
                     // value-type / enum classification without guessing.
@@ -514,6 +524,13 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
             }
             result.info.fields.push_back(std::move(fe));
         }
+    }
+
+    if (!maybeOpenGeneric && !result.info.fields.empty()
+        && r.class_is_valuetype != nullptr && r.class_value_size != nullptr
+        && SehClassIsValueType(r.class_is_valuetype, klass) != 0) {
+        result.info.valueSize = Discrete::ExportHelpers::PlausibleValueSize(
+            SehClassValueSize(r.class_value_size, klass));
     }
 
     if (r.class_get_methods != nullptr) {

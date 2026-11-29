@@ -371,6 +371,12 @@ Args: class spec.
 `flags` is the raw CLR `FieldAttributes` / `MethodAttributes` bitfield.
 The `static` boolean is `(flags & 0x10) != 0` for fields.
 
+What the runtime says about an instance field's type is added where the type name
+does not give it (BCL scalars, static fields and absent facts are left out):
+`is_enum`, `is_value_type`, `underlying_type` (enums), `value_size` (inline size of a
+value type, enums included). The class itself carries `value_size` when it is a value
+type. A generic class, whose definition has no layout, gets no `value_size`.
+
 ### `getFieldInfo` *(Both)*
 
 Args: class spec + `"field": "<name>"`. Same per-field shape as `getClassInfo`.
@@ -422,7 +428,7 @@ pipe RPC (used by batch SDK header / symbol exporters).
 //   "rows": [
 //     { "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Player",
 //       "parent": { "namespace": "UnityEngine", "name": "MonoBehaviour" },
-//       "fields": [...], "methods": [...], "error": null }
+//       "fields": [...], "methods": [...], "value_size": 12, "error": null }
 //   ],
 //   "count": 1503,
 //   "scanned": 1503,

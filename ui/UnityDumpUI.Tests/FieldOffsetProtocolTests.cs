@@ -20,6 +20,29 @@ namespace UnityDumpUI.Tests;
 public class FieldOffsetProtocolTests
 {
     [Fact]
+    public void ClassInfo_AndWalk_CarryTheRuntimesShapeOfAFieldType()
+    {
+        GetClassInfoResult c = JsonSerializer.Deserialize("""
+            { "namespace": "Game", "name": "Packed", "value_size": 5, "methods": [], "fields": [
+              { "name": "k", "type": "UnityEngine.KeyCode", "offset": 16, "flags": 1, "static": false,
+                "is_enum": true, "is_value_type": true, "underlying_type": "System.Int32", "value_size": 4 },
+              { "name": "r", "type": "Game.Ref", "offset": 24, "flags": 1, "static": false } ] }
+            """, ProtocolJsonContext.Default.GetClassInfoResult)!;
+        Assert.Equal(5, c.ValueSize);
+        FieldEntry k = c.Fields![0], r = c.Fields[1];
+        Assert.True(k.IsEnum && k.IsValueType);
+        Assert.Equal("System.Int32", k.UnderlyingType);
+        Assert.Equal(4, k.ValueSize);
+        Assert.False(r.IsEnum || r.IsValueType);
+        Assert.Null(r.ValueSize);
+
+        WalkInstanceResult w = JsonSerializer.Deserialize("""
+            { "fields": [ { "name": "p", "type": "Game.Packed", "offset": 16, "is_value_type": true, "value_size": 5 } ] }
+            """, ProtocolJsonContext.Default.WalkInstanceResult)!;
+        Assert.Equal(5, w.Fields![0].ValueSize);
+    }
+
+    [Fact]
     public void GetClassInfo_DeserializesThreadStaticUnsignedSentinels_AsMinusOne()
     {
         const string json = """

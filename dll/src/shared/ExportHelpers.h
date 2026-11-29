@@ -44,6 +44,36 @@ inline std::int64_t NormalizeFieldOffset(T raw) noexcept {
     }
 }
 
+// A BCL scalar: its width and kind follow from its name.
+inline bool IsBuiltinScalar(std::string_view t) noexcept {
+    return t == "System.Boolean" || t == "System.Char"
+        || t == "System.SByte"   || t == "System.Byte"
+        || t == "System.Int16"   || t == "System.UInt16"
+        || t == "System.Int32"   || t == "System.UInt32"
+        || t == "System.Int64"   || t == "System.UInt64"
+        || t == "System.IntPtr"  || t == "System.UIntPtr"
+        || t == "System.Single"  || t == "System.Double";
+}
+
+// What the runtime says about an instance field's type, where its name does not:
+// a client needs it for a type it cannot look up (another assembly, a generic
+// instantiation). Absent members are false / unknown.
+template <typename Field>
+inline void AddFieldShape(nlohmann::json& out, const Field& f) {
+    if ((f.flags & 0x10u) != 0 || IsBuiltinScalar(f.typeName)) return;
+    if (f.isEnum)      out["is_enum"]       = true;
+    if (f.isValueType) out["is_value_type"] = true;
+    if (!f.underlyingTypeName.empty()) out["underlying_type"] = f.underlyingTypeName;
+    if (f.isValueType && f.valueSize > 0) out["value_size"] = f.valueSize;
+}
+
+// Upper bound of a plausible inline value.
+inline constexpr int kMaxValueSize = 1 << 20;
+
+inline std::size_t PlausibleValueSize(int raw) noexcept {
+    return raw > 0 && raw <= kMaxValueSize ? static_cast<std::size_t>(raw) : 0;
+}
+
 struct ArrayElementLayout {
     std::size_t elemSize  = 0;
     bool        isPointer = false;

@@ -103,6 +103,7 @@ namespace {
 
 std::atomic<bool> g_initialized{false};
 
+using Discrete::ExportHelpers::AddFieldShape;
 using Discrete::ExportHelpers::NormalizeFieldOffset;
 #if defined(DISCRETE_BACKEND_IL2CPP)
 using Discrete::ExportHelpers::ClrTypeNameToIl2CppTag;
@@ -464,8 +465,8 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
             {"index",    i},
             {"dict_key", keyRepr},
         };
-        if (valF->isEnum)      pair["is_enum"]       = true;
         if (valF->isValueType) pair["is_value_type"] = true;
+        AddFieldShape(pair, *valF);
         for (auto kv = vd.begin(); kv != vd.end(); ++kv) pair[kv.key()] = kv.value();
 
         // value expansion: inline value-struct → fan out; nested dict → recurse.
@@ -693,8 +694,8 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
             {"index",    i},
             {"dict_key", keyRepr},
         };
-        if (valF->isEnum)      pair["is_enum"]       = true;
         if (valF->isValueType) pair["is_value_type"] = true;
+        AddFieldShape(pair, *valF);
         for (auto kv = vd.begin(); kv != vd.end(); ++kv) pair[kv.key()] = kv.value();
 
         if (ShouldExpandValueStruct(valF->isValueType, valF->isEnum, valF->valueTypeClass,
@@ -3809,13 +3810,15 @@ void RegisterCoreHandlers() {
 
         json fields = json::array();
         for (const auto& f : res.info.fields) {
-            fields.push_back({
+            json fj = {
                 {"name", f.name},
                 {"type", f.typeName},
                 {"offset", NormalizeFieldOffset(f.offset)},
                 {"flags", f.flags},
                 {"static", (f.flags & 0x10u) != 0},
-            });
+            };
+            AddFieldShape(fj, f);
+            fields.push_back(std::move(fj));
         }
         json methods = json::array();
         for (const auto& m : res.info.methods) {
@@ -3833,13 +3836,15 @@ void RegisterCoreHandlers() {
                 {"name", res.info.parent.name},
             };
         }
-        return json{
+        json out = {
             {"namespace", res.info.self.ns},
             {"name",      res.info.self.name},
             {"parent",    parent},
             {"fields",    std::move(fields)},
             {"methods",   std::move(methods)},
         };
+        if (res.info.valueSize > 0) out["value_size"] = res.info.valueSize;
+        return out;
     });
 
     // Bulk class-info dump in one RPC, under one thread attach instead of one per
@@ -3923,11 +3928,13 @@ void RegisterCoreHandlers() {
 
                 json fields = json::array();
                 for (const auto& f : res.info.fields) {
-                    fields.push_back({
+                    json fj = {
                         {"name", f.name}, {"type", f.typeName},
                         {"offset", NormalizeFieldOffset(f.offset)}, {"flags", f.flags},
                         {"static", (f.flags & 0x10u) != 0},
-                    });
+                    };
+                    AddFieldShape(fj, f);
+                    fields.push_back(std::move(fj));
                 }
                 json methods = json::array();
                 for (const auto& m : res.info.methods) {
@@ -3949,6 +3956,7 @@ void RegisterCoreHandlers() {
                 row["parent"]  = parent;
                 row["fields"]  = std::move(fields);
                 row["methods"] = std::move(methods);
+                if (res.info.valueSize > 0) row["value_size"] = res.info.valueSize;
                 rows.push_back(std::move(row));
                 if (rows.size() >= effectiveCap) { truncated = true; break; }
             }
@@ -6465,10 +6473,8 @@ void RegisterCoreHandlers() {
                     {"from",    res.info.self.name},
                     {"address", formatHex(fieldAddr)},
                 };
-                if (f.isEnum)      entry["is_enum"]       = true;
                 if (f.isValueType) entry["is_value_type"] = true;
-                if (!f.underlyingTypeName.empty())
-                    entry["underlying_type"] = f.underlyingTypeName;
+                AddFieldShape(entry, f);
                 // For enums, decode using the underlying integer type so the
                 // value comes back as an int instead of the catch-all pointer-sized
                 // `ptr`. Falls back to the field's typeName when the underlying
@@ -7258,11 +7264,13 @@ void RegisterCoreHandlers() {
 
         json fields = json::array();
         for (const auto& f : res.info.fields) {
-            fields.push_back({
+            json fj = {
                 {"name", f.name}, {"type", f.typeName},
                 {"offset", NormalizeFieldOffset(f.offset)}, {"flags", f.flags},
                 {"static", (f.flags & 0x10u) != 0},
-            });
+            };
+            AddFieldShape(fj, f);
+            fields.push_back(std::move(fj));
         }
         json methods = json::array();
         for (const auto& m : res.info.methods) {
@@ -7276,11 +7284,13 @@ void RegisterCoreHandlers() {
         if (!res.info.parent.name.empty()) {
             parent = json{{"namespace", res.info.parent.ns}, {"name", res.info.parent.name}};
         }
-        return json{
+        json out = {
             {"namespace", res.info.self.ns}, {"name", res.info.self.name},
             {"parent", parent},
             {"fields", std::move(fields)}, {"methods", std::move(methods)},
         };
+        if (res.info.valueSize > 0) out["value_size"] = res.info.valueSize;
+        return out;
     });
 
     // Cross-class symbol finder (IL2CPP). Mirror of the Mono handler above; same wire
@@ -8048,11 +8058,13 @@ void RegisterCoreHandlers() {
 
                 json fields = json::array();
                 for (const auto& f : res.info.fields) {
-                    fields.push_back({
+                    json fj = {
                         {"name", f.name}, {"type", f.typeName},
                         {"offset", NormalizeFieldOffset(f.offset)}, {"flags", f.flags},
                         {"static", (f.flags & 0x10u) != 0},
-                    });
+                    };
+                    AddFieldShape(fj, f);
+                    fields.push_back(std::move(fj));
                 }
                 json methods = json::array();
                 for (const auto& m : res.info.methods) {
@@ -8072,6 +8084,7 @@ void RegisterCoreHandlers() {
                 row["parent"]  = parent;
                 row["fields"]  = std::move(fields);
                 row["methods"] = std::move(methods);
+                if (res.info.valueSize > 0) row["value_size"] = res.info.valueSize;
                 rows.push_back(std::move(row));
                 if (rows.size() >= effectiveCap) { truncated = true; break; }
             }
@@ -9875,10 +9888,8 @@ void RegisterCoreHandlers() {
                     {"from",    res.info.self.name},
                     {"address", formatHex(fieldAddr)},
                 };
-                if (f.isEnum)      entry["is_enum"]       = true;
                 if (f.isValueType) entry["is_value_type"] = true;
-                if (!f.underlyingTypeName.empty())
-                    entry["underlying_type"] = f.underlyingTypeName;
+                AddFieldShape(entry, f);
                 const std::string& decodeType = (f.isEnum && !f.underlyingTypeName.empty())
                     ? f.underlyingTypeName : f.typeName;
                 json decoded = decodeField(decodeType, fieldAddr);

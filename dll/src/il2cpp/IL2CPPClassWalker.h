@@ -30,6 +30,8 @@ struct FieldEntry {
     bool          isEnum             = false;
     bool          isValueType        = false;
     std::string   underlyingTypeName;
+    // Inline size of a value-type instance field, enums included. 0 = not known.
+    std::size_t   valueSize          = 0;
     // Runtime class of an inline value-type STRUCT field (isValueType &&
     // !isEnum, not a primitive), captured during ReadClassInfo so the decode
     // paths recurse into struct members by class pointer instead of
@@ -58,6 +60,7 @@ struct MethodEntry {
 struct ClassInfo {
     ClassEntry               self;
     ClassEntry               parent;
+    std::size_t              valueSize = 0;  // inline size of a value type; 0 = not one, or not known
     OwnMemory::Vector<FieldEntry> fields;
     std::vector<MethodEntry> methods;
 };
