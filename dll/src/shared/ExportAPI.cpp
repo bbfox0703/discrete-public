@@ -465,6 +465,10 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
             {"address",  DictFormatHex(valAddr)},
             {"index",    i},
             {"dict_key", keyRepr},
+            // The key's place in the same Entry, so an export can show the key a slot
+            // holds in any save instead of the one decoded now.
+            {"key_offset", static_cast<long>(keyF->offset) - hdr},
+            {"key_type",   keyDecType},
         };
         if (valF->isValueType) pair["is_value_type"] = true;
         AddFieldShape(pair, *valF);
@@ -694,6 +698,10 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
             {"address",  DictFormatHex(valAddr)},
             {"index",    i},
             {"dict_key", keyRepr},
+            // The key's place in the same Entry, so an export can show the key a slot
+            // holds in any save instead of the one decoded now.
+            {"key_offset", static_cast<long>(keyF->offset) - hdr},
+            {"key_type",   keyDecType},
         };
         if (valF->isValueType) pair["is_value_type"] = true;
         AddFieldShape(pair, *valF);

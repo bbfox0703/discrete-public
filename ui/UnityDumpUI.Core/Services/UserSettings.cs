@@ -74,6 +74,9 @@ public sealed class UserSettings
     [JsonPropertyName("export_fill_empty_array_slots")]    public bool  ExportFillEmptyArraySlots    { get; set; }
     [JsonPropertyName("export_editable_string_records")]   public bool  ExportEditableStringRecords  { get; set; }
     [JsonPropertyName("export_enum_drop_downs")]           public bool? ExportEnumDropDowns          { get; set; }
+    [JsonPropertyName("export_dict_slot_labels")]          public bool  ExportDictSlotLabels         { get; set; }
+    [JsonPropertyName("export_pad_array_slots")]           public bool  ExportPadArraySlots          { get; set; }
+    [JsonPropertyName("export_pad_array_min_slots")]       public int?  ExportPadArrayMinSlots       { get; set; }
 
     /// <summary>"Auto-activate" for scripts pushed into CE. Off by default: CE runs a
     /// ticked script before it answers, and an unticked one is the user's to start.</summary>
@@ -130,6 +133,9 @@ public sealed class UserSettings
         AobMakerHintsShown           = AobMakerHintsShown,
         ExportEditableStringRecords  = ExportEditableStringRecords,
         ExportEnumDropDowns          = ExportEnumDropDowns,
+        ExportDictSlotLabels         = ExportDictSlotLabels,
+        ExportPadArraySlots          = ExportPadArraySlots,
+        ExportPadArrayMinSlots       = ExportPadArrayMinSlots,
     };
 }
 

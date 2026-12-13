@@ -1,0 +1,293 @@
+// CeXmlExporterPadAndDictSlotTests.cs — the two opt-ins that make a live CE table fit another
+// save: array slots written past the walked ones, and dictionary entries named by slot.
+
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml.Linq;
+using UnityDumpUI.Core.Services;
+using UnityDumpUI.Core.Services.Export;
+using Xunit;
+
+namespace UnityDumpUI.Tests;
+
+public class CeXmlExporterPadAndDictSlotTests
+{
+    private const string Base = "0x000000000000B900";
+    private const string ArrayObj = "0x0000000000500000";
+
+    private sealed class FakeLive : ILiveExportSource
+    {
+        public Dictionary<string, WalkInstanceResult> Instances { get; } = new();
+        public WalkArrayResult Array { get; set; } = new() { Error = "no array" };
+        public Dictionary<string, GetClassInfoResult> Classes { get; } = new();
+        public List<int?> Limits { get; } = new();
+
+        public Task<GetClassInfoResult?> GetClassInfoAsync(string a, string ns, string n, CancellationToken ct = default)
+            => Task.FromResult(Classes.TryGetValue($"{ns}.{n}", out GetClassInfoResult? c) ? c : null);
+        public Task<ReadMemoryResult> ReadMemoryAsync(string address, int size, CancellationToken ct = default)
+            => Task.FromResult(new ReadMemoryResult { Error = "unmapped" });
+        public Task<WalkArrayResult> WalkArrayAsync(string a, string? et, int? limit, int? elementSize,
+            string? ea, string? en, string? em, CancellationToken ct = default)
+        {
+            Limits.Add(limit);
+            return Task.FromResult(Array);
+        }
+        public Task<WalkInstanceResult> WalkInstanceAsync(string a, string asm, string? ns, string n, CancellationToken ct = default)
+            => Task.FromResult(Instances.TryGetValue(Norm(a), out WalkInstanceResult? r) ? r : new WalkInstanceResult());
+        public Task<WalkInstanceResult> WalkInstanceFromHeaderAsync(string a, CancellationToken ct = default)
+            => Task.FromResult(Instances.TryGetValue(Norm(a), out WalkInstanceResult? r) ? r : new WalkInstanceResult());
+
+        private static string Norm(string a)
+            => "0x" + ulong.Parse(a.Substring(2), System.Globalization.NumberStyles.HexNumber,
+                                  System.Globalization.CultureInfo.InvariantCulture)
+                          .ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static JsonElement Json(string raw)
+    {
+        using var doc = JsonDocument.Parse(raw);
+        return doc.RootElement.Clone();
+    }
+
+    private static readonly ExportOptions Live = ExportOptions.Defaults with
+    {
+        LiveData = true, PointerSize = 8, DrilldownDepth = 2, ArrayLimit = 16,
+    };
+
+    private static async Task<XDocument> Render(FakeLive live, ExportOptions options)
+        => XDocument.Parse(await CeXmlExporter.RenderAsync(
+            Base, new GetClassInfoResult { Namespace = "Game", Name = "Hero" }, ancestors: null,
+            "Assembly-CSharp", options, live, TestContext.Current.CancellationToken));
+
+    private static List<XElement> Slots(XDocument doc)
+        => doc.Descendants("CheatEntry")
+              .Where(e => ((string?)e.Element("Description") ?? "").StartsWith("\"["))
+              .ToList();
+
+    private static string Addr(XElement e) => (string?)e.Element("Address") ?? "";
+
+    // ---- Array padding ----------------------------------------------------
+
+    // A NamedData[] of 4 slots: 0 and 1 hold items, 2 and 3 are null.
+    private static FakeLive Items()
+    {
+        const string i0 = "0x0000000000600000", i1 = "0x0000000000600100";
+        var live = new FakeLive();
+        live.Instances[Base] = new WalkInstanceResult
+        {
+            Fields = new List<WalkedField>
+            {
+                new() { Name = "items", Type = "Game.NamedData[]", Offset = 0x18,
+                        Address = "0x000000000000B918", Ptr = ArrayObj },
+            },
+        };
+        live.Array = new WalkArrayResult
+        {
+            Length = 4, Count = 4, IsPointer = true, ElementSize = 8,
+            DataAddress = "0x0000000000500020", ElementClassName = "NamedData",
+            Elements = new List<WalkedArrayElement>
+            {
+                new() { Index = 0, Ptr = i0 },
+                new() { Index = 1, Ptr = i1 },
+                new() { Index = 2, Ptr = "0x0000000000000000" },
+                new() { Index = 3, Ptr = "0x0000000000000000" },
+            },
+        };
+        foreach (string p in new[] { i0, i1 })
+            live.Instances[p] = new WalkInstanceResult
+            {
+                Namespace = "Game", Name = "NamedData",
+                Fields = new List<WalkedField>
+                {
+                    new() { Name = "count", Type = "System.Int32", Offset = 0x10, Value = Json("3") },
+                },
+            };
+        live.Classes["Game.NamedData"] = new GetClassInfoResult
+        {
+            Namespace = "Game", Name = "NamedData",
+            Fields = new List<FieldEntry> { new() { Name = "count", Type = "System.Int32", Offset = 0x10 } },
+            Parent = new ClassRef { Namespace = "System", Name = "Object" },
+        };
+        return live;
+    }
+
+    [Fact]
+    public async Task Pad_WritesEverySlotUpToTheMinimum_WithTheElementLayout()
+    {
+        FakeLive live = Items();
+        XDocument doc = await Render(live, Live with { PadArraySlots = true, PadArrayMinSlots = 6 });
+
+        List<XElement> slots = Slots(doc);
+        Assert.Equal(6, slots.Count);
+        Assert.Equal(6, doc.Descendants("Description").Count(d => d.Value.StartsWith("\"count")));
+        // Slot 5 sits at the data start + 5 pointers, and dereferences like the walked ones.
+        Assert.Equal("+48", Addr(slots[5]));
+        Assert.Equal("0", (string?)slots[5].Element("Offsets")?.Element("Offset"));
+        Assert.Contains("padded to 6", doc.ToString());
+        // The walk is asked for as many elements as the padding writes.
+        Assert.Equal(16, live.Limits.Single());
+    }
+
+    [Fact]
+    public async Task Pad_ArrayLongerThanTheMinimum_WritesTheWholeArray()
+    {
+        XDocument doc = await Render(Items(), Live with { PadArraySlots = true, PadArrayMinSlots = 2 });
+        Assert.Equal(4, Slots(doc).Count);
+        Assert.Equal(4, doc.Descendants("Description").Count(d => d.Value.StartsWith("\"count")));
+    }
+
+    [Fact]
+    public async Task Pad_AsksTheWalkForTheMinimum_WhenItIsAboveTheArrayLimit()
+    {
+        FakeLive live = Items();
+        await Render(live, Live with { ArrayLimit = 2, PadArraySlots = true, PadArrayMinSlots = 300 });
+        Assert.Equal(300, live.Limits.Single());
+    }
+
+    [Fact]
+    public async Task Pad_Off_LeavesNullSlotsBare_AndWritesNothingPastTheWalk()
+    {
+        XDocument doc = await Render(Items(), Live);
+        Assert.Equal(4, Slots(doc).Count);
+        Assert.Equal(2, doc.Descendants("Description").Count(d => d.Value.StartsWith("\"count")));
+        Assert.DoesNotContain("padded", doc.ToString());
+    }
+
+    [Fact]
+    public async Task Pad_ScalarArray_WritesTypedValuesAtTheStride()
+    {
+        var live = new FakeLive();
+        live.Instances[Base] = new WalkInstanceResult
+        {
+            Fields = new List<WalkedField>
+            {
+                new() { Name = "counts", Type = "System.Int32[]", Offset = 0x18,
+                        Address = "0x000000000000B918", Ptr = ArrayObj },
+            },
+        };
+        live.Array = new WalkArrayResult
+        {
+            Length = 2, Count = 2, IsPointer = false, ElementSize = 4,
+            DataAddress = "0x0000000000500020",
+            Elements = new List<WalkedArrayElement>
+            {
+                new() { Index = 0, Address = "0x0000000000500020", Value = Json("1") },
+                new() { Index = 1, Address = "0x0000000000500024", Value = Json("2") },
+            },
+        };
+        XDocument doc = await Render(live, Live with { PadArraySlots = true, PadArrayMinSlots = 5 });
+
+        List<XElement> slots = Slots(doc);
+        Assert.Equal(5, slots.Count);
+        Assert.Equal("+30", Addr(slots[4]));   // 0x20 + 4 * 4
+        Assert.All(slots, s => Assert.Equal("4 Bytes", (string?)s.Element("VariableType")));
+    }
+
+    [Fact]
+    public async Task Pad_ReportsNoArrayAsCut()
+    {
+        FakeLive live = Items();
+        live.Array.Length = 40;
+        var report = new ExportReport();
+        await CeXmlExporter.RenderAsync(
+            Base, new GetClassInfoResult { Namespace = "Game", Name = "Hero" }, ancestors: null,
+            "Assembly-CSharp", Live with { PadArraySlots = true, PadArrayMinSlots = 8 }, live,
+            TestContext.Current.CancellationToken, report: report);
+        Assert.Equal(0, report.ArraysCut);
+        Assert.Equal(0, report.ListsCut);
+    }
+
+    [Theory]
+    [InlineData(false, 16, 128, 0UL, 16, 0)]
+    [InlineData(true, 16, 128, 64UL, 128, 128)]
+    [InlineData(true, 16, 32, 64UL, 32, 64)]
+    [InlineData(true, 200, 32, 64UL, 200, 64)]
+    [InlineData(true, 16, 9000, 9000UL, 4096, 4096)]
+    [InlineData(true, 0, 128, 64UL, 0, 0)]
+    public void PadCounts(bool pad, int limit, int min, ulong length, int walk, int padTo)
+    {
+        var o = ExportOptions.Defaults with { ArrayLimit = limit, PadArraySlots = pad, PadArrayMinSlots = min };
+        Assert.Equal(walk, o.ArrayWalkLimit);
+        Assert.Equal(padTo, o.PadSlotsFor(length));
+        Assert.Equal(pad || o.FillEmptyArraySlots, o.FillsArraySlots);
+    }
+
+    // ---- Dictionary slot labels --------------------------------------------
+
+    // Dictionary<string,int>: Entry = hashCode 0, next 4, key 8, value 0x10; stride 0x18.
+    private static FakeLive Dict(bool keyOffsets)
+    {
+        var live = new FakeLive();
+        live.Instances[Base] = new WalkInstanceResult
+        {
+            Fields = new List<WalkedField>
+            {
+                new()
+                {
+                    Name = "RuntimeData",
+                    Type = "System.Collections.Generic.Dictionary<System.String,System.Int32>",
+                    Offset = 0xE8, Address = "0x000000000000B9E8",
+                    Dict = true, DictCount = 2, DictEntriesOffset = 0x10, DictDataOffset = 0x20, DictStride = 0x18,
+                    Fields = new List<WalkedField>
+                    {
+                        new() { Name = "[Rosary Magnet]", Type = "System.Int32", Offset = 0x10, Index = 0,
+                                Value = Json("1"), DictKey = "Rosary Magnet",
+                                KeyOffset = keyOffsets ? 8 : null, KeyType = keyOffsets ? "System.String" : null },
+                        new() { Name = "[Bone Necklace]", Type = "System.Int32", Offset = 0x10, Index = 1,
+                                Value = Json("2"), DictKey = "Bone Necklace",
+                                KeyOffset = keyOffsets ? 8 : null, KeyType = keyOffsets ? "System.String" : null },
+                    },
+                },
+            },
+        };
+        return live;
+    }
+
+    [Fact]
+    public async Task DictSlots_NameEntriesBySlot_WithAKeyRecordAndAValue()
+    {
+        XDocument doc = await Render(Dict(keyOffsets: true), Live with { DictSlotLabels = true });
+        string xml = doc.ToString();
+        Assert.DoesNotContain("Rosary Magnet", xml);
+        Assert.DoesNotContain("Bone Necklace", xml);
+
+        List<XElement> slots = Slots(doc);
+        Assert.Equal(new[] { "\"[0]\"", "\"[1]\"" }, slots.Select(s => s.Element("Description")!.Value));
+        Assert.Equal(new[] { "+20", "+38" }, slots.Select(Addr));   // 0x20 + slot * 0x18
+        Assert.All(slots, s => Assert.Null(s.Element("Offsets")));   // the Entry is inline
+
+        XElement[] inner = slots[1].Element("CheatEntries")!.Elements("CheatEntry").ToArray();
+        Assert.Equal(2, inner.Length);
+        Assert.Equal("\"key\"", inner[0].Element("Description")!.Value);
+        Assert.Equal("+8", Addr(inner[0]));
+        // The key reads as many characters as the longest key seen.
+        Assert.Equal("13", inner[0].Descendants("Length").Single().Value);
+        Assert.StartsWith("\"value", inner[1].Element("Description")!.Value);
+        Assert.Equal("+10", Addr(inner[1]));
+        Assert.Equal("4 Bytes", (string?)inner[1].Element("VariableType"));
+    }
+
+    [Fact]
+    public async Task DictSlots_WithoutKeyOffsets_KeepTheSlotsAndTheValues()
+    {
+        XDocument doc = await Render(Dict(keyOffsets: false), Live with { DictSlotLabels = true });
+        List<XElement> slots = Slots(doc);
+        Assert.Equal(2, slots.Count);
+        XElement[] inner = slots[0].Element("CheatEntries")!.Elements("CheatEntry").ToArray();
+        Assert.Single(inner);
+        Assert.StartsWith("\"value", inner[0].Element("Description")!.Value);
+    }
+
+    [Fact]
+    public async Task DictSlots_Off_NamesEntriesAfterTheirKeys()
+    {
+        XDocument doc = await Render(Dict(keyOffsets: true), Live);
+        string xml = doc.ToString();
+        Assert.Contains("[Rosary Magnet]", xml);
+        Assert.Contains("<Address>+30</Address>", xml);   // 0x20 + 0 * 0x18 + 0x10
+        Assert.DoesNotContain("\"key\"", xml);
+    }
+}

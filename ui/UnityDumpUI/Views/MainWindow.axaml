@@ -663,7 +663,7 @@
                                VerticalAlignment="Center" Opacity="0.8" />
                     <NumericUpDown Grid.Row="1" Grid.Column="1"
                                    Value="{Binding Browser.ArrayLimit, Mode=TwoWay}"
-                                   Minimum="0" Maximum="256" Increment="8" />
+                                   Minimum="0" Maximum="4096" Increment="16" />
                   </Grid>
 
                   <CheckBox Content="{StaticResource Browser.OptCollapse}"
@@ -707,6 +707,22 @@
                   <CheckBox Content="{StaticResource Browser.OptFillEmptyArraySlots}"
                             IsChecked="{Binding Browser.FillEmptyArraySlots, Mode=TwoWay}"
                             ToolTip.Tip="Assume every array slot holds data even when a slot is a null pointer or the whole collection is empty/unallocated (the game hasn't loaded that record yet). Null pointer slots + empty collections are filled from the element class's metadata layout so the CE table has the full per-element structure ready for any save; string slots reserve the longest length seen in the array. Polymorphic collections (a base-typed array holding subclass instances, e.g. LibraryItemData[] holding Book) are normalised so every slot uses the richest subclass found; monomorphic arrays keep their own per-slot live walk. Never expands framework types (List&lt;Transform&gt; etc. stay leaves)." />
+
+                  <CheckBox Content="{StaticResource Browser.OptPadArraySlots}"
+                            IsChecked="{Binding Browser.PadArraySlots, Mode=TwoWay}"
+                            ToolTip.Tip="Also write the slots after an array's last item, each laid out like an item of it (an object slot from the element class, a string slot at the longest length seen, a struct slot like the last item), up to the number below or the array's length, whichever is larger. In Cheat Engine an empty slot shows ?? and starts to read once the game puts an item there. A slot past the array's length reads whatever follows the array until the game allocates a longer one. Includes everything &quot;Fill empty array slots&quot; does." />
+                  <Grid ColumnDefinitions="200,160"
+                        IsEnabled="{Binding Browser.PadArraySlots}">
+                    <TextBlock Grid.Column="0"
+                               Text="{StaticResource Browser.OptPadArrayMinSlots}"
+                               VerticalAlignment="Center" Opacity="0.8" />
+                    <NumericUpDown Grid.Column="1"
+                                   Value="{Binding Browser.PadArrayMinSlots, Mode=TwoWay}"
+                                   Minimum="0" Maximum="4096" Increment="16" />
+                  </Grid>
+                  <CheckBox Content="{StaticResource Browser.OptDictSlotLabels}"
+                            IsChecked="{Binding Browser.DictSlotLabels, Mode=TwoWay}"
+                            ToolTip.Tip="Off (the default): each dictionary entry is named after the key it holds now, such as [Rosary Magnet]; another save may hold another key in that place. On: entries are named by their slot, [0], [1], …, and each holds a &quot;key&quot; record and a &quot;value&quot; record, so Cheat Engine shows whichever key the running game has there." />
 
                   <!-- Feature 1: minimum CE String buffer length. -->
                   <CheckBox Content="{StaticResource Browser.OptEnforceMinStringLength}"

@@ -27,6 +27,8 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Logger.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/MainThreadDispatcher.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Memory.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/shared/ModuleHelper.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoResolver.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/OwnMemory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/PipeServer.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/SnapshotSession.cpp
@@ -41,9 +43,11 @@ target_compile_definitions(discrete_dll_test PRIVATE DISCRETE_PIPE_SERVER_TESTIN
 
 target_link_libraries(discrete_dll_test PRIVATE advapi32)
 
-# The gate test walks the command table of the header itself.
+# The gate test walks the command table of the header itself; the Mono resolver test reads the
+# runtime samples tools/verify/mono_runtime_samples.py unpacks under out/.
 target_compile_definitions(discrete_dll_test PRIVATE
     DISCRETE_MAGIC_STRINGS_H="${CMAKE_SOURCE_DIR}/dll/src/shared/MagicStrings.h"
+    DISCRETE_REPO_ROOT="${CMAKE_SOURCE_DIR}"
 )
 
 target_include_directories(discrete_dll_test PRIVATE

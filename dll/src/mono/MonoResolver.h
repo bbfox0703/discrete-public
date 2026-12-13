@@ -101,6 +101,9 @@ using fn_string_new             = MonoString*    (*)(MonoDomain*, const char* /*
 // unbound.
 using fn_gchandle_new           = std::uint32_t  (*)(MonoObject*, int /*pinned*/);
 using fn_gchandle_free          = void           (*)(std::uint32_t /*gchandle*/);
+// Pointer-sized handles. Preferred whenever both are exported: PickMonoGcHandleApi.
+using fn_gchandle_new_v2        = void*          (*)(MonoObject*, int /*pinned*/);
+using fn_gchandle_free_v2       = void           (*)(void* /*gchandle*/);
 
 // --- IL body access for findFieldReferences ----------------------------------
 // `mono_method_get_header` returns the per-method IL header (callable on
@@ -223,6 +226,8 @@ struct Resolver {
     fn_string_new             string_new             = nullptr;
     fn_gchandle_new           gchandle_new           = nullptr;
     fn_gchandle_free          gchandle_free          = nullptr;
+    fn_gchandle_new_v2        gchandle_new_v2        = nullptr;
+    fn_gchandle_free_v2       gchandle_free_v2       = nullptr;
 
     // IL body access for findFieldReferences.
     fn_method_get_header      method_get_header      = nullptr;
@@ -245,6 +250,10 @@ struct Resolver {
 // Singleton accessor. First call probes the loaded mono module and binds every
 // export. Subsequent calls return the cached resolver. Always non-null.
 const Resolver& GetResolver();
+
+// Binds every export against the mono module loaded now and publishes nothing. GetResolver keeps its
+// first success for the life of the process; a test that binds against several runtimes cannot use it.
+Resolver ResolveNow();
 
 // Returns true if every "must-have" export was bound. Currently all exports
 // listed above are mandatory for assembly enumeration.

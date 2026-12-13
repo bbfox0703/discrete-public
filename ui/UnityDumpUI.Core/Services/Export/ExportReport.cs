@@ -67,7 +67,7 @@ public sealed class ExportReport
     internal void Begin(ExportOptions options)
     {
         _depth      = options.DrilldownDepth;
-        _arrayLimit = options.ArrayLimit;
+        _arrayLimit = options.ArrayWalkLimit;
     }
 
     internal void Stop(int chars)

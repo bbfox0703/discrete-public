@@ -161,6 +161,19 @@ void SehGcHandleFree(fn_gchandle_free fn, std::uint32_t handle) {
         RuntimeHealth::MarkRuntimeFault("mono_gchandle_free", GetExceptionCode());
     }
 }
+void* SehGcHandleNewV2(fn_gchandle_new_v2 fn, MonoObject* obj, int pinned) {
+    __try { return fn(obj, pinned); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_gchandle_new_v2", GetExceptionCode());
+        return nullptr;
+    }
+}
+void SehGcHandleFreeV2(fn_gchandle_free_v2 fn, void* handle) {
+    __try { fn(handle); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
+        RuntimeHealth::MarkRuntimeFault("mono_gchandle_free_v2", GetExceptionCode());
+    }
+}
 // runtime_invoke is the throwing call — wrap the whole call in SEH so a
 // native crash inside the JIT trampoline becomes "exception captured"
 // rather than tearing down the host process.
@@ -868,21 +881,33 @@ CallMethodResult CallMethod(MonoClass* klass,
 
     // RAII GC-root pin list keeps every allocated MonoString* alive across
     // subsequent allocations and through mono_runtime_invoke.
-    using PinFn  = std::uint32_t (*)(void*);
-    using FreeFn = void (*)(std::uint32_t);
-    PinFn pinFn = (r.gchandle_new != nullptr && r.gchandle_free != nullptr)
-        ? +[](void* obj) -> std::uint32_t {
-            const auto& rr = GetResolver();
-            return SehGcHandleNew(rr.gchandle_new, reinterpret_cast<MonoObject*>(obj), 1);
-          }
-        : nullptr;
-    FreeFn freeFn = (r.gchandle_new != nullptr && r.gchandle_free != nullptr)
-        ? +[](std::uint32_t h) {
-            const auto& rr = GetResolver();
-            SehGcHandleFree(rr.gchandle_free, h);
-          }
-        : nullptr;
-    Shared::ScopedGcPinList<std::uint32_t, PinFn, FreeFn> gcPins(pinFn, freeFn);
+    using PinFn  = std::uintptr_t (*)(void*);
+    using FreeFn = void (*)(std::uintptr_t);
+    PinFn  pinFn  = nullptr;
+    FreeFn freeFn = nullptr;
+    switch (Shared::PickMonoGcHandleApi(r.gchandle_new_v2 != nullptr, r.gchandle_free_v2 != nullptr,
+                                        r.gchandle_new != nullptr, r.gchandle_free != nullptr)) {
+    case Shared::MonoGcHandleApi::V2:
+        pinFn = +[](void* obj) -> std::uintptr_t {
+            return reinterpret_cast<std::uintptr_t>(
+                SehGcHandleNewV2(GetResolver().gchandle_new_v2, reinterpret_cast<MonoObject*>(obj), 1));
+        };
+        freeFn = +[](std::uintptr_t h) {
+            SehGcHandleFreeV2(GetResolver().gchandle_free_v2, reinterpret_cast<void*>(h));
+        };
+        break;
+    case Shared::MonoGcHandleApi::Legacy:
+        pinFn = +[](void* obj) -> std::uintptr_t {
+            return SehGcHandleNew(GetResolver().gchandle_new, reinterpret_cast<MonoObject*>(obj), 1);
+        };
+        freeFn = +[](std::uintptr_t h) {
+            SehGcHandleFree(GetResolver().gchandle_free, static_cast<std::uint32_t>(h));
+        };
+        break;
+    case Shared::MonoGcHandleApi::None:
+        break;
+    }
+    Shared::ScopedGcPinList<std::uintptr_t, PinFn, FreeFn> gcPins(pinFn, freeFn);
 
     // Build the params array, validating each argument against the formal type.
     std::vector<std::uint64_t> slots(args.size(), 0u);

@@ -784,6 +784,35 @@ internal static class TemplateExportHelpers
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Text that CE stores in a <c>.CT</c> without XML escaping of its own: a record's
+    /// description, address or script sent through the AOBMaker plugin. The characters
+    /// <see cref="XmlEscape"/> replaces become <c>\uXXXX</c> the same way; the XML syntax
+    /// characters stay, because CE escapes those itself. CE 7.7's <c>saveTable</c> stops
+    /// writing at such a character (the file is truncated there) or writes a file it
+    /// cannot load back. Returns <paramref name="s"/> itself when nothing changes.
+    /// </summary>
+    public static string CtStorableText(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return s;
+        int first = -1;
+        for (int i = 0; i < s.Length; ++i)
+        {
+            char c = s[i];
+            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) { ++i; continue; }
+            if (IsXmlForbiddenUnit(c)) { first = i; break; }
+        }
+        if (first < 0) return s;
+        var sb = new StringBuilder(s.Length + 8);
+        sb.Append(s, 0, first);
+        for (int i = first; i < s.Length; ++i)
+            AppendXmlChar(sb, s, ref i);
+        return sb.ToString();
+    }
+
+    private static bool IsXmlForbiddenUnit(char c) =>
+        char.IsSurrogate(c) || c == 0xFFFE || c == 0xFFFF || (c < 0x20 && c is not ('\t' or '\n' or '\r'));
+
     // Append s[i] (with its low surrogate when it starts a pair, advancing i) or,
     // when XML 1.0 forbids it, its \uXXXX form.
     private static void AppendXmlChar(StringBuilder sb, string s, ref int i)
@@ -791,8 +820,7 @@ internal static class TemplateExportHelpers
         char c = s[i];
         if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
             sb.Append(c).Append(s[++i]);
-        else if (char.IsSurrogate(c) || c == 0xFFFE || c == 0xFFFF
-                 || (c < 0x20 && c is not ('\t' or '\n' or '\r')))
+        else if (IsXmlForbiddenUnit(c))
             AppendEscapedUnit(sb, c);
         else
             sb.Append(c);

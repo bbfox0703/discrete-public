@@ -27,6 +27,7 @@
 #include "MethodSignatureFormat.h"
 #include "MethodTokenIndex.h"
 #include "ModuleLifecycle.h"
+#include "MonoResolver.h"
 #include "MonoVtableFilter.h"
 #include "ParallelScanDriver.h"
 #include "PipeLineBuffer.h"
@@ -2128,6 +2129,14 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         CHECK(stackOnly.StackRootCount() == 32u);
         // 33rd object without gchandle API must fail cleanly
         CHECK(!stackOnly.Pin(&dummies[33]));
+
+        // Mono GC-handle pair: _v2 wins whenever both halves are bound; never a mixed pair.
+        CHECK(PickMonoGcHandleApi(true,  true,  true,  true)  == MonoGcHandleApi::V2);
+        CHECK(PickMonoGcHandleApi(true,  true,  false, false) == MonoGcHandleApi::V2);
+        CHECK(PickMonoGcHandleApi(false, false, true,  true)  == MonoGcHandleApi::Legacy);
+        CHECK(PickMonoGcHandleApi(true,  false, true,  true)  == MonoGcHandleApi::Legacy);
+        CHECK(PickMonoGcHandleApi(false, true,  true,  false) == MonoGcHandleApi::None);
+        CHECK(PickMonoGcHandleApi(false, false, false, false) == MonoGcHandleApi::None);
     }
 
     // --- 5. Return classification (Void, Bool/Primitive, Enum, ValueType, Ref) ---
@@ -3257,6 +3266,43 @@ static void Test_ProxyHostFilter() {
     CHECK(!IsKnownNonGameHost(nullptr));
 }
 
+// The resolver against the Mono runtimes games ship, which tools/verify/mono_runtime_samples.py
+// unpacks under out/ (where there is no private repository there are none, and nothing is checked).
+// Each is mapped without running it, so only its export table takes part.
+static void Test_MonoRuntimeSamplesPinWithV2Handles() {
+    using Discrete::Shared::MonoGcHandleApi;
+    using Discrete::Shared::PickMonoGcHandleApi;
+    const std::wstring root = std::wstring(L"" DISCRETE_REPO_ROOT) + L"/out/mono-runtime-samples";
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = ::FindFirstFileW((root + L"/*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        std::printf("  Mono runtime samples: none unpacked, skipped\n");
+        return;
+    }
+    int bound = 0, otherArch = 0;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || fd.cFileName[0] == L'.') continue;
+        const std::wstring dll = root + L"/" + fd.cFileName + L"/mono-2.0-bdwgc.dll";
+        HMODULE mod = ::LoadLibraryExW(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+        if (mod == nullptr) {
+            if (::GetLastError() == ERROR_BAD_EXE_FORMAT) { ++otherArch; continue; }
+            CHECK(mod != nullptr);
+            continue;
+        }
+        const Discrete::Mono::Resolver r = Discrete::Mono::ResolveNow();
+        CHECK(r.resolved);
+        CHECK(r.gchandle_new_v2 != nullptr);
+        CHECK(r.gchandle_free_v2 != nullptr);
+        CHECK(PickMonoGcHandleApi(r.gchandle_new_v2 != nullptr, r.gchandle_free_v2 != nullptr,
+                                  r.gchandle_new != nullptr, r.gchandle_free != nullptr)
+              == MonoGcHandleApi::V2);
+        ::FreeLibrary(mod);
+        ++bound;
+    } while (::FindNextFileW(find, &fd));
+    ::FindClose(find);
+    std::printf("  Mono runtime samples: %d bound, %d of the other architecture\n", bound, otherArch);
+}
+
 int main(int argc, char** argv) {
     if (argc == 2) return RunPipeServerChildMode(argv[1]);
 
@@ -3292,6 +3338,7 @@ int main(int argc, char** argv) {
     Test_DR1_AobAddressOperands();
     Test_DR5_MetadataLoadGate();
     Test_ProxyHostFilter();
+    Test_MonoRuntimeSamplesPinWithV2Handles();
     RunPipeServerTests();
     RunRuntimeCoreTests(g_checks, g_failures);
 

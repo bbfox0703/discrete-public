@@ -24,6 +24,46 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1602) — A Mono call with a string argument no longer corrupts the session; arrays pad, dictionaries name entries by slot `[GCHANDLE-V2-2026-12-13]`
+
+- **What changes:**
+  - Mono method calls pin their arguments with `mono_gchandle_new_v2` / `mono_gchandle_free_v2` whenever the runtime
+    exports both (`PickMonoGcHandleApi`), and with the 32-bit pair only where the v2 pair is missing. Never a mixed pair.
+  - Copy CE XML / Copy CE field: the array element limit goes up to 4096 (the walkArray cap) instead of 256.
+  - New export option **Pad arrays past their last item** (with **Pad to at least**, default 128): every slot after the
+    walked ones is written the way an element is (an object slot from the element class, a string slot at the longest
+    length seen, a struct slot like the last item, a number as a number), up to the minimum or the array's length,
+    whichever is larger, capped at 4096. It includes everything **Fill empty array slots** does. Padded arrays are not
+    reported as cut.
+  - New export option **Name dictionary entries [0], [1], … with a key record**: each pair becomes a group at its
+    Entry named by slot, holding a `key` record (a string key reads the longest key seen) and a `value` record. The DLL
+    now reports each pair's `key_offset` and `key_type`; without them (an older DLL) the slots carry the value only.
+  - Text sent to the AOBMaker plugin (descriptions, group, script, addresses, record and node fields) goes through
+    `CtStorableText`: control characters other than TAB/CR/LF, lone surrogates and U+FFFE/U+FFFF become `\uXXXX`, the
+    same rule `AppendXmlChar` applies to exported tables. Generated Lua escapes U+FFFE/U+FFFF as `\u{FFFE}` in string
+    literals and turns them into spaces in comments. InjectTableFile content is unchanged.
+  - The game files the Mono fix rests on are in the private repository: `mono-runtimes/c9c3d552f0e2.tar.xz` (Hollow
+    Knight Silksong's `mono-2.0-bdwgc.dll`, Unity 6000.0.61f1, x64) and its manifest, read by the new
+    `tools/verify/mono_runtime_samples.py` (`list` / `add` / `check`; `check` is a gate in `check_all.py`).
+- **Why:** In Silksong, Inspect → Related ran `Type.GetType(System.String)`, the first call that pinned a string. The
+  runtime's `mono_gchandle_new` is the v2 function (same code, same jump) and returns a pointer-sized handle; the DLL
+  declared it as returning `uint32_t`, so the handle lost its top half, and `mono_gchandle_free` (which zero-extends
+  ecx) faulted on it: `WARN callMethod rejected: SEH fault 0xC0000005 inside mono_gchandle_free`. `RuntimeHealth` then
+  marked the runtime corrupted, and every later call answered `getClasses: runtime_corrupted_restart_game`, so the
+  assembly and class lists came back empty. IL2CPP already used pointer-sized handles.
+  Dictionary labels such as `[Rosary Magnet]` name the key one save holds in that slot; another player's first entry
+  can be another item. CE 7.7's `saveTable` stops writing a table at U+0001–U+001F (TAB/LF/CR aside) and writes a file it
+  cannot load back with U+FFFE/U+FFFF, and the plugin hands it text that CE does not escape.
+- **Tests:** `PickMonoGcHandleApi` cases in `dll_core_test`; `Test_MonoRuntimeSamplesPinWithV2Handles` maps each
+  unpacked runtime sample without running it, binds the resolver against it (`ResolveNow`) and checks the v2 pair is
+  chosen; `mono_runtime_samples.py check` reads the export code (the two facts plus two controls that must read no),
+  and fails when a manifest fact is flipped (checked by hand). C#: `CeXmlExporterPadAndDictSlotTests`,
+  `CtStorableTextTests`. `build.cmd test`: 1,793 C# tests passed; `discrete_dll_test` x64 2,200 checks (1 runtime sample bound), x86 2,197 (the sample is x64, skipped). `\u{FFFE}` runs on CE's own Lua 5.3 (`ce-lua-oracle.py --run`) and gives the bytes EF BF BE.
+- **Binary:** `dist\DiscreteUI.exe` 58,713,600 bytes (AOT, SHA-256 `63f4b61b745f352b…`); `dist\Discrete-Mono.dll` 1,618,944 bytes (`ded509ff3fb326e3…`).
+- **Not verified:** the fix in a running Silksong (needs the new `Discrete-Mono.dll` in a restarted game, then Inspect →
+  Related); a padded table and a slot-named dictionary loaded into CE 7.7; the CT text rule through a real plugin push.
+  The x86 test build has no x86 runtime sample, so it binds nothing.
+
 ## 2026-12-13 (build 1601) — Copy and CE actions say what they did; the Inspector keeps its rows under the mouse `[COPY-CE-ACTIONS-2026-12-13]`
 
 - **What changes:**

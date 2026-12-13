@@ -70,6 +70,9 @@
   <sys:String x:Key="Browser.OptFillEmptyArraySlots">Fill empty array slots (assume every slot has data)</sys:String>
   <sys:String x:Key="Browser.OptEnforceMinStringLength">Reserve a minimum string length</sys:String>
   <sys:String x:Key="Browser.OptMinStringLength">Min string length (chars)</sys:String>
+  <sys:String x:Key="Browser.OptPadArraySlots">Pad arrays past their last item</sys:String>
+  <sys:String x:Key="Browser.OptPadArrayMinSlots">Pad to at least (slots)</sys:String>
+  <sys:String x:Key="Browser.OptDictSlotLabels">Name dictionary entries [0], [1], … with a key record</sys:String>
   <sys:String x:Key="Browser.OptEnumDropDowns">Enum drop-downs (pick a member by name in CE)</sys:String>
   <sys:String x:Key="Browser.OptEditableStringRecords">Editable string records (CE writes past the game's buffer)</sys:String>
   <sys:String x:Key="Browser.OptRecordColors">Record colours (tint alternating array rows)</sys:String>
