@@ -43,13 +43,14 @@ public sealed record ExportOptions(
 
     // Superset of FlattenValueStructs: also flatten structs whose members
     // include managed String fields (a save-data "record" struct). String
-    // members emit the canonical 2-level deref leaf at the combined offset.
+    // members emit a string record at the combined offset.
     bool FlattenLeafRecords    = false,
 
-    // When a pointer-to-class dereferences to an object with exactly ONE
-    // primitive scalar field, collapse it into a single CE record
-    // (<Address>+ptrOff</Address> <Offsets><Offset>fieldOff</Offset></Offsets>)
-    // instead of a group wrapping one child.
+    // When a pointer-to-class dereferences to an object with at most
+    // CollapseLeafPointerMaxFields fields, every one a primitive scalar (or a string
+    // while CollapseStrings is on), write each field as its own record at the parent's
+    // level (<Address>+ptrOff</Address> <Offsets><Offset>fieldOff</Offset></Offsets>)
+    // instead of a group around them.
     bool CollapseLeafPointers  = false,
 
     // Fold a spine of single-child pointer dereferences (A → B → C, each object
@@ -61,7 +62,7 @@ public sealed record ExportOptions(
     // CE <Color>. Even/odd colours are RRGGBB hex strings (or null = CE theme);
     // converted to CE's COLORREF (BBGGRR) byte order at emit time.
     bool RecordColors          = false,
-    string? RecordColorEven    = "0080FF",
+    string? RecordColorEven    = ExportOptions.DefaultRecordColorEven,
     string? RecordColorOdd     = null,
 
     // ---- Feature 1: minimum CE String buffer length (opt-in) --------------
@@ -110,12 +111,41 @@ public sealed record ExportOptions(
 
     // Write array slots past the walked ones as well, up to PadArrayMinSlots or the array's
     // length, whichever is larger, each with the element layout, so that a slot the game fills
-    // later resolves in Cheat Engine. Also does everything FillEmptyArraySlots does.
+    // later resolves in Cheat Engine. Also does everything FillEmptyArraySlots does. With
+    // DictSlotLabels, a dictionary's entry slots are padded the same way, up to its capacity.
     bool PadArraySlots          = false,
-    int  PadArrayMinSlots       = 128)
+    int  PadArrayMinSlots       = 128,
+
+    // Instead of PadArrayMinSlots: pad to twice the smallest power of two that holds the items
+    // (a list's count, an array's length, a dictionary's used slots), so a short collection gets
+    // a few spare slots and a long one as many as it already has, up to MaxPowerOfTwoPad.
+    bool PadToPowerOfTwo        = false,
+
+    // Give a List its _size record and a Dictionary its _count and _freeCount records, the
+    // counters a table reads to know how many items a save holds.
+    bool CountRecords           = true,
+
+    // Write a managed string as one String record that dereferences the field (Offsets = the
+    // first character) instead of a group holding a length record and a chars record, so a
+    // table of many strings shows their text without expanding each one.
+    bool CollapseStrings        = true,
+
+    // How many fields an object may have for CollapseLeafPointers to fold it.
+    int CollapseLeafPointerMaxFields = 2)
 {
     /// <summary>Several hundred thousand entries; a quarter of the longest .NET string.</summary>
     public const int DefaultMaxOutputChars = 256 * 1024 * 1024;
+
+    /// <summary>The even-row record colour a fresh install and Reset use, RRGGBB.</summary>
+    public const string DefaultRecordColorEven = "0080FF";
+
+    /// <summary>The most slots the power-of-two padding writes: past this a table is too long to
+    /// find a field in, so a longer collection gets only the slots it has.</summary>
+    public const int MaxPowerOfTwoPad = 512;
+
+    /// <summary>The most fields a collapsed pointer may lift to its parent's level; past this
+    /// the object reads better as a group of its own.</summary>
+    public const int MaxCollapsedFields = 8;
 
     /// <summary>The most elements one walkArray returns; the DLL clamps its limit to this.</summary>
     public const int MaxArraySlots = 4096;
@@ -127,13 +157,28 @@ public sealed record ExportOptions(
     /// 0 when collections are not listed.</summary>
     public int ArrayWalkLimit => ArrayLimit <= 0
         ? 0
-        : System.Math.Min(MaxArraySlots, PadArraySlots ? System.Math.Max(ArrayLimit, PadArrayMinSlots) : ArrayLimit);
+        : System.Math.Min(MaxArraySlots, PadArraySlots && !PadToPowerOfTwo
+                                         ? System.Math.Max(ArrayLimit, PadArrayMinSlots) : ArrayLimit);
 
-    /// <summary>Slots an array of <paramref name="length"/> elements is written to when padding;
-    /// 0 when it is not.</summary>
-    public int PadSlotsFor(ulong length) => !PadArraySlots || ArrayLimit <= 0
-        ? 0
-        : (int)System.Math.Min((ulong)MaxArraySlots, System.Math.Max((ulong)System.Math.Max(0, PadArrayMinSlots), length));
+    /// <summary>Slots an array of <paramref name="length"/> elements, <paramref name="used"/> of
+    /// them holding items (all of them when not given), is written to when padding; 0 when it is
+    /// not. The walked slots are written whatever this says.</summary>
+    public int PadSlotsFor(ulong length, ulong? used = null)
+    {
+        if (!PadArraySlots || ArrayLimit <= 0) return 0;
+        if (PadToPowerOfTwo) return DoubledPowerOfTwo(used ?? length);
+        return (int)System.Math.Min((ulong)MaxArraySlots,
+                                    System.Math.Max((ulong)System.Math.Max(0, PadArrayMinSlots), length));
+    }
+
+    /// <summary>2^(N+1) for the smallest 2^N that is at least <paramref name="items"/>, at most
+    /// <see cref="MaxPowerOfTwoPad"/>.</summary>
+    public static int DoubledPowerOfTwo(ulong items)
+    {
+        ulong fits = 1;
+        while (fits < items && fits < MaxPowerOfTwoPad) fits <<= 1;
+        return (int)System.Math.Min((ulong)MaxPowerOfTwoPad, fits * 2);
+    }
 
     public static ExportOptions Defaults { get; } = new();
 

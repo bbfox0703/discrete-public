@@ -98,6 +98,8 @@
     <PackageReference Include="Avalonia.HarfBuzz" Version="$(AvaloniaVersion)" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="$(AvaloniaVersion)" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="$(AvaloniaVersion)" />
+    <!-- The record-colour pickers in Export options. -->
+    <PackageReference Include="Avalonia.Controls.ColorPicker" Version="$(AvaloniaVersion)" />
     <!-- Avalonia.Controls.DataGrid is NOT part of $(AvaloniaVersion): it ships
          from its own repo (AvaloniaUI/Avalonia.Controls.DataGrid) on its own
          cadence, so its version legitimately differs from core's. Same carve-out
@@ -163,6 +165,7 @@
     <TrimmerRootAssembly Include="Avalonia.MicroCom" />
     <TrimmerRootAssembly Include="Avalonia.Controls" />
     <TrimmerRootAssembly Include="Avalonia.Controls.DataGrid" />
+    <TrimmerRootAssembly Include="Avalonia.Controls.ColorPicker" />
     <TrimmerRootAssembly Include="Avalonia.Themes.Fluent" />
     <TrimmerRootAssembly Include="Avalonia.Win32" />
     <TrimmerRootAssembly Include="Avalonia.Win32.Automation" />

@@ -146,6 +146,14 @@
         "resolved": "12.0.0",
         "contentHash": "mHSNmYzSl5TyclIJYDGqygGTTIf6tWOTr0ugKZ76kgRJT65JjmaWyzCB+tfVDVAIgMqpGY2hhQmkBM4rebqf4Q=="
       },
+      "Avalonia.Controls.ColorPicker": {
+        "type": "Transitive",
+        "resolved": "12.2.0",
+        "contentHash": "B6Xwidq2+m0WHE4KReMemtvjAc6vSAYZ0RLgYZFvBD9ZqyphqHwe4vrgbvL+E1OXbZDZ50VmT0beWRsBXaSyAw==",
+        "dependencies": {
+          "Avalonia": "12.2.0"
+        }
+      },
       "Avalonia.Controls.DataGrid": {
         "type": "Transitive",
         "resolved": "12.1.2",
@@ -390,6 +398,7 @@
         "dependencies": {
           "Avalonia": "[12.2.0, )",
           "Avalonia.Angle.Windows.Natives": "[2.1.27548.20260419, )",
+          "Avalonia.Controls.ColorPicker": "[12.2.0, )",
           "Avalonia.Controls.DataGrid": "[12.1.2, )",
           "Avalonia.Fonts.Inter": "[12.2.0, )",
           "Avalonia.HarfBuzz": "[12.2.0, )",
@@ -409,7 +418,7 @@
           "SkiaSharp.NativeAssets.Win32": "[3.119.4, )",
           "SkiaSharp.NativeAssets.macOS": "[3.119.4, )",
           "SourceGear.sqlite3": "[3.53.4, )",
-          "UnityDumpUI.Core": "[0.1.0.1589, )"
+          "UnityDumpUI.Core": "[0.1.0.1605, )"
         }
       },
       "unitydumpui.core": {

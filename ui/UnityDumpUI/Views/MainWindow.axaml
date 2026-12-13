@@ -31,6 +31,10 @@
        values in Avalonia.
        ================================================================== -->
   <Window.Styles>
+    <!-- Export options lists long option labels; Fluent caps a flyout far narrower. -->
+    <Style Selector="FlyoutPresenter.wide">
+      <Setter Property="MaxWidth" Value="1100" />
+    </Style>
     <Style Selector="TabItem">
       <Setter Property="FontSize"  Value="14" />
       <Setter Property="MinHeight" Value="0" />
@@ -647,7 +651,7 @@
                matches the walked grid). Class-level CE table → "Export .CT". -->
           <Button Content="{StaticResource Browser.ExportOptions}">
             <Button.Flyout>
-              <Flyout Placement="BottomEdgeAlignedLeft">
+              <Flyout Placement="BottomEdgeAlignedLeft" FlyoutPresenterClasses="wide">
                 <StackPanel Margin="6" Spacing="6">
                   <Grid ColumnDefinitions="200,160" RowDefinitions="Auto,Auto"
                         RowSpacing="6">
@@ -697,10 +701,20 @@
                             ToolTip.Tip="Promote a value struct whose members are all primitive scalars (Vector3, a custom int/float struct) into sibling leaves at the combined offset instead of a nested group. A member that is itself a struct / pointer / collection keeps the struct nested." />
                   <CheckBox Content="{StaticResource Browser.OptFlattenLeafRecords}"
                             IsChecked="{Binding Browser.FlattenLeafRecords, Mode=TwoWay}"
-                            ToolTip.Tip="Superset of the above: also flatten structs whose members include managed string fields (a save-data &quot;record&quot;). String members emit the usual length / chars deref leaf at the combined offset." />
-                  <CheckBox Content="{StaticResource Browser.OptCollapseLeafPointers}"
-                            IsChecked="{Binding Browser.CollapseLeafPointers, Mode=TwoWay}"
-                            ToolTip.Tip="When a pointer dereferences to an object with exactly one primitive scalar field, fold it into a single CE record (Address=+ptrOff, Offsets=[fieldOff]) instead of a one-child group." />
+                            ToolTip.Tip="Superset of the above: also flatten structs whose members include managed string fields (a save-data &quot;record&quot;). String members are written at the combined offset like any other string." />
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <CheckBox Content="{StaticResource Browser.OptCollapseLeafPointers}"
+                              IsChecked="{Binding Browser.CollapseLeafPointers, Mode=TwoWay}"
+                              VerticalAlignment="Center"
+                              ToolTip.Tip="{StaticResource Browser.OptCollapseLeafPointersTip}" />
+                    <NumericUpDown Value="{Binding Browser.CollapseLeafPointerMaxFields, Mode=TwoWay}"
+                                   IsEnabled="{Binding Browser.CollapseLeafPointers}"
+                                   Minimum="1" Maximum="8" Increment="1" Width="110"
+                                   ToolTip.Tip="{StaticResource Browser.OptCollapseLeafPointersTip}" />
+                  </StackPanel>
+                  <CheckBox Content="{StaticResource Browser.OptCollapseStrings}"
+                            IsChecked="{Binding Browser.CollapseStrings, Mode=TwoWay}"
+                            ToolTip.Tip="{StaticResource Browser.OptCollapseStringsTip}" />
                   <CheckBox Content="{StaticResource Browser.OptCollapseChain}"
                             IsChecked="{Binding Browser.CollapseChain, Mode=TwoWay}"
                             ToolTip.Tip="Fold a spine of single-child pointer dereferences (A → B → C, each object holding one pointer) into ONE CE multi-level-pointer entry with a combined Offsets chain. Needs Drilldown depth &gt; 1 to have a chain to fold." />
@@ -710,19 +724,29 @@
 
                   <CheckBox Content="{StaticResource Browser.OptPadArraySlots}"
                             IsChecked="{Binding Browser.PadArraySlots, Mode=TwoWay}"
-                            ToolTip.Tip="Also write the slots after an array's last item, each laid out like an item of it (an object slot from the element class, a string slot at the longest length seen, a struct slot like the last item), up to the number below or the array's length, whichever is larger. In Cheat Engine an empty slot shows ?? and starts to read once the game puts an item there. A slot past the array's length reads whatever follows the array until the game allocates a longer one. Includes everything &quot;Fill empty array slots&quot; does." />
-                  <Grid ColumnDefinitions="200,160"
+                            ToolTip.Tip="Also write the slots after an array's last item, each laid out like an item of it (an object slot from the element class, a string slot at the longest length seen, a struct slot like the last item), up to the number below or the array's length, whichever is larger, or with the second choice below to twice the power of two that holds its items. In Cheat Engine an empty slot shows ?? and starts to read once the game puts an item there. A slot past the array's length reads whatever follows the array until the game allocates a longer one. Includes everything &quot;Fill empty array slots&quot; does. With &quot;Name dictionary entries [0], [1], …&quot; on, a dictionary is padded the same way: every entry slot up to its capacity or the number below, whichever is larger, each with a key and a value record laid out like the last entry." />
+                  <Grid ColumnDefinitions="200,160" RowDefinitions="Auto,Auto"
                         IsEnabled="{Binding Browser.PadArraySlots}">
-                    <TextBlock Grid.Column="0"
-                               Text="{StaticResource Browser.OptPadArrayMinSlots}"
-                               VerticalAlignment="Center" Opacity="0.8" />
-                    <NumericUpDown Grid.Column="1"
+                    <RadioButton Grid.Row="0" Grid.Column="0" GroupName="PadMode"
+                                 Content="{StaticResource Browser.OptPadArrayMinSlots}"
+                                 IsChecked="{Binding Browser.PadToMinSlots, Mode=TwoWay}"
+                                 VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Row="0" Grid.Column="1"
                                    Value="{Binding Browser.PadArrayMinSlots, Mode=TwoWay}"
+                                   IsEnabled="{Binding Browser.PadToMinSlots}"
                                    Minimum="0" Maximum="4096" Increment="16" />
+                    <RadioButton Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" GroupName="PadMode"
+                                 IsChecked="{Binding Browser.PadToPowerOfTwo, Mode=TwoWay}"
+                                 ToolTip.Tip="{StaticResource Browser.OptPadToPowerOfTwoTip}">
+                      <TextBlock Text="{StaticResource Browser.OptPadToPowerOfTwo}" TextWrapping="Wrap" />
+                    </RadioButton>
                   </Grid>
                   <CheckBox Content="{StaticResource Browser.OptDictSlotLabels}"
                             IsChecked="{Binding Browser.DictSlotLabels, Mode=TwoWay}"
                             ToolTip.Tip="Off (the default): each dictionary entry is named after the key it holds now, such as [Rosary Magnet]; another save may hold another key in that place. On: entries are named by their slot, [0], [1], …, and each holds a &quot;key&quot; record and a &quot;value&quot; record, so Cheat Engine shows whichever key the running game has there." />
+                  <CheckBox Content="{StaticResource Browser.OptCountRecords}"
+                            IsChecked="{Binding Browser.CountRecords, Mode=TwoWay}"
+                            ToolTip.Tip="{StaticResource Browser.OptCountRecordsTip}" />
 
                   <!-- Feature 1: minimum CE String buffer length. -->
                   <CheckBox Content="{StaticResource Browser.OptEnforceMinStringLength}"
@@ -747,22 +771,38 @@
                   <Separator />
                   <CheckBox Content="{StaticResource Browser.OptRecordColors}"
                             IsChecked="{Binding Browser.RecordColors, Mode=TwoWay}"
-                            ToolTip.Tip="Tint alternating array element rows ([0],[2],… vs [1],[3],…) with a CE Color so big arrays read as banded rows. Colours are RRGGBB hex; the odd colour can be left blank to use CE's theme." />
-                  <Grid ColumnDefinitions="120,90,Auto,90" ColumnSpacing="6"
+                            ToolTip.Tip="Tint alternating array and dictionary rows ([0],[2],… vs [1],[3],…) with a CE colour so big arrays read as banded rows. Pick a colour or type RRGGBB; leave a colour empty for CE's own colour on those rows." />
+                  <!-- Each colour: a picker (spectrum, preset palette, values) and its RRGGBB
+                       text. An empty colour is CE's theme colour; the picker then shows grey. -->
+                  <Grid ColumnDefinitions="200,Auto,110" RowDefinitions="Auto,Auto,Auto"
+                        ColumnSpacing="6" RowSpacing="6"
                         IsEnabled="{Binding Browser.RecordColors}">
-                    <TextBlock Grid.Column="0"
+                    <TextBlock Grid.Row="0" Grid.Column="0"
                                Text="{StaticResource Browser.OptRecordColorEven}"
                                VerticalAlignment="Center" Opacity="0.8" />
-                    <TextBox  Grid.Column="1"
-                              Text="{Binding Browser.RecordColorEven, Mode=TwoWay}"
-                              FontFamily="Consolas,Cascadia Mono,monospace" />
-                    <TextBlock Grid.Column="2"
+                    <ColorPicker Grid.Row="0" Grid.Column="1"
+                                 Color="{Binding Browser.RecordColorEvenPick, Mode=TwoWay}"
+                                 IsAlphaEnabled="False" IsAlphaVisible="False"
+                                 VerticalAlignment="Center" />
+                    <TextBox Grid.Row="0" Grid.Column="2"
+                             Text="{Binding Browser.RecordColorEven, Mode=TwoWay}"
+                             FontFamily="Consolas,Cascadia Mono,monospace"
+                             PlaceholderText="{StaticResource Browser.OptRecordColorTheme}" />
+                    <TextBlock Grid.Row="1" Grid.Column="0"
                                Text="{StaticResource Browser.OptRecordColorOdd}"
                                VerticalAlignment="Center" Opacity="0.8" />
-                    <TextBox  Grid.Column="3"
-                              Text="{Binding Browser.RecordColorOdd, Mode=TwoWay}"
-                              FontFamily="Consolas,Cascadia Mono,monospace"
-                              PlaceholderText="theme" />
+                    <ColorPicker Grid.Row="1" Grid.Column="1"
+                                 Color="{Binding Browser.RecordColorOddPick, Mode=TwoWay}"
+                                 IsAlphaEnabled="False" IsAlphaVisible="False"
+                                 VerticalAlignment="Center" />
+                    <TextBox Grid.Row="1" Grid.Column="2"
+                             Text="{Binding Browser.RecordColorOdd, Mode=TwoWay}"
+                             FontFamily="Consolas,Cascadia Mono,monospace"
+                             PlaceholderText="{StaticResource Browser.OptRecordColorTheme}" />
+                    <Button Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3"
+                            Content="{StaticResource Browser.OptRecordColorReset}"
+                            Command="{Binding Browser.ResetRecordColorsCommand}"
+                            ToolTip.Tip="{StaticResource Browser.OptRecordColorResetTip}" />
                   </Grid>
                 </StackPanel>
               </Flyout>
@@ -1191,7 +1231,9 @@
                    Docked BOTTOM (was a Dock=Top Expander): even collapsed, the
                    expander header pushed the whole split down on every walk.
                    Now it is hidden until the 🔗 Related toggle is on, and when
-                   it is on it reads as a details pane under the grid. -->
+                   it is on it reads as a details pane under the grid. The grid has a
+                   fixed height: sized to its content it is measured while empty and
+                   leaves no room for the rows a lookup adds. -->
               <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0"
                          IsVisible="{Binding Inspector.ShowRelatedPanel}">
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal"
@@ -1207,7 +1249,7 @@
                           ItemsSource="{Binding Inspector.RelatedObjects}"
                           IsReadOnly="True" AutoGenerateColumns="False"
                           CanUserResizeColumns="True" GridLinesVisibility="Horizontal"
-                          MaxHeight="180"
+                          Height="150"
                           DoubleTapped="OnRelatedObjectActivated">
                   <DataGrid.ContextMenu>
                     <ContextMenu>

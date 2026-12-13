@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 // CeXmlExporterFlattenTests.cs — coverage for the UE5CEDumper-style collapse /
 // flatten / record-colour / desc-offset export knobs ported into the live CE
 // XML exporter (CeXmlExporter.Live). Each knob defaults OFF; the existing
@@ -265,6 +266,92 @@ public class CeXmlExporterFlattenTests
         Assert.Contains("<Address>+30</Address>", xml);
         Assert.Contains("<Offset>10</Offset>", xml);
         Assert.Equal(1, Count(xml, "<GroupHeader>1</GroupHeader>"));
+    }
+
+    // A liquid-like item: a string name and a count behind one pointer.
+    private static (FakeLive live, List<WalkedField> root) NameAndCount(params WalkedField[] extra)
+    {
+        const string itemObj = "0x0000000000080000";
+        var live = new FakeLive();
+        var kids = new List<WalkedField>
+        {
+            new() { Name = "Name", Type = "System.String", Offset = 0x10, Ptr = "0x0000000000090000",
+                    String = "Flea Brew", StringLength = 9 },
+            new() { Name = "RefillsLeft", Type = "System.Int32", Offset = 0x18, Value = Json("27") },
+        };
+        kids.AddRange(extra);
+        live.AddInstance(itemObj, kids);
+        var root = new List<WalkedField>
+        {
+            new() { Name = "item", Type = "MainGame.Liquid", Offset = 0x30, Ptr = itemObj },
+        };
+        return (live, root);
+    }
+
+    private static XElement[] Entries(string xml)
+        => XDocument.Parse(xml).Descendants("CheatEntry").ToArray();
+
+    private static XElement Entry(string xml, string description)
+        => Entries(xml).Single(e => (string?)e.Element("Description") == $"\"{description}\"");
+
+    private static string[] OffsetsOf(XElement e)
+        => e.Element("Offsets")!.Elements("Offset").Select(o => o.Value).ToArray();
+
+    [Fact]
+    public async Task CollapseLeafPointers_StringAndScalar_LiftBothToThePointersLevel()
+    {
+        var (live, root) = NameAndCount();
+        string xml = await RenderAsync(live, root, LiveOpts with
+        {
+            CollapseLeafPointers = true, VerboseDescription = false, DescShowOffset = false,
+        });
+
+        Assert.Equal(1, Count(xml, "<GroupHeader>1</GroupHeader>"));   // only the root
+        XElement name = Entry(xml, "item ▸ Name");
+        Assert.Equal("String", (string?)name.Element("VariableType"));
+        Assert.Equal("+30", (string?)name.Element("Address"));
+        Assert.Equal(new[] { "14", "10" }, OffsetsOf(name));   // CE applies +10 first, then +14
+        XElement refills = Entry(xml, "item ▸ RefillsLeft");
+        Assert.Equal("+30", (string?)refills.Element("Address"));
+        Assert.Equal(new[] { "18" }, OffsetsOf(refills));
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(8, true)]
+    public async Task CollapseLeafPointers_FoldsOnlyUpToTheFieldLimit(int max, bool folds)
+    {
+        var (live, root) = NameAndCount();
+        string xml = await RenderAsync(live, root, LiveOpts with
+        {
+            CollapseLeafPointers = true, CollapseLeafPointerMaxFields = max, VerboseDescription = false,
+        });
+        Assert.Equal(folds ? 1 : 2, Count(xml, "<GroupHeader>1</GroupHeader>"));
+    }
+
+    [Fact]
+    public async Task CollapseLeafPointers_StringWithStringsNotCollapsed_KeepsTheGroup()
+    {
+        var (live, root) = NameAndCount();
+        string xml = await RenderAsync(live, root, LiveOpts with
+        {
+            CollapseLeafPointers = true, CollapseStrings = false, VerboseDescription = false,
+        });
+        Assert.Contains("length (int32)", xml);
+        Assert.DoesNotContain("item ▸", xml);
+    }
+
+    [Fact]
+    public async Task CollapseLeafPointers_AnObjectHoldingAnotherObject_KeepsTheGroup()
+    {
+        var (live, root) = NameAndCount(
+            new WalkedField { Name = "Owner", Type = "MainGame.Player", Offset = 0x20, Ptr = "0x00000000000A0000" });
+        string xml = await RenderAsync(live, root, LiveOpts with
+        {
+            CollapseLeafPointers = true, CollapseLeafPointerMaxFields = 8, VerboseDescription = false,
+        });
+        Assert.DoesNotContain("item ▸", xml);
     }
 
     [Fact]

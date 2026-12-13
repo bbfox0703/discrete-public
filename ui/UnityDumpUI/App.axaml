@@ -12,6 +12,8 @@
          Avalonia.Controls.DataGrid ships its own Fluent xaml that the
          FluentTheme alone does not pull in. -->
     <StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml" />
+    <!-- ColorPicker ships its own Fluent theme too. -->
+    <StyleInclude Source="avares://Avalonia.Controls.ColorPicker/Themes/Fluent/Fluent.xaml" />
   </Application.Styles>
 
   <Application.Resources>

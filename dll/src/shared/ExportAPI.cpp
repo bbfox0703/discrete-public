@@ -367,10 +367,12 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     //    unsupported corlib layout (e.g. old mcs parallel-array dictionary).
     const Mono::FieldEntry* entriesF = nullptr;
     const Mono::FieldEntry* countF   = nullptr;
+    const Mono::FieldEntry* freeCountF = nullptr;
     for (const auto& f : dr.info.fields) {
         if (f.flags & 0x10u) continue;  // skip statics
         if (entriesF == nullptr && DictNameIs(f.name, "entries")) entriesF = &f;
         else if (countF == nullptr && DictNameIs(f.name, "count")) countF = &f;
+        else if (freeCountF == nullptr && DictNameIs(f.name, "freecount")) freeCountF = &f;
     }
     if (entriesF == nullptr || countF == nullptr)
         return json{{"dict_error", "unsupported dict layout"}};
@@ -491,6 +493,9 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
                     pair["dict_entries_offset"] = nd.value("dict_entries_offset", 0);
                     pair["dict_data_offset"]    = nd.value("dict_data_offset", 0);
                     pair["dict_stride"]         = nd.value("dict_stride", 0);
+                    if (nd.contains("dict_capacity")) pair["dict_capacity"] = nd["dict_capacity"];
+                    for (const char* k : {"dict_count_offset", "dict_free_count_offset"})
+                        if (nd.contains(k)) pair[k] = nd[k];
                     if (nd.value("dict_truncated", false)) pair["dict_truncated"] = true;
                     pair["fields"] = std::move(nd["fields"]);
                 }
@@ -511,6 +516,12 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
         {"dict_stride",         stride},
         {"fields",              std::move(pairs)},
     };
+    // The Entry[] length: a new pair goes into the next free slot below it, so an export
+    // can lay out the slots a later save fills.
+    if (arrLen > 0 && arrLen <= (1u << 24)) out["dict_capacity"] = static_cast<long>(arrLen);
+    // Where the dictionary keeps its counters, so an export can show them as records.
+    out["dict_count_offset"] = static_cast<long>(countF->offset);
+    if (freeCountF != nullptr) out["dict_free_count_offset"] = static_cast<long>(freeCountF->offset);
     if (truncated) out["dict_truncated"] = true;
     return out;
 }
@@ -606,10 +617,12 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
 
     const IL2CPP::FieldEntry* entriesF = nullptr;
     const IL2CPP::FieldEntry* countF   = nullptr;
+    const IL2CPP::FieldEntry* freeCountF = nullptr;
     for (const auto& f : dr.info.fields) {
         if (f.flags & 0x10u) continue;
         if (entriesF == nullptr && DictNameIs(f.name, "entries")) entriesF = &f;
         else if (countF == nullptr && DictNameIs(f.name, "count")) countF = &f;
+        else if (freeCountF == nullptr && DictNameIs(f.name, "freecount")) freeCountF = &f;
     }
     if (entriesF == nullptr || countF == nullptr)
         return json{{"dict_error", "unsupported dict layout"}};
@@ -723,6 +736,9 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
                     pair["dict_entries_offset"] = nd.value("dict_entries_offset", 0);
                     pair["dict_data_offset"]    = nd.value("dict_data_offset", 0);
                     pair["dict_stride"]         = nd.value("dict_stride", 0);
+                    if (nd.contains("dict_capacity")) pair["dict_capacity"] = nd["dict_capacity"];
+                    for (const char* k : {"dict_count_offset", "dict_free_count_offset"})
+                        if (nd.contains(k)) pair[k] = nd[k];
                     if (nd.value("dict_truncated", false)) pair["dict_truncated"] = true;
                     pair["fields"] = std::move(nd["fields"]);
                 }
@@ -739,6 +755,12 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
         {"dict_stride",         stride},
         {"fields",              std::move(pairs)},
     };
+    // The Entry[] length: a new pair goes into the next free slot below it, so an export
+    // can lay out the slots a later save fills.
+    if (arrLen > 0 && arrLen <= (1u << 24)) out["dict_capacity"] = static_cast<long>(arrLen);
+    // Where the dictionary keeps its counters, so an export can show them as records.
+    out["dict_count_offset"] = static_cast<long>(countF->offset);
+    if (freeCountF != nullptr) out["dict_free_count_offset"] = static_cast<long>(freeCountF->offset);
     if (truncated) out["dict_truncated"] = true;
     return out;
 }
@@ -6540,6 +6562,9 @@ void RegisterCoreHandlers() {
                             entry["dict_entries_offset"] = d.value("dict_entries_offset", 0);
                             entry["dict_data_offset"]    = d.value("dict_data_offset", 0);
                             entry["dict_stride"]         = d.value("dict_stride", 0);
+                            if (d.contains("dict_capacity")) entry["dict_capacity"] = d["dict_capacity"];
+                            for (const char* k : {"dict_count_offset", "dict_free_count_offset"})
+                                if (d.contains(k)) entry[k] = d[k];
                             if (d.value("dict_truncated", false)) entry["dict_truncated"] = true;
                             entry["fields"] = std::move(d["fields"]);
                         } else if (d.contains("dict_error")) {
@@ -9970,6 +9995,9 @@ void RegisterCoreHandlers() {
                             entry["dict_entries_offset"] = d.value("dict_entries_offset", 0);
                             entry["dict_data_offset"]    = d.value("dict_data_offset", 0);
                             entry["dict_stride"]         = d.value("dict_stride", 0);
+                            if (d.contains("dict_capacity")) entry["dict_capacity"] = d["dict_capacity"];
+                            for (const char* k : {"dict_count_offset", "dict_free_count_offset"})
+                                if (d.contains(k)) entry[k] = d[k];
                             if (d.value("dict_truncated", false)) entry["dict_truncated"] = true;
                             entry["fields"] = std::move(d["fields"]);
                         } else if (d.contains("dict_error")) {

@@ -167,7 +167,7 @@ public class CeXmlExporterLiveTests
 
         var options = new ExportOptions(
             DrilldownDepth: 3, ArrayLimit: 16, CollapsePointerNodes: true,
-            LiveData: true, PointerSize: 8);
+            LiveData: true, PointerSize: 8, CollapseStrings: false);
 
         string xml = await CeXmlExporter.RenderAsync(
             baseAddr, RootClass(), ancestors: null, "Assembly-CSharp",
@@ -235,7 +235,7 @@ public class CeXmlExporterLiveTests
 
         var options = new ExportOptions(
             DrilldownDepth: 1, ArrayLimit: 16, CollapsePointerNodes: true,
-            LiveData: true, PointerSize: 8, VerboseDescription: false);
+            LiveData: true, PointerSize: 8, VerboseDescription: false, CollapseStrings: false);
 
         string xml = await CeXmlExporter.RenderAsync(
             baseAddr, RootClass(), ancestors: null, "Assembly-CSharp",
@@ -254,6 +254,64 @@ public class CeXmlExporterLiveTests
         Assert.Contains("length (int32)", xml);
         Assert.Contains("<Address>+18</Address>", xml);   // charaName_ deref group
         Assert.Contains("<Address>+20</Address>", xml);   // charaKind_ enum leaf
+    }
+
+    [Theory]
+    [InlineData(8, "14")]
+    [InlineData(4, "C")]
+    public async Task RenderLive_CollapsedString_IsOneRecordThatDerefsToItsChars(int ptrSize, string charsOff)
+    {
+        const string baseAddr = "0x000000000000B900";
+        var live = new FakeLive();
+        live.AddInstance(baseAddr, new List<WalkedField>
+        {
+            new() { Name = "charaName_", Type = "System.String", Offset = 0x18,
+                    Address = "0x000000000000B918", Ptr = "0x0000000000097C440",
+                    String = "Chara_00000", StringLength = 11 },
+        });
+        var options = new ExportOptions(
+            DrilldownDepth: 1, ArrayLimit: 16, CollapsePointerNodes: true,
+            LiveData: true, PointerSize: ptrSize, VerboseDescription: false);
+        Assert.True(options.CollapseStrings);
+
+        string xml = await CeXmlExporter.RenderAsync(
+            baseAddr, RootClass(), ancestors: null, "Assembly-CSharp",
+            options, live, TestContext.Current.CancellationToken);
+
+        var entry = System.Xml.Linq.XDocument.Parse("<r>" + System.Text.RegularExpressions.Regex.Replace(xml, @"<\?xml[^>]*\?>", "") + "</r>").Descendants("CheatEntry")
+            .Single(e => (string?)e.Element("Description") == "\"charaName_\"");
+        Assert.Equal("String", (string?)entry.Element("VariableType"));
+        Assert.Equal("1", (string?)entry.Element("Unicode"));
+        Assert.Equal("+18", (string?)entry.Element("Address"));
+        Assert.Equal(new[] { charsOff }, entry.Element("Offsets")!.Elements("Offset").Select(o => o.Value));
+        Assert.Null(entry.Element("GroupHeader"));
+        Assert.Null(entry.Element("CheatEntries"));
+        Assert.DoesNotContain("length (int32)", xml);
+        Assert.DoesNotContain("chars (UTF-16)", xml);
+    }
+
+    [Fact]
+    public async Task RenderLive_CollapsedString_InACollection_KeepsItsLabelAndColour()
+    {
+        const string fieldAddr = "0x0000000027BDD1C0";
+        var field = new WalkedField
+        {
+            Name = "[0]", Type = "System.String", Offset = 0x10,
+            Address = fieldAddr, Ptr = "0x000000000A0B0C00",
+            String = "karma01", StringLength = 7,
+        };
+        var options = new ExportOptions(
+            DrilldownDepth: 2, ArrayLimit: 16, CollapsePointerNodes: true,
+            LiveData: true, PointerSize: 8, VerboseDescription: false);
+
+        string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
+            new[] { (field, fieldAddr) }, "Assembly-CSharp", options, new FakeLive(),
+            TestContext.Current.CancellationToken);
+
+        var entry = System.Xml.Linq.XDocument.Parse("<r>" + System.Text.RegularExpressions.Regex.Replace(xml, @"<\?xml[^>]*\?>", "") + "</r>").Descendants("CheatEntry").Single();
+        Assert.Equal("String", (string?)entry.Element("VariableType"));
+        Assert.Equal(fieldAddr, (string?)entry.Element("Address"));
+        Assert.Equal(new[] { "14" }, entry.Element("Offsets")!.Elements("Offset").Select(o => o.Value));
     }
 
     [Fact]
@@ -323,7 +381,7 @@ public class CeXmlExporterLiveTests
 
         var options = new ExportOptions(
             DrilldownDepth: 1, ArrayLimit: 16, CollapsePointerNodes: true,
-            LiveData: true, PointerSize: 4);          // 32-bit target
+            LiveData: true, PointerSize: 4, CollapseStrings: false);   // 32-bit target
 
         string xml = await CeXmlExporter.RenderAsync(
             baseAddr, RootClass(), ancestors: null, "Assembly-CSharp",
@@ -356,7 +414,7 @@ public class CeXmlExporterLiveTests
 
         var options = new ExportOptions(
             DrilldownDepth: 2, ArrayLimit: 16, CollapsePointerNodes: true,
-            LiveData: true, PointerSize: 8);
+            LiveData: true, PointerSize: 8, CollapseStrings: false);
 
         string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
             new[] { (field, fieldAddr) }, "Assembly-CSharp", options, live,
@@ -545,7 +603,7 @@ public class CeXmlExporterLiveTests
 
         // Caller passes the WRONG (x64) pointer size — the DLL's pointer_size=4
         // must win.
-        var options = ExportOptions.Defaults with { LiveData = true, PointerSize = 8, DrilldownDepth = 2 };
+        var options = ExportOptions.Defaults with { LiveData = true, PointerSize = 8, DrilldownDepth = 2, CollapseStrings = false };
         string xml = await CeXmlExporter.RenderAsync(
             baseAddr, RootClass(), ancestors: null, "Assembly-CSharp", options, live,
             TestContext.Current.CancellationToken)
@@ -742,6 +800,35 @@ public class CeXmlExporterLiveTests
         Assert.Equal(4, CountOccurrences(xmlOn, "questId"));         // ArrayLimit slots filled
         Assert.Contains("_items", xmlOn);                            // List inner deref group
         Assert.Contains("empty, filled 4 of", xmlOn);               // header annotation
+    }
+
+    [Theory]
+    [InlineData("MainGame.QuestData[]", "<Description>\"length\"</Description>", "_size")]
+    [InlineData("System.Collections.Generic.List`1<MainGame.QuestData>", "<Description>\"_size\"</Description>",
+                "<Description>\"length\"</Description>")]
+    public async Task RenderLive_FillEmptyArraySlots_UnallocatedCollection_HasItsCount(
+        string type, string count, string notCount)
+    {
+        const string baseAddr = "0x000000000000B900";
+        var live = new FakeLive();
+        live.AddInstance(baseAddr, new List<WalkedField>
+        {
+            new() { Name = "quests_", Type = type, Offset = 0x20, Address = "0x000000000000B920",
+                    Ptr = "0x0000000000000000" },
+        });
+        live.AddClassInfo("MainGame", "QuestData", QuestDataLayout());
+
+        string xml = await CeXmlExporter.RenderAsync(
+            baseAddr, RootClass(), ancestors: null, "Assembly-CSharp",
+            ExportOptions.Defaults with
+            {
+                LiveData = true, PointerSize = 8, DrilldownDepth = 2, ArrayLimit = 4,
+                FillEmptyArraySlots = true, VerboseDescription = false,
+            },
+            live, TestContext.Current.CancellationToken);
+        Assert.Equal(4, CountOccurrences(xml, "questId"));           // the filled path ran
+        Assert.Equal(1, CountOccurrences(xml, count));
+        Assert.DoesNotContain(notCount, xml);
     }
 
     [Fact]

@@ -32,7 +32,9 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ModuleHelper.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoResolver.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPDomain.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPMethodInvoker.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPResolver.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPTypeParser.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/OwnMemory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/PipeServer.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/SnapshotSession.cpp

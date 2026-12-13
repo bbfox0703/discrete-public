@@ -8,6 +8,7 @@
 #include "../shared/Memory.h"
 #include "../shared/MethodInvokeValidation.h"
 #include "../shared/MethodSignatureFormat.h"
+#include "../shared/InstanceClassCheck.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "IL2CPPDomain.h"
@@ -791,6 +792,27 @@ bool WriteValueSlotArg(const CallArg& arg,
     return false;
 }
 
+// Whether `instance` may be `this` for a method of `klass`: see InstanceClassCheck.h.
+Shared::InstanceClassVerdict CheckInstanceFor(Il2CppClass* klass, std::uintptr_t instance) {
+    const auto& r = GetResolver();
+    if (r.object_get_class == nullptr || r.class_get_parent == nullptr || r.class_get_name == nullptr)
+        return Shared::InstanceClassVerdict::Unchecked;
+    const bool valueType = r.class_is_valuetype != nullptr &&
+                           SehClassIsValueType(r.class_is_valuetype, klass);
+    Il2CppClass* objClass = valueType ? nullptr
+        : SehObjectGetClass(r.object_get_class, reinterpret_cast<Il2CppObject*>(instance));
+    auto readByte = [](const char* p, char& c) { return Memory::SafeReadBytesSeq(p, &c, 1); };
+    return Shared::CheckInstanceClass(
+        objClass, klass, valueType,
+        [&](Il2CppClass* k) { return SehClassGetParent(r.class_get_parent, k); },
+        [&](Il2CppClass* k) {
+            std::string ns = r.class_get_namespace != nullptr
+                ? Shared::ReadBoundedName(SehClassNs(r.class_get_namespace, k), readByte) : std::string{};
+            return std::make_pair(std::move(ns),
+                                  Shared::ReadBoundedName(SehClassName(r.class_get_name, k), readByte));
+        });
+}
+
 }  // namespace
 
 CallMethodResult CallMethod(Il2CppClass* klass,
@@ -850,6 +872,17 @@ CallMethodResult CallMethod(Il2CppClass* klass,
             return finish();
         }
         invokeObj = reinterpret_cast<void*>(instance);
+        switch (CheckInstanceFor(klass, instance)) {
+        case Shared::InstanceClassVerdict::Incompatible:
+            result.error = "instance_class_mismatch";
+            return finish();
+        case Shared::InstanceClassVerdict::NotAnObject:
+            result.error = "instance_not_an_object";
+            return finish();
+        case Shared::InstanceClassVerdict::Compatible:
+        case Shared::InstanceClassVerdict::Unchecked:
+            break;
+        }
     }
 
     if (args.size() != m.params.size()) {

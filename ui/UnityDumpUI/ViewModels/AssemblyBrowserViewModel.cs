@@ -120,12 +120,41 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     [ObservableProperty] private bool _flattenValueStructs;
     [ObservableProperty] private bool _flattenLeafRecords;
     [ObservableProperty] private bool _collapseLeafPointers;
+    /// <summary>How many fields an object may have for <see cref="CollapseLeafPointers"/> to fold it.</summary>
+    [ObservableProperty] private int  _collapseLeafPointerMaxFields = 2;
     [ObservableProperty] private bool _collapseChain;
     [ObservableProperty] private bool _recordColors;
-    /// <summary>Even-row colour, RRGGBB hex (no '#'). Default azure.</summary>
-    [ObservableProperty] private string _recordColorEven = "0080FF";
+    /// <summary>Even-row colour, RRGGBB hex (no '#'); empty = CE theme.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RecordColorEvenPick))]
+    private string _recordColorEven = ExportOptions.DefaultRecordColorEven;
     /// <summary>Odd-row colour, RRGGBB hex; empty = CE theme.</summary>
-    [ObservableProperty] private string _recordColorOdd = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RecordColorOddPick))]
+    private string _recordColorOdd = string.Empty;
+
+    /// <summary>The even-row colour for a colour picker; see <see cref="RecordColorPick"/>.</summary>
+    public Avalonia.Media.Color RecordColorEvenPick
+    {
+        get => RecordColorPick.ToColor(RecordColorEven);
+        set { if (RecordColorPick.FromColor(RecordColorEven, value) is { } hex) RecordColorEven = hex; }
+    }
+
+    /// <summary>The odd-row colour for a colour picker; see <see cref="RecordColorPick"/>.</summary>
+    public Avalonia.Media.Color RecordColorOddPick
+    {
+        get => RecordColorPick.ToColor(RecordColorOdd);
+        set { if (RecordColorPick.FromColor(RecordColorOdd, value) is { } hex) RecordColorOdd = hex; }
+    }
+
+    /// <summary>Both record colours back to a fresh install's: the default even colour, and the
+    /// CE theme for odd rows.</summary>
+    [RelayCommand]
+    private void ResetRecordColors()
+    {
+        RecordColorEven = ExportOptions.DefaultRecordColorEven;
+        RecordColorOdd  = string.Empty;
+    }
 
     // ---------- Feature 1 / Feature 2 opt-ins ---------------------------
     /// <summary>Feature 1: floor every CE String &lt;Length&gt; to
@@ -143,10 +172,27 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     [ObservableProperty] private bool _enumDropDowns = true;
     /// <summary>Name dictionary pairs by slot and give each a key record.</summary>
     [ObservableProperty] private bool _dictSlotLabels;
-    /// <summary>Write array slots past the walked ones up to <see cref="PadArrayMinSlots"/> or the
-    /// array's length.</summary>
+    /// <summary>Write array slots past the walked ones, up to <see cref="PadArrayMinSlots"/> or the
+    /// array's length, or as <see cref="PadToPowerOfTwo"/> sizes them.</summary>
     [ObservableProperty] private bool _padArraySlots;
     [ObservableProperty] private int  _padArrayMinSlots = 128;
+    /// <summary>Pad to twice the power of two that holds the items instead of to
+    /// <see cref="PadArrayMinSlots"/>.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PadToMinSlots))]
+    private bool _padToPowerOfTwo;
+
+    /// <summary>Give Lists a _size record and Dictionaries _count / _freeCount records.</summary>
+    [ObservableProperty] private bool _countRecords = true;
+    /// <summary>Write each string as one String record instead of a length / chars group.</summary>
+    [ObservableProperty] private bool _collapseStrings = true;
+
+    /// <summary>The other choice of the pair, for the radio button that picks it.</summary>
+    public bool PadToMinSlots
+    {
+        get => !PadToPowerOfTwo;
+        set => PadToPowerOfTwo = !value;
+    }
 
     /// <summary>Game-process pointer size (4 = x86/WOW64, 8 = x64, 0 = unknown →
     /// defaults to 8). Set by <see cref="MainWindowViewModel"/> after handshake so
@@ -175,7 +221,11 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         EnumDropDowns:          EnumDropDowns,
         DictSlotLabels:         DictSlotLabels,
         PadArraySlots:          PadArraySlots,
-        PadArrayMinSlots:       Math.Clamp(PadArrayMinSlots, 0, ExportOptions.MaxArraySlots));
+        PadArrayMinSlots:       Math.Clamp(PadArrayMinSlots, 0, ExportOptions.MaxArraySlots),
+        PadToPowerOfTwo:        PadToPowerOfTwo,
+        CountRecords:           CountRecords,
+        CollapseStrings:        CollapseStrings,
+        CollapseLeafPointerMaxFields: Math.Clamp(CollapseLeafPointerMaxFields, 1, ExportOptions.MaxCollapsedFields));
 
     /// <summary>Raised when any persisted export knob changes, so the owner can
     /// write the full <see cref="UserSettings"/> back to disk. Distinct from the
@@ -206,6 +256,10 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     partial void OnDictSlotLabelsChanged(bool value)         => ExportOptionsChanged?.Invoke();
     partial void OnPadArraySlotsChanged(bool value)          => ExportOptionsChanged?.Invoke();
     partial void OnPadArrayMinSlotsChanged(int value)        => ExportOptionsChanged?.Invoke();
+    partial void OnPadToPowerOfTwoChanged(bool value)        => ExportOptionsChanged?.Invoke();
+    partial void OnCountRecordsChanged(bool value)           => ExportOptionsChanged?.Invoke();
+    partial void OnCollapseStringsChanged(bool value)        => ExportOptionsChanged?.Invoke();
+    partial void OnCollapseLeafPointerMaxFieldsChanged(int value) => ExportOptionsChanged?.Invoke();
 
     /// <summary>Push persisted export knobs from loaded <see cref="UserSettings"/>
     /// into the bound properties. Numeric / true-default keys are nullable in the
@@ -226,7 +280,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         CollapseLeafPointers    = s.ExportCollapseLeafPointers;
         CollapseChain           = s.ExportCollapseChain;
         RecordColors            = s.ExportRecordColors;
-        if (!string.IsNullOrWhiteSpace(s.ExportRecordColorEven)) RecordColorEven = s.ExportRecordColorEven!;
+        // Absent means a settings file from before the key: keep the default. Empty is a cleared
+        // colour, the CE theme.
+        if (s.ExportRecordColorEven is { } even) RecordColorEven = even.Trim();
         RecordColorOdd          = s.ExportRecordColorOdd ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(s.ExportCeXmlBaseAddress)) CeXmlBaseAddress = s.ExportCeXmlBaseAddress!;
         EnforceMinStringLength  = s.ExportEnforceMinStringLength;
@@ -237,6 +293,10 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         DictSlotLabels          = s.ExportDictSlotLabels;
         PadArraySlots           = s.ExportPadArraySlots;
         if (s.ExportPadArrayMinSlots is int pm) PadArrayMinSlots = pm;
+        PadToPowerOfTwo         = s.ExportPadToPowerOfTwo;
+        if (s.ExportCountRecords is bool cr) CountRecords = cr;
+        if (s.ExportCollapseStrings is bool cs) CollapseStrings = cs;
+        if (s.ExportCollapseLeafMaxFields is int cm) CollapseLeafPointerMaxFields = cm;
     }
 
     /// <summary>Copy current export knobs into <paramref name="s"/> ahead of a
@@ -254,7 +314,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportCollapseLeafPointers = CollapseLeafPointers;
         s.ExportCollapseChain        = CollapseChain;
         s.ExportRecordColors         = RecordColors;
-        s.ExportRecordColorEven      = string.IsNullOrWhiteSpace(RecordColorEven) ? null : RecordColorEven;
+        s.ExportRecordColorEven      = (RecordColorEven ?? string.Empty).Trim();
         s.ExportRecordColorOdd       = string.IsNullOrWhiteSpace(RecordColorOdd)  ? null : RecordColorOdd;
         s.ExportCeXmlBaseAddress     = CeXmlBaseAddress;
         s.ExportEnforceMinStringLength = EnforceMinStringLength;
@@ -265,6 +325,10 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportDictSlotLabels         = DictSlotLabels;
         s.ExportPadArraySlots          = PadArraySlots;
         s.ExportPadArrayMinSlots       = PadArrayMinSlots;
+        s.ExportPadToPowerOfTwo        = PadToPowerOfTwo;
+        s.ExportCountRecords           = CountRecords;
+        s.ExportCollapseStrings        = CollapseStrings;
+        s.ExportCollapseLeafMaxFields  = CollapseLeafPointerMaxFields;
     }
 
     public AssemblyBrowserViewModel(BackendAdapter backend, FileLogger logger)

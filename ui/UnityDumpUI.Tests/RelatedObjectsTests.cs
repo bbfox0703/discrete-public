@@ -2,7 +2,9 @@
 // #10). Drives the multi-RPC scene-graph walk over the fake-pipe queue
 // (Type.GetType + get_gameObject/get_name/get_transform/get_parent + children).
 
+using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityDumpUI.Core.Services;
@@ -37,7 +39,7 @@ public class RelatedObjectsTests
             SR("0x00000000DEAD01"),  // Type.GetType(GameObject) — engine resolve
             SR("0x00000000000000A0"),// Component.get_gameObject(instance) -> GO
             SR("Player"),            // Object.get_name(GO)
-            SR("0x00000000000000B0"),// Component.get_transform(GO)
+            SR("0x00000000000000B0"),// GameObject.get_transform(GO)
             SR(Null),                // Transform.get_parent -> none
             SR("0x00000000000000B0"),// GetChildren: GameObject.get_transform(GO)
             Num(1),                  // Transform.get_childCount -> 1
@@ -61,6 +63,17 @@ public class RelatedObjectsTests
             Assert.Equal(RelatedKind.Child, r.Objects[1].Kind);
             Assert.Equal("Weapon", r.Objects[1].Label);
             Assert.Equal("0x00000000000000D0", r.Objects[1].Address);
+
+            // Each accessor is called on the class the object is: get_gameObject on the
+            // Component, get_transform on the GameObject it returned.
+            List<string> reqs = await fp.ServerTask.ConfigureAwait(true);
+            JsonElement goCall = TeleportFakePipe.Params(reqs[1]);
+            Assert.Equal("Component",      goCall.GetProperty("name").GetString());
+            Assert.Equal("get_gameObject", goCall.GetProperty("method").GetString());
+            JsonElement trCall = TeleportFakePipe.Params(reqs[3]);
+            Assert.Equal("GameObject",     trCall.GetProperty("name").GetString());
+            Assert.Equal("get_transform",  trCall.GetProperty("method").GetString());
+            Assert.Equal("0x00000000000000A0", trCall.GetProperty("instance").GetString());
         }
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }

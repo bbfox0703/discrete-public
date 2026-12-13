@@ -10,9 +10,10 @@
 //                                     children then offset from the target)
 //     * inline value-type struct   → group <Address>+{offset}</Address>, NO
 //                                     Offsets (struct lives inline at parent+off)
-//     * System.String              → 2-level deref group: +{offset} Offsets=[0]
-//                                     → _stringLength (4 Bytes @ +2*ptr) +
-//                                       _firstChar (String @ +2*ptr+4)
+//     * System.String              → one String record +{offset} Offsets=[2*ptr+4]
+//                                     (the first char), or with CollapseStrings off
+//                                     a deref group Offsets=[0] → _stringLength
+//                                     (4 Bytes @ +2*ptr) + _firstChar (@ +2*ptr+4)
 //     * List<T> / T[]              → +{offset} Offsets=[0] (deref List/array obj);
 //                                     List adds an inner _items group at +2*ptr
 //                                     Offsets=[0] (→ inner T[]); elements offset
@@ -57,7 +58,8 @@ public static partial class CeXmlExporter
     {
         ct.ThrowIfCancellationRequested();
         if (rs.Full) return;
-        string desc = FieldDesc(name ?? f.Name, f.Type, options, f.Offset);
+        string shown = name ?? f.Name;
+        string desc = FieldDesc(shown, f.Type, options, f.Offset);
         // Normally a field is addressed RELATIVE to its parent (+offset). When
         // addrOverride is set (the "Copy CE field" standalone root), this node
         // uses that ABSOLUTE address instead so the entry stands on its own;
@@ -96,8 +98,8 @@ public static partial class CeXmlExporter
         }
 
         // ---- String — always deref to the inline UTF-16 buffer (terminal, so
-        //      not gated by depth). Emits the canonical _stringLength/_firstChar
-        //      pair so CE shows both the length and the text.
+        //      not gated by depth), as one record or as the length / chars pair
+        //      (CollapseStrings).
         if (kind == WalkedFieldKind.Leaf && IsManagedString(f.Type))
         {
             string slabel = options.VerboseDescription && f.String is not null
@@ -176,20 +178,24 @@ public static partial class CeXmlExporter
                         }
                         if (kids is { Count: > 0 })
                         {
-                            // Collapse pointer → single scalar leaf into one CE record:
+                            // Collapse pointer → a few scalar fields: one CE record each,
                             // <Address>+ptrOff</Address> <Offsets>[fieldOff]</Offsets>.
-                            if (options.CollapseLeafPointers && kids.Count == 1
-                                && IsFlattenableScalarLive(kids[0]))
+                            if (options.CollapseLeafPointers
+                                && kids.Count <= Math.Clamp(options.CollapseLeafPointerMaxFields, 1,
+                                                            ExportOptions.MaxCollapsedFields)
+                                && kids.All(k => IsFlattenableScalarLive(k)
+                                                 || (options.CollapseStrings && IsManagedString(k.Type))))
                             {
-                                await EmitCollapsedLeafPointerAsync(sb, indent, rs, f, kids[0], options, rel,
-                                                                    assemblyName, live, ct).ConfigureAwait(false);
+                                foreach (WalkedField kid in kids)
+                                    await EmitCollapsedLeafPointerAsync(sb, indent, rs, f, shown, kid, options, rel,
+                                                                        assemblyName, live, ct).ConfigureAwait(false);
                                 return;
                             }
                             // Collapse a single-child pointer spine into one multi-level
                             // <Offsets> entry.
                             if (options.CollapseChain && kids.Count == 1 && IsFoldablePointerChild(kids[0]))
                             {
-                                await EmitCollapsedChainAsync(sb, indent, rs, f, kids, rel,
+                                await EmitCollapsedChainAsync(sb, indent, rs, f, shown, kids, rel,
                                                               assemblyName, options, live, visited,
                                                               currentDepth, ct).ConfigureAwait(false);
                                 return;
@@ -266,7 +272,7 @@ public static partial class CeXmlExporter
                                     && members.TrueForAll(m => IsFlattenableLeafLive(m, allowStrings: true));
                                 if (flattenScalars || flattenRecords)
                                 {
-                                    await EmitFlattenedStructLiveAsync(sb, indent, rs, f, members, options, rel,
+                                    await EmitFlattenedStructLiveAsync(sb, indent, rs, f, shown, members, options, rel,
                                                                        assemblyName, live, ct).ConfigureAwait(false);
                                     return;   // finally removes fcycle
                                 }
@@ -596,7 +602,7 @@ public static partial class CeXmlExporter
 
     /// <summary>Superset gate for FlattenLeafRecords: a scalar leaf, OR (when
     /// <paramref name="allowStrings"/>) a managed String member (emitted as a
-    /// 2-level deref leaf at the combined offset).</summary>
+    /// string record at the combined offset).</summary>
     private static bool IsFlattenableLeafLive(WalkedField c, bool allowStrings)
         => (allowStrings && IsManagedString(c.Type)) || IsFlattenableScalarLive(c);
 
@@ -618,10 +624,10 @@ public static partial class CeXmlExporter
     /// <summary>Description for a flattened struct member: <c>parent ▸ child</c>,
     /// with the child's type (verbose) and the COMBINED offset (DescShowOffset)
     /// appended.</summary>
-    private static string FlattenSegLabel(WalkedField parent, WalkedField child,
+    private static string FlattenSegLabel(string parentName, WalkedField child,
                                           ExportOptions options, int combinedOffset)
     {
-        string s = $"{parent.Name} ▸ {child.Name}";
+        string s = $"{parentName} ▸ {child.Name}";
         if (options.VerboseDescription && !string.IsNullOrEmpty(child.Type))
             s += $" : {child.Type}";
         if (options.DescShowOffset)
@@ -632,11 +638,11 @@ public static partial class CeXmlExporter
     /// <summary>Emit a value struct as flattened sibling leaves at combined
     /// offsets (<c>parentOffset + memberOffset</c>), one CE entry per member.
     /// Scalars become typed leaves; enums signed-int leaves; (records mode)
-    /// String members the canonical 2-level deref leaf.</summary>
+    /// String members a string record.</summary>
     private static async Task EmitFlattenedStructLiveAsync(
         StringBuilder sb, string indent, RenderState rs,
-        WalkedField parent, List<WalkedField> members, ExportOptions options, string baseRel,
-        string? assemblyName, ILiveExportSource live, CancellationToken ct)
+        WalkedField parent, string parentName, List<WalkedField> members, ExportOptions options,
+        string baseRel, string? assemblyName, ILiveExportSource live, CancellationToken ct)
     {
         foreach (WalkedField child in members)
         {
@@ -645,7 +651,7 @@ public static partial class CeXmlExporter
             // member offset; the label shows the in-object combined offset.
             int combined = parent.Offset + child.Offset;
             string rel    = OffsetAddr(baseRel, child.Offset);
-            string label  = FlattenSegLabel(parent, child, options, combined);
+            string label  = FlattenSegLabel(parentName, child, options, combined);
 
             if (IsManagedString(child.Type))
             {
@@ -680,10 +686,10 @@ public static partial class CeXmlExporter
     /// scalar at <c>+ fieldOff</c>, no group wrapper.</summary>
     private static async Task EmitCollapsedLeafPointerAsync(
         StringBuilder sb, string indent, RenderState rs,
-        WalkedField ptr, WalkedField child, ExportOptions options, string baseRel,
+        WalkedField ptr, string ptrName, WalkedField child, ExportOptions options, string baseRel,
         string? assemblyName, ILiveExportSource live, CancellationToken ct)
     {
-        string label = $"{ptr.Name} ▸ {child.Name}";
+        string label = $"{ptrName} ▸ {child.Name}";
         if (options.VerboseDescription && !string.IsNullOrEmpty(child.Type))
             label += $" : {child.Type}";
         if (options.DescShowOffset)
@@ -693,7 +699,14 @@ public static partial class CeXmlExporter
         // standalone-copy root) — CE dereferences it, then +child.Offset.
         string rel = baseRel;
         var offsets = new[] { child.Offset };
-        if (child.IsEnum)
+        if (IsManagedString(child.Type))
+        {
+            // CE applies the last listed offset first: the field, then the string's characters.
+            int charsOff = 2 * (options.PointerSize == 4 ? 4 : 8) + 4;
+            EmitUnicodeStringRecord(sb, indent, rs, label, rel, new[] { charsOff, child.Offset },
+                                    child.StringLength, options, color: null);
+        }
+        else if (child.IsEnum)
         {
             await EmitEnumLeafAsync(sb, indent, rs, label, child, rel, offsets, room: int.MaxValue,
                                     assemblyName, live, ct).ConfigureAwait(false);
@@ -717,13 +730,13 @@ public static partial class CeXmlExporter
     /// depth order.</summary>
     private static async Task EmitCollapsedChainAsync(
         StringBuilder sb, string indent, RenderState rs,
-        WalkedField f, List<WalkedField> firstChildren, string baseRel,
+        WalkedField f, string fName, List<WalkedField> firstChildren, string baseRel,
         string? assemblyName, ExportOptions options, ILiveExportSource live,
         HashSet<string> visited, int currentDepth, CancellationToken ct)
     {
         const int kMaxFold = 16;
         var chainOffsets = new List<int>();
-        var labels       = new List<string> { LabelSeg(f, options) };
+        var labels       = new List<string> { LabelSeg(fName, f.Offset, options) };
         var added        = new List<string>();   // intermediate ptrs added to visited
         List<WalkedField> curChildren = firstChildren;
 
@@ -743,7 +756,7 @@ public static partial class CeXmlExporter
                 }
                 added.Add(only.Ptr!);
                 chainOffsets.Add(only.Offset);
-                labels.Add(LabelSeg(only, options));
+                labels.Add(LabelSeg(only.Name, only.Offset, options));
                 curChildren = next;
             }
 
@@ -810,8 +823,8 @@ public static partial class CeXmlExporter
     /// <summary>One segment label for a folded chain — bare field name plus an
     /// optional <c>(+offset)</c>. No type suffix on chain crumbs (matches the
     /// UE5 fold, which never decorates folded crumbs with the type).</summary>
-    private static string LabelSeg(WalkedField f, ExportOptions options)
-        => options.DescShowOffset ? $"{f.Name} (+{f.Offset:X})" : f.Name;
+    private static string LabelSeg(string name, int offset, ExportOptions options)
+        => options.DescShowOffset ? $"{name} (+{offset:X})" : name;
 
     /// <summary>Add a byte delta to a CE base address string, preserving its
     /// form: a relative <c>+{hex}</c> stays relative (<c>+{hex+delta}</c>); an
@@ -880,8 +893,18 @@ public static partial class CeXmlExporter
                   offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
                   varType: null, showAsHex: true);
 
-        // Group 2: deref the `entries` field → Entry[] array object.
         string entriesIndent = indent + "  ";
+        if (options.CountRecords)
+        {
+            if (f.DictCountOffset is int countOff and > 0)
+                EmitTypedValue(sb, entriesIndent, rs, FieldDesc("_count", "System.Int32", options, countOff),
+                               "System.Int32", RelAddr(countOff), 4, options);
+            if (f.DictFreeCountOffset is int freeOff and > 0)
+                EmitTypedValue(sb, entriesIndent, rs, FieldDesc("_freeCount", "System.Int32", options, freeOff),
+                               "System.Int32", RelAddr(freeOff), 4, options);
+        }
+
+        // Group 2: deref the `entries` field → Entry[] array object.
         OpenGroup(sb, entriesIndent, rs, FieldDesc("entries", "Entry[]", options),
                   RelAddr(f.DictEntriesOffset),
                   offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
@@ -894,6 +917,14 @@ public static partial class CeXmlExporter
         int? keyChars = null;
         foreach (WalkedField p in pairs)
             if (p.DictKey is { } k && k.Length > (keyChars ?? -1)) keyChars = k.Length;
+        if (options.DictSlotLabels && options.PadArraySlots && canDrill)
+        {
+            await EmitPaddedDictSlotsAsync(sb, pairIndent, rs, f, pairs, walks, keyChars, assemblyName,
+                                           options, live, visited, currentDepth, ct).ConfigureAwait(false);
+            CloseGroup(sb, entriesIndent);
+            CloseGroup(sb, indent);
+            return;
+        }
         for (int i = 0; i < pairs.Count; ++i)
         {
             if (rs.Full) break;
@@ -919,6 +950,46 @@ public static partial class CeXmlExporter
 
         CloseGroup(sb, entriesIndent);
         CloseGroup(sb, indent);
+    }
+
+    /// <summary>
+    /// Every Entry slot of a dictionary up to its capacity or the pad minimum, whichever is
+    /// larger: a slot that holds a pair now is written from it, any other slot (free, or past the
+    /// last pair) the way the last pair is, without its values. A dictionary puts a new pair into
+    /// a free slot or the next unused one, so those rows resolve once a save holds more pairs.
+    /// Slots past the capacity read what follows the Entry array until the dictionary grows.
+    /// </summary>
+    private static async Task EmitPaddedDictSlotsAsync(
+        StringBuilder sb, string indent, RenderState rs, WalkedField dict, List<WalkedField> pairs,
+        SiblingWalks? walks, int? keyChars, string? assemblyName, ExportOptions options,
+        ILiveExportSource live, HashSet<string> visited, int currentDepth, CancellationToken ct)
+    {
+        var bySlot = new Dictionary<int, int>();
+        for (int i = 0; i < pairs.Count; ++i) bySlot.TryAdd(pairs[i].Index ?? 0, i);
+        int lastSlot = bySlot.Keys.Max();
+        ulong capacity = (ulong)System.Math.Max(dict.DictCapacity ?? 0, lastSlot + 1);
+        ulong used = (ulong)System.Math.Max(System.Math.Max(dict.DictCount, pairs.Count), lastSlot + 1);
+        int to = System.Math.Max(options.PadSlotsFor(capacity, used), lastSlot + 1);
+        int templateAt = bySlot[lastSlot];
+        WalkedField template = pairs[templateAt];
+        ExportOptions bare = options with { VerboseDescription = false };
+        for (int slot = 0; slot < to; ++slot)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (rs.Full) return;
+            if (bySlot.TryGetValue(slot, out int at))
+            {
+                if (walks is not null) await walks.EnsureAsync(at, ct).ConfigureAwait(false);
+                await EmitDictSlotAsync(sb, indent, rs, dict, pairs[at], slot, keyChars, assemblyName, options,
+                                        live, visited, currentDepth, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                if (walks is not null) await walks.EnsureAsync(templateAt, ct).ConfigureAwait(false);
+                await EmitDictSlotAsync(sb, indent, rs, dict, template, slot, keyChars, assemblyName, bare,
+                                        live, visited, currentDepth, ct).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>One dictionary pair as a group at its Entry, named by the slot it sits in, holding
@@ -1121,8 +1192,15 @@ public static partial class CeXmlExporter
         }
 
         // Padding writes every slot up to the array's length and past it, so none is left out.
+        // A list's items are its count, not its array's length.
+        ulong? usedSlots = null;
+        if (options.PadArraySlots && options.PadToPowerOfTwo && isList && walk is not null
+            && string.IsNullOrEmpty(walk.Error)
+            && await ReadListCountAsync(live, fieldPtr + (ulong)(itemsOff + ptr), walk.Length, ct)
+                   .ConfigureAwait(false) is int listCount)
+            usedSlots = (ulong)listCount;
         int padTo = walk is null || !string.IsNullOrEmpty(walk.Error) || !slotsAddressable
-            ? 0 : options.PadSlotsFor(walk.Length);
+            ? 0 : options.PadSlotsFor(walk.Length, usedSlots);
         if (walk is null || !string.IsNullOrEmpty(walk.Error)) rs.Report.Unreadable++;
         else if (!slotsAddressable) rs.Report.Unresolved(elementType);
         else if (padTo == 0 && walk.Length > (ulong)(walk.Elements?.Count ?? 0))
@@ -1151,6 +1229,8 @@ public static partial class CeXmlExporter
         // element children then sit under it. For raw arrays the outer group
         // already points at the array object, so elements are direct children.
         string elemIndent = indent + "  ";
+        if (isList) EmitListSizeRecord(sb, elemIndent, rs, itemsOff + ptr, options);
+        else EmitArrayLengthRecord(sb, elemIndent, rs, options);
         bool innerGroup = isList;
         if (innerGroup)
         {
@@ -1438,6 +1518,27 @@ public static partial class CeXmlExporter
         }
     }
 
+    /// <summary>A raw array's length, from its header (max_length, pointer-sized after the
+    /// object header and the bounds pointer), as a record of its own beside its items.</summary>
+    private static void EmitArrayLengthRecord(StringBuilder sb, string indent, RenderState rs,
+                                              ExportOptions options)
+    {
+        if (!options.CountRecords) return;
+        int ptr = options.PointerSize == 4 ? 4 : 8;
+        string type = ptr == 4 ? "System.Int32" : "System.Int64";
+        EmitTypedValue(sb, indent, rs, FieldDesc("length", type, options, 3 * ptr),
+                       type, RelAddr(3 * ptr), ptr, options);
+    }
+
+    /// <summary>A List's item count as a record of its own, beside its array.</summary>
+    private static void EmitListSizeRecord(StringBuilder sb, string indent, RenderState rs, int sizeOffset,
+                                           ExportOptions options)
+    {
+        if (!options.CountRecords) return;
+        EmitTypedValue(sb, indent, rs, FieldDesc("_size", "System.Int32", options, sizeOffset),
+                       "System.Int32", RelAddr(sizeOffset), 4, options);
+    }
+
     /// <summary>List&lt;T&gt;._size at <paramref name="address"/>, the item count; null when it
     /// cannot be read or is no count of a list of that capacity.</summary>
     private static async Task<int?> ReadListCountAsync(
@@ -1518,10 +1619,15 @@ public static partial class CeXmlExporter
         string elemIndent = indent + "  ";
         if (isList)
         {
+            EmitListSizeRecord(sb, elemIndent, rs, itemsOff + ptr, options);
             OpenGroup(sb, elemIndent, rs, FieldDesc("_items", elementType + "[]", options), RelAddr(itemsOff),
                       offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
                       varType: null, showAsHex: true);
             elemIndent += "  ";
+        }
+        else
+        {
+            EmitArrayLengthRecord(sb, elemIndent, rs, options);
         }
 
         bool slotDrill = (currentDepth + 1) < options.DrilldownDepth;
@@ -1888,6 +1994,12 @@ public static partial class CeXmlExporter
         int lenOff   = 2 * ptr;          // int32 length
         int charsOff = 2 * ptr + 4;      // first UTF-16 char
 
+        if (options.CollapseStrings)
+        {
+            EmitUnicodeStringRecord(sb, indent, rs, description, rel, new[] { charsOff }, charLength, options, color);
+            return;
+        }
+
         OpenGroup(sb, indent, rs, description, rel,
                   offsets: new[] { 0 }, collapsed: true,
                   varType: null, showAsHex: true, color: color);
@@ -1897,24 +2009,37 @@ public static partial class CeXmlExporter
                  vartype: "4 Bytes", showAsHex: false, showAsSigned: false,
                  address: RelAddr(lenOff), offsets: null);
 
-        sb.Append(childIndent).Append("<CheatEntry>\n");
-        sb.Append(childIndent).Append("  <ID>").Append(rs.Next()).Append("</ID>\n");
-        sb.Append(childIndent).Append("  <Description>\"chars (UTF-16)\"</Description>\n");
-        sb.Append(childIndent).Append("  <ShowAsSigned>0</ShowAsSigned>\n");
-        sb.Append(childIndent).Append("  <VariableType>String</VariableType>\n");
-        sb.Append(childIndent).Append("  <Length>")
-          .Append(TemplateExportHelpers.CeStringLength(charLength, options.MinStringChars).ToString(CultureInfo.InvariantCulture))
-          .Append("</Length>\n");
-        sb.Append(childIndent).Append("  <Unicode>1</Unicode>\n");
-        sb.Append(childIndent).Append("  <CodePage>0</CodePage>\n");
-        sb.Append(childIndent).Append("  <ZeroTerminate>1</ZeroTerminate>\n");
-        if (!options.EditableStringRecords)
-            sb.Append(childIndent).Append("  <DropDownList ReadOnly=\"1\">")
-              .Append(XmlEscape(StringRecordReadOnlyList)).Append("</DropDownList>\n");
-        sb.Append(childIndent).Append("  <Address>").Append(RelAddr(charsOff)).Append("</Address>\n");
-        sb.Append(childIndent).Append("</CheatEntry>\n");
+        EmitUnicodeStringRecord(sb, childIndent, rs, "chars (UTF-16)", RelAddr(charsOff), offsets: null,
+                                charLength, options, color: null);
 
         CloseGroup(sb, indent);
+    }
+
+    /// <summary>A managed string's characters as one CE String record, read up to its
+    /// terminator.</summary>
+    private static void EmitUnicodeStringRecord(
+        StringBuilder sb, string indent, RenderState rs, string description, string address,
+        int[]? offsets, int? charLength, ExportOptions options, string? color)
+    {
+        sb.Append(indent).Append("<CheatEntry>\n");
+        sb.Append(indent).Append("  <ID>").Append(rs.Next()).Append("</ID>\n");
+        sb.Append(indent).Append("  <Description>\"").Append(XmlEscape(description)).Append("\"</Description>\n");
+        if (color is not null)
+            sb.Append(indent).Append("  <Color>").Append(color).Append("</Color>\n");
+        sb.Append(indent).Append("  <ShowAsSigned>0</ShowAsSigned>\n");
+        sb.Append(indent).Append("  <VariableType>String</VariableType>\n");
+        sb.Append(indent).Append("  <Length>")
+          .Append(TemplateExportHelpers.CeStringLength(charLength, options.MinStringChars).ToString(CultureInfo.InvariantCulture))
+          .Append("</Length>\n");
+        sb.Append(indent).Append("  <Unicode>1</Unicode>\n");
+        sb.Append(indent).Append("  <CodePage>0</CodePage>\n");
+        sb.Append(indent).Append("  <ZeroTerminate>1</ZeroTerminate>\n");
+        if (!options.EditableStringRecords)
+            sb.Append(indent).Append("  <DropDownList ReadOnly=\"1\">")
+              .Append(XmlEscape(StringRecordReadOnlyList)).Append("</DropDownList>\n");
+        sb.Append(indent).Append("  <Address>").Append(XmlEscape(address)).Append("</Address>\n");
+        EmitOffsets(sb, indent + "  ", offsets);
+        sb.Append(indent).Append("</CheatEntry>\n");
     }
 
     /// <summary>

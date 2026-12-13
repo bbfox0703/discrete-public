@@ -340,6 +340,12 @@ public sealed class WalkedField
     [JsonPropertyName("dict_entries_offset")] public int DictEntriesOffset { get; set; }
     [JsonPropertyName("dict_data_offset")]    public int DictDataOffset    { get; set; }
     [JsonPropertyName("dict_stride")]         public int DictStride        { get; set; }
+    // Length of the Entry[] array, the slots a later save can fill; absent from an older DLL.
+    [JsonPropertyName("dict_capacity")]       public int? DictCapacity     { get; set; }
+    /// <summary>Where the dictionary object keeps its used-slot count and its free-slot count
+    /// (header-inclusive); null from a DLL that does not report them.</summary>
+    [JsonPropertyName("dict_count_offset")]      public int? DictCountOffset     { get; set; }
+    [JsonPropertyName("dict_free_count_offset")] public int? DictFreeCountOffset { get; set; }
     /// <summary>Embedded child fields (dict pairs, or a pre-expanded value
     /// struct). Present when the DLL fanned the field out inline.</summary>
     [JsonPropertyName("fields")]          public List<WalkedField>? Fields { get; set; }

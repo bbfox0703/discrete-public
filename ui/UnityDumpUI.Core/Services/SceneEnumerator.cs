@@ -487,8 +487,9 @@ public sealed class SceneEnumerator
         string goName = await GetNameAsync(go, ct).ConfigureAwait(false) ?? string.Empty;
         objects.Add(GameObjectRow(RelatedKind.GameObject, goName, go, asm));
 
-        // 2. Parent GameObject (transform.parent -> gameObject).
-        string? tr = await CallRefAsync("Component", "get_transform", go, ct).ConfigureAwait(false);
+        // 2. Parent GameObject (transform.parent -> gameObject). `go` is a GameObject, so the
+        // accessor is GameObject's: the DLL refuses a Component method on it.
+        string? tr = await CallRefAsync("GameObject", "get_transform", go, ct).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(tr))
         {
             string? parentTr = await CallRefAsync("Transform", "get_parent", tr, ct).ConfigureAwait(false);
