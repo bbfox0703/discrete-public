@@ -15,6 +15,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.Services;
 using UnityDumpUI.ViewModels;
 using Xunit;
 
@@ -447,5 +448,6 @@ public class SpcQueryViewModelTests : IDisposable
         };
         await spc.CopyInstanceAddressAsync(match);
         Assert.False(fired);
+        Assert.StartsWith(ClipboardCopy.NothingCopiedPrefix, spc.StatusMessage);
     }
 }

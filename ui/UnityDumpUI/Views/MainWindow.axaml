@@ -1302,9 +1302,11 @@
                             CanUserReorderColumns="True"
                             CanUserSortColumns="True"
                             Sorting="OnInspectorFieldsSorting"
+                            Loaded="OnInspectorFieldsGridLoaded"
                             GridLinesVisibility="Horizontal">
                     <DataGrid.ContextMenu>
-                      <ContextMenu>
+                      <ContextMenu Opened="OnInspectorFieldsMenuOpened"
+                                   Closed="OnInspectorFieldsMenuClosed">
                         <MenuItem Header="{StaticResource Inspector.CopyCeFieldNode}"
                                   Command="{Binding Inspector.CopyCeFieldNodeCommand}" />
                         <MenuItem Header="{StaticResource Inspector.CopyCeFieldNodeRelative}"

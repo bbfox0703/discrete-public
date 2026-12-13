@@ -24,6 +24,40 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1601) — Copy and CE actions say what they did; the Inspector keeps its rows under the mouse `[COPY-CE-ACTIONS-2026-12-13]`
+
+- **What changes:**
+  - Methods → **Copy address** on a Mono method that has not been compiled now compiles it and copies the address, as
+    **Go to in CE** already did; a method with no body says why in the error line. It used to copy nothing and say nothing.
+  - Every successful copy shows a 2-second "Copied" notice in the lower right with the first line of the text (main
+    window, Field across instances, Field references, Method overloads). A refused clipboard still writes the error line.
+  - A copy that had nothing to copy says so instead of doing nothing: static rows' instance address (Value Search,
+    Group, Snapshot, SPC), an empty cell, Method overloads → **Copy addresses** with no compiled overload selected, and
+    Inspector **Copy CE field** when no selected row has an address. The next successful copy clears the message.
+  - A null pointer is a null pointer at any width (`InstanceFieldClassifier.IsNullPointer`): a null slot of a
+    reference list is a leaf instead of an expandable row that walked address 0 (`expand [63] … addr=0x0` in a log),
+    and x86 null fields no longer offer **Copy ptr**.
+  - Inspector auto-refresh (250 ms / 1 s) skips a tick while a mouse button is down on the fields grid or its context
+    menu is open, and a re-walk restores the selection by field path and declaring class, multi-row selections included.
+    It used to restore one row by name, so a same-name row deeper in the tree could take the selection and a menu
+    opened on several rows acted on one.
+  - AOBMaker CE plugin (`D:\Github\AOBMaker`, not committed here): `NavigateHexView` / `NavigateDisassembler` now
+    `show()` + `bringToFront()` the Memory View, select the target byte in the hex pane, run on CE's main thread, and
+    answer `success:true` only when CE reports every step ran (`plugins/CEPlugin/src/navigate_lua.h`). Before, with
+    the Memory View closed or covered, **Go to in CE** / **Hex in CE** did nothing visible and still reported success.
+- **Why:** user report "Copy CE address/name 等和 CE 功能，似乎有些地方沒作用". The audit found these silent paths; the
+  auto-refresh rebuild under the pointer was found by reading the code and was not reproduced.
+- **Tests:** `build.cmd test`: C# 1763 passed, 0 failed (`CopyActionFeedbackTests` 14). AOBMaker
+  `tools/build-ceplugin.py --tests --run`: passed, including `test_navigate_lua.cpp`; the chunk compiles and, with stubs,
+  returns `1` / the no-Memory-View text / the error text on CE's own Lua 5.3 (`tools/ce-lua-oracle.py`). `check_all.py`:
+  8 gates, 0 failed.
+- **Binary:** `build.cmd publish` (AOT): `dist\DiscreteUI.exe` 58,680,832 bytes, SHA-256 `4c9686f51c86a365…`; Lua 78 + 368,
+  golden PASS.
+- **Not verified:** the notice and the held refresh in the running AOT exe; the plugin in CE 7.7 (it needs the rebuilt
+  `AOBMaker_CEPlugin.dll` deployed, and Windows may only flash CE's taskbar button instead of raising it).
+
+-----
+
 ## 2026-11-29 (build 1600) — The proxy only forwards in Unity's crash handler and in DiscreteUI `[PROXY-HOST-FILTER-2026-11-29]`
 
 - **What changes:** `UnityCrashHandler64.exe` / `32` / `UnityCrashHandler.exe` and `DiscreteUI.exe` get no loader thread, no pinned

@@ -40,6 +40,7 @@ public partial class MainWindow : Window
         vm.Inspector.CopyToClipboardAsync     = CopyToClipboardAsync;
         vm.Inspector.GetSelectedNodes         = GetInspectorSelectedNodes;
         vm.Inspector.ScrollFieldIntoView      = ScrollInspectorFieldIntoView;
+        vm.Inspector.SelectFieldNodes         = SelectInspectorFieldNodes;
         // Clipboard hook for the "Copy instance address" button
         // on the Address Lookup tab.
         vm.AddressLookup.CopyToClipboardAsync = CopyToClipboardAsync;
@@ -750,6 +751,66 @@ public partial class MainWindow : Window
     private IReadOnlyList<WalkedFieldNode> GetInspectorSelectedNodes()
         => SnapshotSelectedItems<WalkedFieldNode>("FieldsDataGrid");
 
+    /// <summary>Put a multi-row selection back after a re-walk. Rows the field
+    /// filter hides are not in the grid's items and are left out. Adds to the
+    /// selection instead of clearing it: a clear drops SelectedItem, and the
+    /// TwoWay binding would carry that null back into SelectedNode.</summary>
+    private void SelectInspectorFieldNodes(IReadOnlyList<WalkedFieldNode> nodes)
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        var grid = this.FindControl<DataGrid>("FieldsDataGrid");
+        if (grid?.SelectedItems is not System.Collections.IList selected) return;
+        var keep = new HashSet<WalkedFieldNode>(nodes);
+        for (int i = selected.Count - 1; i >= 0; i--)
+            if (selected[i] is not WalkedFieldNode n || !keep.Contains(n)) selected.RemoveAt(i);
+        foreach (WalkedFieldNode n in nodes)
+            if (!selected.Contains(n) && vm.Inspector.FilteredFields.Contains(n)) selected.Add(n);
+    }
+
+    private bool _inspectorPointerHeld;
+    private bool _inspectorMenuHeld;
+    private bool _inspectorFieldsGridWired;
+
+    /// <summary>
+    /// Hold Inspector auto-refresh while a mouse button is down on the fields
+    /// grid, so a tick cannot rebuild the row under a row button between press
+    /// and release. Tunnelling and handled-too, because the grid and the cell
+    /// buttons mark the press handled. Wired from the grid's own Loaded event:
+    /// its x:Name field can be null under Native AOT (see OnTeleportContentLoaded).
+    /// </summary>
+    private void OnInspectorFieldsGridLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (_inspectorFieldsGridWired || sender is not DataGrid grid) return;
+        _inspectorFieldsGridWired = true;
+        grid.AddHandler(PointerPressedEvent, (_, _) => SetInspectorPointerHeld(true),
+                        RoutingStrategies.Tunnel, handledEventsToo: true);
+        // Released after the click's command has started, not before it.
+        grid.AddHandler(PointerReleasedEvent, (_, _) =>
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => SetInspectorPointerHeld(false),
+                                                        Avalonia.Threading.DispatcherPriority.Background),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        grid.AddHandler(PointerCaptureLostEvent, (_, _) => SetInspectorPointerHeld(false),
+                        RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    private void SetInspectorPointerHeld(bool held)
+    {
+        if (_inspectorPointerHeld == held || DataContext is not MainWindowViewModel vm) return;
+        _inspectorPointerHeld = held;
+        vm.Inspector.HoldAutoRefresh(held);
+    }
+
+    private void OnInspectorFieldsMenuOpened(object? sender, RoutedEventArgs e) => SetInspectorMenuHeld(true);
+
+    private void OnInspectorFieldsMenuClosed(object? sender, RoutedEventArgs e) => SetInspectorMenuHeld(false);
+
+    private void SetInspectorMenuHeld(bool held)
+    {
+        if (_inspectorMenuHeld == held || DataContext is not MainWindowViewModel vm) return;
+        _inspectorMenuHeld = held;
+        vm.Inspector.HoldAutoRefresh(held);
+    }
+
     private IReadOnlyList<T> SnapshotSelectedItems<T>(string gridName) where T : class
     {
         var grid = this.FindControl<DataGrid>(gridName);
@@ -768,7 +829,9 @@ public partial class MainWindow : Window
     /// False = the clipboard kept its previous content.
     /// </summary>
     private Task<bool> CopyToClipboardAsync(string text) =>
-        ClipboardWriter.TrySetTextAsync(Clipboard, text);
+        ClipboardWriter.TrySetTextAsync(Clipboard, text, _copyToast ??= new Services.CopyToast(this));
+
+    private Services.CopyToast? _copyToast;
 
     /// <summary>Double-clicking a SPC result row pushes
     /// the instance address into the Inspector cross-tab handoff
@@ -1230,57 +1293,11 @@ public partial class MainWindow : Window
 
         var bridge = vm.AobMaker;
 
-        string asm = browser.SelectedAssembly.Name;
         string ns  = browser.SelectedClass.Namespace;
         string cls = browser.SelectedClass.Name;
 
-        // IL2CPP rows carry the AOT entry already; Mono (and any IL2CPP row
-        // whose AOT entry didn't resolve at browse time) need a JIT/resolve.
-        string? addr = row.Address;
-        if (string.IsNullOrEmpty(addr))
-        {
-            UnityDumpUI.Core.Services.FindMethodInstancesResult? probe = null;
-            try
-            {
-                probe = await vm.BackendAdapter
-                    .FindMethodInstancesAsync(asm, ns, cls, row.Name, signatureMatch: null,
-                                              ct: System.Threading.CancellationToken.None)
-                    .ConfigureAwait(true);
-            }
-            catch (Exception ex)
-            {
-                browser.ErrorMessage = $"JIT/resolve failed: {ex.Message}";
-                return;
-            }
-            if (probe is null || !string.IsNullOrEmpty(probe.Error))
-            {
-                browser.ErrorMessage = probe?.Error ?? "findMethodInstances returned no result.";
-                return;
-            }
-
-            // Match the right overload by token; fall back to the sole match
-            // when a class has exactly one overload of this name.
-            UnityDumpUI.Core.Services.MethodOverloadEntry? match = null;
-            foreach (var m in probe.Matches)
-                if (m.Token == row.Token) { match = m; break; }
-            if (match is null && probe.Matches.Count == 1) match = probe.Matches[0];
-            if (match is null)
-            {
-                browser.ErrorMessage =
-                    $"Couldn't identify this overload of {row.Name} ({probe.Matches.Count} overloads) — "
-                    + "use “Find overloads…” and jump from there.";
-                return;
-            }
-
-            addr = match.Address;
-            if (string.IsNullOrEmpty(addr))
-            {
-                browser.ErrorMessage = match.IsAbstract
-                    ? $"{row.Name} is abstract — no compiled body to jump to."
-                    : $"{row.Name} has no compiled native entry (generic definition or compile failure).";
-                return;
-            }
-        }
+        string? addr = await ResolveMethodAddressAsync(vm, row, "jump to").ConfigureAwait(true);
+        if (addr is null) return;
 
         UnityDumpUI.Core.Services.AobMakerResult went =
             await bridge.NavigateDisassemblerAsync(addr).ConfigureAwait(true);
@@ -1294,6 +1311,66 @@ public partial class MainWindow : Window
         {
             browser.ErrorMessage = $"CE disassembler: {went.DescribeFailure()}";
         }
+    }
+
+    /// <summary>
+    /// The native entry of a Methods-grid row. IL2CPP rows carry the AOT entry;
+    /// Mono rows have none until compiled, so this issues <c>findMethodInstances</c>
+    /// (which <c>mono_compile_method</c>s every overload) and matches the row by
+    /// token, because the grid lists each overload as its own row with no
+    /// signature. On failure the reason goes to <c>Browser.ErrorMessage</c> and the
+    /// result is null. A Mono address is session-local.
+    /// </summary>
+    private static async Task<string?> ResolveMethodAddressAsync(MainWindowViewModel vm, MethodRow row, string purpose)
+    {
+        var browser = vm.Browser;
+        if (!string.IsNullOrEmpty(row.Address)) return row.Address;
+        if (browser.SelectedAssembly is null || browser.SelectedClass is null) return null;
+
+        string asm = browser.SelectedAssembly.Name;
+        string ns  = browser.SelectedClass.Namespace;
+        string cls = browser.SelectedClass.Name;
+
+        UnityDumpUI.Core.Services.FindMethodInstancesResult? probe = null;
+        try
+        {
+            probe = await vm.BackendAdapter
+                .FindMethodInstancesAsync(asm, ns, cls, row.Name, signatureMatch: null,
+                                          ct: System.Threading.CancellationToken.None)
+                .ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            browser.ErrorMessage = $"JIT/resolve failed: {ex.Message}";
+            return null;
+        }
+        if (probe is null || !string.IsNullOrEmpty(probe.Error))
+        {
+            browser.ErrorMessage = probe?.Error ?? "findMethodInstances returned no result.";
+            return null;
+        }
+
+        // A class with exactly one overload of this name needs no token match.
+        UnityDumpUI.Core.Services.MethodOverloadEntry? match = null;
+        foreach (var m in probe.Matches)
+            if (m.Token == row.Token) { match = m; break; }
+        if (match is null && probe.Matches.Count == 1) match = probe.Matches[0];
+        if (match is null)
+        {
+            browser.ErrorMessage =
+                $"Couldn't identify this overload of {row.Name} ({probe.Matches.Count} overloads) — "
+                + "use “Find overloads…” instead.";
+            return null;
+        }
+
+        if (string.IsNullOrEmpty(match.Address))
+        {
+            browser.ErrorMessage = match.IsAbstract
+                ? $"{row.Name} is abstract — no compiled body to {purpose}."
+                : $"{row.Name} has no compiled native entry (generic definition or compile failure).";
+            return null;
+        }
+        return match.Address;
     }
 
     /// <summary>
@@ -1540,13 +1617,12 @@ public partial class MainWindow : Window
 
     private async void OnCopyMethodAddressClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
+        if (DataContext is not MainWindowViewModel vm) return;
         var row = ResolveDataGridRow<MethodRow>(sender, this.FindControl<DataGrid>("MethodsDataGrid"));
         if (row is null) return;
-        // MethodRow.Address is null for some rows (no JIT'd entry yet on
-        // Mono, or AOT entries that couldn't be resolved). Copying an empty
-        // string would be useless; bail out instead so the user notices.
-        if (string.IsNullOrEmpty(row.Address)) return;
-        await CopyBrowserTextAsync(row.Address).ConfigureAwait(true);
+        string? addr = await ResolveMethodAddressAsync(vm, row, "copy").ConfigureAwait(true);
+        if (addr is null) return;
+        await CopyBrowserTextAsync(addr).ConfigureAwait(true);
     }
 
     private async void OnCopyMethodDeclaredInClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -1934,16 +2010,20 @@ public partial class MainWindow : Window
         if (row is not null) vm.ValueSearch.Activate(row);
     }
 
-    private async Task CopyValueSearchTextAsync(string text)
+    private const string NoInstanceAddressText = ClipboardCopy.NothingCopiedPrefix + "a static field has no instance address.";
+
+    private async Task CopyValueSearchTextAsync(string? text, string emptyText = ClipboardCopy.NothingCopiedPrefix + "that cell is empty.")
     {
         if (DataContext is not MainWindowViewModel vm) return;
+        if (string.IsNullOrEmpty(text)) { vm.ValueSearch.ErrorMessage = emptyText; return; }
         await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
             () => vm.ValueSearch.ErrorMessage, e => vm.ValueSearch.ErrorMessage = e).ConfigureAwait(true);
     }
 
-    private async Task CopySnapshotTextAsync(string text)
+    private async Task CopySnapshotTextAsync(string? text, string emptyText = ClipboardCopy.NothingCopiedPrefix + "that cell is empty.")
     {
         if (DataContext is not MainWindowViewModel vm) return;
+        if (string.IsNullOrEmpty(text)) { vm.Snapshot.ErrorMessage = emptyText; return; }
         await ClipboardCopy.ReportAsync(CopyToClipboardAsync, text,
             () => vm.Snapshot.ErrorMessage, e => vm.Snapshot.ErrorMessage = e).ConfigureAwait(true);
     }
@@ -1952,7 +2032,7 @@ public partial class MainWindow : Window
     {
         var row = ResolveDataGridRow<ValueSearchRow>(sender, this.FindControl<DataGrid>("ValueSearchGrid"));
         if (row is null) return;
-        await CopyValueSearchTextAsync(row.InstanceAddr);
+        await CopyValueSearchTextAsync(row.InstanceAddr, NoInstanceAddressText);
     }
 
     private async void OnValueSearchCopyFieldAddr(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -1991,7 +2071,7 @@ public partial class MainWindow : Window
     {
         var row = ResolveDataGridRow<GroupCandidateRow>(sender, this.FindControl<DataGrid>("GroupResultsGrid"));
         if (row is null) return;
-        await CopyValueSearchTextAsync(row.InstanceAddr);
+        await CopyValueSearchTextAsync(row.InstanceAddr, NoInstanceAddressText);
     }
 
     private async void OnGroupCandidateCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
@@ -2040,7 +2120,7 @@ public partial class MainWindow : Window
     {
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
         if (row is null) return;
-        await CopySnapshotTextAsync(row.InstanceAddress);
+        await CopySnapshotTextAsync(row.InstanceAddress, NoInstanceAddressText);
     }
 
     private async void OnSnapshotCopyClass(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

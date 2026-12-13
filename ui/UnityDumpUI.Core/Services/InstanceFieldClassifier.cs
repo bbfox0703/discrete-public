@@ -82,6 +82,17 @@ public enum WalkedFieldKind
 /// </summary>
 public static class InstanceFieldClassifier
 {
+    /// <summary>True for a missing or all-zero pointer string, whatever its width
+    /// ("", "0x", "0x00000000", "0x0000000000000000").</summary>
+    public static bool IsNullPointer(string? hex)
+    {
+        if (string.IsNullOrEmpty(hex)) return true;
+        int i = hex.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? 2 : 0;
+        for (; i < hex.Length; i++)
+            if (hex[i] != '0') return false;
+        return true;
+    }
+
     /// <summary>
     /// Classify an instance-level <see cref="WalkedField"/> into a routing
     /// kind. <paramref name="isPointerValue"/> mirrors the legacy
@@ -112,7 +123,7 @@ public static class InstanceFieldClassifier
             TryParseCollectionType(f.Type, out _, out _))
         {
             // Empty pointer = empty array, no expansion possible.
-            if (string.IsNullOrEmpty(f.Ptr) || f.Ptr == "0x0000000000000000")
+            if (IsNullPointer(f.Ptr))
                 return WalkedFieldKind.Leaf;
             return WalkedFieldKind.Collection;
         }
@@ -151,8 +162,7 @@ public static class InstanceFieldClassifier
 
         // Rule 4 — pointer-to-class. A value type's "pointer" is its own data.
         if (isPointerValue && !f.IsValueType
-            && !string.IsNullOrEmpty(f.Ptr)
-            && f.Ptr != "0x0000000000000000"
+            && !IsNullPointer(f.Ptr)
             && TryParseClassName(f.Type, out _, out _))
         {
             return WalkedFieldKind.PointerToClass;
