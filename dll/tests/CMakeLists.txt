@@ -20,6 +20,8 @@ set_target_properties(discrete_pin_probe PROPERTIES
 
 add_executable(discrete_dll_test
     dll_core_test.cpp
+    il2cpp_runtime_test.cpp
+    il2cpp_runtime_test.h
     pipe_server_test.cpp
     runtime_core_test.cpp
     runtime_core_test.h
@@ -29,6 +31,8 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Memory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ModuleHelper.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoResolver.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPDomain.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPResolver.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/OwnMemory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/PipeServer.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/SnapshotSession.cpp
@@ -43,8 +47,8 @@ target_compile_definitions(discrete_dll_test PRIVATE DISCRETE_PIPE_SERVER_TESTIN
 
 target_link_libraries(discrete_dll_test PRIVATE advapi32)
 
-# The gate test walks the command table of the header itself; the Mono resolver test reads the
-# runtime samples tools/verify/mono_runtime_samples.py unpacks under out/.
+# The gate test walks the command table of the header itself; the runtime tests read the samples
+# tools/verify/mono_runtime_samples.py and il2cpp_runtime_samples.py unpack under out/.
 target_compile_definitions(discrete_dll_test PRIVATE
     DISCRETE_MAGIC_STRINGS_H="${CMAKE_SOURCE_DIR}/dll/src/shared/MagicStrings.h"
     DISCRETE_REPO_ROOT="${CMAKE_SOURCE_DIR}"
@@ -53,6 +57,7 @@ target_compile_definitions(discrete_dll_test PRIVATE
 target_include_directories(discrete_dll_test PRIVATE
     ${CMAKE_SOURCE_DIR}/dll/src/shared
     ${CMAKE_SOURCE_DIR}/dll/src/mono
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp
     ${DISCRETE_NLOHMANN_INCLUDE_DIR}
 )
 

@@ -33,6 +33,7 @@
 #include "PipeLineBuffer.h"
 #include "PipeSecurity.h"
 #include "RefreshingNameMap.h"
+#include "il2cpp_runtime_test.h"
 #include "RuntimeHealth.h"
 #include "SafeChunkRead.h"
 #include "ScanCancel.h"
@@ -3372,6 +3373,7 @@ static void Test_MonoRuntimeSamplesPinWithV2Handles() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "il2cpp-runtime") == 0) return RunIl2CppRuntimeChildMode(argv[2]);
     if (argc == 2) return RunPipeServerChildMode(argv[1]);
 
     Test_CH1_NormalizeFieldOffset();
@@ -3408,6 +3410,7 @@ int main(int argc, char** argv) {
     Test_ProxyHostFilter();
     Test_MonoRuntimeSamplesPinWithV2Handles();
     Test_RefreshingNameMap();
+    RunIl2CppRuntimeSampleTests(g_checks, g_failures);
     RunPipeServerTests();
     RunRuntimeCoreTests(g_checks, g_failures);
 

@@ -7270,9 +7270,9 @@ void RegisterCoreHandlers() {
             // Unity.Mathematics structs on an Assembly-CSharp class). Search every
             // loaded image for ns.name as a backstop; il2cpp_class_from_name is a
             // metadata lookup (no freeze risk).
-            for (const auto& a : IL2CPP::EnumerateAssemblies()) {
-                if (a.image == nullptr || a.image == img) continue;
-                if (IL2CPP::Il2CppClass* alt = IL2CPP::FindClass(a.image, ns, name)) { k = alt; break; }
+            for (const auto& kv : IL2CPP::BuildImageMap()) {
+                if (kv.second == nullptr || kv.second == img) continue;
+                if (IL2CPP::Il2CppClass* alt = IL2CPP::FindClass(kv.second, ns, name)) { k = alt; break; }
             }
         }
         if (k == nullptr && name.find('<') != std::string::npos && args.contains("address")) {

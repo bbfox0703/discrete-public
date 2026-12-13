@@ -4,6 +4,7 @@
 
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
+#include "../shared/RefreshingNameMap.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "IL2CPPResolver.h"
@@ -19,6 +20,23 @@ namespace {
 
 std::mutex g_enumMutex;
 const char* SafeStr(const char* s) { return s ? s : ""; }
+
+// Short name → image for the life of the process. IL2CPP creates an image for every
+// assembly in the metadata and never frees one, so an image found once stays valid; a
+// game restart is a new process and a new map.
+constexpr std::uint64_t kImageMapRefreshMs = 1000;
+Shared::RefreshingNameMap<const Il2CppImage*> g_imageMap{kImageMapRefreshMs};
+
+// The domain's assemblies into `map`; false when the read returned none, so a refused
+// read does not empty the map.
+bool ReadImageMap(std::unordered_map<std::string, const Il2CppImage*>& map) {
+    auto all = EnumerateAssemblies();
+    map.reserve(all.size());
+    for (auto& a : all) {
+        if (a.image != nullptr) map.emplace(a.name, a.image);
+    }
+    return !map.empty();
+}
 
 #pragma warning(push)
 #pragma warning(disable: 4509)  // SEH used in function with object unwinding
@@ -119,12 +137,13 @@ std::vector<AssemblyEntry> EnumerateAssemblies() {
 }
 
 const Il2CppImage* FindImageByName(const std::string& assemblyName) {
-    if (assemblyName.empty()) return nullptr;
-    auto all = EnumerateAssemblies();
-    for (const auto& a : all) {
-        if (a.name == assemblyName) return a.image;
-    }
-    return nullptr;
+    if (assemblyName.empty() || RuntimeHealth::HasFaulted()) return nullptr;
+    return g_imageMap.Find(assemblyName, ::GetTickCount64(), ReadImageMap);
+}
+
+std::unordered_map<std::string, const Il2CppImage*> BuildImageMap() {
+    if (RuntimeHealth::HasFaulted()) return {};
+    return g_imageMap.Snapshot(::GetTickCount64(), ReadImageMap);
 }
 
 }  // namespace Discrete::IL2CPP

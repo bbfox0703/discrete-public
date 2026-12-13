@@ -24,6 +24,38 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1604) — The IL2CPP backend looks assemblies up in a map too `[IMAGE-MAP-CACHE-2026-12-13]`
+
+- **What changes:** `IL2CPP::FindImageByName` answers from the same kind of process-wide map as the Mono backend
+  (`Shared::RefreshingNameMap`, a miss reads the domain again at most once a second, a faulted runtime returns
+  nothing), and the new `IL2CPP::BuildImageMap` hands out that map. The by-name class lookup's cross-assembly fallback
+  iterates it instead of reading the domain's assemblies again. Snapshot scope and the assembly list still read the
+  domain every time.
+- **Why:** IL2CPP's read is cheaper than Mono's (`il2cpp_domain_get_assemblies` hands back an array, under no lock that
+  races BDWGC), but every by-name lookup still attached the thread, read every image name and logged a line, and the
+  snapshot resolved each requested assembly with its own read. IL2CPP creates an image for every assembly in the
+  metadata and never frees one, so a cached image stays valid for the process.
+- **Tests:** the IL2CPP backend now runs against games' own runtimes. `GameAssembly.dll` starts without Unity once
+  `il2cpp_set_data_dir` names its metadata and `il2cpp_init` runs, so `tools/verify/il2cpp_runtime_samples.py` (a gate)
+  builds a run folder per golden-sample game under `out/il2cpp-runtime-samples/`. A runtime that imports Unity's
+  `baselib.dll` takes it from the private repository (`il2cpp-runtimes/`), only ever beside the `GameAssembly.dll` it
+  shipped with. `discrete_dll_test` starts each in a child process and checks the real resolver,
+  `EnumerateAssemblies`, `FindImageByName` and `BuildImageMap`: the recorded assembly count, short names, every name
+  finding the domain's image, the map equal to the domain, absent names, four threads at once, and a faulted runtime
+  answering nothing until it is healthy again. Three games: SaGa Frontier Remastered and FINAL FANTASY VI PR
+  (metadata v24), Utawarerumono Past and Present Rediscovered (v31); 645 checks on x64, and x86 recognises them as the
+  other architecture. Negative controls: a wrong recorded count and a missing required name fail the child; dropping
+  the fault check from `FindImageByName` fails all three games; a manifest that drops a needed `baselib.dll` fails the
+  gate. `build.cmd test`: x64 2,234 checks, x86 2,228, 1,793 C# tests passed; gates 10 run, 0 failed.
+  Iron Nest Heavy Turret Simulator is not a runtime sample: its installed build (Unity 6000.3.21f1, metadata v39) is
+  newer than its golden sample. `metadata-cli` reads it as it reads the golden build (0 types wrong or lost, 122 of
+  125 images matched against 121 of 124, 91.2% of methods resolved against 91.4%) and its runtime starts, so it
+  needs no change.
+- **Binary:** `dist\Discrete-IL2CPP.dll` 2,173,952 bytes (SHA-256 `86a91cdf38115e0d…`); `dist\DiscreteUI.exe`
+  58,713,600 bytes (AOT, `544dfc88b6bacb2d…`, unchanged code).
+- **Not verified:** in a running IL2CPP game; the walk log's `IL2CPP::EnumerateAssemblies` lines should drop to about
+  one a second at most during a Copy CE XML.
+
 ## 2026-12-13 (build 1603) — The Mono backend looks assemblies up in a map instead of walking the domain each time `[IMAGE-MAP-CACHE-2026-12-13]`
 
 - **What changes:** `Mono::FindImageByName` and `Mono::BuildImageMap` answer from one process-wide short-name →
