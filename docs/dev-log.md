@@ -24,6 +24,18 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (no build change) — Release v1613 is published `[RELEASE-V1613-2026-12-13]`
+
+- **What changes:** tag `v1613` on `main`'s merge commit `a3d1045` (PR #8); `release.yml` built
+  `Discrete-v1613-win.zip` (37,242,063 bytes, sha256 `591246ccc149ca6d…`), and the maintainer published the release
+  on 2026-12-13 with the rewritten notes: builds 1601–1613 against v1600 (Find entry, count and length records,
+  collapsed strings, lifted fields, padding, dictionary slots, the Mono gchandle and instance-class fixes, copy feedback).
+- **Tests:** the draft's `.sha256` matched the zip; its `DiscreteUI.exe` is the AOT build (60,198,912 bytes, the local
+  publish's size) and its `build_number.txt` reads 1613. CI ran the release build on a GitHub Windows runner.
+- **Not verified:** the zip itself on another PC.
+
+-----
+
 ## 2026-12-13 (build 1613) — No Find entry in a short array of numbers or strings `[FIND-SKIP-FLAT-2026-12-13]`
 
 - **What changes:** an array or List whose items are one row each (a BCL primitive, an enum or a string) gets no
