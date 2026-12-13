@@ -553,6 +553,114 @@ public class CeXmlExporterPadAndDictSlotTests
         Assert.DoesNotContain("\"length\"", off.ToString());
     }
 
+    // ---- Find entries ----------------------------------------------------
+
+    private static string[] Descriptions(XElement[] entries)
+        => entries.Select(e => e.Element("Description")!.Value).ToArray();
+
+    private const string FindDesc = "\"" + CeFindScriptGenerator.Description + "\"";
+
+    [Fact]
+    public async Task FindScripts_Array_FollowsItsLength_AndPrecedesItsItems()
+    {
+        XDocument doc = await Render(Items(), Live with { VerboseDescription = false, FindScripts = true });
+        string[] d = Descriptions(Children(Field(doc, "\"items")));
+        Assert.Equal(new[] { "\"length\"", FindDesc, "\"[0]\"" }, d.Take(3));
+        XElement find = Children(Field(doc, "\"items"))[1];
+        Assert.Equal("Auto Assembler Script", (string?)find.Element("VariableType"));
+        Assert.Equal(CeFindScriptGenerator.Build().Replace("\r\n", "\n"),
+                     ((string?)find.Element("AssemblerScript"))!.Replace("\r\n", "\n"));
+        Assert.Null(find.Element("Address"));
+    }
+
+    [Fact]
+    public async Task FindScripts_List_FollowsItsSize_AndPrecedesItsItems()
+    {
+        XDocument doc = await Render(ItemList(), Live with { VerboseDescription = false, FindScripts = true });
+        Assert.Equal(new[] { "\"_size\"", FindDesc, "\"_items\"" },
+                     Descriptions(Children(Field(doc, "\"items"))));
+    }
+
+    [Fact]
+    public async Task FindScripts_Dictionary_FollowsItsCounters_AndPrecedesItsEntries()
+    {
+        FakeLive live = Dict(keyOffsets: true);
+        WalkedField dict = live.Instances[Base].Fields![0];
+        dict.DictCountOffset = 0x40;
+        dict.DictFreeCountOffset = 0x48;
+        XDocument doc = await Render(live, Live with { VerboseDescription = false, FindScripts = true });
+        Assert.Equal(new[] { "\"_count\"", "\"_freeCount\"", FindDesc, "\"entries\"" },
+                     Descriptions(Children(Field(doc, "\"RuntimeData"))));
+    }
+
+    private static FakeLive Flat(string type, int count, bool strings = false)
+    {
+        var live = new FakeLive();
+        live.Instances[Base] = new WalkInstanceResult
+        {
+            Fields = new List<WalkedField>
+            {
+                new() { Name = "items", Type = type, Offset = 0x18, Address = "0x000000000000B918", Ptr = ArrayObj },
+            },
+        };
+        live.Array = new WalkArrayResult
+        {
+            Length = (ulong)count, Count = count, IsPointer = strings, ElementSize = strings ? 8 : 4,
+            DataAddress = "0x0000000000500020", ElementClassName = strings ? "String" : "Int32",
+            Elements = Enumerable.Range(0, count).Select(i => strings
+                ? new WalkedArrayElement { Index = i, Address = $"0x{0x500020 + 8 * i:X16}",
+                                           Ptr = $"0x{0x600000 + 0x100 * i:X16}", String = $"s{i}", StringLength = 2 }
+                : new WalkedArrayElement { Index = i, Address = $"0x{0x500020 + 4 * i:X16}", Value = Json($"{i}") })
+              .ToList(),
+        };
+        return live;
+    }
+
+    private static bool HasFind(XDocument doc) => doc.ToString().Contains(CeFindScriptGenerator.Description);
+
+    [Theory]
+    [InlineData("System.Int32[]", false, 8, 8, false)]
+    [InlineData("System.Int32[]", false, 9, 8, true)]
+    [InlineData("System.Int32[]", false, 3, 0, true)]
+    [InlineData("System.String[]", true, 8, 8, false)]
+    [InlineData("System.String[]", true, 9, 8, true)]
+    public async Task FindScripts_FlatArrays_SkipWhenTheyFitOnScreen(
+        string type, bool strings, int count, int skipUpTo, bool want)
+    {
+        XDocument doc = await Render(Flat(type, count, strings), Live with
+        {
+            VerboseDescription = false, FindScripts = true, FindScriptSkipFlatUpTo = skipUpTo,
+        });
+        Assert.Equal(want, HasFind(doc));
+    }
+
+    [Fact]
+    public async Task FindScripts_FlatArray_CountsItsPaddedRows()
+    {
+        XDocument doc = await Render(Flat("System.Int32[]", 3), Live with
+        {
+            VerboseDescription = false, FindScripts = true, FindScriptSkipFlatUpTo = 8,
+            PadArraySlots = true, PadArrayMinSlots = 16,
+        });
+        Assert.True(HasFind(doc));
+    }
+
+    [Fact]
+    public async Task FindScripts_ObjectArrayAndDictionary_KeepTheirsWhenSmall()
+    {
+        var opts = Live with { VerboseDescription = false, FindScripts = true, FindScriptSkipFlatUpTo = 256 };
+        Assert.True(HasFind(await Render(Items(), opts)));
+        Assert.True(HasFind(await Render(Dict(keyOffsets: true), opts)));
+    }
+
+    [Fact]
+    public async Task FindScripts_OffByDefault()
+    {
+        Assert.False(Live.FindScripts);
+        XDocument doc = await Render(Items(), Live with { VerboseDescription = false });
+        Assert.DoesNotContain(CeFindScriptGenerator.Description, doc.ToString());
+    }
+
     [Fact]
     public async Task CountRecords_List_HasNoArrayLength()
     {

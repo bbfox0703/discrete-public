@@ -42,6 +42,7 @@ public class CeLuaVmTests
     private static IEnumerable<(string Name, string Script)> AllScripts()
     {
         yield return ("bootstrap", BootstrapAaScriptGenerator.Build());
+        yield return ("find", CeFindScriptGenerator.Build());
         yield return ("bootstrap-all", BootstrapAaScriptGenerator.Build(BridgeLuaResources.LoadOrder));
         for (int i = 0; i < HostileNames.Length; i++)
         {
@@ -260,6 +261,17 @@ public class CeLuaVmTests
         await vm.CopyRegisterSymbolScriptAsync();
         dir.Write("clipboard.cea", copied!);
         string output = RunHost(host, Path.Combine(RepoRoot(), "tools", "verify", "lua", "address_list.lua"), dir.Root);
+        Assert.Contains("OK:", output);
+    }
+
+    [Fact]
+    public void FindEntry_SelectsTheFirstValueHoldingTheText_OnCeLua()
+    {
+        string host = RequireHost();
+        using var dir = new TempDir();
+        dir.Write("find.cea", CeFindScriptGenerator.Build());
+        string output = RunHost(host, Path.Combine(RepoRoot(), "tools", "verify", "lua", "find_in_node.lua"),
+                                dir.PathOf("find.cea"));
         Assert.Contains("OK:", output);
     }
 

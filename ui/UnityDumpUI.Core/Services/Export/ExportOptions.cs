@@ -131,7 +131,15 @@ public sealed record ExportOptions(
     bool CollapseStrings        = true,
 
     // How many fields an object may have for CollapseLeafPointers to fold it.
-    int CollapseLeafPointerMaxFields = 2)
+    int CollapseLeafPointerMaxFields = 2,
+
+    // Put a Find entry in each array, List and dictionary: ticked in CE, it asks for text and
+    // selects the first record after it whose value holds that text.
+    bool FindScripts            = false,
+
+    // An array or List whose items are one row each (a number, bool, enum or string) gets no
+    // Find entry when it has at most this many rows: they fit on screen. 0 gives every one.
+    int FindScriptSkipFlatUpTo  = 8)
 {
     /// <summary>Several hundred thousand entries; a quarter of the longest .NET string.</summary>
     public const int DefaultMaxOutputChars = 256 * 1024 * 1024;
@@ -146,6 +154,9 @@ public sealed record ExportOptions(
     /// <summary>The most fields a collapsed pointer may lift to its parent's level; past this
     /// the object reads better as a group of its own.</summary>
     public const int MaxCollapsedFields = 8;
+
+    /// <summary>The largest row count below which a flat array may go without a Find entry.</summary>
+    public const int MaxFindSkipRows = 256;
 
     /// <summary>The most elements one walkArray returns; the DLL clamps its limit to this.</summary>
     public const int MaxArraySlots = 4096;

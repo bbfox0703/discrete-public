@@ -24,6 +24,54 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1613) — No Find entry in a short array of numbers or strings `[FIND-SKIP-FLAT-2026-12-13]`
+
+- **What changes:** an array or List whose items are one row each (a BCL primitive, an enum or a string) gets no
+  Find entry when it writes at most "Skip arrays of numbers / strings with at most this many rows" rows (default 8,
+  0 to 256; padded rows count). Arrays of structs or objects, arrays filled before the game allocates them (always
+  objects) and dictionaries keep theirs. The number sits under the Find checkbox and is kept between runs.
+- **Why:** rows that fit on screen need no search, and the entry is one more row among them.
+- **Tests:** `Int32[]` and `String[]` with 8 rows and a limit of 8 get none, with 9 get one, with a limit of 0 get one;
+  3 items padded to 16 get one; an object array and a dictionary get one under a limit of 256; the limit is kept and
+  clamps to 256. Negative control: `>=` for `>` and the walked count for the written one failed 3 tests; dropping
+  the enum case failed none (no test builds an enum array). `build.cmd test`: 1,857 C# tests (0 skipped), x64 2,249
+  checks, x86 2,243.
+- **Binary:** `dist\Discrete-Mono.dll` 1,626,112 bytes (`35f6216921995d01…`), `dist\Discrete-IL2CPP.dll`
+  2,178,048 (`5bdc2e296d6cab62…`), `dist\x86\Discrete-Mono.dll` 1,455,104 (`eb76942b2140cea5…`),
+  `dist\DiscreteUI.exe` 60,198,912 (AOT, `4e3f4255719c021f…`).
+- **Not verified:** enum arrays (no test), and the Find entry in CE (build 1612's list still holds).
+
+-----
+
+## 2026-12-13 (build 1612) — A Find entry in each copied array, List and dictionary `[FIND-ENTRY-2026-12-13]`
+
+- **What changes:** with "Find entry in each array / dictionary" on (off by default), a live CE XML export puts an
+  Auto Assembler entry "Find (tick, then type part of a value)" in each array, List and dictionary, after its count
+  records and before its items. Ticked in Cheat Engine it asks for text (`inputQuery`), looks through every record
+  listed after it in that group, nested ones included, for the first whose value holds the text, ticks and opens the
+  groups down to it, selects it and scrolls the list to it, then unticks itself. Any type matches by its shown value,
+  a drop-down item by its name too; case is ignored for ASCII, and Japanese / Chinese text matches byte for byte.
+  Unreadable values (`??`), group values and other script entries are skipped. A miss shows a message box.
+  The shared search functions are defined once per CE session (`DISCRETE_FIND_V`), and again by a newer entry.
+  New `CeFindScriptGenerator`; Lua test `tools/verify/lua/find_in_node.lua`.
+- **Why:** with hundreds of items a collection is hard to search by hand. The entry finds its collection through
+  `memrec.Parent` (CE passes the record to the block), so it needs no unique name or ID and survives renumbering,
+  renaming and copying. It starts after itself so the counters do not match first.
+- **Tests:** on CE's Lua VM against a model of the address list: a part of a value, any case, a drop-down name,
+  Japanese, Chinese and mixed text; the counter before it, `??`, a cancelled or empty query, and script entries are
+  not matched; groups on the way are ticked and opened, others and the ones above stay; a miss shows a message and is
+  no error; an entry outside a collection fails and keeps the Lua Engine open; a current shared version is not
+  defined again, an older one is replaced; the entry unticks itself. In the export: placement in an array, a List and
+  a dictionary, off by default, the setting kept. Negative control: case-sensitive matching and the entry before the
+  counters failed 3 tests. `build.cmd test`: 1,850 C# tests (0 skipped), x64 2,249 checks, x86 2,243.
+- **Binary:** `dist\Discrete-Mono.dll` 1,626,112 bytes (`6dddcc4d9eeec70f…`), `dist\Discrete-IL2CPP.dll`
+  2,178,048 (`cdd192fc58d584c2…`), `dist\x86\Discrete-Mono.dll` 1,455,104 (`1e8e9e2d2e2bc7ee…`),
+  `dist\DiscreteUI.exe` 60,192,256 (AOT, `01fa492e1d784db4…`).
+- **Not verified:** in CE: the dialog, the selection and scrolling (`setSelectedRecord`, `List.Selected.makeVisible`),
+  ticking a pointer group to show its children, and the time a search takes on a large collection.
+
+-----
+
 ## 2026-12-13 (build 1611) — A copied raw array carries its length `[ARRAY-LENGTH-2026-12-13]`
 
 - **What changes:** with "Count records" on, a raw array (`T[]`) in a live CE XML export gets a `length` record

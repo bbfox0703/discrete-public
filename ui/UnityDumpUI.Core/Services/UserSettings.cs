@@ -81,6 +81,8 @@ public sealed class UserSettings
     [JsonPropertyName("export_count_records")]             public bool? ExportCountRecords           { get; set; }
     [JsonPropertyName("export_collapse_strings")]          public bool? ExportCollapseStrings        { get; set; }
     [JsonPropertyName("export_collapse_leaf_max_fields")]  public int?  ExportCollapseLeafMaxFields  { get; set; }
+    [JsonPropertyName("export_find_scripts")]              public bool  ExportFindScripts            { get; set; }
+    [JsonPropertyName("export_find_skip_flat_up_to")]      public int?  ExportFindSkipFlatUpTo       { get; set; }
 
     /// <summary>"Auto-activate" for scripts pushed into CE. Off by default: CE runs a
     /// ticked script before it answers, and an unticked one is the user's to start.</summary>
@@ -144,6 +146,8 @@ public sealed class UserSettings
         ExportCountRecords           = ExportCountRecords,
         ExportCollapseStrings        = ExportCollapseStrings,
         ExportCollapseLeafMaxFields  = ExportCollapseLeafMaxFields,
+        ExportFindScripts            = ExportFindScripts,
+        ExportFindSkipFlatUpTo       = ExportFindSkipFlatUpTo,
     };
 }
 
