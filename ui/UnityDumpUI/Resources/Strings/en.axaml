@@ -65,19 +65,29 @@
   <sys:String x:Key="Browser.OptDescShowOffset">Show field offset in description (name (+0xNN))</sys:String>
   <sys:String x:Key="Browser.OptFlattenValueStructs">Flatten value structs (Vector3 → x / y / z siblings)</sys:String>
   <sys:String x:Key="Browser.OptFlattenLeafRecords">Flatten leaf records (also structs with string members)</sys:String>
-  <sys:String x:Key="Browser.OptCollapseLeafPointers">Collapse pointer → single scalar into one record</sys:String>
+  <sys:String x:Key="Browser.OptCollapseLeafPointers">Collapse pointer → object with at most this many fields</sys:String>
+  <sys:String x:Key="Browser.OptCollapseLeafPointersTip">When a pointer leads to an object with at most this many fields (1 to 8), each a number, a bool, an enum, or a string while &quot;Collapse strings&quot; is on, write each field as one record at the pointer's level, named &quot;pointer ▸ field&quot; (Address = the pointer, Offsets = the field), instead of a group you have to expand. An object with a nested object, struct or collection stays a group.</sys:String>
   <sys:String x:Key="Browser.OptCollapseChain">Collapse single-child pointer chain into one entry</sys:String>
   <sys:String x:Key="Browser.OptFillEmptyArraySlots">Fill empty array slots (assume every slot has data)</sys:String>
   <sys:String x:Key="Browser.OptEnforceMinStringLength">Reserve a minimum string length</sys:String>
   <sys:String x:Key="Browser.OptMinStringLength">Min string length (chars)</sys:String>
   <sys:String x:Key="Browser.OptPadArraySlots">Pad arrays past their last item</sys:String>
   <sys:String x:Key="Browser.OptPadArrayMinSlots">Pad to at least (slots)</sys:String>
+  <sys:String x:Key="Browser.OptPadToPowerOfTwo">Pad to 2 × the items, rounded up to a power of two (max 512)</sys:String>
+  <sys:String x:Key="Browser.OptPadToPowerOfTwoTip">Pad each array, list and dictionary to twice the smallest power of two that holds its items: a list of 46 items pads to 128, a dictionary of 2 pairs to 4, an array of 16 to 32. A list's items are its count, an array's its length, a dictionary's its used entry slots. The slots read now are always written; padding stops at 512.</sys:String>
+  <sys:String x:Key="Browser.OptCollapseStrings">Collapse strings into one record (text only, no length row)</sys:String>
+  <sys:String x:Key="Browser.OptCollapseStringsTip">A managed string is a pointer to an object holding its length and its characters. On: each string is one String record that dereferences the field and reads the characters (Offsets = the first character), so a list of names shows its text without expanding every row. Off: a group per string with a length record and a chars record.</sys:String>
+  <sys:String x:Key="Browser.OptCountRecords">Count records (List _size, Dictionary _count / _freeCount)</sys:String>
+  <sys:String x:Key="Browser.OptCountRecordsTip">Give each List a _size record and each Dictionary a _count and a _freeCount record, beside their items. _size is how many items the list holds; a dictionary holds _count − _freeCount pairs, in the first _count entry slots. Only in the CE XML; the Inspector does not show them.</sys:String>
   <sys:String x:Key="Browser.OptDictSlotLabels">Name dictionary entries [0], [1], … with a key record</sys:String>
   <sys:String x:Key="Browser.OptEnumDropDowns">Enum drop-downs (pick a member by name in CE)</sys:String>
   <sys:String x:Key="Browser.OptEditableStringRecords">Editable string records (CE writes past the game's buffer)</sys:String>
   <sys:String x:Key="Browser.OptRecordColors">Record colours (tint alternating array rows)</sys:String>
   <sys:String x:Key="Browser.OptRecordColorEven">Even row RRGGBB</sys:String>
   <sys:String x:Key="Browser.OptRecordColorOdd">Odd row RRGGBB</sys:String>
+  <sys:String x:Key="Browser.OptRecordColorTheme">CE theme</sys:String>
+  <sys:String x:Key="Browser.OptRecordColorReset">Reset colours to default</sys:String>
+  <sys:String x:Key="Browser.OptRecordColorResetTip">Even rows 0080FF (blue), odd rows empty (CE's own colour).</sys:String>
 
   <!-- Inspector panels. -->
   <sys:String x:Key="Inspector.Tab">Inspector</sys:String>

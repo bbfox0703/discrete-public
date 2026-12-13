@@ -32,6 +32,7 @@
 #include "ParallelScanDriver.h"
 #include "PipeLineBuffer.h"
 #include "PipeSecurity.h"
+#include "InstanceClassCheck.h"
 #include "RefreshingNameMap.h"
 #include "il2cpp_runtime_test.h"
 #include "RuntimeHealth.h"
@@ -3268,6 +3269,55 @@ static void Test_ProxyHostFilter() {
     CHECK(!IsKnownNonGameHost(nullptr));
 }
 
+static void Test_InstanceClassCheck() {
+    using Discrete::Shared::CheckInstanceClass;
+    using Discrete::Shared::InstanceClassVerdict;
+    struct Cls { const Cls* parent; const char* ns; const char* name; };
+    const Cls object{nullptr, "System", "Object"};
+    const Cls engineObject{&object, "UnityEngine", "Object"};
+    const Cls component{&engineObject, "UnityEngine", "Component"};
+    const Cls behaviour{&component, "UnityEngine", "MonoBehaviour"};
+    const Cls player{&behaviour, "", "PlayerController"};
+    const Cls playerData{&object, "", "PlayerData"};
+    const Cls gameObject{&engineObject, "UnityEngine", "GameObject"};
+    const Cls iface{nullptr, "System.Collections", "IEnumerable"};
+    const Cls listDef{&object, "System.Collections.Generic", "List`1"};
+    const Cls listInt{&object, "System.Collections.Generic", "List`1"};
+
+    auto parent = [](const Cls* k) { return k->parent; };
+    auto ident = [](const Cls* k) { return std::make_pair(std::string(k->ns), std::string(k->name)); };
+    auto check = [&](const Cls* obj, const Cls* target, bool vt = false) {
+        return CheckInstanceClass(obj, target, vt, parent, ident);
+    };
+
+    CHECK(check(&player, &component) == InstanceClassVerdict::Compatible);
+    CHECK(check(&component, &component) == InstanceClassVerdict::Compatible);
+    CHECK(check(&gameObject, &engineObject) == InstanceClassVerdict::Compatible);
+    CHECK(check(&playerData, &object) == InstanceClassVerdict::Compatible);
+    // Component.get_gameObject on a plain class, or on a GameObject, is refused.
+    CHECK(check(&playerData, &component) == InstanceClassVerdict::Incompatible);
+    CHECK(check(&gameObject, &component) == InstanceClassVerdict::Incompatible);
+    // A method resolved on the generic definition accepts an instantiation of it.
+    CHECK(check(&listInt, &listDef) == InstanceClassVerdict::Compatible);
+    // Not judged: an interface target, a struct target, and a chain that never ends.
+    CHECK(check(&playerData, &iface) == InstanceClassVerdict::Unchecked);
+    CHECK(check(&playerData, &component, true) == InstanceClassVerdict::Unchecked);
+    Cls loop{nullptr, "", "Loop"};
+    loop.parent = &loop;
+    CHECK(check(&loop, &component) == InstanceClassVerdict::Unchecked);
+    // A pointer with no class is not an object.
+    CHECK(check(nullptr, &component) == InstanceClassVerdict::NotAnObject);
+
+    // Names are copied only as far as they can be read.
+    const char text[] = "Component";
+    auto readAll = [](const char* q, char& c) { c = *q; return true; };
+    auto readFour = [&](const char* q, char& c) { if (q >= text + 4) return false; c = *q; return true; };
+    CHECK(Discrete::Shared::ReadBoundedName(text, readAll) == "Component");
+    CHECK(Discrete::Shared::ReadBoundedName(text, readFour) == "Comp");
+    CHECK(Discrete::Shared::ReadBoundedName(text, readAll, 3) == "Com");
+    CHECK(Discrete::Shared::ReadBoundedName(nullptr, readAll).empty());
+}
+
 static void Test_RefreshingNameMap() {
     using Map = Discrete::Shared::RefreshingNameMap<int>;
     Map::Map source{{"Assembly-CSharp", 1}, {"mscorlib", 2}};
@@ -3409,6 +3459,7 @@ int main(int argc, char** argv) {
     Test_DR5_MetadataLoadGate();
     Test_ProxyHostFilter();
     Test_MonoRuntimeSamplesPinWithV2Handles();
+    Test_InstanceClassCheck();
     Test_RefreshingNameMap();
     RunIl2CppRuntimeSampleTests(g_checks, g_failures);
     RunPipeServerTests();

@@ -24,11 +24,14 @@ public class CeXmlExporterPadAndDictSlotTests
         public WalkArrayResult Array { get; set; } = new() { Error = "no array" };
         public Dictionary<string, GetClassInfoResult> Classes { get; } = new();
         public List<int?> Limits { get; } = new();
+        public Dictionary<string, string> Memory { get; } = new();
 
         public Task<GetClassInfoResult?> GetClassInfoAsync(string a, string ns, string n, CancellationToken ct = default)
             => Task.FromResult(Classes.TryGetValue($"{ns}.{n}", out GetClassInfoResult? c) ? c : null);
         public Task<ReadMemoryResult> ReadMemoryAsync(string address, int size, CancellationToken ct = default)
-            => Task.FromResult(new ReadMemoryResult { Error = "unmapped" });
+            => Task.FromResult(Memory.TryGetValue(Norm(address), out string? hex)
+                ? new ReadMemoryResult { Hex = hex }
+                : new ReadMemoryResult { Error = "unmapped" });
         public Task<WalkArrayResult> WalkArrayAsync(string a, string? et, int? limit, int? elementSize,
             string? ea, string? en, string? em, CancellationToken ct = default)
         {
@@ -201,6 +204,76 @@ public class CeXmlExporterPadAndDictSlotTests
     }
 
     [Theory]
+    [InlineData(46UL, 128)]
+    [InlineData(2UL, 4)]
+    [InlineData(16UL, 32)]
+    [InlineData(17UL, 64)]
+    [InlineData(1UL, 2)]
+    [InlineData(0UL, 2)]
+    [InlineData(255UL, 512)]
+    [InlineData(256UL, 512)]
+    [InlineData(257UL, 512)]
+    [InlineData(100000UL, 512)]
+    public void PadToPowerOfTwo_DoublesThePowerOfTwoThatHoldsTheItems(ulong items, int padTo)
+    {
+        var o = ExportOptions.Defaults with { ArrayLimit = 16, PadArraySlots = true, PadToPowerOfTwo = true };
+        Assert.Equal(padTo, o.PadSlotsFor(length: 4096, used: items));
+        Assert.Equal(padTo, o.PadSlotsFor(items));
+        // The walk is not widened to a minimum that is not used.
+        Assert.Equal(16, o.ArrayWalkLimit);
+    }
+
+    [Fact]
+    public async Task PadToPowerOfTwo_Array_PadsFromItsLength()
+    {
+        FakeLive live = Items();   // a NamedData[4]
+        XDocument doc = await Render(live, Live with { PadArraySlots = true, PadToPowerOfTwo = true,
+                                                       PadArrayMinSlots = 100 });
+        Assert.Equal(8, Slots(doc).Count);
+        Assert.Equal(16, live.Limits.Single());
+    }
+
+    // A List<NamedData> holding 2 items in an array of 4.
+    private static FakeLive ItemList()
+    {
+        const string list = "0x0000000000400000";
+        FakeLive live = Items();
+        live.Instances[Base] = new WalkInstanceResult
+        {
+            Fields = new List<WalkedField>
+            {
+                new() { Name = "items", Type = "System.Collections.Generic.List<Game.NamedData>", Offset = 0x18,
+                        Address = "0x000000000000B918", Ptr = list },
+            },
+        };
+        live.Memory["0x0000000000400010"] = "0000500000000000";   // _items
+        live.Memory["0x0000000000400018"] = "02000000";           // _size
+        return live;
+    }
+
+    [Fact]
+    public async Task PadToPowerOfTwo_List_PadsFromItsCount_AndKeepsItsWholeArray()
+    {
+        XDocument doc = await Render(ItemList(), Live with { PadArraySlots = true, PadToPowerOfTwo = true });
+        Assert.Equal(4, Slots(doc).Count);          // 2 items → 4, the array's 4 slots all written
+        XDocument fixedMin = await Render(ItemList(), Live with { PadArraySlots = true, PadArrayMinSlots = 6 });
+        Assert.Equal(6, Slots(fixedMin).Count);
+    }
+
+    [Theory]
+    [InlineData(false, 3, 4)]   // 2 pairs in slots 0 and 1
+    [InlineData(false, 37, 4)]  // the same 2 pairs after the dictionary grew
+    [InlineData(true, 17, 8)]   // pairs in slots 0 and 2: 3 slots used
+    public async Task PadToPowerOfTwo_Dictionary_PadsFromItsUsedSlots(bool gap, int capacity, int expected)
+    {
+        FakeLive live = gap ? DictWithGap(capacity) : Dict(keyOffsets: true);
+        live.Instances[Base].Fields![0].DictCapacity = capacity;
+        XDocument doc = await Render(live, Live with { DictSlotLabels = true, PadArraySlots = true,
+                                                       PadToPowerOfTwo = true, PadArrayMinSlots = 100 });
+        Assert.Equal(expected, Slots(doc).Count);
+    }
+
+    [Theory]
     [InlineData(false, 16, 128, 0UL, 16, 0)]
     [InlineData(true, 16, 128, 64UL, 128, 128)]
     [InlineData(true, 16, 32, 64UL, 32, 64)]
@@ -279,6 +352,216 @@ public class CeXmlExporterPadAndDictSlotTests
         XElement[] inner = slots[0].Element("CheatEntries")!.Elements("CheatEntry").ToArray();
         Assert.Single(inner);
         Assert.StartsWith("\"value", inner[0].Element("Description")!.Value);
+    }
+
+    // Pairs in slots 0 and 2 of an Entry[5]; slot 1 is free and 3, 4 are unused.
+    private static FakeLive DictWithGap(int? capacity)
+    {
+        FakeLive live = Dict(keyOffsets: true);
+        WalkedField dict = live.Instances[Base].Fields![0];
+        dict.Fields![1].Index = 2;
+        dict.DictCapacity = capacity;
+        return live;
+    }
+
+    [Fact]
+    public async Task DictSlots_Pad_WritesEverySlotUpToTheCapacity_LikeTheLastPair()
+    {
+        XDocument doc = await Render(DictWithGap(capacity: 5),
+                                     Live with { DictSlotLabels = true, PadArraySlots = true, PadArrayMinSlots = 0,
+                                                 VerboseDescription = true });
+        List<XElement> slots = Slots(doc);
+        Assert.Equal(new[] { "\"[0]\"", "\"[1]\"", "\"[2]\"", "\"[3]\"", "\"[4]\"" },
+                     slots.Select(s => s.Element("Description")!.Value));
+        Assert.Equal(new[] { "+20", "+38", "+50", "+68", "+80" }, slots.Select(Addr));
+        foreach (XElement slot in slots)
+        {
+            XElement[] inner = slot.Element("CheatEntries")!.Elements("CheatEntry").ToArray();
+            Assert.Equal(2, inner.Length);
+            Assert.Equal("\"key\"", inner[0].Element("Description")!.Value);
+            Assert.Equal("+8", Addr(inner[0]));
+            Assert.Equal("13", inner[0].Descendants("Length").Single().Value);
+            Assert.Equal("+10", Addr(inner[1]));
+            Assert.Equal("4 Bytes", (string?)inner[1].Element("VariableType"));
+        }
+        // A slot that holds no pair now has plain names: a verbose one would describe the
+        // pair it was laid out from.
+        static string ValueDesc(XElement slot) =>
+            slot.Element("CheatEntries")!.Elements("CheatEntry").ElementAt(1).Element("Description")!.Value;
+        Assert.StartsWith("\"value :", ValueDesc(slots[2]));
+        Assert.Equal("\"value\"", ValueDesc(slots[1]));
+        Assert.Equal("\"value\"", ValueDesc(slots[4]));
+    }
+
+    [Theory]
+    [InlineData(5, 8, 8)]      // the minimum is above the capacity
+    [InlineData(null, 0, 3)]   // an older DLL: up to the last pair
+    [InlineData(5, 3, 5)]      // the capacity is above the minimum
+    public async Task DictSlots_Pad_SlotCount(int? capacity, int min, int expected)
+    {
+        XDocument doc = await Render(DictWithGap(capacity),
+                                     Live with { DictSlotLabels = true, PadArraySlots = true, PadArrayMinSlots = min });
+        Assert.Equal(expected, Slots(doc).Count);
+    }
+
+    [Fact]
+    public async Task DictSlots_PadWithoutSlotLabels_WritesOnlyThePairs()
+    {
+        XDocument doc = await Render(DictWithGap(capacity: 5), Live with { PadArraySlots = true, PadArrayMinSlots = 8 });
+        Assert.Equal(2, Slots(doc).Count);
+    }
+
+    // ---- Dictionary values the flatten and collapse options reshape ---------
+
+    public enum ValueShape { Struct, PointerToScalar, PointerChain }
+
+    // Dictionary<string, V>: V an inline struct (IsUnlocked, AmountLeft), a class holding one int,
+    // or a class holding one pointer to a class of two ints.
+    private static FakeLive DictOf(ValueShape shape)
+    {
+        FakeLive live = Dict(keyOffsets: true);
+        WalkedField dict = live.Instances[Base].Fields![0];
+        string[] values = { "0x0000000000700030", "0x0000000000700048" };
+        for (int i = 0; i < 2; ++i)
+        {
+            WalkedField pair = dict.Fields![i];
+            pair.Value = null;
+            if (shape == ValueShape.Struct)
+            {
+                pair.Type = "Game.ToolState";
+                pair.IsValueType = true;
+                pair.Address = values[i];
+                live.Instances[values[i]] = new WalkInstanceResult
+                {
+                    Fields = new List<WalkedField>
+                    {
+                        new() { Name = "IsUnlocked", Type = "System.Boolean", Offset = 0, Value = Json("true") },
+                        new() { Name = "AmountLeft", Type = "System.Int32", Offset = 4, Value = Json("0") },
+                    },
+                };
+                continue;
+            }
+            string obj = $"0x00000000008{i}0000";
+            pair.Type = "Game.Tool";
+            pair.Ptr = obj;
+            if (shape == ValueShape.PointerToScalar)
+            {
+                live.Instances[obj] = new WalkInstanceResult
+                {
+                    Fields = new List<WalkedField>
+                    {
+                        new() { Name = "amount", Type = "System.Int32", Offset = 0x10, Value = Json("5") },
+                    },
+                };
+                continue;
+            }
+            string inner = $"0x00000000009{i}0000";
+            live.Instances[obj] = new WalkInstanceResult
+            {
+                Fields = new List<WalkedField>
+                {
+                    new() { Name = "inner", Type = "Game.Inner", Offset = 0x10, Ptr = inner },
+                },
+            };
+            live.Instances[inner] = new WalkInstanceResult
+            {
+                Fields = new List<WalkedField>
+                {
+                    new() { Name = "a", Type = "System.Int32", Offset = 0x10, Value = Json("1") },
+                    new() { Name = "b", Type = "System.Int32", Offset = 0x14, Value = Json("2") },
+                },
+            };
+        }
+        return live;
+    }
+
+    private static ExportOptions Reshaping(string option) => (option switch
+    {
+        "FlattenValueStructs"  => Live with { FlattenValueStructs = true },
+        "FlattenLeafRecords"   => Live with { FlattenLeafRecords = true },
+        "CollapseLeafPointers" => Live with { CollapseLeafPointers = true },
+        "CollapseChain"        => Live with { CollapseChain = true },
+        _ => throw new System.ArgumentException(option),
+    }) with { DrilldownDepth = 6, DescShowOffset = true, VerboseDescription = false };
+
+    [Theory]
+    [InlineData(ValueShape.Struct, "FlattenValueStructs", "value ▸ IsUnlocked (+10)")]
+    [InlineData(ValueShape.Struct, "FlattenLeafRecords", "value ▸ AmountLeft (+14)")]
+    [InlineData(ValueShape.PointerToScalar, "CollapseLeafPointers", "value ▸ amount (+10→+10)")]
+    [InlineData(ValueShape.PointerChain, "CollapseChain", "value (+10) ▸ inner (+10)")]
+    public async Task DictSlots_FlattenAndCollapse_NameTheValueNotTheKey(ValueShape shape, string option,
+                                                                          string label)
+    {
+        XDocument doc = await Render(DictOf(shape), Reshaping(option) with { DictSlotLabels = true });
+        string xml = doc.ToString();
+        Assert.DoesNotContain("Rosary Magnet", xml);
+        Assert.DoesNotContain("Bone Necklace", xml);
+        List<XElement> slots = Slots(doc);
+        Assert.Equal(2, slots.Count);
+        foreach (XElement slot in slots)
+            Assert.Contains($"\"{label}\"", slot.Descendants("Description").Select(d => d.Value));
+    }
+
+    [Theory]
+    [InlineData(ValueShape.Struct, "FlattenValueStructs", "[Rosary Magnet] ▸ IsUnlocked (+10)")]
+    [InlineData(ValueShape.PointerToScalar, "CollapseLeafPointers", "[Rosary Magnet] ▸ amount (+10→+10)")]
+    [InlineData(ValueShape.PointerChain, "CollapseChain", "[Rosary Magnet] (+10) ▸ inner (+10)")]
+    public async Task DictKeys_FlattenAndCollapse_StillNameTheKey(ValueShape shape, string option, string label)
+    {
+        XDocument doc = await Render(DictOf(shape), Reshaping(option));
+        Assert.Contains($"\"{label}\"", doc.Descendants("Description").Select(d => d.Value));
+    }
+
+    // ---- Count records --------------------------------------------------
+
+    private static XElement[] Children(XElement group)
+        => group.Element("CheatEntries")!.Elements("CheatEntry").ToArray();
+
+    private static XElement Field(XDocument doc, string startsWith)
+        => doc.Descendants("CheatEntry")
+              .First(e => ((string?)e.Element("Description") ?? "").StartsWith(startsWith));
+
+    [Fact]
+    public async Task CountRecords_List_HasItsSize_BesideItsArray()
+    {
+        XDocument doc = await Render(ItemList(), Live with { VerboseDescription = false });
+        XElement[] inList = Children(Field(doc, "\"items"));
+        Assert.Equal("\"_size\"", inList[0].Element("Description")!.Value);
+        Assert.Equal("+18", Addr(inList[0]));          // _items at +10, then _size
+        Assert.Equal("4 Bytes", (string?)inList[0].Element("VariableType"));
+        Assert.Null(inList[0].Element("Offsets"));
+        Assert.Equal("\"_items\"", inList[1].Element("Description")!.Value);
+
+        XDocument off = await Render(ItemList(), Live with { VerboseDescription = false, CountRecords = false });
+        Assert.DoesNotContain("_size", off.ToString());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CountRecords_Dictionary_HasItsCounters_BesideItsEntries(bool slots)
+    {
+        FakeLive live = Dict(keyOffsets: true);
+        WalkedField dict = live.Instances[Base].Fields![0];
+        dict.DictCountOffset = 0x40;
+        dict.DictFreeCountOffset = 0x48;
+        XDocument doc = await Render(live, Live with { VerboseDescription = false, DictSlotLabels = slots });
+        XElement[] inDict = Children(Field(doc, "\"RuntimeData"));
+        Assert.Equal(new[] { "\"_count\"", "\"_freeCount\"", "\"entries\"" },
+                     inDict.Select(e => e.Element("Description")!.Value));
+        Assert.Equal(new[] { "+40", "+48", "+10" }, inDict.Select(Addr));
+        Assert.Equal("4 Bytes", (string?)inDict[0].Element("VariableType"));
+
+        XDocument off = await Render(live, Live with { VerboseDescription = false, CountRecords = false });
+        Assert.DoesNotContain("_count", off.ToString());
+    }
+
+    [Fact]
+    public async Task CountRecords_Dictionary_FromAnOlderDll_HasNone()
+    {
+        XDocument doc = await Render(Dict(keyOffsets: true), Live with { VerboseDescription = false });
+        Assert.DoesNotContain("_count", doc.ToString());
+        Assert.DoesNotContain("_freeCount", doc.ToString());
     }
 
     [Fact]

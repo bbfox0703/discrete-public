@@ -222,6 +222,8 @@ then `decodeStructFloats(result, 3)`.
 | `ambiguous_method` | >1 overload matches | tighten `signatureMatch` (use parens-bounded `(System.Int32)` form to dodge `Int32` ⊂ `UInt32` substring matches) |
 | `method_is_abstract` | method has no body to invoke | pick a concrete override; instance dispatch routes through the overload's actual native entry |
 | `instance_required_for_non_static` | matched method is non-static, but `instance == null` | pass the managed object pointer as `instance` (typically from `findInstances` / `whatIsAt`) |
+| `instance_class_mismatch` | `instance` is an object whose class neither is nor derives from the class the call names; the runtime does not check `this`, and an engine method called on another class's object faults inside it and leaves the game unable to exit | name the class the object is (e.g. `GameObject.get_transform` on a GameObject, not `Component.get_transform`), or pass an object of that class. Struct and interface methods are not checked |
+| `instance_not_an_object` | `instance` points at memory with no class pointer | pass a live managed object pointer |
 | `arg_count_mismatch` | wire `args.length != formal param count` | match the parameter count |
 | `arg_type_mismatch` | wire arg `type` (or struct byte size) does not match formal parameter type | match the method signature's formal parameter types |
 | `native_crash_in_runtime_invoke` | SEH caught a hard crash inside the JIT/AOT entry point | check the log file and the method's actual signature |

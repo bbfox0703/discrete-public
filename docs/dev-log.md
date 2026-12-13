@@ -24,6 +24,124 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1610) — A string is one record; a small object behind a pointer lifts its fields `[COLLAPSE-STRINGS-2026-12-13]`
+
+- **What changes:** with "Collapse strings into one record" on (the default), a live CE XML export writes each managed
+  string as one Unicode String record that dereferences the field (Offsets = the first character: +14 on x64, +C on
+  x86) instead of a group holding a length record and a chars record. "Collapse pointer → object with at most this
+  many fields" takes a limit (1 to 8, default 2) in place of exactly one: an object whose fields are all numbers,
+  bools, enums, or strings while strings collapse, and at most that many, has each field written as a record at the
+  pointer's level, "pointer ▸ field", a string with Offsets = [chars, field]. An object holding another object, a
+  struct or a collection stays a group. Both settings are kept between runs.
+- **Why:** an array of items with a name each needed every row expanded to read its text.
+- **Tests:** one String record at the field with the chars offset for both pointer sizes, and in a copied collection;
+  a string and a count behind a pointer lift with Offsets [14, 10] and [18]; the limit 1 keeps them a group, 2 and 8
+  fold; strings not collapsed or a nested object keep the group; both settings survive a restart and the limit
+  clamps to 8. The group-shape tests pin the option off. Negative control: reversed string offsets, no chars offset,
+  and no limit failed 5 tests. `build.cmd test`: 1,839 C# tests, x64 2,249 checks, x86 2,243.
+- **Binary:** `dist\Discrete-Mono.dll` 1,626,112 bytes (`78787ca8cc16c4a7…`), `dist\Discrete-IL2CPP.dll`
+  2,178,048 (`3050464a232e4366…`), `dist\x86\Discrete-Mono.dll` 1,455,104 (`45d3c6e0101ac28c…`),
+  `dist\DiscreteUI.exe` 60,179,456 (AOT, `0549fbb3f4fe164b…`).
+- **Not verified:** the records in CE, and the limit box in the AOT exe.
+
+-----
+
+## 2026-12-13 (build 1609) — A copied List carries its _size and a Dictionary its _count and _freeCount `[COUNT-RECORDS-2026-12-13]`
+
+- **What changes:** with "Count records" on (the default), a live CE XML export gives each List a `_size` record
+  beside `_items`, and each Dictionary a `_count` and a `_freeCount` record beside its entries, each a 4-byte record
+  at the field's own offset, so Cheat Engine reads the counter of whichever save is loaded. The DLL now reports where
+  the dictionary keeps them (`dict_count_offset`, `dict_free_count_offset`, the same by-name lookup that finds
+  `entries`, on both backends). A List's `_size` sits after `_items` in the standard layout the exporter already
+  reads. The Inspector shows neither. The other bookkeeping fields (`_version`, `_syncRoot`, `_buckets`,
+  `_comparer`, `_keys`, `_values`, `_freeList`) stay out. The power-of-two pad choice reads "Pad to 2 × the items,
+  rounded up to a power of two (max 512)" and wraps instead of being cut off.
+- **Why:** a table author reads these counters to know how many items a save holds; a count written into a
+  description would be the count at export time.
+- **Tests:** a List's `_size` at +18 before `_items`; a dictionary's `_count` and `_freeCount` at their reported
+  offsets before `entries`, with key names and with slot names; none from a DLL that reports no offsets; none with
+  the option off; the option on by default and off surviving a restart. `build.cmd test`: 1,829 C# tests, x64 2,249
+  checks, x86 2,243; gates 8 run, 0 failed.
+- **Binary:** `dist\Discrete-Mono.dll` 1,626,112 bytes (`93173c377288e387…`), `dist\Discrete-IL2CPP.dll`
+  2,178,048 (`2aaddcd0195747f8…`), `dist\x86\Discrete-Mono.dll` 1,455,104 (`3aeb1cc2c88c803d…`),
+  `dist\DiscreteUI.exe` 60,166,656 (AOT, `4ae4e3e7c46bdeb2…`).
+- **Not verified:** the dictionary offsets the DLL reports from a running game (no test runs a dictionary capture on
+  a real runtime); the records in CE.
+
+## 2026-12-13 (build 1608) — Padding can follow how many items a collection holds: twice the power of two that holds them `[PAD-POWER-OF-TWO-2026-12-13]`
+
+- **What changes:** under "Pad arrays past their last item", a second choice beside "Pad to at least (slots)": pad
+  each array, list and dictionary to 2^(N+1), where 2^N is the smallest power of two that holds its items (46 → 128,
+  16 → 32, 2 → 4), and never past 512 (`ExportOptions.MaxPowerOfTwoPad`). A list's items are its count (read from
+  `_size`; its array's length when that read fails), an array's its length, a dictionary's its used entry slots (the
+  pair count or the last used slot, whichever is larger), not its capacity. The slots read now are always written,
+  so a collection longer than 512 keeps every walked slot and gets no padding. The choice persists
+  (`export_pad_power_of_two`), and in this mode the walk is not widened to the fixed minimum.
+- **Why:** one fixed minimum is too many for a two-entry dictionary and too few for a long list; the slot count
+  should follow the collection. Past 512 rows a table is too long to find a field in.
+- **Tests:** the formula (0, 1, 2, 16, 17, 46, 255–257 and 100,000 items); an array of 4 pads to 8; a list of 2 items
+  in an array of 4 writes 4 slots (the fixed minimum still writes 6); dictionaries of 2 pairs with capacity 3 and 37
+  pad to 4, pairs in slots 0 and 2 with capacity 17 to 8; the choice survives a restart and the two radio choices
+  exclude each other. Negative control: sizing a list from its array's length and a dictionary from its capacity fails
+  the list case and all three dictionary cases. `build.cmd test`: 1,824 C# tests, x64 2,249 checks, x86 2,243;
+  gates 8 run, 0 failed.
+- **Binary:** `dist\Discrete-Mono.dll` 1,625,088 bytes (`eafec414d10f73b3…`), `dist\Discrete-IL2CPP.dll`
+  2,176,512 (`ac5d0b479921b05c…`), `dist\x86\Discrete-Mono.dll` 1,454,080 (`4d511b87773a5874…`),
+  `dist\DiscreteUI.exe` 60,158,464 (AOT, `676ee9fc726594af…`). The DLLs change only in their build number.
+- **Not verified:** in CE; the two radio buttons in the AOT exe.
+
+## 2026-12-13 (build 1607) — A dictionary slot's flattened or collapsed value is named "value", not after the key `[INSTANCE-CLASS-CHECK-2026-12-13]`
+
+- **What changes:** with dictionary entries named by slot, the rows the flatten and collapse options make from a
+  pair's value (Flatten value structs, Flatten leaf records, Collapse pointer → single scalar, Collapse single-child
+  pointer chain) read `value ▸ IsUnlocked (+10)` instead of `[Rosary Magnet] ▸ IsUnlocked (+10)`. Entries named by
+  their key keep the key.
+- **Why:** the slot's display name only replaced the value's own description; the three label builders those options
+  use read the walked name, which for a pair is its key. A slot table written from one save then carried that save's
+  key names on every slot.
+- **Tests:** one case per option in slot mode (no key text anywhere in the table, the expected label in every slot)
+  and in key mode (the key label kept). Negative control: passing the walked name to the label builders again fails
+  the four slot cases. `build.cmd test`: 1,808 C# tests, x64 2,249 checks, x86 2,243; gates 8 run, 0 failed.
+  Build 1606 in Hollow Knight Silksong: Show related on a PlayerData answered `instance_class_mismatch` four times,
+  the walk log has no fault, and the game exited normally.
+- **Binary:** `dist\Discrete-Mono.dll` 1,625,088 bytes (`762f07122c7f80af…`), `dist\Discrete-IL2CPP.dll`
+  2,176,512 (`d2786e01616674d3…`), `dist\x86\Discrete-Mono.dll` 1,454,080 (`5513b8ec33069623…`),
+  `dist\DiscreteUI.exe` 60,150,272 (AOT, `17ba0d2ec4fea4b4…`).
+- **Not verified:** the corrected labels in CE.
+
+## 2026-12-13 (build 1606) — Calling a method on an object of another class is refused, not run; dictionaries pad like arrays `[INSTANCE-CLASS-CHECK-2026-12-13]`
+
+- **What changes:** both invokers check `this` before a non-static call. The object's class chain (`object_get_class`,
+  then `class_get_parent`) must contain the class the method belongs to, matched by pointer or, for a generic
+  definition, by namespace and name; otherwise `callMethod` answers `instance_class_mismatch`, and an object with no
+  class `instance_not_an_object`, without entering the runtime. Value-type and interface targets and a chain deeper
+  than 64 are not checked (`Shared::CheckInstanceClass`). The scene walk reads a GameObject's transform with
+  `GameObject.get_transform`. The Inspector's Related grid has a fixed height. With slot names and padding both on, a
+  live dictionary export writes every slot of its entry array (`dict_capacity`, new in the dictionary capture) up to
+  the pad size, a free slot shaped like the last pair. Export options is wider, and its record colours have a colour
+  picker each and a Reset button; a cleared even colour stays cleared after a restart.
+- **Why:** Show related on a PlayerData found from Address Lookup (Hollow Knight Silksong, Mono, Unity 6000.0.61f1,
+  build 1604) called `Component.get_gameObject` on it. PlayerData is not a Component; `mono_runtime_invoke` does not
+  check `this`, the engine code faulted inside it (`native_crash_in_runtime_invoke`, 0xC0000005), and from then on the
+  runtime was marked faulted, every later call was refused and the game could not exit, because the fault left the
+  runtime's locks held. The scene walk made the same kind of call on every GameObject's parent step. The grid showed
+  the found count but only its header: it was docked under the tree with a maximum height and no height.
+- **Tests:** `Test_InstanceClassCheck` (a fake class graph: derived, same, generic definition, unrelated, interface,
+  value type, a looping chain, no class; bounded name reads). In the IL2CPP runtime samples, `CallMethod` runs on a
+  real string: `String.get_Length` returns 5, `Object.GetHashCode` runs, `StringBuilder.get_Length` is refused as a
+  mismatch, a zeroed buffer as not an object, and the runtime is still healthy afterwards. Negative control: with the
+  check bypassed, each of the three games fails those 4 checks. C#: the scene walk's request order, dictionary padding
+  (slot count from the capacity, the pad size and the last slot; plain pairs without slot names), the colour picker's
+  hex round trip, Reset, a cleared colour persisting. `build.cmd test`: x64 2,249 checks, x86 2,243, IL2CPP runtime
+  341 / 164 / 173, 1,801 C# tests passed; gates 8 run, 0 failed.
+- **Binary:** `dist\Discrete-Mono.dll` 1,625,088 bytes (SHA-256 `cf9270edbf4221da…`), `dist\Discrete-IL2CPP.dll`
+  2,176,512 (`dac2bdb58487d4b0…`), `dist\x86\Discrete-Mono.dll` 1,454,080 (`acb6a5ef0eca533b…`),
+  `dist\DiscreteUI.exe` 60,149,760 (AOT, `b36746eabd4f8b6c…`; `Avalonia.Controls.ColorPicker` added). In the AOT
+  exe the pickers, their popup and the wider flyout render.
+- **Not verified:** the Mono check in a running game (the Mono runtime samples are only mapped, not started);
+  Show related on the same PlayerData should now answer with an error and leave the game able to exit. A padded
+  dictionary in CE.
+
 ## 2026-12-13 (build 1604) — The IL2CPP backend looks assemblies up in a map too `[IMAGE-MAP-CACHE-2026-12-13]`
 
 - **What changes:** `IL2CPP::FindImageByName` answers from the same kind of process-wide map as the Mono backend

@@ -9,6 +9,7 @@
 #include "il2cpp_runtime_test.h"
 
 #include "IL2CPPDomain.h"
+#include "IL2CPPMethodInvoker.h"
 #include "IL2CPPResolver.h"
 #include "RuntimeHealth.h"
 
@@ -101,6 +102,44 @@ void CheckImageLookups(const std::vector<std::string>& required, std::size_t exp
     CHILD_CHECK(IL2CPP::FindImageByName(required.front()) == known);
 }
 
+// An instance method runs only on an object of its own class: a String is refused as `this`
+// for a StringBuilder method, a pointer with no class is refused for any, and neither call
+// reaches the runtime, which stays healthy.
+void CheckCallMethodThis() {
+    const auto& r = IL2CPP::GetResolver();
+    const IL2CPP::Il2CppImage* corlib = IL2CPP::FindImageByName("mscorlib");
+    CHILD_CHECK(corlib != nullptr && r.class_from_name != nullptr && r.string_new != nullptr);
+    if (corlib == nullptr || r.class_from_name == nullptr || r.string_new == nullptr) return;
+    IL2CPP::Il2CppClass* stringClass  = r.class_from_name(corlib, "System", "String");
+    IL2CPP::Il2CppClass* builderClass = r.class_from_name(corlib, "System.Text", "StringBuilder");
+    IL2CPP::Il2CppClass* objectClass  = r.class_from_name(corlib, "System", "Object");
+    CHILD_CHECK(stringClass != nullptr && builderClass != nullptr && objectClass != nullptr);
+    if (stringClass == nullptr || builderClass == nullptr || objectClass == nullptr) return;
+
+    const auto text = reinterpret_cast<std::uintptr_t>(r.string_new("hello"));
+    CHILD_CHECK(text != 0);
+    if (text == 0) return;
+
+    const auto own = IL2CPP::CallMethod(stringClass, "get_Length", "()", text, {});
+    CHILD_CHECK(own.ok);
+    CHILD_CHECK(own.ret.i64 == 5);
+    // A method of a base class takes a derived object.
+    const auto inherited = IL2CPP::CallMethod(objectClass, "GetHashCode", "()", text, {});
+    CHILD_CHECK(inherited.ok);
+
+    const auto other = IL2CPP::CallMethod(builderClass, "get_Length", "()", text, {});
+    CHILD_CHECK(!other.ok);
+    CHILD_CHECK(other.error == "instance_class_mismatch");
+
+    std::uint64_t noObject[8] = {};
+    const auto none = IL2CPP::CallMethod(stringClass, "get_Length", "()",
+                                         reinterpret_cast<std::uintptr_t>(noObject), {});
+    CHILD_CHECK(!none.ok);
+    CHILD_CHECK(none.error == "instance_not_an_object");
+
+    CHILD_CHECK(!Discrete::RuntimeHealth::HasFaulted());
+}
+
 }  // namespace
 
 int RunIl2CppRuntimeChildMode(const char* folder) {
@@ -135,6 +174,7 @@ int RunIl2CppRuntimeChildMode(const char* folder) {
     CHILD_CHECK(started != 0);
 
     if (started != 0) CheckImageLookups(required, assemblies);
+    if (started != 0) CheckCallMethodThis();
 
     std::printf("  IL2CPP runtime %s: %zu assemblies, %d checks, %d failed\n",
                 sample.value("game", std::string{"?"}).c_str(), assemblies, g_childChecks, g_childFailures);
