@@ -23,4 +23,13 @@ internal static class ClipboardWriter
             transfer.Add(item);
             return clipboard.SetDataAsync(transfer);
         });
+
+    /// <summary>As above, and shows <paramref name="toast"/> when the clipboard took
+    /// the text.</summary>
+    internal static async Task<bool> TrySetTextAsync(IClipboard? clipboard, string text, CopyToast toast)
+    {
+        bool ok = await TrySetTextAsync(clipboard, text).ConfigureAwait(true);
+        if (ok) toast.Show(text);
+        return ok;
+    }
 }

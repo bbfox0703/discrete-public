@@ -101,7 +101,9 @@ public partial class FieldAcrossInstancesWindow : Window
         };
 
     private Task<bool> CopyToClipboardAsync(string text) =>
-        ClipboardWriter.TrySetTextAsync(Clipboard, text);
+        ClipboardWriter.TrySetTextAsync(Clipboard, text, _copyToast ??= new Services.CopyToast(this));
+
+    private Services.CopyToast? _copyToast;
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e) => Close();
 }

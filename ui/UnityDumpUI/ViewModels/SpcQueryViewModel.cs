@@ -196,7 +196,11 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     public async Task CopyInstanceAddressAsync(SpcMatch match)
     {
         if (match is null || CopyToClipboardAsync is null) return;
-        if (string.IsNullOrEmpty(match.InstanceAddress)) return;
+        if (string.IsNullOrEmpty(match.InstanceAddress))
+        {
+            StatusMessage = "Nothing copied: a static field has no instance address.";
+            return;
+        }
         StatusMessage = await CopyToClipboardAsync(match.InstanceAddress).ConfigureAwait(true)
             ? $"Copied instance address: {match.InstanceAddress}"
             : ClipboardCopy.FailedText;

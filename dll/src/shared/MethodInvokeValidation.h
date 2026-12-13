@@ -267,6 +267,21 @@ inline ArgValidationResult ValidateCallArg(InvokeArgKind kind,
     return reject("arg_type_mismatch");
 }
 
+// Which Mono GC-handle pair to pin with. Unity's Mono that exports the _v2 pair
+// keeps handles pointer-sized: its legacy mono_gchandle_new returns that pointer
+// through a 32-bit return and mono_gchandle_free zero-extends it back, so on x64
+// a handle above 4 GB comes back as a different pointer and the free faults
+// inside the runtime with its handle lock held. A pair is used only when both
+// halves are bound: a handle from one pair must never reach the other's free.
+enum class MonoGcHandleApi { V2, Legacy, None };
+
+constexpr MonoGcHandleApi PickMonoGcHandleApi(bool newV2, bool freeV2,
+                                              bool newLegacy, bool freeLegacy) noexcept {
+    if (newV2 && freeV2) return MonoGcHandleApi::V2;
+    if (newLegacy && freeLegacy) return MonoGcHandleApi::Legacy;
+    return MonoGcHandleApi::None;
+}
+
 // RAII GC-root pin list for managed objects allocated during argument
 // marshaling (e.g. mono_string_new / il2cpp_string_new).
 //

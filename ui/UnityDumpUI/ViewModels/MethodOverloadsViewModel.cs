@@ -770,8 +770,13 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanRunSelectionCmd))]
     public async Task CopyAddressesAsync()
     {
+        if (CopyToClipboardAsync is null) return;
         var picks = SelectedAddressable();
-        if (picks.Count == 0 || CopyToClipboardAsync is null) return;
+        if (picks.Count == 0)
+        {
+            StatusMessage = "Select at least one overload with a native address.";
+            return;
+        }
         string text = string.Join(Environment.NewLine,
             picks.Select(r => $"{r.Address}  // {ClassName}.{MethodName}{r.SignatureLabel}"));
         StatusMessage = await CopyToClipboardAsync(text).ConfigureAwait(true)

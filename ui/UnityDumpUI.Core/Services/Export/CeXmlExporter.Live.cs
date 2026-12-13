@@ -53,11 +53,11 @@ public static partial class CeXmlExporter
         WalkedField f, string? assemblyName, ExportOptions options,
         ILiveExportSource live, HashSet<string> visited,
         int currentDepth, CancellationToken ct,
-        string? addrOverride = null, int room = int.MaxValue)
+        string? addrOverride = null, int room = int.MaxValue, string? name = null)
     {
         ct.ThrowIfCancellationRequested();
         if (rs.Full) return;
-        string desc = FieldDesc(f.Name, f.Type, options, f.Offset);
+        string desc = FieldDesc(name ?? f.Name, f.Type, options, f.Offset);
         // Normally a field is addressed RELATIVE to its parent (+offset). When
         // addrOverride is set (the "Copy CE field" standalone root), this node
         // uses that ABSOLUTE address instead so the entry stands on its own;
@@ -83,7 +83,7 @@ public static partial class CeXmlExporter
         //      templated from the element class's metadata (an unallocated "not
         //      loaded yet" list). Strings are excluded (handled just below); the
         //      framework skip is re-checked inside EmitCollectionLiveAsync.
-        if (kind == WalkedFieldKind.Leaf && options.FillEmptyArraySlots
+        if (kind == WalkedFieldKind.Leaf && options.FillsArraySlots
             && !IsManagedString(f.Type)
             && (string.IsNullOrEmpty(f.Ptr) || f.Ptr == "0x0000000000000000")
             && !string.IsNullOrEmpty(f.Type)
@@ -889,12 +889,23 @@ public static partial class CeXmlExporter
 
         string pairIndent = entriesIndent + "  ";
         SiblingWalks? walks = SiblingWalks.For(live, pairs, assemblyName, options, visited, currentDepth + 2);
+        // Every key record reads as many characters as the longest key seen, so a longer key in
+        // another save shows whole.
+        int? keyChars = null;
+        foreach (WalkedField p in pairs)
+            if (p.DictKey is { } k && k.Length > (keyChars ?? -1)) keyChars = k.Length;
         for (int i = 0; i < pairs.Count; ++i)
         {
             if (rs.Full) break;
             if (walks is not null) await walks.EnsureAsync(i, ct).ConfigureAwait(false);
             WalkedField pair = pairs[i];
             int idx = pair.Index ?? 0;
+            if (options.DictSlotLabels)
+            {
+                await EmitDictSlotAsync(sb, pairIndent, rs, f, pair, idx, keyChars, assemblyName, options,
+                                        live, visited, currentDepth, ct).ConfigureAwait(false);
+                continue;
+            }
             // Value address relative to the Entry[] object:
             //   data_offset + index*stride + value-member-offset (pair.Offset).
             string pairRel = RelAddr(f.DictDataOffset + idx * f.DictStride + pair.Offset);
@@ -907,6 +918,39 @@ public static partial class CeXmlExporter
         }
 
         CloseGroup(sb, entriesIndent);
+        CloseGroup(sb, indent);
+    }
+
+    /// <summary>One dictionary pair as a group at its Entry, named by the slot it sits in, holding
+    /// a record of its key (where the DLL reports one) and its value. Nothing in it names the key
+    /// decoded now, so the rows read right for whichever keys a save holds.</summary>
+    private static async Task EmitDictSlotAsync(
+        StringBuilder sb, string indent, RenderState rs, WalkedField dict, WalkedField pair, int idx,
+        int? keyChars, string? assemblyName, ExportOptions options, ILiveExportSource live,
+        HashSet<string> visited, int currentDepth, CancellationToken ct)
+    {
+        OpenGroup(sb, indent, rs, $"[{idx}]", RelAddr(dict.DictDataOffset + idx * dict.DictStride),
+                  offsets: null, collapsed: options.CollapsePointerNodes,
+                  varType: null, showAsHex: true, color: RecordColorFor(options, idx));
+        string inner = indent + "  ";
+        if (pair.KeyOffset is int keyOff && keyOff >= 0 && keyOff < dict.DictStride)
+        {
+            string keyRel = RelAddr(keyOff);
+            string keyType = pair.KeyType ?? string.Empty;
+            if (IsManagedString(keyType))
+                EmitStringDerefGroup(sb, inner, rs, "key", keyRel, keyChars, options);
+            else if (UnityTypeMap.TryGetKnownMathComponents(keyType) is not null
+                     || !UnityTypeMap.Resolve(keyType, options.PointerSize).IsPointer)
+                EmitTypedValue(sb, inner, rs, "key", keyType, keyRel, 0, options);
+            else
+                EmitLeaf(sb, inner, rs, "key", vartype: PointerVartype(options), showAsHex: true,
+                         address: keyRel, offsets: null);
+        }
+        await EmitWalkedFieldLiveAsync(sb, inner, rs, pair, assemblyName, options, live, visited,
+                                       currentDepth + 2, ct, addrOverride: RelAddr(pair.Offset),
+                                       room: pair.Offset < dict.DictStride ? dict.DictStride - pair.Offset : int.MaxValue,
+                                       name: "value")
+            .ConfigureAwait(false);
         CloseGroup(sb, indent);
     }
 
@@ -952,7 +996,7 @@ public static partial class CeXmlExporter
         // fillFromMeta = the stricter gate for metadata-driven pointer-to-class
         // fill: never fan out a framework / engine reference class, and only when
         // the element class is resolvable and not a string.
-        bool fillArray    = options.FillEmptyArraySlots && canDrill && options.ArrayLimit > 0;
+        bool fillArray    = options.FillsArraySlots && canDrill && options.ArrayLimit > 0;
         bool fillFromMeta = fillArray && !elemIsFrameworkRef
                             && elemSpec is not null && !IsManagedString(elementType);
 
@@ -1026,7 +1070,7 @@ public static partial class CeXmlExporter
             try
             {
                 return await live.WalkArrayAsync(
-                    $"0x{arrayAbs:X16}", elementType: elementType, limit: options.ArrayLimit,
+                    $"0x{arrayAbs:X16}", elementType: elementType, limit: options.ArrayWalkLimit,
                     elementSize: elementSize,
                     elementAssembly:  elemSpec is null ? null : (assemblyName ?? string.Empty),
                     elementNamespace: elemSpec?.ns,
@@ -1076,9 +1120,12 @@ public static partial class CeXmlExporter
             if (delta <= 0x40) dataOff = (int)delta;   // sanity-bound the header
         }
 
+        // Padding writes every slot up to the array's length and past it, so none is left out.
+        int padTo = walk is null || !string.IsNullOrEmpty(walk.Error) || !slotsAddressable
+            ? 0 : options.PadSlotsFor(walk.Length);
         if (walk is null || !string.IsNullOrEmpty(walk.Error)) rs.Report.Unreadable++;
         else if (!slotsAddressable) rs.Report.Unresolved(elementType);
-        else if (walk.Length > (ulong)(walk.Elements?.Count ?? 0))
+        else if (padTo == 0 && walk.Length > (ulong)(walk.Elements?.Count ?? 0))
         {
             // A list's array is its capacity: slots past its count hold nothing.
             int shown = walk.Elements?.Count ?? 0;
@@ -1092,7 +1139,8 @@ public static partial class CeXmlExporter
             ? desc
             : walk is null
                 ? $"{desc}  (walk failed)"
-                : $"{desc}  [{walk.Length} of {(walk.ElementClassName ?? elementType)}, showing {walk.Count}]";
+                : $"{desc}  [{walk.Length} of {(walk.ElementClassName ?? elementType)}, showing {walk.Count}"
+                  + (padTo > walk.Count ? $", padded to {padTo}]" : "]");
 
         // Outer group: deref the field pointer (List object or array object).
         OpenGroup(sb, indent, rs, headerLabel, rel,
@@ -1305,10 +1353,89 @@ public static partial class CeXmlExporter
                                    slotRel, slotSize, options, elemColor, enumList: enumList);
                 }
             }
+
+            int nextSlot = elems.Count > 0 ? elems[^1].Index + 1 : 0;
+            if (padTo > nextSlot)
+                await EmitPaddedSlotsAsync(sb, elemIndent, rs, nextSlot, padTo, dataOff, stride, slotSize,
+                                           walk.IsPointer, elemIsString, slotDrill, fillChars, richestInfo,
+                                           fillFromMeta ? elemSpec : null, elemClass, elementType,
+                                           elems.Count > 0 ? elems[^1] : null, enumList,
+                                           assemblyName, options, live, visited, currentDepth, ct)
+                    .ConfigureAwait(false);
         }
 
         if (innerGroup) CloseGroup(sb, indent + "  ");
         CloseGroup(sb, indent);
+    }
+
+    /// <summary>
+    /// Slots <paramref name="from"/> up to <paramref name="to"/> of an array, past the walked ones,
+    /// written the way an element of it is: an object slot from the element class's layout (the
+    /// richest subclass when the array mixes them), a string slot at the longest length seen, a
+    /// struct slot with the members of the last walked one, a number as a number. The addresses
+    /// are relative, so a slot resolves once the game puts an element there. Slots past the
+    /// array's length read what follows the array until the game allocates a longer one.
+    /// </summary>
+    private static async Task EmitPaddedSlotsAsync(
+        StringBuilder sb, string indent, RenderState rs, int from, int to, int dataOff, int stride,
+        int slotSize, bool isPointer, bool elemIsString, bool slotDrill, int? fillChars,
+        GetClassInfoResult? richestInfo, (string ns, string name)? elemSpec,
+        TemplateExportHelpers.TypeClass elemClass, string elementType, WalkedArrayElement? last,
+        int enumList, string? assemblyName, ExportOptions options, ILiveExportSource live,
+        HashSet<string> visited, int currentDepth, CancellationToken ct)
+    {
+        // A struct slot copies the members of the last walked slot; its values belong to that slot.
+        ExportOptions bare = options with { VerboseDescription = false };
+        string sns = string.Empty, sname = string.Empty;
+        bool structSlots = !isPointer && slotDrill && last is not null
+                           && IsStructSlot(last, elemClass, elementType, out sns, out sname);
+        for (int slot = from; slot < to; ++slot)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (rs.Full) return;
+            string slotLabel = $"[{slot}]";
+            string slotRel   = RelAddr(dataOff + slot * stride);
+            string? color    = RecordColorFor(options, slot);
+            if (isPointer && elemIsString)
+            {
+                EmitStringDerefGroup(sb, indent, rs, slotLabel, slotRel, fillChars, options, color: color);
+            }
+            else if (isPointer)
+            {
+                if (!slotDrill || (richestInfo is null && elemSpec is null))
+                {
+                    EmitLeaf(sb, indent, rs, slotLabel, vartype: PointerVartype(options), showAsHex: true,
+                             address: slotRel, offsets: null, color: color);
+                    continue;
+                }
+                OpenGroup(sb, indent, rs, slotLabel, slotRel,
+                          offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
+                          varType: null, showAsHex: true, color: color);
+                if (richestInfo is not null)
+                    await EmitMetadataClassAsync(sb, indent + "  ", rs, richestInfo, assemblyName, options, live,
+                                                 new HashSet<string>(), currentDepth + 2, ct).ConfigureAwait(false);
+                else
+                    await EmitMetadataBodyAsync(sb, indent + "  ", rs, assemblyName, elemSpec!.Value.ns,
+                                                elemSpec!.Value.name, options, live, new HashSet<string>(),
+                                                currentDepth + 2, ct).ConfigureAwait(false);
+                CloseGroup(sb, indent);
+            }
+            else if (structSlots && visited.Add(StructCycleKey(last!.Address!, sns, sname)))
+            {
+                OpenGroup(sb, indent, rs, slotLabel, slotRel,
+                          offsets: null, collapsed: options.CollapsePointerNodes,
+                          varType: null, showAsHex: true, color: color);
+                await EmitChildFieldsByNameAsync(sb, indent + "  ", rs, last.Address!, assemblyName, sns, sname,
+                                                 bare, live, visited, currentDepth + 2, ct).ConfigureAwait(false);
+                CloseGroup(sb, indent);
+                visited.Remove(StructCycleKey(last.Address!, sns, sname));
+            }
+            else
+            {
+                EmitTypedValue(sb, indent, rs, slotLabel, elemClass.ScalarType ?? elementType,
+                               slotRel, slotSize, options, color, enumList: enumList);
+            }
+        }
     }
 
     /// <summary>List&lt;T&gt;._size at <paramref name="address"/>, the item count; null when it
@@ -1346,7 +1473,7 @@ public static partial class CeXmlExporter
     /// Emit an unallocated / empty collection (null field handle, or a List whose
     /// <c>_items</c> is null) as a fully-templated CE group: outer deref of the
     /// field pointer, an inner <c>_items</c> deref for List&lt;T&gt;, then
-    /// <see cref="ExportOptions.ArrayLimit"/> per-slot groups whose bodies come
+    /// <see cref="ExportOptions.ArrayWalkLimit"/> per-slot groups whose bodies come
     /// from the element class's METADATA layout (no live object needed). Every
     /// address is relative (slotRel / RelAddr), so once the game allocates the
     /// collection and writes instances into the slots CE dereferences the now-live
@@ -1380,7 +1507,7 @@ public static partial class CeXmlExporter
         }
 
         string headerLabel = options.VerboseDescription
-            ? $"{desc}  [empty, filled {options.ArrayLimit} of {elementType}]"
+            ? $"{desc}  [empty, filled {options.ArrayWalkLimit} of {elementType}]"
             : desc;
 
         // Outer group: deref the field pointer (List object or array object).
@@ -1399,7 +1526,7 @@ public static partial class CeXmlExporter
 
         bool slotDrill = (currentDepth + 1) < options.DrilldownDepth;
         rs.Report.TemplateArrays++;
-        for (int i = 0; i < options.ArrayLimit; ++i)
+        for (int i = 0; i < options.ArrayWalkLimit; ++i)
         {
             ct.ThrowIfCancellationRequested();
             if (rs.Full) break;

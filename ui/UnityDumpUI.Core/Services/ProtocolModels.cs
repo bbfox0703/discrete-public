@@ -328,6 +328,10 @@ public sealed class WalkedField
     [JsonPropertyName("dict_truncated")]  public bool          DictTruncated { get; set; }
     [JsonPropertyName("dict_error")]      public string?       DictError   { get; set; }
     [JsonPropertyName("dict_key")]        public string?       DictKey     { get; set; }
+    // Where a dict pair's key sits in its Entry, and the type it is decoded as; absent from an
+    // older DLL.
+    [JsonPropertyName("key_offset")]      public int?          KeyOffset   { get; set; }
+    [JsonPropertyName("key_type")]        public string?       KeyType     { get; set; }
     [JsonPropertyName("index")]           public int?          Index       { get; set; }
     // Deref-chain offsets so the CE-XML exporter can address dict pairs
     // relatively: dict field → +DictEntriesOffset (deref) → +DictDataOffset +

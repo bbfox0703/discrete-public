@@ -637,8 +637,37 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
 
     /// <summary>Relaxed escaping keeps quotes, angle brackets and non-ASCII as UTF-8,
     /// which every plugin build reads; older ones do not decode \uXXXX.</summary>
-    internal static byte[] Encode(AobMakerMessage msg) =>
-        JsonSerializer.SerializeToUtf8Bytes(msg, AobMakerJsonContext.Relaxed.AobMakerMessage);
+    internal static byte[] Encode(AobMakerMessage msg)
+    {
+        MakeCtStorable(msg);
+        return JsonSerializer.SerializeToUtf8Bytes(msg, AobMakerJsonContext.Relaxed.AobMakerMessage);
+    }
+
+    /// <summary>Every field CE keeps in the table, through
+    /// <see cref="Export.TemplateExportHelpers.CtStorableText"/>. A name that holds such a
+    /// character then fails to resolve in CE instead of truncating the user's table.
+    /// File content is left alone: it is already an exported, escaped table.</summary>
+    private static void MakeCtStorable(AobMakerMessage msg)
+    {
+        static string? Ct(string? s) => s is null ? null : Export.TemplateExportHelpers.CtStorableText(s);
+        msg.Description = Ct(msg.Description);
+        msg.Group       = Ct(msg.Group);
+        msg.Script      = Ct(msg.Script);
+        msg.Address     = Ct(msg.Address);
+        if (msg.Records is { } records)
+            foreach (AaScriptChildRecordWire r in records)
+            {
+                r.Description = Ct(r.Description)!;
+                r.Address     = Ct(r.Address)!;
+            }
+        if (msg.Nodes is { } nodes)
+            foreach (CeRecordNodeWire n in nodes)
+            {
+                n.Desc   = Ct(n.Desc)!;
+                n.Addr   = Ct(n.Addr)!;
+                n.Script = Ct(n.Script);
+            }
+    }
 
     private static List<CeRecordNodeWire> MapNodes(IReadOnlyList<CeRecordNode> nodes, bool scriptVerbatim, bool byteLengths)
     {

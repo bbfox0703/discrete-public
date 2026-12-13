@@ -15,6 +15,10 @@ internal static class ClipboardCopy
         "Copy failed: the clipboard still holds the previous content. "
         + "Another program may be using it — copy again before you paste.";
 
+    /// <summary>Starts every message for a copy that had nothing to copy, so a later
+    /// successful copy can take it away.</summary>
+    internal const string NothingCopiedPrefix = "Nothing copied: ";
+
     private const int Attempts = 3;
     private const int RetryDelayMs = 80;
 
@@ -40,14 +44,17 @@ internal static class ClipboardCopy
     }
 
     /// <summary>Copy, and put <see cref="FailedText"/> into an error line when that
-    /// failed. A later successful copy takes that text away again, and only that text.</summary>
+    /// failed. A later successful copy takes that text, or a
+    /// <see cref="NothingCopiedPrefix"/> message, away again, and nothing else.</summary>
     internal static async Task<bool> ReportAsync(Func<string, Task<bool>>? copy, string text,
                                                  Func<string?> currentError, Action<string?> setError)
     {
         if (copy is null) return false;
         bool ok = await copy(text).ConfigureAwait(true);
         if (!ok) setError(FailedText);
-        else if (currentError() == FailedText) setError(null);
+        else if (currentError() is { } shown
+                 && (shown == FailedText || shown.StartsWith(NothingCopiedPrefix, StringComparison.Ordinal)))
+            setError(null);
         return ok;
     }
 }

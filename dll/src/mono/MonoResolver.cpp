@@ -166,6 +166,8 @@ void DoResolve(Resolver& out) {
     optBind("mono_string_new",                  out.string_new);
     optBind("mono_gchandle_new",                out.gchandle_new);
     optBind("mono_gchandle_free",               out.gchandle_free);
+    optBind("mono_gchandle_new_v2",             out.gchandle_new_v2);
+    optBind("mono_gchandle_free_v2",            out.gchandle_free_v2);
 
     // IL body access. Optional: missing exports just disable findFieldReferences
     // on this backend; the rest of the runtime stays up. Every modern Mono build
@@ -236,5 +238,11 @@ const Resolver& GetResolver() {
 }
 
 bool IsResolved() { return GetResolver().resolved; }
+
+Resolver ResolveNow() {
+    Resolver r;
+    DoResolve(r);
+    return r;
+}
 
 }  // namespace Discrete::Mono

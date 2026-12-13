@@ -73,6 +73,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     // only the newest intent installs a loop — prevents overlapping restarts
     // from orphaning an uncancelable walk loop (or double-disposing a CTS).
     private int                     _autoRefreshGen;
+    // Read on the timer's pool thread: a tick that rebuilds the rows under a
+    // pressed button or an open context menu loses the click or the row.
+    private volatile int            _autoRefreshHolds;
 
     // Cross-VM bulk lane: findInstances is a heap-scan bulk op. Null in
     // tests / single-VM use.
@@ -167,6 +170,20 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// SelectedNode reassignment and the user just sees the scroll reset.
     /// </summary>
     public Action<WalkedFieldNode>? ScrollFieldIntoView { get; set; }
+
+    /// <summary>View-supplied: select these rows in the fields grid, so a re-walk
+    /// keeps a multi-row selection. Null leaves only <see cref="SelectedNode"/>.</summary>
+    public Action<IReadOnlyList<WalkedFieldNode>>? SelectFieldNodes { get; set; }
+
+    /// <summary>Skip auto-refresh ticks while the user is pressing a row button or
+    /// has the fields grid's context menu open. Calls nest; each true needs a false.</summary>
+    public void HoldAutoRefresh(bool hold)
+    {
+        if (hold) Interlocked.Increment(ref _autoRefreshHolds);
+        else if (Interlocked.Decrement(ref _autoRefreshHolds) < 0) Interlocked.Exchange(ref _autoRefreshHolds, 0);
+    }
+
+    internal bool IsAutoRefreshHeld => _autoRefreshHolds > 0;
 
     /// <summary>
     /// Optional AOBMaker CE-plugin bridge. Wired from MainWindowViewModel
@@ -887,6 +904,41 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         return WalkInstanceAsync(SelectedInstance.Address, deepReplay: true);
     }
 
+    /// <summary>Path and declaring class of the selected rows, the one under the
+    /// caret first. DeclaredIn tells a member apart from a base member it shadows.</summary>
+    private List<string> SelectionKeys()
+    {
+        var keys = new List<string>();
+        if (SelectedNode is { } current) keys.Add(SelectionKey(current));
+        if (GetSelectedNodes?.Invoke() is { Count: > 1 } many)
+            foreach (WalkedFieldNode n in many)
+            {
+                string k = SelectionKey(n);
+                if (!keys.Contains(k)) keys.Add(k);
+            }
+        return keys;
+    }
+
+    private static string SelectionKey(WalkedFieldNode n) => NodePath(n) + "\u0001" + n.DeclaredIn;
+
+    /// <summary>Select the rows whose keys were taken by <see cref="SelectionKeys"/>
+    /// before a re-walk, and keep the first one in view.</summary>
+    private void RestoreSelection(List<string> keys)
+    {
+        if (keys.Count == 0) return;
+        var byKey = new Dictionary<string, WalkedFieldNode>(StringComparer.Ordinal);
+        foreach (WalkedFieldNode n in Fields)
+            byKey.TryAdd(SelectionKey(n), n);
+        var found = new List<WalkedFieldNode>(keys.Count);
+        foreach (string k in keys)
+            if (byKey.TryGetValue(k, out WalkedFieldNode? n)) found.Add(n);
+        if (found.Count == 0) return;
+
+        SelectedNode = found[0];
+        if (found.Count > 1) SelectFieldNodes?.Invoke(found);
+        ScrollFieldIntoView?.Invoke(found[0]);
+    }
+
     /// <summary>Slash-joined path of field names / array-index labels from the
     /// root to <paramref name="n"/> — a stable identity for replaying which
     /// nodes were expanded across a re-walk (field names are unique per class;
@@ -988,14 +1040,6 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 if (n.IndentLevel == 0) expandedRoots.Add(n.Name);
                 if (deepReplay) expandedPaths.Add(NodePath(n));
             }
-            // Snapshot the currently-selected field's identity so we can
-            // restore selection (and scroll position) after the rebuild.
-            // Same class = same field schema, so a name+from match almost
-            // always succeeds; falls back to top when the user changed
-            // class entirely.
-            string? selectedName = SelectedNode?.Name;
-            string? selectedFrom = SelectedNode?.DeclaredIn;
-
             WalkInstanceResult result = await _backend
                 .WalkInstanceAsync(address, TargetAssembly!, TargetNamespace, TargetName!, ct)
                 .ConfigureAwait(true);
@@ -1005,6 +1049,11 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 ErrorMessage = $"walkInstance: {result.Error}";
                 return false;
             }
+            // Taken after the RPC, not before it: a row picked while the walk was
+            // in flight is the one the user means. Same class = same field schema,
+            // so the paths match again unless the class changed entirely.
+            List<string> selectedKeys = SelectionKeys();
+
             // Bulk repopulate: suppress the per-Add CollectionChanged
             // refilter so a 1350-field PlayerData walk doesn't trigger
             // 1350 refilter passes + 1350 DataGrid layout passes (was
@@ -1069,28 +1118,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             RefilterFields();
             RebuildFilterFieldOptions();
 
-            // Re-select the previously-focused field by Name + DeclaredIn so
-            // the user keeps their viewport when flipping between instances
-            // of the same class. DeclaredIn disambiguates when a derived
-            // class shadows a base member with the same name.
-            if (!string.IsNullOrEmpty(selectedName))
-            {
-                WalkedFieldNode? match = null;
-                foreach (WalkedFieldNode n in Fields)
-                {
-                    if (n.Name == selectedName
-                        && (string.IsNullOrEmpty(selectedFrom) || n.DeclaredIn == selectedFrom))
-                    {
-                        match = n;
-                        break;
-                    }
-                }
-                if (match is not null)
-                {
-                    SelectedNode = match;
-                    ScrollFieldIntoView?.Invoke(match);
-                }
-            }
+            RestoreSelection(selectedKeys);
 
             // Value-Search → Inspector handoff: drill the tree down to the
             // matched field and select it. Runs AFTER the name-based restore so
@@ -1303,7 +1331,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     private async Task LoadPointerChildrenAsync(WalkedFieldNode node, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(node.EffectiveAddress)) return;
+        if (InstanceFieldClassifier.IsNullPointer(node.EffectiveAddress)) return;
 
         // Header-resolve preferred path (IL2CPP only, but harmless for Mono —
         // its walkInstance handler ignores the extra arg and errors out, after
@@ -1525,7 +1553,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             foreach (WalkedArrayElement e in result.Elements)
             {
                 if (e.String is not null || !string.IsNullOrEmpty(e.StringError)) continue;
-                if (string.IsNullOrEmpty(e.Ptr) || e.Ptr == "0x0000000000000000") continue;
+                if (InstanceFieldClassifier.IsNullPointer(e.Ptr)) continue;
                 (string text, int len)? decoded =
                     await ReadManagedStringAsync(e.Ptr!, ct).ConfigureAwait(true);
                 if (decoded is { } d)
@@ -1912,15 +1940,23 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             nodes = new[] { SelectedNode };
 
         var built = new List<(WalkedField field, string absoluteAddress)>(nodes.Count);
+        WalkedFieldNode? firstBuilt = null;
         foreach (WalkedFieldNode n in nodes)
         {
             string? rootAddr = NodeRootAddress(n);
             if (string.IsNullOrEmpty(rootAddr)) continue;
+            firstBuilt ??= n;
             built.Add((n.ToWalkedField(), rootAddr!));
         }
-        if (built.Count == 0) return Task.CompletedTask;
+        if (built.Count == 0)
+        {
+            CopyCeXmlProgress = nodes.Count == 0
+                ? "nothing selected"
+                : "nothing exported: the selected rows have no address";
+            return Task.CompletedTask;
+        }
         string summary = built.Count == 1
-            ? $"{nodes[0].Name} @ {(rootAsOffset ? "+" + nodes[0].Offset.ToString("X") : built[0].absoluteAddress)}"
+            ? $"{firstBuilt!.Name} @ {(rootAsOffset ? "+" + firstBuilt.Offset.ToString("X") : built[0].absoluteAddress)}"
             : $"{built.Count} nodes";
         return ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, TargetAssembly);
     }
@@ -2088,7 +2124,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 // dereference then threw a NullReferenceException that faulted
                 // the loop task and silently killed auto-refresh.
                 InstanceItem? sel = SelectedInstance;
-                if (sel is null || IsLoadingWalk) continue;
+                if (sel is null || IsLoadingWalk || IsAutoRefreshHeld) continue;
                 // The walk mutates the UI-bound Fields collection, so it MUST run
                 // on the UI thread — the PeriodicTimer continuation is on a pool
                 // thread, which previously tripped Avalonia's cross-thread guard
@@ -2448,8 +2484,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     /// <summary>True when the wire payload reported a non-null pointer
     /// value (string fields, pointer-to-class fields, T[] / List handles).
     /// Drives the ptr button IsEnabled binding.</summary>
-    public bool CanCopyPtr =>
-        !string.IsNullOrEmpty(Ptr) && Ptr != "0x0000000000000000";
+    public bool CanCopyPtr => !InstanceFieldClassifier.IsNullPointer(Ptr);
 
     /// <summary>True when there's a row-rooted address worth handing to CE.
     /// HEX targets the field's OWN storage (the Address column) — what the user
@@ -2559,8 +2594,10 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
         if (isPointerArray)
         {
             // The slot stores a pointer to the element object; expand that
-            // pointer (recursive walkInstance) using elementType's class.
-            kind      = InstanceFieldClassifier.TryParseClassName(elementType, out _, out _)
+            // pointer (recursive walkInstance) using elementType's class. A null
+            // slot has no object: walking it by name would read from address 0.
+            kind      = !InstanceFieldClassifier.IsNullPointer(e.Ptr)
+                        && InstanceFieldClassifier.TryParseClassName(elementType, out _, out _)
                           ? WalkedFieldKind.ArraySlotPointer
                           : WalkedFieldKind.ArraySlotLeaf;
             effective = e.Ptr;

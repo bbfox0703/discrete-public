@@ -101,10 +101,39 @@ public sealed record ExportOptions(
     // Characters a render may produce before it stops with a note: a bound on this process's
     // memory, not on what Cheat Engine takes. The builder, the finished string and the
     // clipboard each hold that much UTF-16.
-    int  MaxOutputChars         = ExportOptions.DefaultMaxOutputChars)
+    int  MaxOutputChars         = ExportOptions.DefaultMaxOutputChars,
+
+    // Label dictionary pairs by their slot in the entries array ([0], [1], …) and give each a
+    // record of its key, instead of naming the pair after the key decoded now: another save holds
+    // other keys in those slots, and Cheat Engine then reads them.
+    bool DictSlotLabels         = false,
+
+    // Write array slots past the walked ones as well, up to PadArrayMinSlots or the array's
+    // length, whichever is larger, each with the element layout, so that a slot the game fills
+    // later resolves in Cheat Engine. Also does everything FillEmptyArraySlots does.
+    bool PadArraySlots          = false,
+    int  PadArrayMinSlots       = 128)
 {
     /// <summary>Several hundred thousand entries; a quarter of the longest .NET string.</summary>
     public const int DefaultMaxOutputChars = 256 * 1024 * 1024;
+
+    /// <summary>The most elements one walkArray returns; the DLL clamps its limit to this.</summary>
+    public const int MaxArraySlots = 4096;
+
+    /// <summary>Null slots and empty collections are written from the element layout.</summary>
+    public bool FillsArraySlots => FillEmptyArraySlots || PadArraySlots;
+
+    /// <summary>Elements to ask walkArray for, and slots an empty collection is filled with;
+    /// 0 when collections are not listed.</summary>
+    public int ArrayWalkLimit => ArrayLimit <= 0
+        ? 0
+        : System.Math.Min(MaxArraySlots, PadArraySlots ? System.Math.Max(ArrayLimit, PadArrayMinSlots) : ArrayLimit);
+
+    /// <summary>Slots an array of <paramref name="length"/> elements is written to when padding;
+    /// 0 when it is not.</summary>
+    public int PadSlotsFor(ulong length) => !PadArraySlots || ArrayLimit <= 0
+        ? 0
+        : (int)System.Math.Min((ulong)MaxArraySlots, System.Math.Max((ulong)System.Math.Max(0, PadArrayMinSlots), length));
 
     public static ExportOptions Defaults { get; } = new();
 

@@ -24,6 +24,135 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1604) — The IL2CPP backend looks assemblies up in a map too `[IMAGE-MAP-CACHE-2026-12-13]`
+
+- **What changes:** `IL2CPP::FindImageByName` answers from the same kind of process-wide map as the Mono backend
+  (`Shared::RefreshingNameMap`, a miss reads the domain again at most once a second, a faulted runtime returns
+  nothing), and the new `IL2CPP::BuildImageMap` hands out that map. The by-name class lookup's cross-assembly fallback
+  iterates it instead of reading the domain's assemblies again. Snapshot scope and the assembly list still read the
+  domain every time.
+- **Why:** IL2CPP's read is cheaper than Mono's (`il2cpp_domain_get_assemblies` hands back an array, under no lock that
+  races BDWGC), but every by-name lookup still attached the thread, read every image name and logged a line, and the
+  snapshot resolved each requested assembly with its own read. IL2CPP creates an image for every assembly in the
+  metadata and never frees one, so a cached image stays valid for the process.
+- **Tests:** the IL2CPP backend now runs against games' own runtimes. `GameAssembly.dll` starts without Unity once
+  `il2cpp_set_data_dir` names its metadata and `il2cpp_init` runs, so `tools/verify/il2cpp_runtime_samples.py` (a gate)
+  builds a run folder per golden-sample game under `out/il2cpp-runtime-samples/`. A runtime that imports Unity's
+  `baselib.dll` takes it from the private repository (`il2cpp-runtimes/`), only ever beside the `GameAssembly.dll` it
+  shipped with. `discrete_dll_test` starts each in a child process and checks the real resolver,
+  `EnumerateAssemblies`, `FindImageByName` and `BuildImageMap`: the recorded assembly count, short names, every name
+  finding the domain's image, the map equal to the domain, absent names, four threads at once, and a faulted runtime
+  answering nothing until it is healthy again. Three games: SaGa Frontier Remastered and FINAL FANTASY VI PR
+  (metadata v24), Utawarerumono Past and Present Rediscovered (v31); 645 checks on x64, and x86 recognises them as the
+  other architecture. Negative controls: a wrong recorded count and a missing required name fail the child; dropping
+  the fault check from `FindImageByName` fails all three games; a manifest that drops a needed `baselib.dll` fails the
+  gate. `build.cmd test`: x64 2,234 checks, x86 2,228, 1,793 C# tests passed; gates 10 run, 0 failed.
+  Iron Nest Heavy Turret Simulator is not a runtime sample: its installed build (Unity 6000.3.21f1, metadata v39) is
+  newer than its golden sample. `metadata-cli` reads it as it reads the golden build (0 types wrong or lost, 122 of
+  125 images matched against 121 of 124, 91.2% of methods resolved against 91.4%) and its runtime starts, so it
+  needs no change.
+- **Binary:** `dist\Discrete-IL2CPP.dll` 2,173,952 bytes (SHA-256 `86a91cdf38115e0d…`); `dist\DiscreteUI.exe`
+  58,713,600 bytes (AOT, `544dfc88b6bacb2d…`, unchanged code).
+- **Not verified:** in a running IL2CPP game; the walk log's `IL2CPP::EnumerateAssemblies` lines should drop to about
+  one a second at most during a Copy CE XML.
+
+## 2026-12-13 (build 1603) — The Mono backend looks assemblies up in a map instead of walking the domain each time `[IMAGE-MAP-CACHE-2026-12-13]`
+
+- **What changes:** `Mono::FindImageByName` and `Mono::BuildImageMap` answer from one process-wide short-name →
+  `MonoImage*` map (`Shared::RefreshingNameMap`). A hit walks nothing. A name the map lacks walks the domain again,
+  at most once a second, so an assembly loaded later is found up to a second late and a name that never loads costs
+  one walk a second. `BuildImageMap` walks again only when its last walk is a second old. A walk that reads nothing
+  keeps the map. Once the runtime has faulted, both return nothing, as the walk they replace did.
+- **Why:** each by-name lookup (walkInstance by class name, walkArray element classes, getClassInfo) ran a whole
+  `mono_assembly_foreach`, and a miss in the owning assembly ran a second one for the cross-assembly fallback. Copy CE
+  XML drives those per field and per candidate assembly; an earlier session's walk log held 3,930
+  `EnumerateAssemblies` lines in 34 minutes, and back-to-back walks from the worker thread are the shape that has
+  frozen games under BDWGC. The cache is safe for the life of a process because a Unity player never unloads an
+  assembly from its root domain; a game restart is a new process and starts with an empty map. `getAssemblies` still
+  walks every time, so the assembly list stays current.
+- **Tests:** `Test_RefreshingNameMap` in `discrete_dll_test`: hits read nothing however late; a miss inside the
+  interval reads nothing and one after it finds a name the source gained; an unreadable source keeps the map and is
+  throttled; `Snapshot` reads only when due; a clock that went backwards reads again; `Clear` and a failed first
+  read. `build.cmd test`: x64 2,231 checks, x86 2,228, 1,793 C# tests passed.
+- **Binary:** `dist\DiscreteUI.exe` 58,713,600 bytes (AOT, SHA-256 `0dd48d5e59c39c50…`, unchanged code);
+  `dist\Discrete-Mono.dll` 1,622,016 bytes (`081ea237a7727796…`); `dist\x86\Discrete-Mono.dll` 1,452,032 bytes.
+- **Not verified:** in a running game. The walk log's `EnumerateAssemblies: N assemblies` lines should drop to about
+  one a second at most during a Copy CE XML; a mod loader that loads assemblies late should still see them.
+
+## 2026-12-13 (build 1602) — A Mono call with a string argument no longer corrupts the session; arrays pad, dictionaries name entries by slot `[GCHANDLE-V2-2026-12-13]`
+
+- **What changes:**
+  - Mono method calls pin their arguments with `mono_gchandle_new_v2` / `mono_gchandle_free_v2` whenever the runtime
+    exports both (`PickMonoGcHandleApi`), and with the 32-bit pair only where the v2 pair is missing. Never a mixed pair.
+  - Copy CE XML / Copy CE field: the array element limit goes up to 4096 (the walkArray cap) instead of 256.
+  - New export option **Pad arrays past their last item** (with **Pad to at least**, default 128): every slot after the
+    walked ones is written the way an element is (an object slot from the element class, a string slot at the longest
+    length seen, a struct slot like the last item, a number as a number), up to the minimum or the array's length,
+    whichever is larger, capped at 4096. It includes everything **Fill empty array slots** does. Padded arrays are not
+    reported as cut.
+  - New export option **Name dictionary entries [0], [1], … with a key record**: each pair becomes a group at its
+    Entry named by slot, holding a `key` record (a string key reads the longest key seen) and a `value` record. The DLL
+    now reports each pair's `key_offset` and `key_type`; without them (an older DLL) the slots carry the value only.
+  - Text sent to the AOBMaker plugin (descriptions, group, script, addresses, record and node fields) goes through
+    `CtStorableText`: control characters other than TAB/CR/LF, lone surrogates and U+FFFE/U+FFFF become `\uXXXX`, the
+    same rule `AppendXmlChar` applies to exported tables. Generated Lua escapes U+FFFE/U+FFFF as `\u{FFFE}` in string
+    literals and turns them into spaces in comments. InjectTableFile content is unchanged.
+  - The game files the Mono fix rests on are in the private repository: `mono-runtimes/c9c3d552f0e2.tar.xz` (Hollow
+    Knight Silksong's `mono-2.0-bdwgc.dll`, Unity 6000.0.61f1, x64) and its manifest, read by the new
+    `tools/verify/mono_runtime_samples.py` (`list` / `add` / `check`; `check` is a gate in `check_all.py`).
+- **Why:** In Silksong, Inspect → Related ran `Type.GetType(System.String)`, the first call that pinned a string. The
+  runtime's `mono_gchandle_new` is the v2 function (same code, same jump) and returns a pointer-sized handle; the DLL
+  declared it as returning `uint32_t`, so the handle lost its top half, and `mono_gchandle_free` (which zero-extends
+  ecx) faulted on it: `WARN callMethod rejected: SEH fault 0xC0000005 inside mono_gchandle_free`. `RuntimeHealth` then
+  marked the runtime corrupted, and every later call answered `getClasses: runtime_corrupted_restart_game`, so the
+  assembly and class lists came back empty. IL2CPP already used pointer-sized handles.
+  Dictionary labels such as `[Rosary Magnet]` name the key one save holds in that slot; another player's first entry
+  can be another item. CE 7.7's `saveTable` stops writing a table at U+0001–U+001F (TAB/LF/CR aside) and writes a file it
+  cannot load back with U+FFFE/U+FFFF, and the plugin hands it text that CE does not escape.
+- **Tests:** `PickMonoGcHandleApi` cases in `dll_core_test`; `Test_MonoRuntimeSamplesPinWithV2Handles` maps each
+  unpacked runtime sample without running it, binds the resolver against it (`ResolveNow`) and checks the v2 pair is
+  chosen; `mono_runtime_samples.py check` reads the export code (the two facts plus two controls that must read no),
+  and fails when a manifest fact is flipped (checked by hand). C#: `CeXmlExporterPadAndDictSlotTests`,
+  `CtStorableTextTests`. `build.cmd test`: 1,793 C# tests passed; `discrete_dll_test` x64 2,200 checks (1 runtime sample bound), x86 2,197 (the sample is x64, skipped). `\u{FFFE}` runs on CE's own Lua 5.3 (`ce-lua-oracle.py --run`) and gives the bytes EF BF BE.
+- **Binary:** `dist\DiscreteUI.exe` 58,713,600 bytes (AOT, SHA-256 `63f4b61b745f352b…`); `dist\Discrete-Mono.dll` 1,618,944 bytes (`ded509ff3fb326e3…`).
+- **Not verified:** the fix in a running Silksong (needs the new `Discrete-Mono.dll` in a restarted game, then Inspect →
+  Related); a padded table and a slot-named dictionary loaded into CE 7.7; the CT text rule through a real plugin push.
+  The x86 test build has no x86 runtime sample, so it binds nothing.
+
+## 2026-12-13 (build 1601) — Copy and CE actions say what they did; the Inspector keeps its rows under the mouse `[COPY-CE-ACTIONS-2026-12-13]`
+
+- **What changes:**
+  - Methods → **Copy address** on a Mono method that has not been compiled now compiles it and copies the address, as
+    **Go to in CE** already did; a method with no body says why in the error line. It used to copy nothing and say nothing.
+  - Every successful copy shows a 2-second "Copied" notice in the lower right with the first line of the text (main
+    window, Field across instances, Field references, Method overloads). A refused clipboard still writes the error line.
+  - A copy that had nothing to copy says so instead of doing nothing: static rows' instance address (Value Search,
+    Group, Snapshot, SPC), an empty cell, Method overloads → **Copy addresses** with no compiled overload selected, and
+    Inspector **Copy CE field** when no selected row has an address. The next successful copy clears the message.
+  - A null pointer is a null pointer at any width (`InstanceFieldClassifier.IsNullPointer`): a null slot of a
+    reference list is a leaf instead of an expandable row that walked address 0 (`expand [63] … addr=0x0` in a log),
+    and x86 null fields no longer offer **Copy ptr**.
+  - Inspector auto-refresh (250 ms / 1 s) skips a tick while a mouse button is down on the fields grid or its context
+    menu is open, and a re-walk restores the selection by field path and declaring class, multi-row selections included.
+    It used to restore one row by name, so a same-name row deeper in the tree could take the selection and a menu
+    opened on several rows acted on one.
+  - AOBMaker CE plugin (`D:\Github\AOBMaker`, not committed here): `NavigateHexView` / `NavigateDisassembler` now
+    `show()` + `bringToFront()` the Memory View, select the target byte in the hex pane, run on CE's main thread, and
+    answer `success:true` only when CE reports every step ran (`plugins/CEPlugin/src/navigate_lua.h`). Before, with
+    the Memory View closed or covered, **Go to in CE** / **Hex in CE** did nothing visible and still reported success.
+- **Why:** user report "Copy CE address/name 等和 CE 功能，似乎有些地方沒作用". The audit found these silent paths; the
+  auto-refresh rebuild under the pointer was found by reading the code and was not reproduced.
+- **Tests:** `build.cmd test`: C# 1763 passed, 0 failed (`CopyActionFeedbackTests` 14). AOBMaker
+  `tools/build-ceplugin.py --tests --run`: passed, including `test_navigate_lua.cpp`; the chunk compiles and, with stubs,
+  returns `1` / the no-Memory-View text / the error text on CE's own Lua 5.3 (`tools/ce-lua-oracle.py`). `check_all.py`:
+  8 gates, 0 failed.
+- **Binary:** `build.cmd publish` (AOT): `dist\DiscreteUI.exe` 58,680,832 bytes, SHA-256 `4c9686f51c86a365…`; Lua 78 + 368,
+  golden PASS.
+- **Not verified:** the notice and the held refresh in the running AOT exe; the plugin in CE 7.7 (it needs the rebuilt
+  `AOBMaker_CEPlugin.dll` deployed, and Windows may only flash CE's taskbar button instead of raising it).
+
+-----
+
 ## 2026-11-29 (build 1600) — The proxy only forwards in Unity's crash handler and in DiscreteUI `[PROXY-HOST-FILTER-2026-11-29]`
 
 - **What changes:** `UnityCrashHandler64.exe` / `32` / `UnityCrashHandler.exe` and `DiscreteUI.exe` get no loader thread, no pinned

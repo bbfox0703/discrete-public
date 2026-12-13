@@ -141,6 +141,12 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     [ObservableProperty] private bool _editableStringRecords;
     /// <summary>Give exported enum records a drop-down list of the enum's members.</summary>
     [ObservableProperty] private bool _enumDropDowns = true;
+    /// <summary>Name dictionary pairs by slot and give each a key record.</summary>
+    [ObservableProperty] private bool _dictSlotLabels;
+    /// <summary>Write array slots past the walked ones up to <see cref="PadArrayMinSlots"/> or the
+    /// array's length.</summary>
+    [ObservableProperty] private bool _padArraySlots;
+    [ObservableProperty] private int  _padArrayMinSlots = 128;
 
     /// <summary>Game-process pointer size (4 = x86/WOW64, 8 = x64, 0 = unknown →
     /// defaults to 8). Set by <see cref="MainWindowViewModel"/> after handshake so
@@ -149,7 +155,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     internal ExportOptions CurrentExportOptions => new(
         DrilldownDepth: Math.Max(0, DrilldownDepth),
-        ArrayLimit:     Math.Max(0, ArrayLimit),
+        ArrayLimit:     Math.Clamp(ArrayLimit, 0, ExportOptions.MaxArraySlots),
         CollapsePointerNodes: CollapsePointerNodes,
         LiveData: UseLiveData,
         PointerSize: GamePointerSize == 4 ? 4 : 8,
@@ -166,7 +172,10 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         MinStringLength:        Math.Max(0, MinStringLength),
         FillEmptyArraySlots:    FillEmptyArraySlots,
         EditableStringRecords:  EditableStringRecords,
-        EnumDropDowns:          EnumDropDowns);
+        EnumDropDowns:          EnumDropDowns,
+        DictSlotLabels:         DictSlotLabels,
+        PadArraySlots:          PadArraySlots,
+        PadArrayMinSlots:       Math.Clamp(PadArrayMinSlots, 0, ExportOptions.MaxArraySlots));
 
     /// <summary>Raised when any persisted export knob changes, so the owner can
     /// write the full <see cref="UserSettings"/> back to disk. Distinct from the
@@ -194,6 +203,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     partial void OnFillEmptyArraySlotsChanged(bool value)    => ExportOptionsChanged?.Invoke();
     partial void OnEditableStringRecordsChanged(bool value)  => ExportOptionsChanged?.Invoke();
     partial void OnEnumDropDownsChanged(bool value)          => ExportOptionsChanged?.Invoke();
+    partial void OnDictSlotLabelsChanged(bool value)         => ExportOptionsChanged?.Invoke();
+    partial void OnPadArraySlotsChanged(bool value)          => ExportOptionsChanged?.Invoke();
+    partial void OnPadArrayMinSlotsChanged(int value)        => ExportOptionsChanged?.Invoke();
 
     /// <summary>Push persisted export knobs from loaded <see cref="UserSettings"/>
     /// into the bound properties. Numeric / true-default keys are nullable in the
@@ -222,6 +234,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         FillEmptyArraySlots     = s.ExportFillEmptyArraySlots;
         EditableStringRecords   = s.ExportEditableStringRecords;
         if (s.ExportEnumDropDowns is bool ed) EnumDropDowns = ed;
+        DictSlotLabels          = s.ExportDictSlotLabels;
+        PadArraySlots           = s.ExportPadArraySlots;
+        if (s.ExportPadArrayMinSlots is int pm) PadArrayMinSlots = pm;
     }
 
     /// <summary>Copy current export knobs into <paramref name="s"/> ahead of a
@@ -247,6 +262,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportFillEmptyArraySlots    = FillEmptyArraySlots;
         s.ExportEditableStringRecords  = EditableStringRecords;
         s.ExportEnumDropDowns          = EnumDropDowns;
+        s.ExportDictSlotLabels         = DictSlotLabels;
+        s.ExportPadArraySlots          = PadArraySlots;
+        s.ExportPadArrayMinSlots       = PadArrayMinSlots;
     }
 
     public AssemblyBrowserViewModel(BackendAdapter backend, FileLogger logger)
