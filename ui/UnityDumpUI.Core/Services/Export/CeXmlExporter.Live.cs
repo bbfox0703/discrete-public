@@ -1230,6 +1230,7 @@ public static partial class CeXmlExporter
         // already points at the array object, so elements are direct children.
         string elemIndent = indent + "  ";
         if (isList) EmitListSizeRecord(sb, elemIndent, rs, itemsOff + ptr, options);
+        else EmitArrayLengthRecord(sb, elemIndent, rs, options);
         bool innerGroup = isList;
         if (innerGroup)
         {
@@ -1517,6 +1518,18 @@ public static partial class CeXmlExporter
         }
     }
 
+    /// <summary>A raw array's length, from its header (max_length, pointer-sized after the
+    /// object header and the bounds pointer), as a record of its own beside its items.</summary>
+    private static void EmitArrayLengthRecord(StringBuilder sb, string indent, RenderState rs,
+                                              ExportOptions options)
+    {
+        if (!options.CountRecords) return;
+        int ptr = options.PointerSize == 4 ? 4 : 8;
+        string type = ptr == 4 ? "System.Int32" : "System.Int64";
+        EmitTypedValue(sb, indent, rs, FieldDesc("length", type, options, 3 * ptr),
+                       type, RelAddr(3 * ptr), ptr, options);
+    }
+
     /// <summary>A List's item count as a record of its own, beside its array.</summary>
     private static void EmitListSizeRecord(StringBuilder sb, string indent, RenderState rs, int sizeOffset,
                                            ExportOptions options)
@@ -1611,6 +1624,10 @@ public static partial class CeXmlExporter
                       offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
                       varType: null, showAsHex: true);
             elemIndent += "  ";
+        }
+        else
+        {
+            EmitArrayLengthRecord(sb, elemIndent, rs, options);
         }
 
         bool slotDrill = (currentDepth + 1) < options.DrilldownDepth;

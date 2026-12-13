@@ -528,7 +528,9 @@ public class CeXmlRecordSafetyTests
                 Elements = new List<WalkedArrayElement> { new() { Index = 0, Address = "0x0000000000500020", Ptr = "0x0000000500000004" } },
             });
         XDocument xml = await Live(live, ExportOptions.Defaults with { DrilldownDepth = 3 });
-        Assert.Empty(Entry(xml, "arr").Element("CheatEntries")!.Elements());
+        // The length record reads the array header, not a slot.
+        Assert.DoesNotContain(Entry(xml, "arr").Element("CheatEntries")!.Elements(),
+                              e => !((string?)e.Element("Description") ?? "").StartsWith("\"length"));
     }
 
     [Theory]

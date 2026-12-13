@@ -537,6 +537,30 @@ public class CeXmlExporterPadAndDictSlotTests
     }
 
     [Theory]
+    [InlineData(8, "+18", "8 Bytes")]
+    [InlineData(4, "+C", "4 Bytes")]
+    public async Task CountRecords_Array_HasItsLength_BeforeItsItems(int ptrSize, string at, string type)
+    {
+        XDocument doc = await Render(Items(), Live with { VerboseDescription = false, PointerSize = ptrSize });
+        XElement[] inArray = Children(Field(doc, "\"items"));
+        Assert.Equal("\"length\"", inArray[0].Element("Description")!.Value);
+        Assert.Equal(at, Addr(inArray[0]));
+        Assert.Equal(type, (string?)inArray[0].Element("VariableType"));
+        Assert.Null(inArray[0].Element("Offsets"));
+        Assert.Equal("\"[0]\"", inArray[1].Element("Description")!.Value);
+
+        XDocument off = await Render(Items(), Live with { VerboseDescription = false, CountRecords = false });
+        Assert.DoesNotContain("\"length\"", off.ToString());
+    }
+
+    [Fact]
+    public async Task CountRecords_List_HasNoArrayLength()
+    {
+        XDocument doc = await Render(ItemList(), Live with { VerboseDescription = false });
+        Assert.DoesNotContain("\"length\"", doc.ToString());
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CountRecords_Dictionary_HasItsCounters_BesideItsEntries(bool slots)

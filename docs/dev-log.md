@@ -24,6 +24,25 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1611) — A copied raw array carries its length `[ARRAY-LENGTH-2026-12-13]`
+
+- **What changes:** with "Count records" on, a raw array (`T[]`) in a live CE XML export gets a `length` record
+  before its items: the array header's `max_length`, 8 Bytes at +18 on x64 and 4 Bytes at +C on x86, read live
+  by Cheat Engine. Arrays filled before the game allocates them get it too. A List keeps its `_size` and gets no
+  `length` (its backing array's length is its capacity, not its count).
+- **Why:** a raw array has no `_size` field; its length lives in the header, so "Count records" showed nothing for
+  `WrappedVector2List[]` or `Int32[]`.
+- **Tests:** the length record first, at +18 / 8 Bytes and +C / 4 Bytes; none with the option off; none in a List;
+  an unallocated array filled from metadata gets `length`, a List `_size`. The struct-array-without-a-stride test
+  now allows the header record (it still writes no slot). Negative control: the length at the bounds offset and
+  none on the filled path failed 3 tests. `build.cmd test`: 1,844 C# tests, x64 2,249 checks, x86 2,243.
+- **Binary:** `dist\Discrete-Mono.dll` 1,626,112 bytes (`646618309e1a4a8a…`), `dist\Discrete-IL2CPP.dll`
+  2,178,048 (`2bdb809e77d6e4d0…`), `dist\x86\Discrete-Mono.dll` 1,455,104 (`0f23ea8a0675fb1d…`),
+  `dist\DiscreteUI.exe` 60,179,456 (AOT, `ab7004c8001f61e1…`).
+- **Not verified:** the record in CE.
+
+-----
+
 ## 2026-12-13 (build 1610) — A string is one record; a small object behind a pointer lifts its fields `[COLLAPSE-STRINGS-2026-12-13]`
 
 - **What changes:** with "Collapse strings into one record" on (the default), a live CE XML export writes each managed

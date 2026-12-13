@@ -802,6 +802,35 @@ public class CeXmlExporterLiveTests
         Assert.Contains("empty, filled 4 of", xmlOn);               // header annotation
     }
 
+    [Theory]
+    [InlineData("MainGame.QuestData[]", "<Description>\"length\"</Description>", "_size")]
+    [InlineData("System.Collections.Generic.List`1<MainGame.QuestData>", "<Description>\"_size\"</Description>",
+                "<Description>\"length\"</Description>")]
+    public async Task RenderLive_FillEmptyArraySlots_UnallocatedCollection_HasItsCount(
+        string type, string count, string notCount)
+    {
+        const string baseAddr = "0x000000000000B900";
+        var live = new FakeLive();
+        live.AddInstance(baseAddr, new List<WalkedField>
+        {
+            new() { Name = "quests_", Type = type, Offset = 0x20, Address = "0x000000000000B920",
+                    Ptr = "0x0000000000000000" },
+        });
+        live.AddClassInfo("MainGame", "QuestData", QuestDataLayout());
+
+        string xml = await CeXmlExporter.RenderAsync(
+            baseAddr, RootClass(), ancestors: null, "Assembly-CSharp",
+            ExportOptions.Defaults with
+            {
+                LiveData = true, PointerSize = 8, DrilldownDepth = 2, ArrayLimit = 4,
+                FillEmptyArraySlots = true, VerboseDescription = false,
+            },
+            live, TestContext.Current.CancellationToken);
+        Assert.Equal(4, CountOccurrences(xml, "questId"));           // the filled path ran
+        Assert.Equal(1, CountOccurrences(xml, count));
+        Assert.DoesNotContain(notCount, xml);
+    }
+
     [Fact]
     public async Task RenderLive_FillEmptyArraySlots_StringArray_NullSlotGetsMaxLengthDerefGroup()
     {
