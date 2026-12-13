@@ -4,6 +4,7 @@
 
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
+#include "../shared/RefreshingNameMap.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "MonoResolver.h"
@@ -20,6 +21,23 @@ namespace {
 // mono_assembly_foreach is not thread-safe across concurrent enumerations
 // (multiple pipe clients can call EnumerateAssemblies concurrently).
 std::mutex g_enumMutex;
+
+// Short name → image for the life of the process. A Unity player never unloads an assembly
+// from its root domain, so an image found once stays valid; a game restart is a new process
+// and a new map. Assemblies loaded later are found by the rebuild a miss triggers.
+constexpr std::uint64_t kImageMapRefreshMs = 1000;
+Shared::RefreshingNameMap<MonoImage*> g_imageMap{kImageMapRefreshMs};
+
+// One domain walk into `map`; false when the walk read nothing (a running Mono always has
+// corlib loaded), so a refused walk does not empty the map.
+bool ReadImageMap(std::unordered_map<std::string, MonoImage*>& map) {
+    auto all = EnumerateAssemblies();
+    map.reserve(all.size());
+    for (auto& a : all) {
+        if (a.image != nullptr) map.emplace(a.name, a.image);
+    }
+    return !map.empty();
+}
 
 struct EnumCtx {
     std::vector<AssemblyEntry>* out;
@@ -140,22 +158,13 @@ std::vector<AssemblyEntry> EnumerateAssemblies() {
 }
 
 MonoImage* FindImageByName(const std::string& assemblyName) {
-    if (assemblyName.empty()) return nullptr;
-    auto all = EnumerateAssemblies();
-    for (const auto& a : all) {
-        if (a.name == assemblyName) return a.image;
-    }
-    return nullptr;
+    if (assemblyName.empty() || RuntimeHealth::HasFaulted()) return nullptr;
+    return g_imageMap.Find(assemblyName, ::GetTickCount64(), ReadImageMap);
 }
 
 std::unordered_map<std::string, MonoImage*> BuildImageMap() {
-    std::unordered_map<std::string, MonoImage*> map;
-    auto all = EnumerateAssemblies();  // single domain walk
-    map.reserve(all.size());
-    for (auto& a : all) {
-        if (a.image != nullptr) map.emplace(a.name, a.image);
-    }
-    return map;
+    if (RuntimeHealth::HasFaulted()) return {};
+    return g_imageMap.Snapshot(::GetTickCount64(), ReadImageMap);
 }
 
 }  // namespace Discrete::Mono

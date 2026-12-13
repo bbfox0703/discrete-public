@@ -32,6 +32,7 @@
 #include "ParallelScanDriver.h"
 #include "PipeLineBuffer.h"
 #include "PipeSecurity.h"
+#include "RefreshingNameMap.h"
 #include "RuntimeHealth.h"
 #include "SafeChunkRead.h"
 #include "ScanCancel.h"
@@ -3266,6 +3267,73 @@ static void Test_ProxyHostFilter() {
     CHECK(!IsKnownNonGameHost(nullptr));
 }
 
+static void Test_RefreshingNameMap() {
+    using Map = Discrete::Shared::RefreshingNameMap<int>;
+    Map::Map source{{"Assembly-CSharp", 1}, {"mscorlib", 2}};
+    bool readable = true;
+    int builds = 0;
+    auto build = [&](Map::Map& out) {
+        ++builds;
+        if (!readable) return false;
+        out = source;
+        return true;
+    };
+
+    Map m(1000);
+    CHECK(m.Find("Assembly-CSharp", 5000, build) == 1);   // the first lookup reads the source
+    CHECK(builds == 1);
+    CHECK(m.Find("mscorlib", 5001, build) == 2);          // a hit reads nothing
+    CHECK(m.Find("Assembly-CSharp", 99999, build) == 1);  // however long after
+    CHECK(builds == 1);
+
+    // A name the source gained is found by the first miss an interval after the last read,
+    // and a miss inside the interval reads nothing.
+    source["Mod"] = 3;
+    CHECK(m.Find("Mod", 5500, build) == 0);
+    CHECK(builds == 1);
+    CHECK(m.Find("Mod", 6000, build) == 3);
+    CHECK(builds == 2);
+    CHECK(m.Find("Absent", 6999, build) == 0);
+    CHECK(builds == 2);
+    CHECK(m.Find("Absent", 7000, build) == 0);
+    CHECK(builds == 3);
+
+    // A source that cannot be read keeps the map and still waits out the interval.
+    readable = false;
+    CHECK(m.Find("Absent", 8000, build) == 0);
+    CHECK(builds == 4);
+    CHECK(m.Find("Mod", 8001, build) == 3);
+    CHECK(m.Find("Absent", 8500, build) == 0);
+    CHECK(builds == 4);
+
+    // Snapshot reads only when the last read is an interval old.
+    readable = true;
+    source["Late"] = 4;
+    CHECK(m.Snapshot(8999, build).count("Late") == 0);
+    CHECK(builds == 4);
+    CHECK(m.Snapshot(9000, build).count("Late") == 1);
+    CHECK(builds == 5);
+
+    // A clock that went backwards reads again rather than waiting.
+    CHECK(m.Find("Absent", 100, build) == 0);
+    CHECK(builds == 6);
+
+    // Clear forgets the map; the next lookup reads, inside the interval or not.
+    m.Clear();
+    CHECK(m.Find("mscorlib", 101, build) == 2);
+    CHECK(builds == 7);
+
+    // A first read that fails leaves nothing, and the next one waits out the interval.
+    Map cold(1000);
+    readable = false;
+    CHECK(cold.Find("mscorlib", 0, build) == 0);
+    CHECK(cold.Find("mscorlib", 999, build) == 0);
+    CHECK(builds == 8);
+    readable = true;
+    CHECK(cold.Find("mscorlib", 1000, build) == 2);
+    CHECK(builds == 9);
+}
+
 // The resolver against the Mono runtimes games ship, which tools/verify/mono_runtime_samples.py
 // unpacks under out/ (where there is no private repository there are none, and nothing is checked).
 // Each is mapped without running it, so only its export table takes part.
@@ -3339,6 +3407,7 @@ int main(int argc, char** argv) {
     Test_DR5_MetadataLoadGate();
     Test_ProxyHostFilter();
     Test_MonoRuntimeSamplesPinWithV2Handles();
+    Test_RefreshingNameMap();
     RunPipeServerTests();
     RunRuntimeCoreTests(g_checks, g_failures);
 

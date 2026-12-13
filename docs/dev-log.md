@@ -24,6 +24,29 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-13 (build 1603) — The Mono backend looks assemblies up in a map instead of walking the domain each time `[IMAGE-MAP-CACHE-2026-12-13]`
+
+- **What changes:** `Mono::FindImageByName` and `Mono::BuildImageMap` answer from one process-wide short-name →
+  `MonoImage*` map (`Shared::RefreshingNameMap`). A hit walks nothing. A name the map lacks walks the domain again,
+  at most once a second, so an assembly loaded later is found up to a second late and a name that never loads costs
+  one walk a second. `BuildImageMap` walks again only when its last walk is a second old. A walk that reads nothing
+  keeps the map. Once the runtime has faulted, both return nothing, as the walk they replace did.
+- **Why:** each by-name lookup (walkInstance by class name, walkArray element classes, getClassInfo) ran a whole
+  `mono_assembly_foreach`, and a miss in the owning assembly ran a second one for the cross-assembly fallback. Copy CE
+  XML drives those per field and per candidate assembly; an earlier session's walk log held 3,930
+  `EnumerateAssemblies` lines in 34 minutes, and back-to-back walks from the worker thread are the shape that has
+  frozen games under BDWGC. The cache is safe for the life of a process because a Unity player never unloads an
+  assembly from its root domain; a game restart is a new process and starts with an empty map. `getAssemblies` still
+  walks every time, so the assembly list stays current.
+- **Tests:** `Test_RefreshingNameMap` in `discrete_dll_test`: hits read nothing however late; a miss inside the
+  interval reads nothing and one after it finds a name the source gained; an unreadable source keeps the map and is
+  throttled; `Snapshot` reads only when due; a clock that went backwards reads again; `Clear` and a failed first
+  read. `build.cmd test`: x64 2,231 checks, x86 2,228, 1,793 C# tests passed.
+- **Binary:** `dist\DiscreteUI.exe` 58,713,600 bytes (AOT, SHA-256 `0dd48d5e59c39c50…`, unchanged code);
+  `dist\Discrete-Mono.dll` 1,622,016 bytes (`081ea237a7727796…`); `dist\x86\Discrete-Mono.dll` 1,452,032 bytes.
+- **Not verified:** in a running game. The walk log's `EnumerateAssemblies: N assemblies` lines should drop to about
+  one a second at most during a Copy CE XML; a mod loader that loads assemblies late should still see them.
+
 ## 2026-12-13 (build 1602) — A Mono call with a string argument no longer corrupts the session; arrays pad, dictionaries name entries by slot `[GCHANDLE-V2-2026-12-13]`
 
 - **What changes:**

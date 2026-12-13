@@ -3807,8 +3807,9 @@ void RegisterCoreHandlers() {
             // fields; a struct-expand walkInstance then arrives with
             // assembly="Assembly-CSharp" but ns.name lives elsewhere, so the
             // single-image FindClass above misses. Search every loaded image for
-            // ns.name as a backstop. BuildImageMap() is ONE domain walk; FindClass
-            // is a metadata name lookup (no mono_class_vtable → no BDWGC freeze).
+            // ns.name as a backstop. BuildImageMap() walks the domain at most once a
+            // second; FindClass is a metadata name lookup (no mono_class_vtable → no
+            // BDWGC freeze).
             // Only runs on the rare miss path.
             for (const auto& kv : Mono::BuildImageMap()) {
                 if (kv.second == nullptr || kv.second == img) continue;
@@ -3914,8 +3915,8 @@ void RegisterCoreHandlers() {
         // and the snapshot decode loop.
         Mono::ThreadAttachGuard dumpGuard(Mono::GetRootDomain());
 
-        // One domain walk for the whole requested set — see BuildImageMap()
-        // (per-name FindImageByName re-walks the domain and risks a BDWGC freeze).
+        // One map for the whole requested set: BuildImageMap() walks the domain at
+        // most once a second, and back-to-back walks risk a BDWGC freeze.
         auto imageMap = Mono::BuildImageMap();
         for (const auto& assemblyName : assemblyNames) {
             if (truncated) break;
@@ -4134,8 +4135,8 @@ void RegisterCoreHandlers() {
         };
         std::vector<ClassDesc> descs;
         std::unordered_map<Mono::MonoClass*, std::size_t> klassToDescIdx;
-        // One domain walk for the whole requested set — see BuildImageMap()
-        // (per-name FindImageByName re-walks the domain and risks a BDWGC freeze).
+        // One map for the whole requested set: BuildImageMap() walks the domain at
+        // most once a second, and back-to-back walks risk a BDWGC freeze.
         auto snapImageMap = Mono::BuildImageMap();
         for (const auto& assemblyName : requestedAssemblies) {
             auto snapImgIt = snapImageMap.find(assemblyName);
@@ -5011,10 +5012,9 @@ void RegisterCoreHandlers() {
         // thread is GC-safe).
         Mono::ThreadAttachGuard searchGuard(Mono::GetRootDomain());
 
-        // Resolve every requested assembly in ONE domain walk. FindImageByName
-        // re-walks the whole Mono domain per name, and a hundred back-to-back
+        // Resolve every requested assembly from one map: a hundred back-to-back
         // mono_assembly_foreach walks from the worker thread can deadlock the game's
-        // BDWGC GC.
+        // BDWGC GC, and BuildImageMap() walks the domain at most once a second.
         auto imageMap = Mono::BuildImageMap();
 
         // BDWGC GC breathe. A multi-assembly scan runs thousands of ReadClassInfo
