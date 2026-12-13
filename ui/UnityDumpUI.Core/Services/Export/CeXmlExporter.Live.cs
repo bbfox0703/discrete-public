@@ -903,6 +903,7 @@ public static partial class CeXmlExporter
                 EmitTypedValue(sb, entriesIndent, rs, FieldDesc("_freeCount", "System.Int32", options, freeOff),
                                "System.Int32", RelAddr(freeOff), 4, options);
         }
+        EmitFindScript(sb, entriesIndent, rs, options);
 
         // Group 2: deref the `entries` field → Entry[] array object.
         OpenGroup(sb, entriesIndent, rs, FieldDesc("entries", "Entry[]", options),
@@ -1231,6 +1232,10 @@ public static partial class CeXmlExporter
         string elemIndent = indent + "  ";
         if (isList) EmitListSizeRecord(sb, elemIndent, rs, itemsOff + ptr, options);
         else EmitArrayLengthRecord(sb, elemIndent, rs, options);
+        int rows = Math.Max(walk?.Elements?.Count ?? 0, padTo);
+        if (!IsOneRowElement(elementType, elemClass.Category)
+            || rows > Math.Clamp(options.FindScriptSkipFlatUpTo, 0, ExportOptions.MaxFindSkipRows))
+            EmitFindScript(sb, elemIndent, rs, options);
         bool innerGroup = isList;
         if (innerGroup)
         {
@@ -1518,6 +1523,29 @@ public static partial class CeXmlExporter
         }
     }
 
+    private static readonly string FindScript = CeFindScriptGenerator.Build();
+
+    /// <summary>An element Cheat Engine shows as one row: a BCL primitive, an enum or a string.</summary>
+    private static bool IsOneRowElement(string elementType, TemplateExportHelpers.TypeCategory category)
+        => IsManagedString(elementType)
+           || category == TemplateExportHelpers.TypeCategory.Enum
+           || (!UnityTypeMap.Resolve(elementType).IsPointer
+               && elementType.StartsWith("System.", StringComparison.Ordinal));
+
+    /// <summary>The Find entry, when asked for. It searches the records after it in its group,
+    /// so it goes after the collection's counters and before its items.</summary>
+    private static void EmitFindScript(StringBuilder sb, string indent, RenderState rs, ExportOptions options)
+    {
+        if (!options.FindScripts) return;
+        sb.Append(indent).Append("<CheatEntry>\n");
+        sb.Append(indent).Append("  <ID>").Append(rs.Next()).Append("</ID>\n");
+        sb.Append(indent).Append("  <Description>\"").Append(XmlEscape(CeFindScriptGenerator.Description))
+          .Append("\"</Description>\n");
+        sb.Append(indent).Append("  <VariableType>Auto Assembler Script</VariableType>\n");
+        sb.Append(indent).Append("  <AssemblerScript>").Append(XmlEscape(FindScript)).Append("</AssemblerScript>\n");
+        sb.Append(indent).Append("</CheatEntry>\n");
+    }
+
     /// <summary>A raw array's length, from its header (max_length, pointer-sized after the
     /// object header and the bounds pointer), as a record of its own beside its items.</summary>
     private static void EmitArrayLengthRecord(StringBuilder sb, string indent, RenderState rs,
@@ -1620,6 +1648,7 @@ public static partial class CeXmlExporter
         if (isList)
         {
             EmitListSizeRecord(sb, elemIndent, rs, itemsOff + ptr, options);
+            EmitFindScript(sb, elemIndent, rs, options);
             OpenGroup(sb, elemIndent, rs, FieldDesc("_items", elementType + "[]", options), RelAddr(itemsOff),
                       offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
                       varType: null, showAsHex: true);
@@ -1628,6 +1657,7 @@ public static partial class CeXmlExporter
         else
         {
             EmitArrayLengthRecord(sb, elemIndent, rs, options);
+            EmitFindScript(sb, elemIndent, rs, options);
         }
 
         bool slotDrill = (currentDepth + 1) < options.DrilldownDepth;

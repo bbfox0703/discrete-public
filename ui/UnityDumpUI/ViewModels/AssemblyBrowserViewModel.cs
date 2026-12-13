@@ -184,6 +184,10 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     /// <summary>Give Lists a _size record and Dictionaries _count / _freeCount records.</summary>
     [ObservableProperty] private bool _countRecords = true;
+    /// <summary>Put a Find entry in each array, List and dictionary.</summary>
+    [ObservableProperty] private bool _findScripts;
+    /// <summary>A flat array with at most this many rows gets no Find entry.</summary>
+    [ObservableProperty] private int  _findScriptSkipFlatUpTo = 8;
     /// <summary>Write each string as one String record instead of a length / chars group.</summary>
     [ObservableProperty] private bool _collapseStrings = true;
 
@@ -225,7 +229,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         PadToPowerOfTwo:        PadToPowerOfTwo,
         CountRecords:           CountRecords,
         CollapseStrings:        CollapseStrings,
-        CollapseLeafPointerMaxFields: Math.Clamp(CollapseLeafPointerMaxFields, 1, ExportOptions.MaxCollapsedFields));
+        CollapseLeafPointerMaxFields: Math.Clamp(CollapseLeafPointerMaxFields, 1, ExportOptions.MaxCollapsedFields),
+        FindScripts:            FindScripts,
+        FindScriptSkipFlatUpTo: Math.Clamp(FindScriptSkipFlatUpTo, 0, ExportOptions.MaxFindSkipRows));
 
     /// <summary>Raised when any persisted export knob changes, so the owner can
     /// write the full <see cref="UserSettings"/> back to disk. Distinct from the
@@ -260,6 +266,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     partial void OnCountRecordsChanged(bool value)           => ExportOptionsChanged?.Invoke();
     partial void OnCollapseStringsChanged(bool value)        => ExportOptionsChanged?.Invoke();
     partial void OnCollapseLeafPointerMaxFieldsChanged(int value) => ExportOptionsChanged?.Invoke();
+    partial void OnFindScriptsChanged(bool value)            => ExportOptionsChanged?.Invoke();
+    partial void OnFindScriptSkipFlatUpToChanged(int value)  => ExportOptionsChanged?.Invoke();
 
     /// <summary>Push persisted export knobs from loaded <see cref="UserSettings"/>
     /// into the bound properties. Numeric / true-default keys are nullable in the
@@ -297,6 +305,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         if (s.ExportCountRecords is bool cr) CountRecords = cr;
         if (s.ExportCollapseStrings is bool cs) CollapseStrings = cs;
         if (s.ExportCollapseLeafMaxFields is int cm) CollapseLeafPointerMaxFields = cm;
+        FindScripts             = s.ExportFindScripts;
+        if (s.ExportFindSkipFlatUpTo is int fs) FindScriptSkipFlatUpTo = fs;
     }
 
     /// <summary>Copy current export knobs into <paramref name="s"/> ahead of a
@@ -329,6 +339,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportCountRecords           = CountRecords;
         s.ExportCollapseStrings        = CollapseStrings;
         s.ExportCollapseLeafMaxFields  = CollapseLeafPointerMaxFields;
+        s.ExportFindScripts            = FindScripts;
+        s.ExportFindSkipFlatUpTo       = FindScriptSkipFlatUpTo;
     }
 
     public AssemblyBrowserViewModel(BackendAdapter backend, FileLogger logger)

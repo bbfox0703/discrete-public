@@ -250,6 +250,34 @@ public class ExportSettingsPersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task FindScripts_OffByDefault_AndOnSurvivesARestart()
+    {
+        var browser = BuildBrowser();
+        Assert.False(browser.CurrentExportOptions.FindScripts);
+        browser.FindScripts = true;
+
+        var store = Store("find.json");
+        var s = new UserSettings();
+        browser.WriteExportSettings(s);
+        await store.SaveAsync(s, TestContext.Current.CancellationToken);
+
+        var restarted = BuildBrowser();
+        restarted.ApplyExportSettings(await store.LoadAsync(TestContext.Current.CancellationToken));
+        Assert.True(restarted.CurrentExportOptions.FindScripts);
+        Assert.Equal(8, restarted.CurrentExportOptions.FindScriptSkipFlatUpTo);
+
+        restarted.FindScriptSkipFlatUpTo = 20;
+        var s2 = new UserSettings();
+        restarted.WriteExportSettings(s2);
+        var again = BuildBrowser();
+        again.ApplyExportSettings(s2);
+        Assert.Equal(20, again.CurrentExportOptions.FindScriptSkipFlatUpTo);
+        again.FindScriptSkipFlatUpTo = 9999;
+        Assert.Equal(UnityDumpUI.Core.Services.Export.ExportOptions.MaxFindSkipRows,
+                     again.CurrentExportOptions.FindScriptSkipFlatUpTo);
+    }
+
+    [Fact]
     public async Task CollapseStringsAndFieldLimit_SurviveARestart()
     {
         var browser = BuildBrowser();

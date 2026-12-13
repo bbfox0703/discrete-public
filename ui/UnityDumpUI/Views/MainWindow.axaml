@@ -747,6 +747,16 @@
                   <CheckBox Content="{StaticResource Browser.OptCountRecords}"
                             IsChecked="{Binding Browser.CountRecords, Mode=TwoWay}"
                             ToolTip.Tip="{StaticResource Browser.OptCountRecordsTip}" />
+                  <CheckBox Content="{StaticResource Browser.OptFindScripts}"
+                            IsChecked="{Binding Browser.FindScripts, Mode=TwoWay}"
+                            ToolTip.Tip="{StaticResource Browser.OptFindScriptsTip}" />
+                  <StackPanel Orientation="Horizontal" Spacing="8" Margin="24,0,0,0"
+                              IsEnabled="{Binding Browser.FindScripts}"
+                              ToolTip.Tip="{StaticResource Browser.OptFindSkipFlatTip}">
+                    <TextBlock Text="{StaticResource Browser.OptFindSkipFlat}" VerticalAlignment="Center" />
+                    <NumericUpDown Value="{Binding Browser.FindScriptSkipFlatUpTo, Mode=TwoWay}"
+                                   Minimum="0" Maximum="256" Increment="1" Width="110" />
+                  </StackPanel>
 
                   <!-- Feature 1: minimum CE String buffer length. -->
                   <CheckBox Content="{StaticResource Browser.OptEnforceMinStringLength}"
