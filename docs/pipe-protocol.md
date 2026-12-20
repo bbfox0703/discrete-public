@@ -4,6 +4,71 @@ The injected DLL exposes a named-pipe JSON-RPC surface for inspecting the host
 Unity process. This document is the contract between the DLL and any UI /
 script that talks to it.
 
+## Command index
+
+Every command the DLL registers, in the order of the sections below. *Backend* says
+which runtime serves it: a command of one backend answers the other with
+`result.error`. `tools/check_pipe_commands.py` fails the build when this table, the
+sections below, `MagicStrings.h`, `PipeCommands.cs` and the registered handlers
+disagree.
+
+| Command | Backend | Purpose |
+| --- | --- | --- |
+| [`ping`](#ping-both) | Both | Liveness check |
+| [`handshake`](#handshake-both) | Both | Backend, runtime, protocol version, build and process identity |
+| [`scan`](#scan-both) | Both | Re-run backend detection and drop the cached class ranges |
+| [`getDispatcherStats`](#getdispatcherstats-both) | Both | Main-thread dispatcher state |
+| [`setKeepForeground`](#setkeepforeground--getkeepforeground-both) | Both | Turn the keep-foreground (run in background) hook on or off |
+| [`getKeepForeground`](#setkeepforeground--getkeepforeground-both) | Both | Keep-foreground hook state |
+| [`readMemory`](#readmemory-both) | Both | Read raw bytes |
+| [`writeMemory`](#writememory-both) | Both | Write raw bytes |
+| [`resolvePointer`](#resolvepointer-both) | Both | Follow a pointer chain |
+| [`registerSymbol`](#registersymbol) | Both | Store an address under a name |
+| [`lookupSymbol`](#lookupsymbol) | Both | Read a stored name back |
+| [`listSymbols`](#listsymbols) | Both | List the stored names |
+| [`getAssemblies`](#getassemblies-both) | Both | Loaded assemblies |
+| [`getClasses`](#getclasses-both) | Both | An assembly's classes |
+| [`getClassInfo`](#getclassinfo-both) | Both | One class: parent, fields, methods |
+| [`getFieldInfo`](#getfieldinfo-both) | Both | One field of a class |
+| [`getMethodInfo`](#getmethodinfo-both) | Both | Every overload of a named method |
+| [`getStaticFieldData`](#getstaticfielddata-both) | Both | Address of a static field's storage |
+| [`getMetadataStats`](#getmetadatastats-both) | Both | Name character-set statistics (obfuscation check) |
+| [`dumpClassInfo`](#dumpclassinfo-both) | Both | getClassInfo for every user-assembly class in one call |
+| [`monoCompileMethod`](#monocompilemethod-mono) | Mono | JIT-compile a method, return its native entry |
+| [`monoGetVTable`](#monogetvtable-mono) | Mono | A class's MonoVTable in the root domain |
+| [`findInstances`](#findinstances-both) | Both | Live instances of a class |
+| [`walkInstance`](#walkinstance-both) | Both | Decode every field of one instance |
+| [`walkInstances`](#walkinstances-both) | Both | walkInstance for many addresses in one call |
+| [`setInstanceField`](#setinstancefield-both) | Both | Write a primitive field of an instance |
+| [`listFieldValuesAcrossInstances`](#listfieldvaluesacrossinstances-both) | Both | One field's value across every live instance |
+| [`searchSymbols`](#searchsymbols-both) | Both | Fields and methods whose name contains a substring, across classes |
+| [`findFieldReferences`](#findfieldreferences-both--backend-symmetric-wire-shape) | Both | Methods that read or write a field |
+| [`walkArray`](#walkarray-both) | Both | Decode a managed array's elements |
+| [`getEnumValues`](#getenumvalues-both) | Both | Enum member names and values |
+| [`il2cppGetMetadataStrings`](#il2cppgetmetadatastrings-il2cpp) | IL2CPP | Strings from global-metadata.dat |
+| [`il2cppGetMetadataRegistration`](#il2cppgetmetadataregistration-il2cpp) | IL2CPP | Probe of the Il2CppMetadataRegistration scan (diagnostic) |
+| [`diagnoseClassReferences`](#diagnoseclassreferences-il2cpp) | IL2CPP | Every slot holding a class pointer (diagnostic) |
+| [`dumpLazyInitSlots`](#dumplazyinitslots-il2cpp) | IL2CPP | Sample lazy-init class slots (diagnostic) |
+| [`scanFieldValue`](#scanfieldvalue) | Both | One-shot Unity-aware value scan |
+| [`beginValueScan`](#beginvaluescan--refinevaluescan--endvaluescan) | Both | First Scan: open a value-scan session |
+| [`refineValueScan`](#beginvaluescan--refinevaluescan--endvaluescan) | Both | Next Scan on a value-scan session |
+| [`endValueScan`](#beginvaluescan--refinevaluescan--endvaluescan) | Both | Close a value-scan session |
+| [`cancelScan`](#cancelscan) | Both | Cancel the calling program's running scans (sent on another connection) |
+| [`beginGroupScan`](#begingroupscan--refinegroupscan--querygroupcandidates--endgroupscan) | Both | Multi-value group scan: open a session |
+| [`refineGroupScan`](#begingroupscan--refinegroupscan--querygroupcandidates--endgroupscan) | Both | Next pass of a group scan |
+| [`queryGroupCandidates`](#begingroupscan--refinegroupscan--querygroupcandidates--endgroupscan) | Both | Page through a group scan's candidates |
+| [`endGroupScan`](#begingroupscan--refinegroupscan--querygroupcandidates--endgroupscan) | Both | Close a group-scan session |
+| [`whatIsAt`](#whatisat) | Both | Instance, class and field at an address |
+| [`getClassRangeStats`](#getclassrangestats) | Both | Class-pointer cache statistics (diagnostic) |
+| [`findMethodInstances`](#findmethodinstances) | Both | Every overload of a method with its native address |
+| [`getMethodAobPattern`](#getmethodaobpattern) | Both | CE AOB pattern from a native address |
+| [`callMethod`](#callmethod-il2cpp--mono) | Both | Invoke a managed method |
+| [`il2cppGetMetadataTypeFields`](#il2cppgetmetadatatypefields-il2cpp) | IL2CPP | A type's fields from metadata, const literals included |
+| [`dumpIl2cppSymbols`](#dumpil2cppsymbols-il2cpp) | IL2CPP | Class and method labels for x64dbg / Ghidra / IDA |
+| [`snapshotBegin`](#snapshotbegin) | Both | Capture every live managed instance: open a snapshot |
+| [`snapshotChunk`](#snapshotchunk) | Both | Next classes of a snapshot |
+| [`snapshotEnd`](#snapshotend) | Both | Close a snapshot session |
+
 ## Connection
 
 | Property | Value |
@@ -1553,7 +1618,7 @@ backends; the only differences visible to the caller are the `error`
 strings when a backend-specific export is missing
 (`il2cpp_runtime_invoke unbound` vs `mono_runtime_invoke unbound`,
 similarly for `*_string_new`). Full spec, error-code table, marshaling
-rules, GC-root caveats: [lua-invoke.md](lua-invoke.md).
+rules, GC-root caveats: [lua-invoke.md](https://github.com/bbfox0703/discrete-public/blob/main/docs/lua-invoke.md).
 
 | Arg | Type | Notes |
 | --- | --- | --- |
@@ -1562,7 +1627,7 @@ rules, GC-root caveats: [lua-invoke.md](lua-invoke.md).
 | `signatureMatch` | string | optional — substring filter against the rendered signature, same semantics as `findMethodInstances` |
 | `instance` | hex string / int | managed object pointer for instance dispatch; null/omit for static methods (silently ignored if the resolved overload is static) |
 | `args` | array of `{type, value}` | one entry per formal parameter; `type` is one of `bool`/`byte`/`sbyte`/`int16`/`uint16`/`int32`/`uint32`/`int64`/`uint64`/`float`/`double`/`char`/`string`/`address`/`null`/`value-struct` |
-| `args[].value` | JSON, per `type` | see [lua-invoke.md](lua-invoke.md); a `char` is a one-character string or an integer 0-65535, anything else is an error; `float` / `double` take a JSON number or one of the strings `"NaN"` / `"Infinity"` / `"-Infinity"`, and a missing or any other value answers `args[i].value not a number` |
+| `args[].value` | JSON, per `type` | see [lua-invoke.md](https://github.com/bbfox0703/discrete-public/blob/main/docs/lua-invoke.md); a `char` is a one-character string or an integer 0-65535, anything else is an error; `float` / `double` take a JSON number or one of the strings `"NaN"` / `"Infinity"` / `"-Infinity"`, and a missing or any other value answers `args[i].value not a number` |
 | `args[].bytes` | hex string / byte array | **value-struct only** (Vector3/Quaternion/…): the struct's raw little-endian image, in place of `value` |
 | `main_thread` | bool | optional — run on the Unity main thread (required for engine methods that touch the scene graph, e.g. `Transform.set_position`) |
 | `returnStruct` | bool | optional — decode a value-type-by-value return into `returnStructBytes` (hex) + `returnStructSize`; pass `returnStructSize` as a byte-count fallback |
@@ -1672,7 +1737,7 @@ surfaced by the v31 cross-version sweep.
 
 Bulk dump of every IL2CPP class and/or AOT method native entry across the
 supplied assemblies. Drives the UI's "Export Symbols → x64dbg / Ghidra /
-IDA" actions — see [export-formats.md](export-formats.md) for the
+IDA" actions — see [export-formats.md](https://github.com/bbfox0703/discrete-public/blob/main/docs/export-formats.md) for the
 debugger-side format details.
 
 Mono is unsupported here on purpose: Mono managed methods live in dynamic

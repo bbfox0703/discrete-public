@@ -200,6 +200,7 @@ jobs:
             '## Setup',
             '- Unzip anywhere and run DiscreteUI.exe, then pick a running Unity game to inject into.',
             '- For the Cheat Engine bridge, see README.html (bundled) and USAGE.md.',
+            '- Every pipe command, for your own scripts and tools: pipe-protocol.md (bundled).',
             '',
             '> The binaries are unsigned. Windows SmartScreen / antivirus may warn on first run, and injector DLLs are often flagged heuristically. Verify the download with the included .sha256.'
           )

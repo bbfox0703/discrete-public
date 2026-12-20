@@ -24,6 +24,22 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-20 (no build change) — The pipe command reference ships in the release zip and is held to the code `[PIPE-DOC-SHIP-2026-12-20]`
+
+- **What changes:** `docs/pipe-protocol.md` opens with a Command index (all 54 commands: backend, purpose, a link to
+  the section) and `build.ps1` copies it into `dist\`, so the release zip carries it as Markdown for scripts, tools and
+  AI agents. Its three links to sibling docs are absolute GitHub URLs, so the shipped copy stands alone. The release
+  notes' Setup names it. New gate `tools/check_pipe_commands.py` (in `check_all.py`): `MagicStrings.h`,
+  `PipeCommands.cs`, the registered handlers, the doc's sections and its index must name the same commands; every
+  in-doc anchor resolves; no repository-relative link; the doc's protocol version equals the handshake's.
+- **Why:** the maintainer asked for the pipe commands as a shipped document that cannot fall behind the code; English
+  Markdown, readable by an AI as is, rather than an HTML rendering.
+- **Tests:** the gate passes (54 commands, 0 problems); mutations each fail it: an index row removed, a section
+  renamed, a Cmd* constant without handler / section / index row, a `PipeCommands.cs` constant removed, a broken
+  anchor, a protocol-version mismatch. `check_all.py`: 11 gates, 0 failed. `Copy-CompanionArtifacts`, run on its own
+  against a scratch dist folder, copies a byte-identical `pipe-protocol.md`. Not verified: a full `build.cmd` run, and a
+  release zip containing the file.
+
 ## 2026-12-13 (no build change) — Release v1613 is published `[RELEASE-V1613-2026-12-13]`
 
 - **What changes:** tag `v1613` on `main`'s merge commit `a3d1045` (PR #8); `release.yml` built
