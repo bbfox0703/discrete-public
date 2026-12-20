@@ -295,7 +295,8 @@ generated commit list since the previous tag. Manual runs
    the unsigned-binary note.
 4. Verify the draft: the `.sha256` matches the zip, `DiscreteUI.exe` is the
    AOT-trimmed single file (~50 MB; a much larger exe means a non-AOT build
-   slipped in), and `build_number.txt` in the zip equals the tag.
+   slipped in), and `build_number.txt` in the zip equals the tag; `pipe-protocol.md` is in the
+   zip.
 5. **Leave it a draft.** The maintainer tries the build and publishes it.
 
 The first release (`v1505`) had no previous tag: its notes are a feature

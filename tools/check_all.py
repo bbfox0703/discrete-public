@@ -29,6 +29,7 @@ GATES = [
     (["tools/verify/golden_samples.py", "check"], "a golden entry has no sample in the private repository, or the reverse"),
     (["tools/verify/mono_runtime_samples.py", "check"], "a game's Mono runtime no longer has the gchandle exports the backend pins with"),
     (["tools/verify/il2cpp_runtime_samples.py", "check"], "an IL2CPP runtime sample disagrees with the golden sample or the files it needs"),
+    (["tools/check_pipe_commands.py"], "a pipe command and its reference in docs/pipe-protocol.md (shipped in dist) disagree"),
     (["tools/check_audit_control.py"], "the audit control table disagrees with the findings, the dev-log or its own summary"),
     (["tools/verify/test_check_no_local_paths.py"], "the identity guard's regression tests fail"),
 ]

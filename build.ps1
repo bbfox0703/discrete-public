@@ -1059,6 +1059,11 @@ function Copy-CompanionArtifacts {
         }
     }
 
+    # The pipe command reference ships as Markdown: scripts and AI agents read it as
+    # it is. tools/check_pipe_commands.py keeps it in step with the commands.
+    $pipeDoc = Join-Path $RepoRoot 'docs\pipe-protocol.md'
+    if (Test-Path $pipeDoc) { Copy-Item $pipeDoc -Destination $DIST_DIR -Force }
+
     # Render scripts/README.md → dist/README.html with embedded CSS so the
     # end-user package looks polished without needing a Markdown reader.
     # The source of truth stays scripts/README.md (GitHub renders it for

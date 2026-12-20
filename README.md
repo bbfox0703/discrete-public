@@ -110,7 +110,7 @@ Full list: [docs/test-matrix.md](docs/test-matrix.md).
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build, tests, conventions, release procedure |
 | [docs/plan.md](docs/plan.md) | Development state, backlog and phase history |
 | [docs/Archiutecture.md](docs/Archiutecture.md) | Architecture rules and invariants |
-| [docs/pipe-protocol.md](docs/pipe-protocol.md) | DLL ↔ UI wire contract |
+| [docs/pipe-protocol.md](docs/pipe-protocol.md) | DLL ↔ UI wire contract: every pipe command (ships in the release zip) |
 | [docs/rust-core.md](docs/rust-core.md) | The Rust core inside the DLLs: FFI rules, build, regression gates |
 | [docs/](docs/) | Everything else: backend internals, export formats, proxy DLLs, lessons learned |
 
