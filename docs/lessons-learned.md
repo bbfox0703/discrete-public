@@ -442,6 +442,25 @@ process kill required.
 
 ---
 
+### `mono_class_vtable` on an open generic class ends the game `[OPEN-GENERIC-2026-12-23]`
+
+**Symptom**: Get static address, Find instances, or a snapshot on a class with a field
+of type `T` closed the game with exit code `0xe0000001`.
+
+**Root cause**: `mono_class_vtable` builds the GC bitmap of the class. For a field
+whose type is still a parameter it calls `g_error("compute_class_bitmap: Invalid
+type 13")`, which ends the process. That is not an exception, so SEH cannot catch it.
+
+**What counts as open**: more than the generic definitions. A snapshot walks the
+parents of a definition, and the parent of `Foo<T> : Bar<T>` is `Bar<T>` filled in
+with `Foo`'s own `T`: an instance, for which `mono_class_is_generic` says no. Unity's
+newer Mono answers with `mono_unity_class_is_open_constructed_type`; the old
+`mono.dll` does not export it, so there the fields are walked for a type parameter.
+
+**Rule**: every `mono_class_vtable` goes through `CreateVTable_Attached`
+(`MonoClassWalker.cpp`). A Mono call that can reach `g_error` needs a check before
+it, never a handler around it.
+
 ### Phase 29a-v4 — mono_class_vtable from worker thread wedges game's main thread on next allocation  ✅ **Fixed build #637**
 
 **Symptom**: After Phase 29b snapshot tab landed (build #604), and
@@ -777,6 +796,10 @@ pause overlay is secondary.
 
 ### Phase 28b IL2CPP — `static_fields` is runtime-heap-allocated so RIP scan cannot find references
 
+> Superseded in part: from metadata v27 on, the slots of code that has not run
+> (`<>c` lambda caches included) are found by their token, and the note of an empty
+> result says what was covered. See "IL2CPP metadata-usage tokens" below.
+
 **Symptom**: `findFieldReferences` on an IL2CPP static field that
 clearly MUST have readers/writers (e.g. C# compiler-generated lambda-
 cache field `<>9__0_1` of type `Action<...>` — the cache pattern
@@ -995,6 +1018,37 @@ REX prefix (`0x40-0x4F`). Otherwise REX-prefixed instructions are
 double-counted. Failure mode is silent — duplicate results
 look like correct results unless you cross-check counts.
 
+### IL2CPP metadata-usage tokens — the index is shifted by one `[XREF-TOKENS-2026-12-23]`
+
+This replaces the conclusions of the two "Phase 28b-v3" sections below; their
+measurements stand.
+
+From metadata v27 on, a slot holds `kind << 29 | index << 1 | 1` (upper 32 bits zero)
+until the first method that uses it runs `il2cpp_codegen_initialize_runtime_metadata`
+on it. For kind 1 (TypeInfo) `index` points into
+`Il2CppMetadataRegistration.types[]`. The v3.1 attempt read the token as
+`kind << 29 | index`: twice the index plus one, so indices "reached 50999" against a
+`typesCount` of 29456. 50999 >> 1 is 25499, in range. The largest TypeInfo index in
+that game's slots is 29453.
+
+* The encoding is the same in v29, v31 and v39 (five games). v24 slots are zero until
+  their method runs, so there is nothing to decode.
+* The xref goes from class to token, not back: `il2cpp_class_get_type(klass)`, every
+  `types[]` entry with the same data word and type tag, then their tokens. No metadata
+  file is needed.
+* The 115 scans measured on that game each found one slot per class, shared by every
+  method. "Each AOT method has its own slot" below did not hold there.
+* The separate lazy-slot lookup never added a result: it read the same sections as
+  the direct scan. It is gone from the xref, and `chain-lazy` with it.
+
+**Rule**: when a decoded index is out of range by about a factor of two, suspect a
+flag bit in the low end before a different table.
+
+**How it was found**: one game that ships as Mono and as IL2CPP. Mono's IL walk is
+exact, so it is the answer key for the IL2CPP scan. The same key showed that the chain
+detector knew too few instructions: `cmp byte [rax], 0` on a static `bool` is as
+common as a `mov`.
+
 ### Phase 28b-v3 — `<>c` lambda-cache classes use per-AOT-method lazy-init slots
 
 **Symptom**: Phase 28b-v2 chain detector finds `SteamManager.s_instance`
@@ -1068,6 +1122,9 @@ diagnostic in
 [`IL2CPPClassReferenceDiagnostic.{h,cpp}`](../dll/src/il2cpp/IL2CPPClassReferenceDiagnostic.cpp).
 
 ### Phase 28b-v3.1 dead-end — `Il2CppMetadataRegistration.metadataUsages` is NULL on v29
+
+> Superseded: the tokens do index `types[]`, after a shift. See
+> "IL2CPP metadata-usage tokens" above.
 
 **Symptom**: Phase 28b-v3.1 attempt to statically map lazy-init slots
 to classes (so `<>c.<>9__0_X` xref works even when the lambda has never
@@ -2246,7 +2303,8 @@ Phase 18a-3's hand-rolled x64 length disassembler in
 through with literal bytes, no wildcards) on any opcode it doesn't
 fully model. The bailout is reported in the wire response as
 `decoderBailed: true, bailedAt: N`. **Do not try to "fix" this by
-over-wildcarding** — false positives cause symbol ambiguity, which is
+over-wildcarding** (an instruction cut off by the requested length is not a
+bailout: the decoder looks past the window) — false positives cause symbol ambiguity, which is
 the failure mode we cannot accept. A literal-bytes pattern is less
 version-stable but always points at the right address.
 

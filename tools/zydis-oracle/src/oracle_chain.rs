@@ -175,7 +175,7 @@ fn plant(r: &mut ERng, code: &mut Vec<u8>, code_va: usize, slot: usize, sfo: usi
     let tfo_use = if r.chance(85) { tfo } else { TFOS[r.below(6) as usize] };
     let dst = r.below(16) as u8;
     let rexb = 0x40 | ((dst >> 3) << 2) | (sf >> 3);
-    match r.below(9) {
+    match r.below(13) {
         0 => emit_mem(r, code, &[0x8B], rexb | 8, dst, sf, tfo_use),
         1 => emit_mem(r, code, &[0x8D], rexb | 8, dst, sf, tfo_use),
         2 => emit_mem(r, code, &[0x89], rexb, dst, sf, tfo_use),
@@ -193,6 +193,18 @@ fn plant(r: &mut ERng, code: &mut Vec<u8>, code_va: usize, slot: usize, sfo: usi
             code.extend_from_slice(&[1, 0, 0, 0]);
         }
         7 => emit_mem(r, code, &[0x0F, 0xB6], rexb, dst, sf, tfo_use),
+        8 => {
+            // cmp byte [sf + tfo], 0
+            emit_mem(r, code, &[0x80], rexb & !4, 7, sf, tfo_use);
+            code.push(0);
+        }
+        9 => emit_mem(r, code, &[0xFF], rexb & !4, 0, sf, tfo_use), // inc dword
+        10 => emit_mem(r, code, &[0x0F, 0x1F], rexb & !4, 0, sf, tfo_use), // nop dword
+        11 => {
+            // A read and a write through one chain.
+            emit_mem(r, code, &[0x8B], rexb, dst, sf, tfo_use);
+            emit_mem(r, code, &[0x89], rexb, dst, sf, tfo_use);
+        }
         _ => emit_mem(r, code, &[0x03], rexb, dst, sf, tfo_use),
     }
     if r.chance(50) {

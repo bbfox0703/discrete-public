@@ -128,8 +128,12 @@ set(DLL_MONO_SOURCES
     src/mono/MonoClassWalker.h
     src/mono/MonoAddressFinder.cpp
     src/mono/MonoAddressFinder.h
+    src/mono/MonoExceptionText.cpp
+    src/mono/MonoExceptionText.h
     src/mono/MonoGenericGuard.cpp
     src/mono/MonoGenericGuard.h
+    src/mono/MonoMethodCompiler.cpp
+    src/mono/MonoMethodCompiler.h
     src/mono/MonoMethodFinder.cpp
     src/mono/MonoMethodFinder.h
     src/mono/MonoMethodInvoker.cpp
@@ -179,11 +183,13 @@ set(DLL_IL2CPP_SOURCES
     # the 2-hop class-pointer → static_fields → field-value access pattern.
     src/il2cpp/IL2CPPStaticFieldsOffset.cpp
     src/il2cpp/IL2CPPStaticFieldsOffset.h
-    # Phase 28b-v2 — inverse pointer scan: find .data slots holding a
-    # given Il2CppClass*. Mirrors AOBMaker's Il2CppPeReader.FindPointerReferences
+    # Inverse pointer scan: find .data slots holding a given Il2CppClass*, or
+    # the token that stands for it until code using it runs. Mirrors AOBMaker's Il2CppPeReader.FindPointerReferences
     # (runs against live mapped module instead of PE-on-disk).
     src/il2cpp/IL2CPPClassPointerScanner.cpp
     src/il2cpp/IL2CPPClassPointerScanner.h
+    src/il2cpp/MetadataUsageToken.h
+    src/il2cpp/StaticXrefEmptyResult.h
     # Phase 28b-v2 — chain detector. Forward-traces to recognise the 2-hop
     # class-pointer → static_fields → field-value access pattern IL2CPP AOT
     # emits. Phase R2: implemented in Rust (iced-x86) behind this wrapper.
@@ -195,10 +201,8 @@ set(DLL_IL2CPP_SOURCES
     # classes are referenced when the v2 ClassPointerScanner returns 0.
     src/il2cpp/IL2CPPClassReferenceDiagnostic.cpp
     src/il2cpp/IL2CPPClassReferenceDiagnostic.h
-    # Phase 28b-v3 — lazy-init slot scanner. Finds .data slots that are
-    # filled by `il2cpp_codegen_initialize_method` at runtime — covers
-    # the per-method class-pointer caches the v2 scanner misses when the
-    # lambda has never run in the current session.
+    # Lazy-init slot scanner (dumpLazyInitSlots). Finds the .data slots that
+    # `il2cpp_codegen_initialize_method` fills and the code that passes them.
     src/il2cpp/IL2CPPLazyInitSlotScanner.cpp
     src/il2cpp/IL2CPPLazyInitSlotScanner.h
 )

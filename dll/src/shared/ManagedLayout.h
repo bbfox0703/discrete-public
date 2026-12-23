@@ -16,7 +16,9 @@
 //     +header + sizeof(void*)  max_length (uintptr_t — total length)
 //     +header + 2*sizeof(void*) vector[0] (first element)
 //
-//   System.Exception (corlib layout, Mono and IL2CPP both use this):
+//   System.Exception (IL2CPP, and Mono class libraries that name the field
+//   `_message`; an old mono.dll orders the fields differently, so on Mono look the
+//   field up by name):
 //     +header          _className   (MonoString* / Il2CppString*)   legacy, often null
 //     +header + ptr    _message     (MonoString* / Il2CppString*)   ← we read this
 //     +header + 2*ptr  _data        (IDictionary*)
@@ -47,8 +49,8 @@ inline constexpr std::size_t kArrayBoundsOffset    = kObjectHeader;
 inline constexpr std::size_t kArrayMaxLengthOffset = kObjectHeader + kPointerSize;
 inline constexpr std::size_t kArrayDataOffset      = kObjectHeader + 2 * kPointerSize;
 
-// System.Exception._message (the field we decode for managed-exception
-// reporting). Skips _className.
+// System.Exception._message in the layout above. On Mono this is the fallback for
+// a field lookup that found nothing.
 inline constexpr std::size_t kExceptionMessageOffset = kObjectHeader + kPointerSize;
 
 // ECMA-335 FieldAttributes flags used across both Mono and IL2CPP walkers.

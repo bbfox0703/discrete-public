@@ -24,6 +24,84 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-23 (build 1625) — Compiling a method no longer closes a game on old Mono; AOB patterns keep no address bytes at their end `[MONO-COMPILE-GUARD-2026-12-23]` `[AOB-TAIL-2026-12-23]`
+
+- **What changes (Mono):** `findMethodInstances`, `monoCompileMethod` and `callMethod` on an abstract or interface
+  method, or on a class whose static constructor fails, return an error that names the cause. On an old `mono.dll` they
+  ended the game. Some generic methods there faulted and locked the session with `runtime_corrupted_restart_game`; they
+  are refused now. Exceptions on old Mono carry their message, not only the type.
+- **What changes (AOB):** the operand bytes of the last instruction are wildcarded when `length` cuts it. They stayed
+  literal, so a pattern could break with the next game update. `decoderBailed` now means an unknown opcode, and
+  `instructions` counts the whole ones.
+- **Why (Mono):** old `mono_compile_method` raises a managed exception, and without a managed caller the runtime ends
+  the process. corlib's `RuntimeMethodHandle.GetFunctionPointer(IntPtr)` wraps the same function, so it now runs inside
+  `mono_runtime_invoke`. Old Mono exports no `*_method_is_generic`, and the fallback saw a type parameter only at the
+  top level of a signature; the GENERIC bit of the MethodDef signature decides now.
+- **Why (AOB):** the decoder saw only the requested bytes. It now reads up to 15 more.
+- **Also:** `Memory::IsReadable` and `IsWritable` said yes for a range that wraps past the top of the address space, so
+  the 32-bit constant `-1` was wildcarded as an address. The test was run without the fix first and failed on both
+  architectures.
+- **How it was measured:** the shipped DLLs on game runtimes in a test host. Cities in Motion 2 (x86, old Mono), 904
+  methods: deaths 32 -> 0, lockouts 208 -> 0; 1,159 patterns: cut 530 -> 0, address bytes kept 77 -> 0. Endless Legend
+  (x64, old Mono) and Farthest Frontier (x64, bdwgc): 117,860 methods compiled, no death, and all 68,797 addresses that
+  were compared equal the direct compile. Farthest Frontier IL2CPP, 1,510 patterns: address bytes kept 301 -> 0; 6 stop
+  at an unknown opcode.
+- **Golden:** the eight aob hashes were recorded again. The old decoder reproduced the old hashes; about 610,000 of the
+  676,000 changed results were checked against it on a longer window, the rest follow from the new rules alone, none
+  unexplained.
+- **Review:** three reviewers, each followed by a verifier. Nine findings, eight confirmed and fixed. The ninth asked
+  for a unit test of `callMethod`'s new guard; that path was run in the test host only.
+- **Tests:** C# 1900, Rust 128 / 129 (was 126 / 127), C++ 2368 / 2362 (was 2293 / 2287), CE Lua 78 + 368, golden
+  1589 + 33, all passed.
+- **Sizes:** `DiscreteUI.exe` 60,326,400 bytes (AOT), sha256 `449aaab2f72f5b74…`.
+- **Not verified:** anything inside a running game. A game with an old `mono.dll` whose class library is stripped of
+  `GetFunctionPointer` still compiles directly and can still close; the `walk` log warns once. No such game was found.
+
+## 2026-12-23 (build 1623) — `build.cmd` builds its own repository from any folder `[BUILD-CMD-ROOT-2026-12-23]`
+
+- **What changes:** `build.cmd` with arguments runs the `build.ps1` beside it and writes `build_log.txt` there, whatever
+  the current folder is. It used to take both from the current folder: an error in most folders, another repository's
+  build in a folder that has a `build.ps1` of its own.
+- **Why:** each argument is consumed with `shift`, which moves `%0` too, so `%~dp0` no longer named the script's folder.
+  Without arguments nothing was shifted and it worked. The folder is now read before the arguments.
+- **Tests:** copies of the old and new file with a stand-in for PowerShell, from three folders with four argument sets,
+  in a path with a space: the old one picks the wrong folder in all six runs with arguments from elsewhere, the new one
+  in none. Then a full `build.cmd publish` from another folder: exit 0, all suites passed, nothing left in that folder.
+- **Sizes:** the same program as build 1621, built again. `DiscreteUI.exe` 60,326,400 bytes (AOT), sha256
+  `858e50fedb69d046…`.
+
+## 2026-12-23 (build 1621) — Generic classes no longer close a Mono game; IL2CPP static references are found before their code runs `[OPEN-GENERIC-2026-12-23]` `[XREF-TOKENS-2026-12-23]`
+
+- **What changes (Mono):** Find instances, static addresses, `monoGetVTable`, field lists and snapshots on a class whose
+  type parameters are not filled in (`Pair<K,V>` itself) return an error that says so, or skip the class. They used to
+  end the game with `0xe0000001`.
+- **What changes (IL2CPP):** Find References on a static field also finds code that has not run yet (metadata v27+),
+  accesses by any instruction (`cmp`, `inc`, `addss`, ...), and every access of a method, not the first one. It works
+  during the first seconds after start-up. An empty result says what was covered. A result removed by the read / write
+  filter alone, and a class the game has not used yet, no longer give an error or misleading advice.
+- **Why (Mono):** `mono_class_vtable` calls `g_error` for a field of an open type, which is not an exception. The parent
+  of a generic definition is open too, and `mono_class_is_generic` says no for it.
+- **Why (IL2CPP):** a slot holds `kind << 29 | index << 1 | 1` until its code runs. The 2026-05 attempt missed the shift
+  and was filed as a dead end. The rest: one hop-3 shape was recognised, one hit reported per chain, and the
+  `static_fields` offset was looked up in classes that were not set up yet.
+- **Also:** the chain detector read `mov r8,[slot]` a second time as `mov eax,[slot]` and followed the wrong class. 53
+  such false hits are gone from the seven golden images. The overlap between chunks now holds a whole trace window.
+- **How it was measured:** Farthest Frontier ships as Mono and as IL2CPP (v31), so Mono's IL walk is the answer key. Both
+  runtimes ran in a test host, not in the game. Of 176 methods that use 60 static fields, 0 were found before, 175 now;
+  14 more methods hold an inlined access. All 289 hits lie inside the method they name.
+- **Mono, same host:** 326 open generic classes and 11,316 static fields without a crash. Old `mono.dll` (Endless Legend,
+  x64, no Unity export for the check): 424 generic classes refused, 396 plain classes still resolved.
+- **Detector:** identical to the Zydis oracle, whose hop-3 rules were extended the same way (2 M fuzz cases, 3,000
+  modules). On the seven golden images no old hit is lost except those 53. The chain hashes in `r2_golden.json` were
+  recorded again.
+- **Review:** four reviewers with a refutation pass, then a second round on the fixes. All confirmed findings are fixed.
+- **Tests:** C# 1900, Rust 126 / 127 (was 121 / 122), C++ 2293 / 2287 (was 2249 / 2243), CE Lua 78 + 368, golden
+  1589 + 33, all passed.
+- **Sizes:** `DiscreteUI.exe` 60,326,400 bytes (AOT), sha256 `232dec999155c0fa…`.
+- **Not verified:** either fix inside a running game; the new messages in the window; the "nothing found" notes on a real
+  field (unit-tested only); v29 and v39 at run time (their slots were read offline and have the same encoding);
+  references through shared generic code.
+
 ## 2026-12-23 (build 1615) — Proxy Deploy finds and removes the DLLs an uninstalled game left behind `[PROXY-LEFTOVER-2026-12-23]`
 
 - **What changes:** **Find leftovers** in the Proxy Deploy window lists the `steamapps\common` folders that still hold

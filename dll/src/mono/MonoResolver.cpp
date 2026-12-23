@@ -119,8 +119,13 @@ void DoResolve(Resolver& out) {
     tryBind("mono_class_vtable",                out.class_vtable);
     tryBind("mono_vtable_get_static_field_data", out.vtable_get_static_data);
     tryBind("mono_compile_method",              out.compile_method);
+    // Optional: without them a compile is not run inside mono_runtime_invoke.
+    optBind("mono_get_corlib",                  out.get_corlib);
+    optBind("mono_class_get_method_from_name",  out.class_get_method_from_name);
     optBind("mono_class_is_generic",            out.class_is_generic);
     optBind("mono_class_is_inflated",           out.class_is_inflated);
+    // Unity's own export; its legacy mono.dll has no equivalent.
+    optBind("mono_unity_class_is_open_constructed_type", out.class_is_open_constructed);
     // Unity exports this under its own name; upstream mono has no public
     // equivalent, so the plain name only covers third-party builds.
     optBind("unity_mono_method_is_generic",     out.method_is_generic);
@@ -238,6 +243,10 @@ const Resolver& GetResolver() {
 }
 
 bool IsResolved() { return GetResolver().resolved; }
+
+#if defined(DISCRETE_MONO_RESOLVER_TESTING)
+void SetResolverForTests(const Resolver* r) { g_resolved.store(r, std::memory_order_release); }
+#endif
 
 Resolver ResolveNow() {
     Resolver r;

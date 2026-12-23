@@ -3306,14 +3306,23 @@ void RegisterCoreHandlers() {
         if (length == 0)   length = 32;
         if (length > 128)  length = 128;
 
-        std::vector<std::uint8_t> buf(length);
-        if (!Memory::SafeReadBytes(reinterpret_cast<void*>(addr),
-                                   buf.data(), buf.size())) {
+        std::vector<std::uint8_t> buf(length + Aob::kInstructionLookahead);
+        if (!Memory::SafeReadBytes(reinterpret_cast<void*>(addr), buf.data(), length)) {
             return json{
                 {"error",   "address unreadable"},
                 {"address", formatHex(addr)},
                 {"length",  length},
             };
+        }
+        // The next page may not be readable; then what is left of this one will do.
+        const std::uintptr_t end = addr + length;
+        std::size_t lookahead = Aob::kInstructionLookahead;
+        if (!Memory::SafeReadBytes(reinterpret_cast<void*>(end), buf.data() + length, lookahead)) {
+            lookahead = (std::min)(lookahead, static_cast<std::size_t>((0x1000u - (end & 0xFFFu)) & 0xFFFu));
+            if (lookahead != 0 &&
+                !Memory::SafeReadBytes(reinterpret_cast<void*>(end), buf.data() + length, lookahead)) {
+                lookahead = 0;
+            }
         }
 
         // `length` is an upper bound on how much to sign, not a claim that the
@@ -3324,11 +3333,12 @@ void RegisterCoreHandlers() {
         // 32-bit code embeds absolute addresses as plain immediates; a value
         // that points into readable memory is taken for one.
         auto pr = Aob::BuildPattern(
-            buf.data(), buf.size(), stopAtTerminal,
+            buf.data(), length, stopAtTerminal,
             static_cast<std::uint32_t>(sizeof(void*) * 8),
             [](std::uintptr_t value) noexcept {
                 return Memory::IsReadable(reinterpret_cast<const void*>(value), 1);
-            });
+            },
+            lookahead);
 
         // Resolve containing module — needed for the AA script's
         // aobscanmodule(name, MODULE, AOB) form.
@@ -5325,7 +5335,9 @@ void RegisterCoreHandlers() {
                 };
             }
             return json{
-                {"error",       "mono_compile_method failed for: " + methodName},
+                {"error",       cm.reason.empty()
+                                    ? "method not found: " + methodName
+                                    : "method not compiled: " + methodName + " (" + cm.reason + ")"},
                 {"ambiguous",   false},
                 {"match_count", cm.matchCount},
             };
@@ -5356,12 +5368,13 @@ void RegisterCoreHandlers() {
         if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
         Mono::MonoVTable* vtable = nullptr;
+        std::string vtableError;
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vtable = Mono::ClassVTable(k);
+            vtable = Mono::ClassVTable(k, &vtableError);
         }
-        if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+        if (vtable == nullptr) return json{{"error", vtableError}};
 
         std::size_t limit = 256;
         if (args.contains("limit") && args["limit"].is_number_unsigned()) {
@@ -5523,12 +5536,13 @@ void RegisterCoreHandlers() {
         if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
         Mono::MonoVTable* vtable = nullptr;
+        std::string vtableError;
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vtable = Mono::ClassVTable(k);
+            vtable = Mono::ClassVTable(k, &vtableError);
         }
-        if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+        if (vtable == nullptr) return json{{"error", vtableError}};
 
         std::size_t limit = 256;
         if (args.contains("limit") && args["limit"].is_number_unsigned()) {
@@ -5766,12 +5780,13 @@ void RegisterCoreHandlers() {
             if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
             Mono::MonoVTable* vtable = nullptr;
+            std::string vtableError;
             {
                 Mono::ThreadAttachGuard guard(domain);
                 if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-                vtable = Mono::ClassVTable(k);
+                vtable = Mono::ClassVTable(k, &vtableError);
             }
-            if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+            if (vtable == nullptr) return json{{"error", vtableError}};
 
             // Enumerate live instances (cap at limit * 4 — most fields won't
             // match, but we don't want to scan more than necessary).
@@ -6624,12 +6639,13 @@ void RegisterCoreHandlers() {
         if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
         Mono::MonoVTable* vt = nullptr;
+        std::string vtableError;
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vt = Mono::ClassVTable(k);
+            vt = Mono::ClassVTable(k, &vtableError);
         }
-        if (vt == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+        if (vt == nullptr) return json{{"error", vtableError}};
         return json{
             {"vtable", formatHex(reinterpret_cast<std::uintptr_t>(vt))},
         };
@@ -7511,8 +7527,9 @@ void RegisterCoreHandlers() {
     // findFieldReferences (IL2CPP). Dispatches on static vs instance:
     //   * STATIC → FindStaticFieldReferences: resolve static-storage address
     //     via il2cpp_class_get_static_data + offset, scan GameAssembly.dll's
-    //     .text for `mov/lea reg, [rip+disp32]` (+ chain/lazy-init fallbacks)
-    //     whose absolute target hits the field. confidence="exact".
+    //     .text for `mov/lea reg, [rip+disp32]` whose absolute target hits the
+    //     field (confidence="exact"), else follow the class pointer to it
+    //     (confidence="chain-exact").
     //   * INSTANCE → FindInstanceFieldReferences: decode the declaring
     //     class's own methods for `[gpReg + fieldOffset]` accesses (base !=
     //     rip/rsp/rbp). confidence="heuristic" (displacement match, no taint).
@@ -7590,7 +7607,8 @@ void RegisterCoreHandlers() {
         fieldInfo["isStatic"] = fieldIsStatic;
         // staticAddress is meaningful only for the static path — instance
         // fields have no single storage address (per-object on the GC heap).
-        if (fieldIsStatic) {
+        // A class not initialised yet has none either.
+        if (fieldIsStatic && fr.staticAddress != nullptr) {
             fieldInfo["staticAddress"] =
                 formatHex(reinterpret_cast<std::uintptr_t>(fr.staticAddress));
         }
@@ -7632,9 +7650,7 @@ void RegisterCoreHandlers() {
             {"scanned_methods", fr.scannedMethods},
             {"truncated",       fr.truncated},
         };
-        // Surface the structural-limit advisory when the scanner couldn't
-        // possibly see the references (runtime-heap static_fields). UI shows
-        // this prominently when matches=0.
+        // What a result without rows does and does not cover.
         if (!fr.note.empty()) response["note"] = fr.note;
         return response;
     });
@@ -7873,7 +7889,7 @@ void RegisterCoreHandlers() {
             if (s.tokenKind != 0) {
                 static const char* kKindNames[] = {
                     "Invalid", "TypeInfo", "Il2CppType",
-                    "MethodDef", "FieldInfo", "StringLiteral", "MethodRef"
+                    "MethodDef", "FieldInfo", "StringLiteral", "MethodRef", "FieldRva"
                 };
                 const char* kindName =
                     (s.tokenKind < (sizeof(kKindNames)/sizeof(kKindNames[0])))

@@ -12,6 +12,8 @@
 #include "ManagedLayout.h"
 #include "Memory.h"
 #include "MethodInvokeValidation.h"
+#include "MetadataUsageToken.h"
+#include "StaticXrefEmptyResult.h"
 #include "OpenGenericGuard.h"
 #include "OwnMemory.h"
 #include "PagedSweep.h"
@@ -352,10 +354,103 @@ void Test_BR5_OpenGenericGuard() {
     f.name = "Player";
     CHECK(!IsOpenGenericClass(f));
 
-    CHECK(IsOpenGenericMethod(ExportAnswer::Yes, false));
-    CHECK(!IsOpenGenericMethod(ExportAnswer::No, true));
-    CHECK(IsOpenGenericMethod(ExportAnswer::Unbound, true));
-    CHECK(!IsOpenGenericMethod(ExportAnswer::Unbound, false));
+    // The runtime's answer decides over the fallbacks, except for a definition.
+    const int cls = 0x12;
+    CHECK(IsOpenConstructedClass(ExportAnswer::Yes, false, kElementTypeUnknown, false));
+    CHECK(!IsOpenConstructedClass(ExportAnswer::No, false, kElementTypeUnknown, true));
+    CHECK(IsOpenConstructedClass(ExportAnswer::No, true, kElementTypeUnknown, false));
+    CHECK(IsOpenConstructedClass(ExportAnswer::Unbound, true, cls, false));
+    CHECK(IsOpenConstructedClass(ExportAnswer::Unbound, false, kElementTypeVar, false));
+    CHECK(IsOpenConstructedClass(ExportAnswer::Unbound, false, kElementTypeMVar, false));
+    CHECK(IsOpenConstructedClass(ExportAnswer::Unbound, false, kElementTypeGenericInst, true));
+    CHECK(!IsOpenConstructedClass(ExportAnswer::Unbound, false, kElementTypeGenericInst, false));
+    CHECK(!IsOpenConstructedClass(ExportAnswer::Unbound, false, cls, false));
+
+    // The runtime decides, then the method's metadata, then its bare parameters.
+    CHECK(IsOpenGenericMethod(ExportAnswer::Yes, ExportAnswer::No, false));
+    CHECK(!IsOpenGenericMethod(ExportAnswer::No, ExportAnswer::Yes, true));
+    CHECK(IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::Yes, false));
+    CHECK(!IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::No, true));
+    CHECK(IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::Unbound, true));
+    CHECK(!IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::Unbound, false));
+
+    // static IEnumerable<T> Empty<T>(): the parameter is nested in the return type.
+    const std::uint8_t empty[] = {0x07, 0x10, 0x01, 0x00, 0x15, 0x12};
+    CHECK(MethodSignatureIsGeneric(empty, sizeof(empty)) == ExportAnswer::Yes);
+    const std::uint8_t instanceGeneric[] = {0x04, 0x30, 0x01, 0x00, 0x01};
+    CHECK(MethodSignatureIsGeneric(instanceGeneric, sizeof(instanceGeneric)) == ExportAnswer::Yes);
+    const std::uint8_t instancePlain[] = {0x03, 0x20, 0x00, 0x01};
+    CHECK(MethodSignatureIsGeneric(instancePlain, sizeof(instancePlain)) == ExportAnswer::No);
+    // Two- and four-byte length prefixes; the second length byte is not the convention.
+    const std::uint8_t two[] = {0x80, 0x90, 0x00, 0x10};
+    CHECK(MethodSignatureIsGeneric(two, sizeof(two)) == ExportAnswer::No);
+    const std::uint8_t four[] = {0xC0, 0x00, 0x40, 0x00, 0x10};
+    CHECK(MethodSignatureIsGeneric(four, sizeof(four)) == ExportAnswer::Yes);
+    CHECK(sizeof(four) == kMethodSignaturePrefix);
+    // Too short to tell.
+    CHECK(MethodSignatureIsGeneric(four, 4) == ExportAnswer::Unbound);
+    CHECK(MethodSignatureIsGeneric(empty, 1) == ExportAnswer::Unbound);
+    CHECK(MethodSignatureIsGeneric(empty, 0) == ExportAnswer::Unbound);
+}
+
+// ------------------------------------------------------ metadata usage tokens
+
+void Test_MetadataUsageTokens() {
+    using namespace Discrete::IL2CPP;
+    static_assert(EncodeTypeInfoToken(0) == 0x20000001u);
+    static_assert(EncodeTypeInfoToken(0x3E6B) == 0x20007CD7u);
+    static_assert(EncodeTypeInfoToken(kUsageTokenMaxIndex) == 0x3FFFFFFFu);
+
+    const UsageToken t = DecodeUsageToken(0x20007CD7u);
+    CHECK(t.kind == kUsageKindTypeInfo && t.index == 0x3E6Bu);
+    CHECK(DecodeUsageToken(0xA0000007u).kind == 5 && DecodeUsageToken(0xA0000007u).index == 3);
+    CHECK(DecodeUsageToken(0xE0000003u).kind == 7);
+
+    CHECK(DecodeUsageToken(0).kind == 0);                        // an empty slot
+    CHECK(DecodeUsageToken(0x20007CD6u).kind == 0);              // low bit clear: initialised
+    CHECK(DecodeUsageToken(0x00000003u).kind == 0);              // no kind
+    CHECK(DecodeUsageToken(0x0000000120007CD7ull).kind == 0);    // a 64-bit value
+    CHECK(DecodeUsageToken(0x000001F27FA1C320ull).kind == 0);    // a heap pointer
+}
+
+// ------------------------------------------------------- empty static xref
+
+void Test_EmptyStaticXref() {
+    using namespace Discrete::IL2CPP;
+    const auto verdict = [](auto edit) {
+        EmptyXrefFacts f;
+        f.hasStorage = f.chainRan = f.classHasTokens = true;
+        f.metadataVersion = 31;
+        edit(f);
+        return ClassifyEmptyStaticXref(f);
+    };
+    using F = EmptyXrefFacts;
+    CHECK(verdict([](F&) {}) == EmptyXref::AllCodeScanned);
+    CHECK(verdict([](F& f) { f.hasStorage = false; }) == EmptyXref::AllCodeScanned);
+
+    // Accesses of the other kind: the empty list is right, whatever else is true.
+    CHECK(verdict([](F& f) { f.foundOtherKind = true; }) == EmptyXref::Answered);
+    CHECK(verdict([](F& f) { f.foundOtherKind = true; f.hasStorage = false; f.metadataVersion = 24; }) == EmptyXref::Answered);
+    CHECK(verdict([](F& f) { f.storageInModule = true; f.chainRan = false; }) == EmptyXref::Answered);
+
+    // Before v27 a slot is empty until its code runs.
+    CHECK(verdict([](F& f) { f.metadataVersion = 24; }) == EmptyXref::OnlyRunCode);
+    CHECK(verdict([](F& f) { f.metadataVersion = 24; f.hasStorage = false; }) == EmptyXref::OnlyRunCode);
+    CHECK(verdict([](F& f) { f.classHasTokens = false; }) == EmptyXref::OnlyRunCode);
+
+    // Unreadable metadata file: a token in a slot answers the question instead.
+    CHECK(verdict([](F& f) { f.metadataVersion = 0; f.sawTokenSlot = true; }) == EmptyXref::AllCodeScanned);
+    CHECK(verdict([](F& f) { f.metadataVersion = 0; }) == EmptyXref::CoverageUnknown);
+
+    CHECK(verdict([](F& f) { f.chainRan = false; f.hasStorage = false; }) == EmptyXref::NotReady);
+    CHECK(verdict([](F& f) { f.chainRan = false; }) == EmptyXref::LayoutUnknown);
+    CHECK(verdict([](F& f) { f.openGeneric = true; f.hasStorage = false; }) == EmptyXref::OpenGeneric);
+
+    for (const auto e : {EmptyXref::Answered, EmptyXref::NotReady, EmptyXref::OpenGeneric, EmptyXref::LayoutUnknown,
+                         EmptyXref::AllCodeScanned, EmptyXref::OnlyRunCode, EmptyXref::CoverageUnknown}) {
+        CHECK((EmptyXrefText(e)[0] == '\0') == (e == EmptyXref::Answered));
+        CHECK(IsError(e) == (e == EmptyXref::NotReady || e == EmptyXref::OpenGeneric));
+    }
 }
 
 // ------------------------------------------------------- runtime-fault gate
@@ -1011,6 +1106,8 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR3_ThreadStaticReread();
     Test_BR4_BR7_DynamicKlassMemo();
     Test_BR5_OpenGenericGuard();
+    Test_MetadataUsageTokens();
+    Test_EmptyStaticXref();
     Test_BR6_RuntimeFaultGateOverHandlerTable();
     Test_BR8_NullableAndPointerRoutes();
     Test_BR10_PagedSweep();

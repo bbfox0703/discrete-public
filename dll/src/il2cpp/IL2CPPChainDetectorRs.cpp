@@ -71,7 +71,7 @@ std::vector<ChainMatch> DetectFieldAccessChains(
     void* gaBase = ModuleHelper::GetModuleBase(MagicStrings::ModuleIL2CPP);
     if (gaBase == nullptr) return result;
 
-    // Only the slot addresses cross the boundary (sectionVa is debug-only).
+    // The detector needs the slot addresses alone.
     std::vector<std::uintptr_t> slots;
     slots.reserve(classPointerSlots.size());
     for (const auto& s : classPointerSlots) slots.push_back(s.address);

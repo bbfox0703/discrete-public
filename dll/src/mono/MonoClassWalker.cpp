@@ -11,6 +11,7 @@
 #include "../shared/SehFilter.h"
 #include "MonoDomain.h"
 #include "MonoGenericGuard.h"
+#include "MonoMethodCompiler.h"
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
@@ -169,12 +170,6 @@ MonoVTable* SehVTable(fn_class_vtable fn, MonoDomain* d, MonoClass* k) {
 void* SehStaticData(fn_vtable_get_static_data fn, MonoVTable* v) {
     __try { return fn(v); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
-void* SehCompile(fn_compile_method fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
-        RuntimeHealth::MarkRuntimeFault("mono_compile_method", GetExceptionCode());
-        return nullptr;
-    }
-}
 MonoImage* SehClassImageProbe(fn_class_get_image fn, MonoClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
@@ -224,6 +219,14 @@ bool KlassLooksValid_Attached(MonoClass* klass) {
         if (!SehNameLooksSane(SehImageNameProbe(r.image_get_name, img))) return false;
     }
     return true;
+}
+
+// The way to mono_class_vtable: it aborts the process on a class with an open type
+// parameter. The caller holds a ThreadAttachGuard.
+MonoVTable* CreateVTable_Attached(MonoDomain* domain, MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (r.class_vtable == nullptr || IsOpenConstructedClass(klass)) return nullptr;
+    return SehVTable(r.class_vtable, domain, klass);
 }
 
 // Assembly of a class. The caller holds a ThreadAttachGuard.
@@ -484,7 +487,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     // scan hits thousands of never-set-up classes, each one a roll of the dice, so
     // bulk scanners pass false.
     if (forceSetup && result.info.fields.empty() && r.class_vtable != nullptr) {
-        if (SehVTable(r.class_vtable, domain, klass) != nullptr) {
+        if (CreateVTable_Attached(domain, klass) != nullptr) {
             collectFields();
         }
     }
@@ -541,11 +544,17 @@ bool ClassIsValueType(MonoClass* klass) {
            SehClassIsValueType(r.class_is_valuetype, klass) != 0;
 }
 
-MonoVTable* ClassVTable(MonoClass* klass) {
-    const auto& r = GetResolver();
+MonoVTable* ClassVTable(MonoClass* klass, std::string* error) {
     MonoDomain* domain = GetRootDomain();
-    if (klass == nullptr || domain == nullptr || r.class_vtable == nullptr) return nullptr;
-    return SehVTable(r.class_vtable, domain, klass);
+    if (klass == nullptr || domain == nullptr) return nullptr;
+    MonoVTable* vt = CreateVTable_Attached(domain, klass);
+    if (vt == nullptr && error != nullptr) {
+        *error = IsOpenConstructedClass(klass)
+            ? "open generic class: it has no vtable and no instances of its own until its type "
+              "parameters are filled in"
+            : "mono_class_vtable returned null";
+    }
+    return vt;
 }
 
 bool ProbeKlassValid(MonoClass* klass) {
@@ -601,7 +610,7 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
             return facts;
         },
         [&]() {
-            vt = SehVTable(r.class_vtable, domain, klass);
+            vt = CreateVTable_Attached(domain, klass);
             return vt != nullptr;
         });
     out.flags  = storage.facts.flags;
@@ -613,9 +622,9 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
         return out;
     }
     if (vt == nullptr) {
-        out.reason = "vtable_null";
+        out.reason = IsOpenConstructedClass(klass) ? "open_generic" : "vtable_null";
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
-            "ResolveStaticFieldAddress: mono_class_vtable returned null");
+            "ResolveStaticFieldAddress: no vtable (" + out.reason + ")");
         return out;
     }
     void* base = SehStaticData(r.vtable_get_static_data, vt);
@@ -649,7 +658,7 @@ void* ResolveStaticBaseAddress(MonoClass* klass) {
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) return nullptr;
 
-    MonoVTable* vt = SehVTable(r.class_vtable, domain, klass);
+    MonoVTable* vt = CreateVTable_Attached(domain, klass);
     if (vt == nullptr) return nullptr;
     return SehStaticData(r.vtable_get_static_data, vt);
 }
@@ -659,16 +668,25 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
     if (klass == nullptr || methodName.empty()) return out;
 
     const auto& r = GetResolver();
-    if (!r.resolved || r.class_get_methods == nullptr || r.compile_method == nullptr) return out;
+    if (!r.resolved || r.class_get_methods == nullptr || r.compile_method == nullptr) {
+        out.reason = "mono runtime not resolved";
+        return out;
+    }
 
     MonoDomain* domain = GetRootDomain();
-    if (domain == nullptr) return out;
+    if (domain == nullptr) {
+        out.reason = "no mono root domain";
+        return out;
+    }
 
     ThreadAttachGuard guard(domain);
-    if (!guard.Attached()) return out;
+    if (!guard.Attached()) {
+        out.reason = "mono_thread_attach failed";
+        return out;
+    }
 
     // Scan all overloads first so an ambiguous lookup is detected BEFORE
-    // mono_compile_method, which has side effects.
+    // compiling, which has side effects.
     MonoMethod* match = nullptr;
     std::size_t matchCount = 0;
     void* iter = nullptr;
@@ -680,6 +698,11 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
             if (match == nullptr) match = m;
             ++matchCount;
         }
+    }
+    // A fault ends the enumeration the way the last method does.
+    if (RuntimeHealth::HasFaulted()) {
+        out.reason = RuntimeHealth::FormatReason();
+        return out;
     }
     out.matchCount = matchCount;
     out.ambiguous  = (matchCount > 1u);
@@ -694,19 +717,14 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
         return out;
     }
 
-    if (IsOpenGenericClass(klass) || IsOpenGenericMethod(match)) {
+    CompileOutcome compiled = CompileMethod_Attached(klass, match);
+    if (compiled.address == nullptr) {
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
-            "CompileMethodByName: skipped open generic method '" + methodName + "'");
+            "CompileMethodByName: no code for '" + methodName + "': " + compiled.reason);
+        out.reason = std::move(compiled.reason);
         return out;
     }
-
-    void* p = SehCompile(r.compile_method, match);
-    if (p == nullptr) {
-        Discrete::Log::Write(MagicStrings::LogCategoryWalk,
-            "CompileMethodByName: mono_compile_method returned null / faulted");
-        return out;
-    }
-    out.address = p;
+    out.address = compiled.address;
     out.ok = true;
     return out;
 }

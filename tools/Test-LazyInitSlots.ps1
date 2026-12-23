@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
-    Sample lazy-init slots to inspect the
-    IL2CPP MetadataInitializerEntry layout.
+    Sample IL2CPP lazy-init slots: what each holds now, and the token it held
+    before its code ran.
 
 .DESCRIPTION
     `IL2CPPLazyInitSlotScanner` finds every
@@ -9,23 +9,15 @@
     GameAssembly.dll's `.text`. The slot at SLOT_ADDR ends up holding
     an Il2CppClass* after `il2cpp_codegen_initialize_method` runs.
 
-    Reading the slot's current value maps slot → class only for slots that
-    are already populated. Mapping a never-executed lambda's slot STATICALLY
-    needs the layout of the metadata-initializer entry
-    that the runtime function reads when called via this pattern.
+    From metadata v27 on, a slot whose code has not run holds a token,
+    kind << 29 | index << 1 | 1; for kind 1 (TypeInfo) the index points into
+    Il2CppMetadataRegistration.types[]. Before v27 such a slot is null.
 
     This script asks the DLL for a sample of N slots and dumps:
       * Slot address + leaIP + callIP + callTarget
-      * Current value at the slot (null = never inited; non-null = class ptr)
+      * Current value at the slot (null, a token, or a pointer)
       * 64 bytes of raw context (16 before + 48 starting at the slot)
-      * If the slot's current value is a valid class pointer, the class name
-
-    Useful sample strategy:
-      * `-OnlyNonZero` to focus on slots that have been populated —
-        we can verify the +0 offset really IS Il2CppClass*.
-      * Then run without `-OnlyNonZero` to see what nulls look like —
-        if `[slot+8]` or `[slot+16]` carries a small uint32 even when
-        slot is null, that's likely typeIndex.
+      * The token the slot held when the DLL first saw it, if it held one
 
 .EXAMPLE
     .\tools\Test-LazyInitSlots.ps1 -OnlyNonZero -Limit 8
@@ -135,13 +127,11 @@ try {
     }
 
     Write-Host '==[ NOTES ]==' -ForegroundColor Green
-    Write-Host '- ">>" marks the slot itself (offset 0 of the candidate metadata-initializer entry).'
+    Write-Host '- ">>" marks the slot itself (offset 0).'
     Write-Host '- valueLocation: "heap" = currentValue points outside GameAssembly.dll (likely Il2CppClass*).'
     Write-Host '                "in-module" = points into the module (likely a string literal / metadata constant — NOT a class).'
-    Write-Host '                "non-pointer-like" = small integer or misaligned (probably not even a pointer).'
+    Write-Host '                "non-pointer-like" = usually a token: see the token line.'
     Write-Host '- Focus on "heap" entries: those are most likely real lazy-init class-pointer cache slots.'
-    Write-Host '- Look at +0x8 / +0x10 / +0x18 (qwords after the slot): if any field is a small uint32 that varies'
-    Write-Host '  between slots and stays < 100_000, that is likely a typeIndex into Il2CppMetadataRegistration->types[].'
 }
 finally {
     $client.Close()

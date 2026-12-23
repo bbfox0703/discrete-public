@@ -7,6 +7,10 @@
 //! "conservative wildcarding": on any opcode the decoder does not recognise it
 //! stops, and the rest of the window stays literal.
 //!
+//! The window is a byte count, so it usually ends inside an instruction. The
+//! operand bytes of that instruction that are in the window are wildcarded like
+//! any other; the decoder looks past the window to find them.
+//!
 //! The ISA mode is an argument, never the pointer width of the build, so an
 //! x86_64 and an i686 build give the same result for the same mode:
 //!
@@ -552,6 +556,7 @@ pub struct PatternResult {
     pub wildcard_mask: Vec<bool>,
     /// Bytes the pattern covers (trimmed at a terminal instruction).
     pub length: usize,
+    /// Instructions that lie wholly inside the pattern.
     pub instruction_count: usize,
     /// CALL/JMP/Jcc relative immediates wildcarded.
     pub rel_branch_count: usize,
@@ -563,7 +568,7 @@ pub struct PatternResult {
     /// absolute address (32-bit mode).
     pub addr_candidates: Vec<usize>,
     pub decoder_bailed: bool,
-    /// Byte offset of the instruction the decoder gave up on (when bailed).
+    /// Byte offset of the instruction with the unknown opcode (when bailed).
     pub bailed_at: usize,
     pub stopped_at_terminal: bool,
     /// The input length.
@@ -572,18 +577,23 @@ pub struct PatternResult {
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
+/// More bytes than any instruction the decoder accepts: five prefixes, REX, a
+/// three-byte opcode, ModRM, SIB, a disp32 and the widest immediate.
+const DECODE_WINDOW: usize = 24;
+
 /// Builds the AOB pattern for `bytes` in 64-bit mode.
 pub fn build_pattern(bytes: &[u8], stop_at_terminal: bool) -> PatternResult {
-    build_pattern_for_mode(bytes, stop_at_terminal, 64)
+    build_pattern_for_mode(bytes, bytes.len(), stop_at_terminal, 64)
 }
 
-/// Builds the AOB pattern for `bytes` in either 32-bit (`bitness == 32`) or
-/// 64-bit (`bitness == 64`) ISA mode. With `stop_at_terminal`, the
-/// pattern ends at the first RET / RETF / IRET / unconditional JMP (incl.
-/// `FF /4`, `FF /5`) that is followed by more bytes.
-pub fn build_pattern_for_mode(bytes: &[u8], stop_at_terminal: bool, bitness: u32) -> PatternResult {
+/// Builds the AOB pattern for `bytes[..len]` in either 32-bit (`bitness == 32`)
+/// or 64-bit (`bitness == 64`) ISA mode. `bytes[len..]` is what follows the
+/// window in memory, as much of it as the caller could read. With
+/// `stop_at_terminal`, the pattern ends at the first RET / RETF / IRET /
+/// unconditional JMP (incl. `FF /4`, `FF /5`) that is followed by more bytes.
+pub fn build_pattern_for_mode(bytes: &[u8], len: usize, stop_at_terminal: bool, bitness: u32) -> PatternResult {
     let is_64bit = bitness != 32;
-    let mut len = bytes.len();
+    let mut len = len.min(bytes.len());
     let mut r = PatternResult {
         length: len,
         requested_length: len,
@@ -593,7 +603,13 @@ pub fn build_pattern_for_mode(bytes: &[u8], stop_at_terminal: bool, bitness: u32
 
     let mut cursor = 0usize;
     while cursor < len {
-        let d = decode_one_mode(&bytes[cursor..len], is_64bit);
+        // Zeros stand in for bytes the caller could not read. They cannot move a
+        // field that begins before them: everything that decides where a field
+        // begins precedes it.
+        let mut insn = [0u8; DECODE_WINDOW];
+        let known = &bytes[cursor..bytes.len().min(cursor + DECODE_WINDOW)];
+        insn[..known.len()].copy_from_slice(known);
+        let d = decode_one_mode(&insn, is_64bit);
         if !d.valid || d.length == 0 {
             r.decoder_bailed = true;
             r.bailed_at = cursor;
@@ -601,26 +617,29 @@ pub fn build_pattern_for_mode(bytes: &[u8], stop_at_terminal: bool, bitness: u32
         }
         let field = |offset: i32, size: i32| {
             let start = cursor + offset.max(0) as usize;
-            start..(start + size.max(0) as usize).min(len)
+            start.min(len)..(start + size.max(0) as usize).min(len)
         };
+        let imm = field(d.imm_offset, d.imm_size);
+        let disp = field(d.disp_offset, d.disp_size);
+        // A field that lies wholly past the window is not in the pattern.
+        r.rel_branch_count += usize::from(d.rel_imm && !imm.is_empty());
+        r.rip_rel_count += usize::from(d.rel_disp && !disp.is_empty());
+        r.abs_addr_count += usize::from(d.abs_imm && !imm.is_empty()) + usize::from(d.abs_disp && !disp.is_empty());
+        // A displacement precedes the immediate, which keeps the list ascending.
+        // The host judges the whole value, so all four bytes must be known.
+        for (may_be_address, range) in [(d.addr_disp, &disp), (d.addr_imm, &imm)] {
+            if may_be_address && !range.is_empty() && range.start + 4 <= bytes.len() {
+                r.addr_candidates.push(range.start);
+            }
+        }
         if d.rel_imm || d.abs_imm {
-            r.wildcard_mask[field(d.imm_offset, d.imm_size)].fill(true);
+            r.wildcard_mask[imm].fill(true);
         }
         if d.rel_disp || d.abs_disp {
-            r.wildcard_mask[field(d.disp_offset, d.disp_size)].fill(true);
-        }
-        r.rel_branch_count += usize::from(d.rel_imm);
-        r.rip_rel_count += usize::from(d.rel_disp);
-        r.abs_addr_count += usize::from(d.abs_imm) + usize::from(d.abs_disp);
-        // A displacement precedes the immediate, which keeps the list ascending.
-        if d.addr_disp {
-            r.addr_candidates.push(field(d.disp_offset, d.disp_size).start);
-        }
-        if d.addr_imm {
-            r.addr_candidates.push(field(d.imm_offset, d.imm_size).start);
+            r.wildcard_mask[disp].fill(true);
         }
         cursor += d.length as usize;
-        r.instruction_count += 1;
+        r.instruction_count += usize::from(cursor <= len);
 
         // Checked after this instruction's wildcards are applied, so a
         // terminal `E9 rel32` still gets its target wildcarded.
@@ -669,11 +688,11 @@ pub struct DcAobResult {
     pub stopped_at_terminal: u8,
 }
 
-/// Upper bound on `addr_candidates` for a `len`-byte window: the shortest
-/// instruction with a 4-byte operand is 5 bytes, and the only form with two
-/// (`C7 /0` with a disp32) is 10.
-const fn max_addr_candidates(len: usize) -> usize {
-    len / 5
+/// Upper bound on `addr_candidates` when `avail` bytes are known: every candidate
+/// lies wholly inside them, the shortest instruction with a 4-byte operand is 5
+/// bytes, and the only form with two (`C7 /0` with a disp32) is 10.
+const fn max_addr_candidates(avail: usize) -> usize {
+    avail / 5
 }
 
 /// FFI body shared by the `dc_aob_build_pattern*` entry points.
@@ -686,6 +705,7 @@ unsafe fn build_pattern_ffi_impl(
     name: &'static str,
     bytes: *const u8,
     len: usize,
+    avail: usize,
     stop_at_terminal: i32,
     bitness: u32,
     pattern_out: *mut c_char,
@@ -703,7 +723,7 @@ unsafe fn build_pattern_ffi_impl(
         // SAFETY: `out` is non-null and writable per the contract.
         unsafe { out.write(DcAobResult::default()) };
 
-        if bitness != 32 && bitness != 64 {
+        if (bitness != 32 && bitness != 64) || avail < len {
             return 0;
         }
 
@@ -713,26 +733,26 @@ unsafe fn build_pattern_ffi_impl(
         if pattern_cap < need || mask_cap < len {
             return 0;
         }
-        if len > 0 && (bytes.is_null() || pattern_out.is_null() || mask_out.is_null()) {
+        if (avail > 0 && bytes.is_null()) || (len > 0 && (pattern_out.is_null() || mask_out.is_null())) {
             return 0;
         }
-        let need_candidates = if bitness == 32 { max_addr_candidates(len) } else { 0 };
+        let need_candidates = if bitness == 32 { max_addr_candidates(avail) } else { 0 };
         if candidates_cap < need_candidates || (need_candidates > 0 && candidates_out.is_null()) {
             return 0;
         }
-        // `slice::from_raw_parts` requires len <= isize::MAX; no real buffer
+        // `slice::from_raw_parts` requires avail <= isize::MAX; no real buffer
         // is that large anyway.
-        if len > isize::MAX as usize {
+        if avail > isize::MAX as usize {
             return 0;
         }
-        let input: &[u8] = if len == 0 {
+        let input: &[u8] = if avail == 0 {
             &[]
         } else {
-            // SAFETY: non-null, `len` readable bytes per the contract.
-            unsafe { std::slice::from_raw_parts(bytes, len) }
+            // SAFETY: non-null, `avail` readable bytes per the contract.
+            unsafe { std::slice::from_raw_parts(bytes, avail) }
         };
 
-        let r = build_pattern_for_mode(input, stop_at_terminal != 0, bitness);
+        let r = build_pattern_for_mode(input, len, stop_at_terminal != 0, bitness);
 
         // pattern.len() <= 3*length - 1 <= pattern_cap; length <= len <= mask_cap.
         let pat = r.pattern.as_bytes();
@@ -799,7 +819,7 @@ pub unsafe extern "C" fn dc_aob_build_pattern(
     unsafe {
         build_pattern_ffi_impl(
             "dc_aob_build_pattern",
-            bytes, len, stop_at_terminal, 64,
+            bytes, len, len, stop_at_terminal, 64,
             pattern_out, pattern_cap, mask_out, mask_cap,
             std::ptr::null_mut(), 0, out,
         )
@@ -808,22 +828,27 @@ pub unsafe extern "C" fn dc_aob_build_pattern(
 
 /// `int32_t dc_aob_build_pattern_mode(...)` — see `include/discrete_core.h`.
 ///
-/// Same as [`dc_aob_build_pattern`] with an explicit ISA mode (`bitness`: 32 or 64).
-/// Any other `bitness` value zeroes `*out` and returns 0.
+/// Same as [`dc_aob_build_pattern`] with an explicit ISA mode (`bitness`: 32 or 64)
+/// and lookahead: the pattern covers `bytes[0..len)`, and `bytes[len..avail)` is
+/// what follows it. Any other `bitness`, or `avail < len`, zeroes `*out` and
+/// returns 0.
 ///
 /// In 32-bit mode `candidates_out` receives the ascending byte offsets of the
 /// 4-byte operands left literal that may hold an absolute address
-/// (`addr_candidate_count` of them); it needs `len / 5` entries, which always
-/// holds the full list, and a smaller capacity returns 0. In 64-bit mode there
-/// are none, and it may be NULL with capacity 0.
+/// (`addr_candidate_count` of them); it needs `avail / 5` entries, which always
+/// holds the full list, and a smaller capacity returns 0. A candidate begins
+/// before `len` and ends at or before `avail`. In 64-bit mode there are none, and
+/// it may be NULL with capacity 0.
 ///
 /// # Safety
-/// Same pointer and length requirements as [`dc_aob_build_pattern`];
-/// `candidates_out` must point to `candidates_cap` writable `size_t`.
+/// Same pointer and length requirements as [`dc_aob_build_pattern`], with `avail`
+/// readable bytes; `candidates_out` must point to `candidates_cap` writable
+/// `size_t`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dc_aob_build_pattern_mode(
     bytes: *const u8,
     len: usize,
+    avail: usize,
     stop_at_terminal: i32,
     bitness: u32,
     pattern_out: *mut c_char,
@@ -838,7 +863,7 @@ pub unsafe extern "C" fn dc_aob_build_pattern_mode(
     unsafe {
         build_pattern_ffi_impl(
             "dc_aob_build_pattern_mode",
-            bytes, len, stop_at_terminal, bitness,
+            bytes, len, avail, stop_at_terminal, bitness,
             pattern_out, pattern_cap, mask_out, mask_cap,
             candidates_out, candidates_cap, out,
         )
@@ -1218,11 +1243,9 @@ mod tests {
     #[test]
     fn unknown_opcodes_bail() {
         for op in [
-            0x60u8, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x6C, 0x6D, 0x6E, 0x6F, 0x82, 0xC4, 0xC5, 0xCE, 0xD4,
+            0x60u8, 0x61, 0x62, 0x63, 0x6C, 0x6D, 0x6E, 0x6F, 0x82, 0xC4, 0xC5, 0xCE, 0xD4,
             0xD5, 0xD6, 0xEA,
         ] {
-            // 0x64..0x67 are prefixes; alone (with nothing after) they bail
-            // on "ran out of bytes".
             let r = build_pattern(&[op], true);
             assert!(r.decoder_bailed, "{op:02X}");
             assert_eq!(r.pattern, format!("{op:02X}"));
@@ -1239,31 +1262,80 @@ mod tests {
         assert!(!r.stopped_at_terminal);
     }
 
+    /// `window` followed by `rest`, with the pattern over `window` alone.
+    fn cut(window: &str, rest: &str, bitness: u32) -> PatternResult {
+        let mut b = hx(window);
+        let len = b.len();
+        b.extend(hx(rest));
+        let r = build_pattern_for_mode(&b, len, true, bitness);
+        assert_eq!((r.length, r.requested_length), (len, len), "{window} | {rest}");
+        r
+    }
+
     #[test]
-    fn truncated_instructions_bail() {
-        for insn in [
-            "48",             // REX only
-            "66",             // prefix only
-            "0F",             // escape only
-            "0F 38",          // three-byte escape without third byte
-            "48 8B",          // missing ModRM
-            "48 8B 04",       // missing SIB
-            "48 8B 05 01 02", // short disp32
-            "48 8B 40",       // short disp8
-            "E8 01 02 03",    // short rel32
-            "48 B8 01 02 03 04 05 06 07", // short imm64
-            "F7 C1 01 02 03", // short group-3 imm32
-            "C8 01 02",       // short ENTER
+    fn an_instruction_cut_by_the_window_keeps_its_fields() {
+        for (window, rest, expect) in [
+            ("48", "8B C1", "48"),                     // REX only
+            ("66", "90", "66"),                        // prefix only
+            ("0F", "84 01 02 03 04", "0F"),            // escape only
+            ("0F 84", "01 02 03 04", "0F 84"),         // no operand byte yet
+            ("0F 38", "00 C1", "0F 38"),               // three-byte escape
+            ("48 8B", "05 01 02 03 04", "48 8B"),      // missing ModRM
+            ("48 8B 04", "25 01 02 03 04", "48 8B 04"), // missing SIB
+            ("48 8B 05 01 02", "03 04", "48 8B 05 ?? ??"), // RIP disp32
+            ("48 8B 40", "10", "48 8B 40"),
+            ("48 8B 80 01", "02 03 04", "48 8B 80 01"), // a field offset
+            ("E8 01 02 03", "04", "E8 ?? ?? ??"),
+            ("E8 01", "02 03 04", "E8 ??"),
+            ("0F 84 01", "02 03 04", "0F 84 ??"),
+            ("48 B8 01 02 03 04 05 06 07", "08", "48 B8 01 02 03 04 05 06 07"),
+            ("F7 C1 01 02 03", "04", "F7 C1 01 02 03"),
+            ("C6 05 01 02 03 04", "05", "C6 05 ?? ?? ?? ??"), // disp whole, imm cut off
         ] {
-            let mut b = hx("90");
-            b.extend(hx(insn));
-            let r = build_pattern(&b, true);
-            assert!(r.decoder_bailed, "{insn}");
-            assert_eq!(r.bailed_at, 1, "{insn}");
-            assert_eq!(r.instruction_count, 1, "{insn}");
-            assert_eq!(r.length, b.len());
-            assert!(r.wildcard_mask.iter().all(|&w| !w), "{insn}");
+            // The bytes past the window, some of them, or none: the same answer.
+            for known in [rest, &rest[..2], ""] {
+                let r = cut(&format!("90 {window}"), known, 64);
+                assert_eq!(r.pattern, format!("90 {expect}"), "{window} | {known}");
+                assert!(!r.decoder_bailed && !r.stopped_at_terminal, "{window} | {known}");
+                assert_eq!(r.instruction_count, 1, "{window} | {known}");
+                let fields = usize::from(expect.contains('?'));
+                assert_eq!(r.rel_branch_count + r.rip_rel_count, fields, "{window} | {known}");
+            }
         }
+        // A terminal cut by the window ends nothing.
+        assert_eq!(cut("90 E9 01 02", "03 04", 64).pattern, "90 E9 ?? ??");
+        // An opcode the decoder does not know is still a bail.
+        let r = cut("90 C5", "F8 10 00", 64);
+        assert_eq!((r.pattern.as_str(), r.decoder_bailed, r.bailed_at), ("90 C5", true, 1));
+    }
+
+    #[test]
+    fn the_bytes_past_the_window_change_nothing_else() {
+        // Every window of a prologue agrees with the whole on the bytes they share.
+        let code = hx("48 83 EC 28 80 3D 01 02 03 04 00 75 13 48 8B 0D 05 06 07 08 E8 09 0A 0B 0C C6 05 0D 0E 0F 10 01 48 83 C4 28 C3");
+        let whole = build_pattern(&code, true);
+        for len in 0..=code.len() {
+            for avail in len..=code.len() {
+                let r = build_pattern_for_mode(&code[..avail], len, true, 64);
+                assert_eq!(r.wildcard_mask, whole.wildcard_mask[..len], "{len} of {avail}");
+                assert!(!r.decoder_bailed);
+            }
+        }
+    }
+
+    #[test]
+    fn x86_mode_cut_operands() {
+        // Absolute operands are wildcarded; a possible address is reported when
+        // all four of its bytes are known, and not judged on part of its value.
+        let r = cut("90 A1 01 02", "03 04", 32);
+        assert_eq!((r.pattern.as_str(), r.abs_addr_count), ("90 A1 ?? ??", 1));
+        let r = cut("90 68 01", "02 03 04", 32);
+        assert_eq!((r.pattern.as_str(), r.addr_candidates.as_slice()), ("90 68 01", &[2usize][..]));
+        assert!(cut("90 68 01", "02 03", 32).addr_candidates.is_empty());
+        assert!(cut("90 68", "01 02 03 04", 32).addr_candidates.is_empty());
+        // mov dword ptr [eax + disp32], imm32 with the window ending in the disp32.
+        let r = cut("C7 80 01 02", "03 04 05 06 07 08", 32);
+        assert_eq!(r.addr_candidates, [2]);
     }
 
     #[test]
@@ -1275,7 +1347,7 @@ mod tests {
     #[test]
     fn pattern_format() {
         let r = build_pattern(&[0x0A, 0xFF, 0x00], false);
-        // 0A FF is OR r8, r/m8 with ModRM FF; 00 then bails (needs ModRM).
+        // 0A FF is OR r8, r/m8 with ModRM FF; 00 is an ADD without its ModRM.
         assert_eq!(r.pattern, "0A FF 00");
         assert!(!r.pattern.ends_with(' '));
     }
@@ -1417,13 +1489,13 @@ mod tests {
         // `inc eax; dec eax; call rel32; ret` — in 64-bit mode `40 48` bails
         // as a second REX byte; in 32-bit mode both are valid 1-byte opcodes.
         let b = hx("40 48 E8 11 22 33 44 C3");
-        let r32 = build_pattern_for_mode(&b, true, 32);
+        let r32 = build_pattern_for_mode(&b, b.len(), true, 32);
         assert!(!r32.decoder_bailed, "{r32:?}");
         assert_eq!(r32.instruction_count, 4);
         assert_eq!(r32.rel_branch_count, 1);
         assert_eq!(r32.pattern, "40 48 E8 ?? ?? ?? ?? C3");
 
-        let r64 = build_pattern_for_mode(&b, true, 64);
+        let r64 = build_pattern_for_mode(&b, b.len(), true, 64);
         assert!(r64.decoder_bailed);
         assert_eq!(r64.bailed_at, 0);
     }
@@ -1434,7 +1506,7 @@ mod tests {
         // In 64-bit mode `A1` eats 8 bytes and corrupts the next instruction.
         // Note 0x66 + A1 changes data width (AX), NOT the 4-byte moffs32 width.
         let b = hx("A1 78 56 34 12 A3 00 10 20 30 66 A1 44 33 22 11 C3");
-        let r = build_pattern_for_mode(&b, true, 32);
+        let r = build_pattern_for_mode(&b, b.len(), true, 32);
         assert!(!r.decoder_bailed, "{r:?}");
         assert_eq!(r.instruction_count, 4);
         assert_eq!((r.rip_rel_count, r.abs_addr_count), (0, 3));
@@ -1446,7 +1518,7 @@ mod tests {
     fn x86_mode_modrm_disp32_and_sib_base5_wildcarded() {
         // `mov eax, [0x12345678]; jmp dword ptr [eax*4 + 0x40302010]`
         let b = hx("8B 05 78 56 34 12 FF 24 85 10 20 30 40 90 90");
-        let r = build_pattern_for_mode(&b, true, 32);
+        let r = build_pattern_for_mode(&b, b.len(), true, 32);
         assert!(!r.decoder_bailed, "{r:?}");
         assert!(r.stopped_at_terminal);
         assert_eq!(r.instruction_count, 2);
@@ -1459,7 +1531,7 @@ mod tests {
         // Typical 32-bit Mono JIT prologue with `inc eax`, `mov eax, [static]`,
         // `call rel32`, `ret`, followed by trailing padding.
         let b = hx("55 8B EC 53 56 57 83 EC 18 40 A1 10 20 30 40 E8 01 02 03 04 C3 90 90");
-        let r = build_pattern_for_mode(&b, true, 32);
+        let r = build_pattern_for_mode(&b, b.len(), true, 32);
         assert!(!r.decoder_bailed, "{r:?}");
         assert!(r.stopped_at_terminal);
         assert_eq!(r.length, 21);
@@ -1473,7 +1545,7 @@ mod tests {
 
         // PUSHAD (0x60), Group-1 alias 0x82, POPAD (0x61), RET.
         let b2 = hx("60 82 45 08 01 61 C3");
-        let r2 = build_pattern_for_mode(&b2, true, 32);
+        let r2 = build_pattern_for_mode(&b2, b2.len(), true, 32);
         assert!(!r2.decoder_bailed, "{r2:?}");
         assert_eq!(r2.instruction_count, 4);
     }
@@ -1484,6 +1556,7 @@ mod tests {
         let mut pat_buf = vec![0u8; input.len() * 3];
         let mut mask_buf = vec![0u8; input.len()];
         let mut cand_buf = vec![0usize; input.len() / 5];
+        let n = input.len();
         let mut out = DcAobResult::default();
 
         // Invalid bitness (16) -> returns 0 and zeroes *out.
@@ -1491,7 +1564,7 @@ mod tests {
         // SAFETY: buffers sized per contract.
         let rc_bad = unsafe {
             dc_aob_build_pattern_mode(
-                input.as_ptr(), input.len(), 1, 16,
+                input.as_ptr(), n, n, 1, 16,
                 pat_buf.as_mut_ptr().cast(), pat_buf.len(),
                 mask_buf.as_mut_ptr(), mask_buf.len(),
                 cand_buf.as_mut_ptr(), cand_buf.len(), &mut out,
@@ -1504,7 +1577,7 @@ mod tests {
         // SAFETY: buffers sized per contract.
         let rc32 = unsafe {
             dc_aob_build_pattern_mode(
-                input.as_ptr(), input.len(), 1, 32,
+                input.as_ptr(), n, n, 1, 32,
                 pat_buf.as_mut_ptr().cast(), pat_buf.len(),
                 mask_buf.as_mut_ptr(), mask_buf.len(),
                 cand_buf.as_mut_ptr(), cand_buf.len(), &mut out,
@@ -1523,14 +1596,14 @@ mod tests {
         // push imm32; call rel32: the imm32 stays literal, its position is
         // reported for the host to judge.
         let b = hx("55 8B EC 68 10 20 30 04 E8 01 02 03 04");
-        let r = build_pattern_for_mode(&b, true, 32);
+        let r = build_pattern_for_mode(&b, b.len(), true, 32);
         assert_eq!(r.pattern, "55 8B EC 68 10 20 30 04 E8 ?? ?? ?? ??");
         assert_eq!(r.addr_candidates, [4]);
 
         let candidates = |insn: &str| {
             let mut b = hx(insn);
             b.push(0x90);
-            let r = build_pattern_for_mode(&b, false, 32);
+            let r = build_pattern_for_mode(&b, b.len(), false, 32);
             assert!(!r.decoder_bailed, "{insn}");
             assert_eq!(r.instruction_count, 2, "{insn} did not end on a boundary");
             r.addr_candidates
@@ -1576,12 +1649,12 @@ mod tests {
         }
 
         // Nothing past the terminal, and nothing from a truncated operand.
-        let r = build_pattern_for_mode(&hx("C3 68 10 20 30 04"), true, 32);
+        let r = build_pattern_for_mode(&hx("C3 68 10 20 30 04"), 6, true, 32);
         assert!(r.addr_candidates.is_empty());
-        let r = build_pattern_for_mode(&hx("90 68 10 20 30"), true, 32);
-        assert!(r.decoder_bailed && r.addr_candidates.is_empty());
+        let r = build_pattern_for_mode(&hx("90 68 10 20 30"), 5, true, 32);
+        assert!(!r.decoder_bailed && r.addr_candidates.is_empty());
         // 64-bit mode reports none.
-        assert!(build_pattern_for_mode(&b, true, 64).addr_candidates.is_empty());
+        assert!(build_pattern_for_mode(&b, b.len(), true, 64).addr_candidates.is_empty());
     }
 
     #[test]
@@ -1592,27 +1665,37 @@ mod tests {
         let mut mask_buf = vec![0u8; input.len()];
         let mut cand_buf = vec![usize::MAX; max_addr_candidates(input.len()) + 1];
         let mut out = DcAobResult::default();
-        let mut call = |bitness: u32, cands: *mut usize, cap: usize, out: &mut DcAobResult| {
-            // SAFETY: buffers sized as passed.
+        let n = input.len();
+        let mut call = |len: usize, avail: usize, bitness: u32, cands: *mut usize, cap: usize, out: &mut DcAobResult| {
+            // SAFETY: buffers sized as passed; `avail` is at most the input.
             unsafe {
                 dc_aob_build_pattern_mode(
-                    input.as_ptr(), input.len(), 1, bitness,
+                    input.as_ptr(), len, avail, 1, bitness,
                     pat_buf.as_mut_ptr().cast(), pat_buf.len(),
                     mask_buf.as_mut_ptr(), mask_buf.len(),
                     cands, cap, out,
                 )
             }
         };
-        assert_eq!(call(32, cand_buf.as_mut_ptr(), 2, &mut out), 1);
+        assert_eq!(call(n, n, 32, cand_buf.as_mut_ptr(), 2, &mut out), 1);
         assert_eq!(out.addr_candidate_count, 2);
+        // A window that ends in the second operand reports it from the lookahead.
+        assert_eq!(call(7, n, 32, cand_buf.as_mut_ptr(), 2, &mut out), 1);
+        assert_eq!((out.length, out.requested_length, out.addr_candidate_count), (7, 7, 2));
+        assert_eq!(call(7, 7, 32, cand_buf.as_mut_ptr(), 1, &mut out), 1);
+        assert_eq!(out.addr_candidate_count, 1);
+        // Less known than the window is long is refused.
+        assert_eq!(call(n, n - 1, 32, cand_buf.as_mut_ptr(), 2, &mut out), 0);
+        assert_eq!(out, DcAobResult::default());
         // Too small or NULL is refused, with *out zeroed.
         out.length = 99;
         let mut small = [0usize; 1];
-        assert_eq!(call(32, small.as_mut_ptr(), 1, &mut out), 0);
+        assert_eq!(call(n, n, 32, small.as_mut_ptr(), 1, &mut out), 0);
+        assert_eq!(call(7, n, 32, small.as_mut_ptr(), 1, &mut out), 0);
         assert_eq!(out, DcAobResult::default());
-        assert_eq!(call(32, std::ptr::null_mut(), 2, &mut out), 0);
+        assert_eq!(call(n, n, 32, std::ptr::null_mut(), 2, &mut out), 0);
         // 64-bit mode needs no buffer.
-        assert_eq!(call(64, std::ptr::null_mut(), 0, &mut out), 1);
+        assert_eq!(call(n, n, 64, std::ptr::null_mut(), 0, &mut out), 1);
         assert_eq!(out.addr_candidate_count, 0);
         assert_eq!(cand_buf, [2, 6, usize::MAX]);
     }
@@ -1627,12 +1710,16 @@ mod tests {
                     buf.extend_from_slice(&[a as u8, b as u8, c, 0x11, 0x22, 0x33, 0x44, 0x55]);
                     for n in 0..=buf.len() {
                         for stop in [false, true] {
-                            let r = build_pattern_for_mode(&buf[..n], stop, 32);
+                            // With and without the bytes past the window.
+                            let known = &buf[..if (n + usize::from(c)) % 2 == 0 { n } else { buf.len() }];
+                            let r = build_pattern_for_mode(known, n, stop, 32);
                             assert!(r.length <= n);
-                            assert!(r.addr_candidates.len() <= max_addr_candidates(n));
+                            assert!(r.addr_candidates.len() <= max_addr_candidates(known.len()));
                             assert!(r.addr_candidates.is_sorted());
                             assert!(r.addr_candidates.iter().all(|&at| {
-                                at + 4 <= r.length && r.wildcard_mask[at..at + 4].iter().all(|&w| !w)
+                                at < r.length
+                                    && at + 4 <= known.len()
+                                    && r.wildcard_mask[at..r.length.min(at + 4)].iter().all(|&w| !w)
                             }));
                             assert_eq!(r.wildcard_mask.len(), r.length);
                             assert_eq!(r.requested_length, n);

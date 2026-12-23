@@ -9,7 +9,7 @@
 #include "../shared/SehFilter.h"
 #include "MonoClassWalker.h"
 #include "MonoDomain.h"
-#include "MonoGenericGuard.h"
+#include "MonoMethodCompiler.h"
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
@@ -61,12 +61,6 @@ MonoType* SehSigReturnType(fn_signature_get_return_type fn, MonoMethodSignature*
 }
 void SehMethodParamNames(fn_method_get_param_names fn, MonoMethod* m, const char** out) {
     __try { fn(m, out); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { /* leave out[] zero */ }
-}
-void* SehCompile(fn_compile_method fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
-        RuntimeHealth::MarkRuntimeFault("mono_compile_method", GetExceptionCode());
-        return nullptr;
-    }
 }
 const char* SehClassName(fn_class_get_name fn, MonoClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -144,10 +138,6 @@ FindMethodResult FindMethodInstances(MonoClass* klass,
         }
     }
 
-    // Open generic definitions cannot be JIT-compiled without type arguments
-    // (older Mono builds raise a managed exception inside mono_compile_method).
-    const bool classIsOpenGeneric = IsOpenGenericClass(klass);
-
     void* iter = nullptr;
     for (;;) {
         MonoMethod* m = SehNextMethod(r.class_get_methods, klass, &iter);
@@ -221,19 +211,16 @@ FindMethodResult FindMethodInstances(MonoClass* klass,
         }
 
         // JIT-compile so callers can register a CE symbol or AOB-scan the
-        // resulting bytes. Skip abstract methods and open generic definitions;
-        // leave address=nullptr so the UI still shows the overload.
-        if (r.compile_method != nullptr && !ov.isAbstract &&
-            !classIsOpenGeneric && !IsOpenGenericMethod(m)) {
-            void* p = SehCompile(r.compile_method, m);
-            if (p != nullptr) {
-                ov.address  = p;
-                ov.compiled = true;
-            } else {
-                Log::Write(MagicStrings::LogCategoryWalk,
-                           "FindMethodInstances: compile failed for " +
-                           classDisplay + "." + ov.name + ov.signatureString);
-            }
+        // resulting bytes. A method without code keeps address=nullptr, so the UI
+        // still shows the overload.
+        const CompileOutcome compiled = CompileMethod_Attached(klass, m);
+        if (compiled.address != nullptr) {
+            ov.address  = compiled.address;
+            ov.compiled = true;
+        } else {
+            Log::Write(MagicStrings::LogCategoryWalk,
+                       "FindMethodInstances: no code for " + classDisplay + "." + ov.name +
+                       ov.signatureString + ": " + compiled.reason);
         }
 
         result.matches.push_back(std::move(ov));

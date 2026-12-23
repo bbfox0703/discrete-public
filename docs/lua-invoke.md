@@ -173,6 +173,10 @@ required):
 }
 ```
 
+On Mono the same shape, with `method.address` `0x0`, reports an exception raised
+while the method was being compiled (a static constructor that fails); the method
+was not run.
+
 Resolution-level failure (no method found, ambiguous overloads, abstract
 method, etc.) — note no `ok` / `returnType` keys, only `error`:
 

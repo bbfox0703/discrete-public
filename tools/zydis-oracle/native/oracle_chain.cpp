@@ -2,8 +2,12 @@
 //
 // * oracle_detect: the legacy Zydis-based DetectFieldAccessChains, transcribed
 //   from IL2CPPChainDetector.cpp (git history, last in aae48d3)
-//   with only the host-memory and module
-//   lookups swapped for a read callback. Reference for the end-to-end test.
+//   with the host-memory and module lookups swapped for a read callback, and
+//   hop 3 extended as in chain/mod.rs (any instruction that accesses the field,
+//   and every access of a chain), a chunk that does not read whole walked page
+//   by page as in ffi::Reader::scan_readable_spans, the byte after a hop 1's REX
+//   not taken as a candidate of its own, and a chunk overlap that holds a whole
+//   trace window. Reference for the end-to-end test.
 // * oracle_project: per-instruction "behavioural projection" - exactly the
 //   Zydis facts the legacy trace consulted, formatted like
 //   chain::tests::project on the Rust side. Everything after " |" is
@@ -138,6 +142,29 @@ bool MatchHopThreeWrite(const ZydisDecodedInstruction& instr, const ZydisDecoded
     return DispOrZero(ops[0].mem) == targetFieldOffset;
 }
 
+// Hop 3 in any form: 0 = none, 1 = read, 2 = write.
+int MatchHopThree(const ZydisDecodedInstruction& instr, const ZydisDecodedOperand* ops,
+                  const std::vector<ZydisRegister>& staticFieldsRegs, std::size_t targetFieldOffset) {
+    for (auto sf : staticFieldsRegs) {
+        if (MatchHopThreeRead(instr, ops, sf, targetFieldOffset)) return 1;
+        if (MatchHopThreeWrite(instr, ops, sf, targetFieldOffset)) return 2;
+    }
+    const bool hint = instr.encoding == ZYDIS_INSTRUCTION_ENCODING_LEGACY &&
+                      instr.opcode_map == ZYDIS_OPCODE_MAP_0F &&
+                      (instr.opcode == 0x0D || (instr.opcode >= 0x18 && instr.opcode <= 0x1F));
+    if (hint) return 0;
+    for (std::uint8_t i = 0; i < instr.operand_count_visible; ++i) {
+        const auto& op = ops[i];
+        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
+        if (std::find(staticFieldsRegs.begin(), staticFieldsRegs.end(), Canonical(op.mem.base)) ==
+            staticFieldsRegs.end()) continue;
+        if (op.mem.index != ZYDIS_REGISTER_NONE || DispOrZero(op.mem) != targetFieldOffset) continue;
+        if (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) return 2;
+        if (op.actions & ZYDIS_OPERAND_ACTION_MASK_READ) return 1;
+    }
+    return 0;
+}
+
 constexpr ZydisRegister kVolatileRegs[] = {
     ZYDIS_REGISTER_RAX, ZYDIS_REGISTER_RCX, ZYDIS_REGISTER_RDX, ZYDIS_REGISTER_R8, ZYDIS_REGISTER_R9,
     ZYDIS_REGISTER_R10, ZYDIS_REGISTER_R11,
@@ -164,25 +191,27 @@ struct ChainState {
 
 constexpr std::size_t kMaxForwardTrace = 32;
 
+template <typename OnHit>
 bool TryForwardTrace(ZydisDecoder* decoder, const std::uint8_t* startBytes, std::size_t availBytes,
                      std::uintptr_t startIP, ZydisRegister initialClassPtrReg, std::size_t staticFieldsOffset,
-                     std::size_t targetFieldOffset, std::uintptr_t* outHitIP, std::string* outKind) {
+                     std::size_t targetFieldOffset, OnHit&& onHit) {
+    bool found = false;
     ChainState state;
     state.AddClassPtr(initialClassPtrReg);
     std::size_t consumed = 0;
     std::uintptr_t ip = startIP;
     for (std::size_t step = 0; step < kMaxForwardTrace; ++step) {
-        if (consumed >= availBytes) return false;
+        if (consumed >= availBytes) return found;
         ZydisDecodedInstruction instr;
         ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
         ZyanStatus status = ZydisDecoderDecodeFull(decoder, startBytes + consumed, availBytes - consumed, &instr, operands);
-        if (!ZYAN_SUCCESS(status)) return false;
-        for (auto sf : state.staticFieldsRegs) {
-            if (MatchHopThreeRead(instr, operands, sf, targetFieldOffset)) { *outHitIP = ip; *outKind = "read"; return true; }
-            if (MatchHopThreeWrite(instr, operands, sf, targetFieldOffset)) { *outHitIP = ip; *outKind = "write"; return true; }
+        if (!ZYAN_SUCCESS(status)) return found;
+        if (const int kind = MatchHopThree(instr, operands, state.staticFieldsRegs, targetFieldOffset)) {
+            found = true;
+            if (!onHit(ip, kind == 2 ? "write" : "read")) return found;
         }
-        if (instr.meta.category == ZYDIS_CATEGORY_RET) return false;
-        if (instr.meta.category == ZYDIS_CATEGORY_UNCOND_BR) return false;
+        if (instr.meta.category == ZYDIS_CATEGORY_RET) return found;
+        if (instr.meta.category == ZYDIS_CATEGORY_UNCOND_BR) return found;
         ZydisRegister newSfReg = ZYDIS_REGISTER_NONE;
         bool hopTwoMatched = false;
         for (auto cp : state.classPtrRegs) {
@@ -210,11 +239,11 @@ bool TryForwardTrace(ZydisDecoder* decoder, const std::uint8_t* startBytes, std:
             }
         }
         if (hopTwoMatched && newSfReg != ZYDIS_REGISTER_NONE) state.AddStaticFields(newSfReg);
-        if (state.Empty()) return false;
+        if (state.Empty()) return found;
         consumed += instr.length;
         ip += instr.length;
     }
-    return false;
+    return found;
 }
 
 ZydisRegister ExtractHopOneDestReg(ZydisDecoder* decoder, const std::uint8_t* bytes, std::size_t len) {
@@ -243,7 +272,7 @@ static std::vector<ChainMatch> DetectFieldAccessChains(void* gaBase,
     ZydisDecoder decoder;
     ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     constexpr std::size_t kChunkSize = 1024u * 1024u;
-    constexpr std::size_t kTailOverlap = 128u;
+    constexpr std::size_t kTailOverlap = 6u + 32u * 15u;  // the trace window, at 15 bytes per instruction
     std::vector<std::uint8_t> buf(kChunkSize + kTailOverlap);
     std::size_t hopOneCandidates = 0, chainBroken = 0, failedReads = 0, bytesScanned = 0;
     bool truncated = false;
@@ -253,22 +282,16 @@ static std::vector<ChainMatch> DetectFieldAccessChains(void* gaBase,
         }
     };
     std::unordered_set<std::pair<std::uintptr_t, std::uintptr_t>, PairHash> emitted;
-    for (const auto& sec : sections) {
-        if (truncated) break;
-        std::size_t pos = 0;
-        while (pos < sec.size && !truncated) {
-            std::size_t want = (sec.size - pos) < kChunkSize ? (sec.size - pos) : kChunkSize;
-            std::size_t readWant = want + kTailOverlap;
-            if (pos + readWant > sec.size) readWant = sec.size - pos;
-            if (readWant < 6) break;
-            const std::uint8_t* secBase = reinterpret_cast<const std::uint8_t*>(sec.va);
-            if (!Memory::SafeReadBytes(secBase + pos, buf.data(), readWant)) { ++failedReads; pos += 4096u; continue; }
+    std::uintptr_t rexTailIP = 0;  // the byte after a hop 1's REX is not a load of its own
+    // Scans buf[0, readWant), read from spanVa; candidates start in its first `want` bytes.
+    auto scanSpan = [&](std::uintptr_t spanVa, std::size_t readWant, std::size_t want) {
+            if (readWant < 6) return;
             const std::size_t emitEnd = want;
             const std::size_t scanEnd = (readWant >= 6) ? std::min(emitEnd, readWant - 6 + 1u) : 0u;
             for (std::size_t p = 0; p < scanEnd; ++p) {
                 if (truncated) break;
                 const std::size_t avail = readWant - p;
-                const std::uintptr_t insnIP = sec.va + pos + p;
+                const std::uintptr_t insnIP = spanVa + p;
                 std::size_t insnLen = 0;
                 std::size_t off = 0;
                 if (IsRexByte(buf[p])) { if (avail < 7) continue; ++off; }
@@ -281,23 +304,58 @@ static std::vector<ChainMatch> DetectFieldAccessChains(void* gaBase,
                 if (avail < insnLen) continue;
                 std::uintptr_t target = insnIP + insnLen + static_cast<std::intptr_t>(disp);
                 if (slotSet.find(target) == slotSet.end()) continue;
+                if (off == 1) rexTailIP = insnIP + 1;
+                else if (rexTailIP == insnIP) continue;
                 ++hopOneCandidates;
                 ZydisRegister classPtrReg = ExtractHopOneDestReg(&decoder, buf.data() + p, insnLen);
                 if (classPtrReg == ZYDIS_REGISTER_NONE) continue;
-                std::uintptr_t hitIP = 0;
-                std::string kind;
                 bool found = TryForwardTrace(&decoder, buf.data() + p + insnLen, avail - insnLen, insnIP + insnLen,
-                                             classPtrReg, staticFieldsOffset, targetFieldOffset, &hitIP, &kind);
-                if (!found) { ++chainBroken; continue; }
-                if (!emitted.insert({target, hitIP}).second) continue;
-                ChainMatch m;
-                m.hitIP = hitIP; m.hopOneIP = insnIP; m.refKind = std::move(kind);
-                result.push_back(std::move(m));
-                if (result.size() >= matchLimit) { truncated = true; break; }
+                                             classPtrReg, staticFieldsOffset, targetFieldOffset,
+                    [&](std::uintptr_t hitIP, const char* kind) {
+                        if (!emitted.insert({target, hitIP}).second) return true;
+                        result.push_back({hitIP, insnIP, kind});
+                        if (result.size() >= matchLimit) truncated = true;
+                        return !truncated;
+                    });
+                if (!found) ++chainBroken;
             }
             bytesScanned += want;
-            pos += want;
+    };
+    auto readAt = [](std::uintptr_t va, std::uint8_t* dst, std::size_t size) {
+        return Memory::SafeReadBytes(reinterpret_cast<const void*>(va), dst, size);
+    };
+    for (const auto& sec : sections) {
+        for (std::size_t pos = 0; pos < sec.size && !truncated;) {
+            const std::size_t want     = std::min(sec.size - pos, kChunkSize);
+            const std::size_t readWant = std::min(want + kTailOverlap, sec.size - pos);
+            const std::size_t chunkEnd = pos + want;
+            if (readAt(sec.va + pos, buf.data(), readWant)) {
+                scanSpan(sec.va + pos, readWant, want);
+                pos = chunkEnd;
+                continue;
+            }
+            std::size_t spanStart = pos, spanLen = 0;
+            for (std::size_t cursor = pos; cursor < chunkEnd && !truncated;) {
+                const std::uintptr_t va   = sec.va + cursor;
+                const std::size_t    step = std::min<std::size_t>(chunkEnd - cursor, 4096u - (va & 4095u));
+                if (readAt(va, buf.data() + spanLen, step)) {
+                    if (spanLen == 0) spanStart = cursor;
+                    spanLen += step;
+                } else {
+                    ++failedReads;
+                    if (spanLen > 0) scanSpan(sec.va + spanStart, spanLen, spanLen);
+                    spanLen = 0;
+                }
+                cursor += step;
+            }
+            if (spanLen > 0 && !truncated) {
+                const std::size_t tail = std::min(sec.size - chunkEnd, kTailOverlap);
+                const bool tailRead = tail > 0 && readAt(sec.va + chunkEnd, buf.data() + spanLen, tail);
+                scanSpan(sec.va + spanStart, spanLen + (tailRead ? tail : 0), spanLen);
+            }
+            pos = chunkEnd;
         }
+        if (truncated) break;
     }
     if (result.size() > 1) {
         std::sort(result.begin(), result.end(), [](const ChainMatch& a, const ChainMatch& b) { return a.hitIP < b.hitIP; });

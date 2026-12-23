@@ -10,7 +10,10 @@
 // recompiles whenever Unity ships a new IL2CPP layout), this helper
 // auto-discovers it at runtime:
 //
-//   1. Walk every assembly's class list
+//   0. A caller that already has a class with static storage passes it, and
+//      steps 1-2 are skipped
+//   1. Walk every assembly's class list, mscorlib first: the runtime itself
+//      sets up String and its neighbours before any game code runs
 //   2. Find the first class where `il2cpp_class_get_static_data()`
 //      returns a non-null pointer (= class has at least one static
 //      field AND is already runtime-initialised)
@@ -34,15 +37,19 @@
 // later call is an atomic load. A failure is retried, throttled. Thread-safe.
 #pragma once
 
+#include "IL2CPPTypes.h"
+
 #include <cstddef>
 
 namespace Discrete::IL2CPP {
 
 /// Returns the byte offset of `static_fields` within `Il2CppClass`.
+/// `known` is any class the caller is working on; when it has static storage the
+/// offset is read from it, however early in the game's start-up that is.
 /// Returns 0 when discovery fails (resolver unbound, no class with
 /// non-null static storage in the first 1024 probed classes, or
 /// pointer not found in scan window). Treat 0 as "chain detection
-/// unavailable on this target".
-std::size_t GetStaticFieldsOffsetInClass();
+/// unavailable"; the answer can change once the game has set up a class.
+std::size_t GetStaticFieldsOffsetInClass(Il2CppClass* known = nullptr);
 
 }  // namespace Discrete::IL2CPP

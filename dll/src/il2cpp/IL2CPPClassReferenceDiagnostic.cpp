@@ -222,7 +222,7 @@ DiagnosticResult DiagnoseClassReferences(Il2CppClass*       klass,
             out.staticFieldsPtr = reinterpret_cast<std::uintptr_t>(sf);
         }
     }
-    out.staticFieldsOffsetInClass = GetStaticFieldsOffsetInClass();
+    out.staticFieldsOffsetInClass = GetStaticFieldsOffsetInClass(klass);
 
     // Resolve target FieldInfo* (if caller asked). Walks the parent chain
     // since `<>c` may inherit fields from `System.Object` etc.

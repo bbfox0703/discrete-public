@@ -280,7 +280,7 @@ Verified 2026-11-14 (build #1456–1468). Four modules moved; the C++ APIs
 | AOB pattern builder | `aob.rs` | Pure; input is a buffer C++ already read with `SafeReadBytes`. Legacy quirks kept on purpose in 64-bit mode (≤5 legacy prefixes, one REX, `A0..A3` always moffs64, disp8 never wildcarded). The 32-bit mode has no legacy counterpart: see [AOB in 32-bit mode](#aob-in-32-bit-mode) |
 | Group-scan SDR matcher | `group_match.rs` | Same Kuhn search order; the recursion is now an explicit stack (legacy could overflow the stack on a very deep augmenting path) |
 | Refine comparator | `value.rs` | Only the per-candidate comparator. The value-scan hot loop (`Memory.cpp` `ScanChunk`) stays C++: it touches game memory under SEH on every byte |
-| IL2CPP chain detector | `chain/` | Zydis → `iced-x86` through `decode.rs`, which reduces each instruction to exactly the facts the legacy code read from Zydis. Every read of `GameAssembly.dll` goes through `SafeReadShim` (FFI rule 8). `msvc_sort.rs` transcribes MSVC `std::sort` because legacy dedup after an unstable sort depends on its exact element moves |
+| IL2CPP chain detector | `chain/` | Zydis → `iced-x86` through `decode.rs`, which reduces each instruction to exactly the facts the legacy code read from Zydis. Since `[XREF-TOKENS-2026-12-23]` hop 3 also uses the memory-operand facts and `is_hint`: any instruction that accesses the field counts, and a chain can have several. Every read of `GameAssembly.dll` goes through `SafeReadShim` (FFI rule 8). `msvc_sort.rs` transcribes MSVC `std::sort` because legacy dedup after an unstable sort depends on its exact element moves |
 
 **Differential harness** (at the time: `build.cmd cli` built `r2-dump` + the
 unshipped `r2-dump-legacy`; `tools/verify/r2_rust_diff.py`): **19 checks, 0
@@ -293,7 +293,12 @@ R1 table) 10k real AOB windows plus 34 chain-detector runs (limits, empty /
 bogus / reversed slots, `sfo = 0`, NULL stats). The harness refused to run if
 `r2-dump.exe` lacked the Rust marker or the legacy binary had it, or if the
 flags left nothing to compare. Since the legacy removal (below) the same
-outputs are guarded by golden hashes.
+outputs are guarded by golden hashes. The chain hashes were recorded again on
+2026-12-23, when the detector began to report every access; its reference is now
+the Zydis oracle in `tools/zydis-oracle`, which has the same rules. The aob hashes
+were recorded again the same day for the [lookahead](#aob-lookahead): the previous
+decoder reproduced the old hashes, and each window whose output changed agreed with
+that decoder run on a longer window, or differed by the intended rules alone.
 
 Before the harness, each port was checked by its author against a private
 oracle (legacy C++ compiled verbatim): AOB 600k random cases × x64/x86 ×
@@ -338,8 +343,17 @@ literal and reports its offset, and C++ (`Aob::WildcardAddressOperands`)
 wildcards it when the caller's predicate accepts the value. `getMethodAobPattern`
 passes `Memory::IsReadable`. Only opcodes that load, store, push, compare, add or
 subtract are reported; masks and factors (AND / OR / XOR / TEST / IMUL …) never
-are. Unit-tested on both triples (`aob.rs`, `dll_core_test.cpp`); no 32-bit game
-has confirmed it live.
+are. Unit-tested on both triples (`aob.rs`, `dll_core_test.cpp`), and checked
+against the runtime of a 32-bit game in a test host; no running 32-bit game has
+confirmed it.
+
+### AOB lookahead
+
+`dc_aob_build_pattern_mode` takes `len` (what the pattern covers) and `avail` (how
+many bytes the caller could read). The last instruction usually crosses `len`; it is
+decoded from the bytes that follow, or from zeros where there are none, which is
+enough to find the fields that begin inside the window. Whether a 4-byte value is an
+address takes all four bytes, so without them it stays literal.
 
 ## Live A/B (R1 + R2)
 
@@ -407,7 +421,7 @@ loops moved behind `IL2CPPFieldXrefScan.h` and then to `xref/`:
 | Kernel | Rust | Notes |
 |---|---|---|
 | v1 static RIP scan (`ScanRipRelative`) | `xref::scan_rip` | Byte-pattern scan for `REX? {8B,8D,89} ModRM(00,101) disp32`; no decoder. Legacy quirks kept: 1 MiB chunks + 16-byte overlap, `+4096` on an unreadable chunk, wrapping arithmetic. Two departures: the last byte of the previous chunk is remembered, so a REX byte there no longer reports one instruction twice; and `rip_hit_start`, called per reported hit, decodes linearly from the function start to tell a REX prefix from the last byte of the previous instruction (the scan itself cannot) |
-| Instance `[gpr + offset]` scan (`ScanInstanceAccesses`) | `xref::scan_inst` | Linear decode per method range, stop at `0xCC` or a decode failure. Memory-operand facts (`InsnDecoder::decode_mem`, additive to `decode.rs`) reproduce the visible operands Zydis reported: displacement present, index, displacement value, canonical base, read / write action. `apx_mem.rs` (generated) covers the APX memory forms iced cannot decode |
+| Instance `[gpr + offset]` scan (`ScanInstanceAccesses`) | `xref::scan_inst` | Linear decode per method range, stop at `0xCC` or a decode failure. Memory-operand facts (`InsnDecoder::decode_mem`, additive to `decode.rs`; the chain detector reads them through `decode_with_mem`) reproduce the visible operands Zydis reported: displacement present, index, displacement value, canonical base, read / write action. `apx_mem.rs` (generated) covers the APX memory forms iced cannot decode |
 
 The kernels return every candidate in scan order; the caller applies the
 kind filter, attribution and the limit in the original order, so results

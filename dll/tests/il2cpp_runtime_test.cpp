@@ -8,9 +8,14 @@
 
 #include "il2cpp_runtime_test.h"
 
+#include "IL2CPPClassPointerScanner.h"
 #include "IL2CPPDomain.h"
+#include "IL2CPPMetadataRegistration.h"
 #include "IL2CPPMethodInvoker.h"
 #include "IL2CPPResolver.h"
+#include "IL2CPPStaticFieldsOffset.h"
+#include "Memory.h"
+#include "MetadataUsageToken.h"
 #include "RuntimeHealth.h"
 
 #include <nlohmann/json.hpp>
@@ -140,6 +145,57 @@ void CheckCallMethodThis() {
     CHILD_CHECK(!Discrete::RuntimeHealth::HasFaulted());
 }
 
+// Every token computed for a class stands for that class and no other, as the runtime itself reads it,
+// and code that has not run yet is found by it.
+void CheckTypeInfoTokens(const std::string& assembly, std::int32_t metadataVersion) {
+    const auto& r = IL2CPP::GetResolver();
+    const auto types = IL2CPP::MetadataRegistration::TypesArray();
+    CHILD_CHECK(types != nullptr);
+    CHILD_CHECK(r.image_get_class_count != nullptr && r.image_get_class != nullptr &&
+                r.class_from_il2cpp_type != nullptr);
+    if (types == nullptr || r.image_get_class_count == nullptr || r.image_get_class == nullptr ||
+        r.class_from_il2cpp_type == nullptr) return;
+
+    int asked = 0, without = 0, wrong = 0, waiting = 0;
+    for (const auto& name : {std::string("mscorlib"), assembly}) {
+        const IL2CPP::Il2CppImage* image = IL2CPP::FindImageByName(name);
+        CHILD_CHECK(image != nullptr);
+        if (image == nullptr) return;
+        const std::size_t count = r.image_get_class_count(image);
+        for (std::size_t i = 1; i < count; i += count / 100 + 1) {
+            auto* klass = const_cast<IL2CPP::Il2CppClass*>(r.image_get_class(image, i));
+            if (klass == nullptr) continue;
+            ++asked;
+            const auto tokens = IL2CPP::TypeInfoTokensOf(klass);
+            if (tokens.empty()) ++without;
+            if (IL2CPP::EnumerateClassPointerSlots(klass, tokens).size() >
+                IL2CPP::EnumerateClassPointerSlots(klass, {}).size()) ++waiting;
+            for (const std::uint64_t token : tokens) {
+                const auto decoded = IL2CPP::DecodeUsageToken(token);
+                const auto* type = static_cast<const IL2CPP::Il2CppType*>(types[decoded.index]);
+                if (decoded.kind != IL2CPP::kUsageKindTypeInfo || r.class_from_il2cpp_type(type) != klass) ++wrong;
+            }
+        }
+    }
+    CHILD_CHECK(asked > 100);
+    CHILD_CHECK(without == 0);
+    CHILD_CHECK(wrong == 0);
+    // Before v27 a slot is empty until its code runs, and no token stands in it.
+    CHILD_CHECK((waiting > 0) == (metadataVersion >= 27));
+
+    // Any class works as the source of the offset, and the walk needs none.
+    const std::size_t sfo = IL2CPP::GetStaticFieldsOffsetInClass();
+    CHILD_CHECK(sfo != 0);
+
+    IL2CPP::Il2CppClass* stringClass = r.class_from_name(IL2CPP::FindImageByName("mscorlib"), "System", "String");
+    CHILD_CHECK(stringClass != nullptr);
+    if (stringClass == nullptr) return;
+    // The runtime has set String up by now, so its slot holds the class itself.
+    CHILD_CHECK(!IL2CPP::EnumerateClassPointerSlots(stringClass, {}).empty());
+    std::printf("  type tokens (metadata v%d): %d classes, %d of them in a slot no code has filled in; "
+                "static_fields at 0x%zX\n", metadataVersion, asked, waiting, sfo);
+}
+
 }  // namespace
 
 int RunIl2CppRuntimeChildMode(const char* folder) {
@@ -175,6 +231,11 @@ int RunIl2CppRuntimeChildMode(const char* folder) {
 
     if (started != 0) CheckImageLookups(required, assemblies);
     if (started != 0) CheckCallMethodThis();
+    std::int32_t metadataHeader[2] = {};   // magic, version
+    std::ifstream(dir + "\\il2cpp_data\\Metadata\\global-metadata.dat", std::ios::binary)
+        .read(reinterpret_cast<char*>(metadataHeader), sizeof(metadataHeader));
+    CHILD_CHECK(metadataHeader[1] >= 24);
+    if (started != 0) CheckTypeInfoTokens(required.back(), metadataHeader[1]);
 
     std::printf("  IL2CPP runtime %s: %zu assemblies, %d checks, %d failed\n",
                 sample.value("game", std::string{"?"}).c_str(), assemblies, g_childChecks, g_childFailures);

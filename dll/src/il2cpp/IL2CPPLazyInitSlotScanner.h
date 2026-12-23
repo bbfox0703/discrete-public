@@ -2,10 +2,11 @@
 //
 // Why this exists
 // ---------------
-// ClassPointerScanner walks `.data`/`.rdata` for slots that currently hold the
-// target `Il2CppClass*`. IL2CPP also emits a per-method lazy-init cache slot for
-// each class a method needs; those stay NULL until the method first runs and
-// `il2cpp_codegen_initialize_method` fills them.
+// IL2CPP code reaches a class through a slot in the module's data. The slot holds a
+// token (metadata v27+) or NULL (older) until the first method that uses it runs
+// `il2cpp_codegen_initialize_method` on it. ClassPointerScanner finds the slots of
+// one class by value; this scanner finds slots from the code that fills them,
+// whatever they hold.
 //
 // Codegen pattern (a `<>c.<>9__0_X` accessor):
 //
@@ -26,9 +27,9 @@
 // expects that slot to hold an `Il2CppClass*` after the init call
 // returns.
 //
-// The field-xref scan reads each slot's current value and feeds the slots that
-// hold the target class pointer to the chain detector. A slot whose method has
-// not run yet holds no class pointer, so it cannot be attributed.
+// Diagnostic: it shows which code fills a slot. It sees the last slot of a method
+// that initialises several in a row, so a search for one class's slots reads the
+// data sections instead (EnumerateClassPointerSlots).
 #pragma once
 
 #include "IL2CPPTypes.h"  // forward decl of Il2CppClass / Il2CppType
@@ -62,21 +63,17 @@ struct LazyInitSlot {
     /// scanner doesn't filter by it (the signature is sufficient).
     std::uintptr_t callTarget  = 0;
 
-    /// Slot's value as observed at scan time, when its high 32 bits are zero and
-    /// the low 32 bits look like a metadata-usage token. 0 when the slot was
-    /// already initialised (holds a heap pointer) or held a non-token value.
-    /// Diagnostic only: an index cannot be mapped to a class without a runtime
-    /// table that newer metadata versions no longer have.
+    /// Slot's value as observed at scan time when it is a metadata-usage token
+    /// (MetadataUsageToken.h). 0 when the slot was already initialised (holds a
+    /// heap pointer) or held a non-token value.
     ///
-    /// Token encoding (standard IL2CPP `Il2CppMetadataUsage`):
-    ///   bits 29-31: kind   (1=TypeInfo / 2=Il2CppType / 3=MethodDef /
-    ///                       4=FieldInfo / 5=StringLiteral / 6=MethodRef)
-    ///   bits 0-28:  index  (into the corresponding metadata table)
+    /// Kinds: 1=TypeInfo / 2=Il2CppType / 3=MethodDef / 4=FieldInfo /
+    ///        5=StringLiteral / 6=MethodRef / 7=FieldRva
     std::uint32_t tokenAtScan = 0;
     /// Decoded kind from `tokenAtScan` (0 if no token was captured).
     std::uint8_t  tokenKind   = 0;
-    /// Decoded index from `tokenAtScan` (0 if no token was captured). Whether it
-    /// is 0- or 1-based depends on the IL2CPP version.
+    /// Decoded index from `tokenAtScan` (0 if no token was captured), into the
+    /// table of its kind.
     std::uint32_t tokenIndex  = 0;
 };
 

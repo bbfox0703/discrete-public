@@ -24,6 +24,10 @@ setlocal EnableDelayedExpansion
 ::   build /?           Show full usage
 :: ============================================================
 
+:: Read before the arguments are parsed: "shift" moves %%0 too, and %%~dp0 then
+:: names the folder the user is in.
+set "ROOT=%~dp0"
+
 set "MODE=Release"
 set "TARGET=All"
 set "BACKEND=Both"
@@ -64,7 +68,7 @@ echo  ERROR: Unknown argument '%~1'
 goto :usage_error
 
 :run
-set "LOG=%~dp0build_log.txt"
+set "LOG=%ROOT%build_log.txt"
 
 echo.
 echo  Discrete Build
@@ -87,7 +91,7 @@ echo.
 
 :: -File avoids encoding issues at the cmd.exe -^> PowerShell pipe boundary.
 :: build.ps1 owns the transcript via Start-Transcript so CJK output stays intact.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0build.ps1" -Mode %MODE% -Target %TARGET% -Backend %BACKEND% %CLEAN% %NOIDENT% -LogFile "%LOG%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%build.ps1" -Mode %MODE% -Target %TARGET% -Backend %BACKEND% %CLEAN% %NOIDENT% -LogFile "%LOG%"
 set "EC=%ERRORLEVEL%"
 
 if %EC% neq 0 (

@@ -27,7 +27,7 @@ struct PatternResult {
     std::vector<std::uint8_t> bytes;    // raw bytes that were read (always literal)
     std::vector<bool>   wildcardMask;   // parallel to bytes; true = "??" in pattern
     std::size_t         length = 0;     // bytes the pattern actually covers
-    std::size_t         instructionCount = 0;
+    std::size_t         instructionCount = 0;  // wholly inside the pattern
     std::size_t         relBranchCount   = 0;  // CALL/JMP/Jcc relative immediates wildcarded
     std::size_t         ripRelCount      = 0;  // RIP-relative ModRM disp32 wildcarded (64-bit)
     std::size_t         absAddrCount     = 0;  // absolute-address operands wildcarded (32-bit)
@@ -58,27 +58,36 @@ struct PatternResult {
 // address in the host process; such an operand is wildcarded, because a JITted
 // method that embeds a heap pointer embeds another one in the next run. Null
 // leaves every such operand literal.
+//
+// `lookahead` is how many bytes after `bytes[0..len)` are readable too. The window
+// usually ends inside an instruction: its operand bytes that are in the window are
+// wildcarded without it, but whether a 4-byte value is an address takes all four.
+inline constexpr std::size_t kInstructionLookahead = 15;  // no x86 instruction is longer
+
 using AddressPredicate = bool (*)(std::uintptr_t value) noexcept;
 
 PatternResult BuildPattern(const std::uint8_t* bytes, std::size_t len,
                            bool stopAtTerminal = true,
                            std::uint32_t bitness = static_cast<std::uint32_t>(sizeof(void*) * 8),
-                           AddressPredicate isAddress = nullptr);
+                           AddressPredicate isAddress = nullptr,
+                           std::size_t lookahead = 0);
 
 // Wildcards the 4-byte operands of `r` at `offsets` whose value `isAddress`
-// accepts, in the mask, the pattern text and absAddrCount. An offset that does
-// not leave four bytes inside the pattern is ignored.
-inline void WildcardAddressOperands(PatternResult& r, const std::size_t* offsets,
-                                    std::size_t count, AddressPredicate isAddress) {
+// accepts, in the mask, the pattern text and absAddrCount. The values are read from
+// `code[0..avail)`, which begins where the pattern does and may go on after it. An
+// offset outside the pattern, or without four bytes of `code`, is ignored.
+inline void WildcardAddressOperands(PatternResult& r, const std::uint8_t* code, std::size_t avail,
+                                    const std::size_t* offsets, std::size_t count,
+                                    AddressPredicate isAddress) {
     constexpr std::size_t kOperandSize = sizeof(std::uint32_t);
     if (isAddress == nullptr) return;
     for (std::size_t i = 0; i < count; ++i) {
         const std::size_t at = offsets[i];
-        if (r.length < kOperandSize || at > r.length - kOperandSize) continue;
+        if (at >= r.length || avail < kOperandSize || at > avail - kOperandSize) continue;
         std::uint32_t value = 0;
-        std::memcpy(&value, r.bytes.data() + at, sizeof(value));
+        std::memcpy(&value, code + at, sizeof(value));
         if (!isAddress(static_cast<std::uintptr_t>(value))) continue;
-        for (std::size_t b = at; b < at + kOperandSize; ++b) {
+        for (std::size_t b = at; b < at + kOperandSize && b < r.length; ++b) {
             r.wildcardMask[b] = true;
             // Every byte is two characters plus a separating space.
             r.pattern[b * 3]     = '?';

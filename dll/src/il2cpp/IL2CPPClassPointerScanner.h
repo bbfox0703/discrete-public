@@ -2,8 +2,9 @@
 //
 // Given an `Il2CppClass*` target, walk every data section of
 // `GameAssembly.dll` looking for 8-byte slots whose stored value equals that
-// pointer. Each hit is a "class pointer slot" — a `.data` / `.rdata` location
-// holding a cached reference to the class.
+// pointer, or is a token the runtime will replace by it (MetadataUsageToken.h).
+// Each hit is a "class pointer slot" — a `.data` / `.rdata` location holding a
+// cached reference to the class, whether or not code using it has run yet.
 //
 // Why this exists
 // ---------------
@@ -37,18 +38,26 @@
 namespace Discrete::IL2CPP {
 
 struct ClassPointerSlot {
-    /// Absolute VA of the 8-byte slot holding the class pointer.
+    /// Absolute VA of the 8-byte slot holding the class pointer or its token.
     std::uintptr_t address;
     /// Absolute VA of the containing section's start (for debug).
     std::uintptr_t sectionVa;
+    /// The slot still holds a token: no code using it has run yet.
+    bool           holdsToken;
 };
 
 /// Walks GameAssembly.dll's non-executable data sections looking for
-/// every 8-byte aligned qword whose value equals `(uintptr_t)targetClass`.
+/// every 8-byte aligned qword whose value equals `(uintptr_t)targetClass` or one
+/// of `typeInfoTokens` (TypeInfoTokensOf; the slots of a class are read once, so
+/// one that is filled in during the walk matches either way).
 /// Returns 0-N slots — empty result usually means GameAssembly.dll isn't
 /// loaded or the class isn't referenced from anywhere in compiled code
 /// (rare; even pure-data classes are referenced by metadata tables).
 std::vector<ClassPointerSlot> EnumerateClassPointerSlots(
-    Il2CppClass* targetClass);
+    Il2CppClass* targetClass, const std::vector<std::uint64_t>& typeInfoTokens);
+
+/// The tokens that stand for `klass` in a slot not initialised yet, sorted. Empty
+/// when the runtime's types[] array cannot be found or read.
+std::vector<std::uint64_t> TypeInfoTokensOf(Il2CppClass* klass);
 
 }  // namespace Discrete::IL2CPP
