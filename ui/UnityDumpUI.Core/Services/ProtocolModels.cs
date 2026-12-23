@@ -786,8 +786,7 @@ public sealed class SymbolDumpRow
 //   - IL2CPP: <see cref="FieldReferenceRow.Address"/> populated with
 //     the AOT entry of the enclosing method; IlOffset null.
 //   - IL2CPP also surfaces <see cref="FieldReferenceFieldInfo.StaticAddress"/>
-//     so the UI can show the resolved static-storage address that drove
-//     the RIP scan.
+//     so the UI can show where the field is stored.
 // ---------------------------------------------------------------------------
 
 public sealed class FindFieldReferencesResult
@@ -799,14 +798,9 @@ public sealed class FindFieldReferencesResult
     [JsonPropertyName("truncated")]       public bool                       Truncated      { get; set; }
     [JsonPropertyName("cancelled")]       public bool                       Cancelled      { get; set; }
     [JsonPropertyName("error")]           public string?                    Error          { get; set; }
-    /// <summary>Build #555 — IL2CPP advisory. Set when the backend scan ran
-    /// successfully but returned 0 matches AND the static-storage address
-    /// sits outside the GameAssembly.dll module (= heap-allocated by IL2CPP
-    /// runtime at class-init time, no compiled instruction can RIP-address
-    /// it). Tells the user the 0-match result reflects a structural
-    /// limitation of v1's IL2CPP scanner, not "field is unused". Surfaced
-    /// as a yellow advisory banner in <c>FieldReferencesWindow</c>. Null on
-    /// Mono and on IL2CPP scans whose static lived in the module (rare).</summary>
+    /// <summary>What the scan did not cover, or how to read an empty result.
+    /// Can accompany rows. The text comes from the DLL and is shown as is. Null
+    /// when there is nothing to add.</summary>
     [JsonPropertyName("note")]            public string?                    Note           { get; set; }
 }
 
@@ -820,9 +814,9 @@ public sealed class FieldReferenceFieldInfo
     /// <summary>Mono only — the field's FieldDef metadata token (0x04xxxxxx)
     /// that identifies the field while walking IL operand immediates.</summary>
     [JsonPropertyName("token")]         public uint?   Token         { get; set; }
-    /// <summary>IL2CPP only — resolved static storage absolute address that
-    /// drove the RIP scan. Surface this in the UI so the user can confirm
-    /// the scan targeted the right location.</summary>
+    /// <summary>IL2CPP static fields: the address of the field's storage. Null
+    /// while the game has not used the class yet; the scan can still find
+    /// references then.</summary>
     [JsonPropertyName("staticAddress")] public string? StaticAddress { get; set; }
 }
 
@@ -840,8 +834,8 @@ public sealed class FieldReferenceRow
     [JsonPropertyName("isStatic")]       public bool    IsStatic       { get; set; }
     /// <summary>"read" or "write".</summary>
     [JsonPropertyName("kind")]           public string  Kind           { get; set; } = string.Empty;
-    /// <summary>"exact" for both Mono (IL token match) and IL2CPP
-    /// (RIP-relative decode).</summary>
+    /// <summary>"exact", "chain-exact" (IL2CPP static field reached through its
+    /// class) or "heuristic" (IL2CPP instance field, matched by offset).</summary>
     [JsonPropertyName("confidence")]     public string  Confidence     { get; set; } = string.Empty;
     /// <summary>Enclosing method's AOT entry address as uppercase "0x..."
     /// hex (IL2CPP). Null on Mono — JIT addresses don't survive restarts

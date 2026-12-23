@@ -8,8 +8,11 @@
 // which makes type-aware decode of const literals possible.
 #pragma once
 
+#include "IL2CPPTypes.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace Discrete::IL2CPP::MetadataRegistration {
 
@@ -32,5 +35,10 @@ std::size_t        TypesCount();
 // Returns 0 on failure (registration missing, index out of range,
 // unreadable type pointer).
 std::uint8_t GetTypeTag(std::int32_t typeIndex);
+
+// Every index of types[] whose entry names the same type as `type`, whatever its
+// field attributes or by-ref bit: the runtime makes the same class of all of them.
+// Empty when the registration is missing or `type` is unreadable.
+std::vector<std::uint32_t> TypeIndicesOf(const Il2CppType* type);
 
 }  // namespace Discrete::IL2CPP::MetadataRegistration

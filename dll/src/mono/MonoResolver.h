@@ -62,11 +62,12 @@ using fn_free                   = void           (*)(void*);
 using fn_class_vtable           = MonoVTable*    (*)(MonoDomain*, MonoClass*);
 using fn_vtable_get_static_data = void*          (*)(MonoVTable*);
 using fn_compile_method         = void*          (*)(MonoMethod*);
-// Open-generic guards, see MonoGenericGuard.h. `class_is_inflated` and
-// `class_get_type` / `type_get_type` only serve the fallbacks for runtimes that
-// lack the direct export.
+// Open-generic guards, see MonoGenericGuard.h. There `class_is_inflated` and
+// `class_get_type` / `type_get_type` are the fallback for runtimes that lack the
+// direct export.
 using fn_class_is_generic       = int            (*)(MonoClass*);
 using fn_class_is_inflated      = int            (*)(MonoClass*);
+using fn_class_is_open_constructed = int         (*)(MonoClass*);
 using fn_method_is_generic      = int            (*)(MonoMethod*);
 using fn_class_get_type         = MonoType*      (*)(MonoClass*);
 using fn_type_get_type          = int            (*)(MonoType*);
@@ -204,6 +205,7 @@ struct Resolver {
     fn_compile_method         compile_method         = nullptr;
     fn_class_is_generic       class_is_generic       = nullptr;
     fn_class_is_inflated      class_is_inflated      = nullptr;
+    fn_class_is_open_constructed class_is_open_constructed = nullptr;
     fn_method_is_generic      method_is_generic      = nullptr;
     fn_class_get_type         class_get_type         = nullptr;
     fn_type_get_type          type_get_type          = nullptr;

@@ -118,8 +118,9 @@ std::string ClassNamespace(MonoClass* klass);
 bool        ClassIsValueType(MonoClass* klass);
 // mono_class_vtable in the root domain. Creates the vtable when the class has
 // none yet, which must not be done for thousands of classes in a row (see
-// ReadClassInfo). A fault latches RuntimeHealth.
-MonoVTable* ClassVTable(MonoClass* klass);
+// ReadClassInfo). A fault latches RuntimeHealth. nullptr for a class with an open
+// type parameter, which has none; `error` says which it was.
+MonoVTable* ClassVTable(MonoClass* klass, std::string* error = nullptr);
 
 // --- runtime ops -----------------------------------------------------------
 

@@ -158,11 +158,10 @@ fn basic_chain_rex_hop_one() {
     let r = Module::new(&a.code).run(&[slot(0)], SFO, 0x10, 100);
     let (m, st) = r.parts();
     assert_eq!((m.len(), st.valid), (1, 1));
-    // The REX form also matches at the 0x8B byte (6-byte form, same target,
-    // same hit) and is collapsed by the (target, hit) set: one match, at the
-    // REX byte.
+    // The 0x8B byte is a 6-byte load of the same slot, but not an instruction of
+    // its own: one candidate, at the REX byte.
     assert_eq!(hits(&r), vec![(h3, h1, 0)]);
-    assert_eq!(r.stats.hop_one_candidates, 2);
+    assert_eq!(r.stats.hop_one_candidates, 1);
     assert_eq!(r.stats.chain_broken, 0);
     assert_eq!(r.stats.chains_emitted, 1);
     assert_eq!(r.stats.valid, 1);
@@ -229,7 +228,27 @@ fn call_clobbers_volatile_but_rbx_survives() {
     b.hop1(slot(0)).raw(&[0x48, 0x89, 0xC3]).raw(&[0xE8, 0, 0, 0, 0]).raw(&HOP2_RAX).raw(&HOP3_READ_RAX_10).raw(&[0xC3]);
     let r = Module::new(&b.code).run(&[slot(0)], SFO, 0x10, 100);
     assert!(r.matches.is_empty());
-    assert_eq!(r.stats.chain_broken, 2); // the REX and the non-REX candidate
+    assert_eq!(r.stats.chain_broken, 1);
+}
+
+#[test]
+fn rex_hop_one_is_not_also_read_without_its_rex() {
+    // B.f = A.g, both at offset 0x10; only B's slot is asked for. Without its REX the
+    // load of r8 is a load of eax, and rax holds class A.
+    let mut a = Asm::default();
+    a.hop1(slot(0)); // mov rax, [A]
+    let h1 = a.ip();
+    a.rip_load(Some(0x4C), 0x8B, 0, slot(1)); // mov r8, [B]
+    a.raw(&[0x48, 0x8B, 0x88, 0xB8, 0, 0, 0]); // mov rcx, [rax+0xB8]
+    a.raw(&[0x49, 0x8B, 0x90, 0xB8, 0, 0, 0]); // mov rdx, [r8+0xB8]
+    let read_of_a = a.ip();
+    a.raw(&[0x8B, 0x41, 0x10]); // mov eax, [rcx+0x10]
+    let write_of_b = a.ip();
+    a.raw(&[0x89, 0x42, 0x10]); // mov [rdx+0x10], eax
+    let m = Module::new(&a.code);
+    assert_eq!(hits(&m.run(&[slot(1)], SFO, 0x10, 100)), vec![(write_of_b, h1, 1)]);
+    assert_eq!(hits(&m.run(&[slot(0)], SFO, 0x10, 100)).len(), 1);
+    assert_eq!(m.run(&[slot(0)], SFO, 0x10, 100).matches[0].hit_ip, read_of_a);
 }
 
 #[test]
@@ -262,7 +281,7 @@ fn reg_reg_mov_propagates_and_write_clobbers() {
     b.hop1(slot(2)).raw(&[0x31, 0xC0]).raw(&HOP2_RAX).raw(&HOP3_READ_RAX_10);
     let r = Module::new(&b.code).run(&[slot(2)], SFO, 0x10, 100);
     assert!(r.matches.is_empty());
-    assert_eq!(r.stats.chain_broken, 2);
+    assert_eq!(r.stats.chain_broken, 1);
 }
 
 #[test]
@@ -283,7 +302,7 @@ fn ret_and_jmp_terminate() {
         a.hop1(slot(0)).raw(stop).raw(&HOP2_RAX).raw(&HOP3_READ_RAX_10);
         let r = Module::new(&a.code).run(&[slot(0)], SFO, 0x10, 100);
         assert!(r.matches.is_empty(), "{stop:02X?}");
-        assert_eq!(r.stats.chain_broken, 2);
+        assert_eq!(r.stats.chain_broken, 1);
     }
     // A RET *at* the hop-3 position is checked after the hop-3 matchers, so a
     // hop 3 right before it still matches.
@@ -309,6 +328,14 @@ fn hop_three_forms() {
         (&[0xF3, 0x0F, 0x11, 0x40, 0x18], 0x18, 1),       // movss [rax+0x18],xmm0
         (&[0xF2, 0x0F, 0x11, 0x40, 0x18], 0x18, 1),       // movsd [rax+0x18],xmm0
         (&[0x48, 0x8B, 0x88, 0x00, 0x01, 0, 0], 0x100, 0), // disp32 form
+        (&[0x80, 0x38, 0x00], 0, 0),                      // cmp byte [rax],0
+        (&[0x3B, 0x58, 0x18], 0x18, 0),                   // cmp ebx,[rax+0x18]
+        (&[0xF3, 0x0F, 0x58, 0x70, 0x18], 0x18, 0),       // addss xmm6,[rax+0x18]
+        (&[0x03, 0x48, 0x18], 0x18, 0),                   // add ecx,[rax+0x18]
+        (&[0xC5, 0xFA, 0x10, 0x40, 0x18], 0x18, 0),       // vmovss xmm0,[rax+0x18]
+        (&[0xFF, 0x40, 0x18], 0x18, 1),                   // inc dword [rax+0x18]
+        (&[0x01, 0x48, 0x18], 0x18, 1),                   // add [rax+0x18],ecx
+        (&[0x0F, 0x11, 0x40, 0x18], 0x18, 1),             // movups [rax+0x18],xmm0
     ];
     for &(bytes, tfo, w) in cases {
         let mut a = Asm::default();
@@ -318,14 +345,19 @@ fn hop_three_forms() {
         let r = Module::new(&a.code).run(&[slot(0)], SFO, tfo, 100);
         assert_eq!(hits(&r).first().map(|h| (h.0, h.2)), Some((h3, w)), "{bytes:02X?}");
     }
-    // Not hop-3 forms: wrong offset, an index register, a non-MOV mnemonic,
-    // string MOVSD (hidden operands), VEX vmovss.
+    // Not hop-3 forms: wrong offset, an index register, string MOVSD (hidden
+    // operands), padding NOPs and prefetches, which name an address and load
+    // nothing.
     let misses: &[&[u8]] = &[
         &[0x8B, 0x40, 0x1C],
         &[0x8B, 0x44, 0x08, 0x18],
-        &[0x03, 0x48, 0x18],
+        &[0x80, 0x7C, 0x08, 0x18, 0x00],
         &[0xA5],
-        &[0xC5, 0xFA, 0x10, 0x40, 0x18],
+        &[0x0F, 0x1F, 0x40, 0x18],
+        &[0x66, 0x0F, 0x1F, 0x40, 0x18],
+        &[0x0F, 0x18, 0x48, 0x18],
+        &[0x0F, 0x0D, 0x48, 0x18],
+        &[0xD5, 0x80, 0x1F, 0x40, 0x18],
     ];
     for &bytes in misses {
         let mut a = Asm::default();
@@ -333,6 +365,38 @@ fn hop_three_forms() {
         let r = Module::new(&a.code).run(&[slot(0)], SFO, 0x18, 100);
         assert!(r.matches.is_empty(), "{bytes:02X?}");
     }
+}
+
+#[test]
+fn padding_nop_at_offset_zero_is_not_a_read() {
+    let mut a = Asm::default();
+    a.hop1(slot(0)).raw(&HOP2_RAX).raw(&[0x0F, 0x1F, 0x00]).raw(&[0x0F, 0x1F, 0x40, 0x00]);
+    let h3 = a.ip();
+    a.raw(&[0x80, 0x38, 0x00, 0xC3]); // cmp byte [rax],0
+    let r = Module::new(&a.code).run(&[slot(0)], SFO, 0, 100);
+    assert_eq!(hits(&r), vec![(h3, BASE + TEXT_RVA, 0)]);
+}
+
+#[test]
+fn every_access_of_one_chain_is_reported() {
+    let mut a = Asm::default();
+    a.hop1(slot(0)).raw(&HOP2_RAX);
+    let read = a.ip();
+    a.raw(&[0x44, 0x8B, 0x00]); // mov r8d,[rax]
+    a.raw(&[0x41, 0x8D, 0x48, 0x01]); // lea ecx,[r8+1]
+    let write = a.ip();
+    a.raw(&[0x89, 0x08]); // mov [rax],ecx
+    a.raw(&[0x48, 0x8B, 0x00]); // mov rax,[rax]: a read that also drops the chain
+    a.raw(&[0x89, 0x08, 0xC3]);
+    let r = Module::new(&a.code).run(&[slot(0)], SFO, 0, 100);
+    let at = BASE + TEXT_RVA;
+    assert_eq!(hits(&r), vec![(read, at, 0), (write, at, 1), (write + 2, at, 0)]);
+    assert_eq!(r.stats.chain_broken, 0);
+
+    // The limit counts accesses, not chains.
+    let r = Module::new(&a.code).run(&[slot(0)], SFO, 0, 2);
+    assert_eq!(hits(&r), vec![(read, at, 0), (write, at, 1)]);
+    assert!(r.truncated);
 }
 
 #[test]
@@ -346,21 +410,20 @@ fn not_a_slot_is_not_a_candidate() {
 }
 
 #[test]
-fn same_target_and_hit_is_emitted_once() {
-    // Two loads of the SAME slot into RAX. The first chain dies (the second
-    // load overwrites RAX); the second one is found twice — at its REX byte
-    // and at its 0x8B byte — with the same (target, hit) pair, so it is
-    // emitted once, at the REX byte.
+fn two_loads_of_one_slot_give_one_match() {
+    // The SAME slot is loaded into RCX, then into RAX, and RAX is overwritten by a
+    // copy of RCX: the access belongs to the first load.
     let mut a = Asm::default();
-    a.hop1(slot(0));
-    let second = a.ip();
-    a.hop1(slot(0)).raw(&HOP2_RAX);
+    let first = a.ip();
+    a.rip_load(Some(0x48), 0x8B, 1, slot(0)); // mov rcx, [slot]
+    a.hop1(slot(0)); // mov rax, [slot]
+    a.raw(&[0x48, 0x89, 0xC8]).raw(&HOP2_RAX); // mov rax, rcx
     let h3 = a.ip();
     a.raw(&HOP3_READ_RAX_10);
     let r = Module::new(&a.code).run(&[slot(0)], SFO, 0x10, 100);
-    assert_eq!(hits(&r), vec![(h3, second, 0)]);
-    assert_eq!(r.stats.hop_one_candidates, 4);
-    assert_eq!(r.stats.chain_broken, 2);
+    assert_eq!(hits(&r), vec![(h3, first, 0)]);
+    assert_eq!(r.stats.hop_one_candidates, 2);
+    assert_eq!(r.stats.chain_broken, 1);
 }
 
 #[test]
@@ -488,8 +551,8 @@ fn unreadable_middle_page_preserves_preceding_and_following_chains() {
 #[test]
 fn candidate_in_chunk_overlap_is_traced_with_context() {
     // A chain whose hop 1 starts a few bytes before the 1 MiB chunk end: the
-    // trace reads into the 128-byte overlap; the next chunk does not re-emit
-    // it (it starts after the hop 1).
+    // trace reads into the overlap; the next chunk does not re-emit it (it starts
+    // after the hop 1).
     let mut code = vec![0x90u8; CHUNK_SIZE + 0x100];
     let start = CHUNK_SIZE - 3;
     let mut a = Asm { code: code[..start].to_vec() };
@@ -500,8 +563,35 @@ fn candidate_in_chunk_overlap_is_traced_with_context() {
     code[..a.code.len()].copy_from_slice(&a.code);
     let r = Module::new(&code).run(&[slot(0)], SFO, 0x10, 100);
     assert_eq!(hits(&r), vec![(h3, h1, 0)]);
-    // The REX candidate is in chunk 0, its 0x8B twin in chunk 1.
-    assert_eq!(r.stats.hop_one_candidates, 2);
+    assert_eq!(r.stats.hop_one_candidates, 1);
+}
+
+#[test]
+fn rex_as_the_last_byte_of_a_chunk_is_one_candidate() {
+    let mut code = vec![0x90u8; CHUNK_SIZE + 0x400];
+    let mut a = Asm { code: code[..CHUNK_SIZE - 1].to_vec() };
+    a.hop1(slot(0)).raw(&HOP2_RAX).raw(&HOP3_READ_RAX_10);
+    code[..a.code.len()].copy_from_slice(&a.code);
+    let r = Module::new(&code).run(&[slot(0)], SFO, 0x10, 100);
+    assert_eq!((r.matches.len(), r.stats.hop_one_candidates), (1, 1));
+}
+
+#[test]
+fn the_overlap_holds_a_whole_trace_window() {
+    // A static constructor: hop 1 at the end of a chunk, then a run of 10-byte stores,
+    // the field as the last instruction of the window.
+    let mut code = vec![0x90u8; CHUNK_SIZE + 0x400];
+    let mut a = Asm { code: code[..CHUNK_SIZE - 7].to_vec() };
+    let h1 = a.ip();
+    a.hop1(slot(0)).raw(&HOP2_RAX);
+    for i in 0..MAX_FORWARD_TRACE - 2 {
+        a.raw(&[0xC7, 0x80]).raw(&(0x200 + 4 * i as u32).to_le_bytes()).raw(&[0; 4]);
+    }
+    let h3 = a.ip();
+    a.raw(&[0xC7, 0x80, 0x10, 0, 0, 0]).raw(&[0; 4]);
+    code[..a.code.len()].copy_from_slice(&a.code);
+    let r = Module::new(&code).run(&[slot(0)], SFO, 0x10, 100);
+    assert_eq!(hits(&r), vec![(h3, h1, 1)]);
 }
 
 #[test]
@@ -525,7 +615,7 @@ fn ffi_round_trip() {
         assert_eq!(dc_chain_result_get(r, 0, std::ptr::null_mut()), 0);
         let mut st = DcChainStats::default();
         dc_chain_result_stats(r, &mut st);
-        assert_eq!((st.valid, st.chains_emitted, st.hop_one_candidates), (1, 1, 2));
+        assert_eq!((st.valid, st.chains_emitted, st.hop_one_candidates), (1, 1, 1));
         dc_chain_result_free(r);
 
         // Every chain fits: complete. Stopped at the limit: truncated.

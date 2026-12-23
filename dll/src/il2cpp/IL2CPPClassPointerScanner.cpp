@@ -2,11 +2,15 @@
 
 #include "IL2CPPClassPointerScanner.h"
 
+#include "IL2CPPMetadataRegistration.h"
+#include "IL2CPPResolver.h"
+#include "MetadataUsageToken.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/Memory.h"
 #include "../shared/ModuleHelper.h"
 #include "../shared/SafeChunkRead.h"
+#include "../shared/SehFilter.h"
 
 #include <windows.h>
 
@@ -71,10 +75,26 @@ std::vector<DataSection> EnumerateDataSections(void* moduleBase) {
     return out;
 }
 
+const Il2CppType* SehClassType(fn_class_get_type fn, Il2CppClass* k) {
+    __try { return fn(k); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+
 }  // namespace
 
+std::vector<std::uint64_t> TypeInfoTokensOf(Il2CppClass* klass) {
+    std::vector<std::uint64_t> out;
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.class_get_type == nullptr) return out;
+    for (const std::uint32_t index : MetadataRegistration::TypeIndicesOf(SehClassType(r.class_get_type, klass))) {
+        if (index <= kUsageTokenMaxIndex) out.push_back(EncodeTypeInfoToken(index));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::vector<ClassPointerSlot> EnumerateClassPointerSlots(
-    Il2CppClass* targetClass) {
+    Il2CppClass* targetClass, const std::vector<std::uint64_t>& typeInfoTokens) {
 
     std::vector<ClassPointerSlot> result;
     if (targetClass == nullptr) return result;
@@ -130,10 +150,14 @@ std::vector<ClassPointerSlot> EnumerateClassPointerSlots(
                      i += sizeof(std::uintptr_t)) {
                     std::uintptr_t val = 0;
                     std::memcpy(&val, localSpan + i, sizeof(val));
-                    if (val == targetVal) {
+                    if (val == targetVal ||
+                        (DecodeUsageToken(val).kind == kUsageKindTypeInfo &&
+                         std::binary_search(typeInfoTokens.begin(), typeInfoTokens.end(),
+                                            static_cast<std::uint64_t>(val)))) {
                         ClassPointerSlot slot{};
                         slot.address   = realAddr0 + i;
                         slot.sectionVa = sec.va;
+                        slot.holdsToken = val != targetVal;
                         result.push_back(slot);
                     }
                 }

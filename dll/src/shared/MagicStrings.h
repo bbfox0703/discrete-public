@@ -146,12 +146,12 @@ inline constexpr const char* CmdDiagnoseClassReferences = "diagnoseClassReferenc
 //   bytesBefore : int (default 16; bytes captured before the slot)
 //   bytesAfter  : int (default 48; bytes captured starting at the slot)
 //   onlyNonZero : bool (default false — when true, only emit slots whose
-//                 current value at offset 0 is non-zero, i.e. already
-//                 populated with a class pointer)
+//                 current value at offset 0 is non-zero: a pointer, or a
+//                 metadata token from v27 on)
 // Response:
 //   { ok, totalSlots, returned,
 //     slots: [{ slotAddress, leaIP, callIP, callTarget, currentValue,
-//               currentValueClassName? (resolved if value is a valid klass),
+//               valueLocation, token: { raw, kind, kindName, index } | null,
 //               contextHex, contextSlotOffset }] }
 inline constexpr const char* CmdDumpLazyInitSlots       = "dumpLazyInitSlots";
 

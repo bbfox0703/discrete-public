@@ -5356,12 +5356,13 @@ void RegisterCoreHandlers() {
         if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
         Mono::MonoVTable* vtable = nullptr;
+        std::string vtableError;
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vtable = Mono::ClassVTable(k);
+            vtable = Mono::ClassVTable(k, &vtableError);
         }
-        if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+        if (vtable == nullptr) return json{{"error", vtableError}};
 
         std::size_t limit = 256;
         if (args.contains("limit") && args["limit"].is_number_unsigned()) {
@@ -5523,12 +5524,13 @@ void RegisterCoreHandlers() {
         if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
         Mono::MonoVTable* vtable = nullptr;
+        std::string vtableError;
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vtable = Mono::ClassVTable(k);
+            vtable = Mono::ClassVTable(k, &vtableError);
         }
-        if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+        if (vtable == nullptr) return json{{"error", vtableError}};
 
         std::size_t limit = 256;
         if (args.contains("limit") && args["limit"].is_number_unsigned()) {
@@ -5766,12 +5768,13 @@ void RegisterCoreHandlers() {
             if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
             Mono::MonoVTable* vtable = nullptr;
+            std::string vtableError;
             {
                 Mono::ThreadAttachGuard guard(domain);
                 if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-                vtable = Mono::ClassVTable(k);
+                vtable = Mono::ClassVTable(k, &vtableError);
             }
-            if (vtable == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+            if (vtable == nullptr) return json{{"error", vtableError}};
 
             // Enumerate live instances (cap at limit * 4 — most fields won't
             // match, but we don't want to scan more than necessary).
@@ -6624,12 +6627,13 @@ void RegisterCoreHandlers() {
         if (domain == nullptr) return json{{"error", "no mono root domain"}};
 
         Mono::MonoVTable* vt = nullptr;
+        std::string vtableError;
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            vt = Mono::ClassVTable(k);
+            vt = Mono::ClassVTable(k, &vtableError);
         }
-        if (vt == nullptr) return json{{"error", "mono_class_vtable returned null"}};
+        if (vt == nullptr) return json{{"error", vtableError}};
         return json{
             {"vtable", formatHex(reinterpret_cast<std::uintptr_t>(vt))},
         };
@@ -7511,8 +7515,9 @@ void RegisterCoreHandlers() {
     // findFieldReferences (IL2CPP). Dispatches on static vs instance:
     //   * STATIC → FindStaticFieldReferences: resolve static-storage address
     //     via il2cpp_class_get_static_data + offset, scan GameAssembly.dll's
-    //     .text for `mov/lea reg, [rip+disp32]` (+ chain/lazy-init fallbacks)
-    //     whose absolute target hits the field. confidence="exact".
+    //     .text for `mov/lea reg, [rip+disp32]` whose absolute target hits the
+    //     field (confidence="exact"), else follow the class pointer to it
+    //     (confidence="chain-exact").
     //   * INSTANCE → FindInstanceFieldReferences: decode the declaring
     //     class's own methods for `[gpReg + fieldOffset]` accesses (base !=
     //     rip/rsp/rbp). confidence="heuristic" (displacement match, no taint).
@@ -7590,7 +7595,8 @@ void RegisterCoreHandlers() {
         fieldInfo["isStatic"] = fieldIsStatic;
         // staticAddress is meaningful only for the static path — instance
         // fields have no single storage address (per-object on the GC heap).
-        if (fieldIsStatic) {
+        // A class not initialised yet has none either.
+        if (fieldIsStatic && fr.staticAddress != nullptr) {
             fieldInfo["staticAddress"] =
                 formatHex(reinterpret_cast<std::uintptr_t>(fr.staticAddress));
         }
@@ -7632,9 +7638,7 @@ void RegisterCoreHandlers() {
             {"scanned_methods", fr.scannedMethods},
             {"truncated",       fr.truncated},
         };
-        // Surface the structural-limit advisory when the scanner couldn't
-        // possibly see the references (runtime-heap static_fields). UI shows
-        // this prominently when matches=0.
+        // What a result without rows does and does not cover.
         if (!fr.note.empty()) response["note"] = fr.note;
         return response;
     });
@@ -7873,7 +7877,7 @@ void RegisterCoreHandlers() {
             if (s.tokenKind != 0) {
                 static const char* kKindNames[] = {
                     "Invalid", "TypeInfo", "Il2CppType",
-                    "MethodDef", "FieldInfo", "StringLiteral", "MethodRef"
+                    "MethodDef", "FieldInfo", "StringLiteral", "MethodRef", "FieldRva"
                 };
                 const char* kindName =
                     (s.tokenKind < (sizeof(kKindNames)/sizeof(kKindNames[0])))

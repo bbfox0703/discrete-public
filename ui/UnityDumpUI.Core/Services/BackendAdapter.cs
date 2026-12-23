@@ -499,11 +499,8 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     /// Field → Methods cross-reference. Inverse of
     /// <see cref="SearchSymbolsAsync(string,string,IReadOnlyList{string}?,int?,bool,CancellationToken)"/>:
     /// given the FQN of a Unity field, list every method that reads
-    /// and/or writes it. Mono walks IL bytecode (exact, no false
-    /// positives). IL2CPP scans GameAssembly.dll's .text for
-    /// RIP-relative references to the static-storage address
-    /// (static fields only in v1; instance fields surface a clean
-    /// "not supported in v1" error). Same wire shape across backends.
+    /// and/or writes it. Same wire shape across backends; how each one scans
+    /// and how sure a row is: docs/pipe-protocol.md, findFieldReferences.
     /// </summary>
     /// <param name="assembly">Declaring assembly (e.g. "Assembly-CSharp").</param>
     /// <param name="ns">Namespace ("" allowed).</param>

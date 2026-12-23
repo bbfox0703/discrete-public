@@ -288,8 +288,8 @@ typedef struct DcChainStats {
 typedef struct DcChainResult DcChainResult;
 
 // module_base = GameAssembly.dll base (0 = not loaded -> empty result). The PE
-// headers and every executable section are read through `read`. Same chunking,
-// dedup, ordering and match_limit semantics as the legacy function. Returns a
+// headers and every executable section are read through `read`. Every access to
+// the field is a match, several per chain; match_limit counts them. Returns a
 // handle, or NULL on an internal panic or when the 1 MiB scan buffer cannot be
 // allocated (callers treat NULL as "no matches, stats untouched"); read it with
 // the accessors below.

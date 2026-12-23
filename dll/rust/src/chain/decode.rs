@@ -67,10 +67,9 @@
 //! iced is always run with `DecoderOptions::MPX | NO_WBNOINVD`, mirroring
 //! Zydis' MPX-on / WBNOINVD-off defaults.
 //!
-//! **Memory-operand facts** ([`InsnDecoder::decode_mem`], used by
-//! `crate::xref`'s instance-field scan — an on-demand addition: `decode` and
-//! [`Insn`] are computed exactly as before, the extra facts are only filled
-//! while `decode_mem` runs). For every *visible* memory operand the legacy
+//! **Memory-operand facts** ([`InsnDecoder::decode_mem`] and
+//! [`InsnDecoder::decode_with_mem`]; [`InsnDecoder::decode`] does not fill
+//! them). For every *visible* memory operand the legacy
 //! `ScanInstanceAccesses` read `mem.disp.size != 0`, `mem.index != NONE`,
 //! `mem.disp.value`, `Canonical(mem.base)` and `actions & WRITE / READ`, plus
 //! `mnemonic == LEA`; [`MemFacts`] carries exactly that:
@@ -194,8 +193,7 @@ pub(crate) struct MemOperand {
 
 /// What the instance-field xref scan reads from one decoded instruction:
 /// `mnemonic == LEA` and the visible memory operands, in operand order.
-/// Filled by [`InsnDecoder::decode_mem`] only (additive to [`Insn`]: the
-/// chain detector's facts are untouched).
+/// Filled by [`InsnDecoder::decode_with_mem`] only (additive to [`Insn`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MemFacts {
     pub lea: bool,
@@ -266,6 +264,19 @@ fn gpr_number(r: Register) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// NOP and prefetch forms (0F 0D, 0F 18-1F, also under REX2). Zydis gives their
+/// memory operand a READ action, but they load nothing: compilers pad code with
+/// `nop dword [rax]`.
+pub(crate) fn is_hint(bytes: &[u8]) -> bool {
+    let k = Pfx::scan(bytes).k;
+    let opcode = match (bytes.get(k), bytes.get(k + 1)) {
+        (Some(0x0F), op) => op,
+        (Some(0xD5), Some(payload)) if payload & 0x80 != 0 => bytes.get(k + 2),
+        _ => None,
+    };
+    matches!(opcode, Some(0x0D | 0x18..=0x1F))
 }
 
 /// Legacy-prefix facts, collected the way Zydis' `ZydisCollectOptionalPrefixes` does.
@@ -666,9 +677,8 @@ fn iced_decode(bytes: &[u8]) -> Option<Instruction> {
 
 pub(crate) struct InsnDecoder {
     factory: InstructionInfoFactory,
-    /// Set only for the duration of [`InsnDecoder::decode_mem`]: the decode
-    /// paths then also fill `facts`. The chain detector never sets it, so
-    /// its [`Insn`] results are computed exactly as before.
+    /// Set only for the duration of [`InsnDecoder::decode_with_mem`]: the
+    /// decode paths then also fill `facts`. It never changes the [`Insn`].
     collect: bool,
     facts: MemFacts,
 }
@@ -683,11 +693,17 @@ impl InsnDecoder {
     /// `ZydisDecoderDecodeFull` fails), else the Zydis length and the
     /// visible memory operands.
     pub fn decode_mem(&mut self, bytes: &[u8]) -> Option<(usize, MemFacts)> {
+        self.decode_with_mem(bytes).map(|(i, m)| (i.len, m))
+    }
+
+    /// [`InsnDecoder::decode`] and the visible memory operands of the same
+    /// instruction.
+    pub fn decode_with_mem(&mut self, bytes: &[u8]) -> Option<(Insn, MemFacts)> {
         self.collect = true;
         self.facts = MemFacts::EMPTY;
         let r = self.decode(bytes);
         self.collect = false;
-        r.map(|i| (i.len, self.facts))
+        r.map(|i| (i, self.facts))
     }
 
     pub fn decode(&mut self, bytes: &[u8]) -> Option<Insn> {

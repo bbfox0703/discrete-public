@@ -120,10 +120,8 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
     [ObservableProperty] private string? _resolvedFieldOffsetLabel;
     [ObservableProperty] private string? _resolvedStaticAddressLabel;
     [ObservableProperty] private int     _scannedMethods;
-    /// <summary>Build #555 — IL2CPP structural-limit advisory message
-    /// surfaced when the scan found 0 matches because static_fields is
-    /// runtime-heap-allocated. Null when the result is authoritative.
-    /// Bound to the AdvisoryBanner in FieldReferencesWindow.</summary>
+    /// <summary>What the scan did not cover, or how to read an empty result.
+    /// Null when there is nothing to add.</summary>
     [ObservableProperty] private string? _advisoryMessage;
 
     public string CountLabel => Truncated
@@ -202,10 +200,6 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
             ResolvedStaticAddressLabel  = !string.IsNullOrEmpty(result.Field?.StaticAddress)
                 ? result.Field!.StaticAddress
                 : null;
-            // Build #555 — IL2CPP structural-limit note. DLL sets this when
-            // 0 matches came back from an unaddressable heap-allocated
-            // static; UI surfaces it so the user knows "0 matches" doesn't
-            // mean "field is unused".
             AdvisoryMessage = result.Note;
 
             _logger.Write(Constants.LogCategoryView,

@@ -8,11 +8,12 @@
 #include "IL2CPPClassPointerScanner.h"
 #include "IL2CPPClassWalker.h"
 #include "IL2CPPDomain.h"
-#include "IL2CPPLazyInitSlotScanner.h"
 #include "IL2CPPResolver.h"
 #include "IL2CPPStaticFieldsOffset.h"
 #include "IL2CPPThreadAttach.h"
 #include "IL2CPPTypeParser.h"
+#include "MetadataParser.h"
+#include "StaticXrefEmptyResult.h"
 #include "../shared/FieldXrefHelpers.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
@@ -29,11 +30,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <unordered_set>
 
 namespace Discrete::IL2CPP {
 
 namespace {
+
+// Accesses the chain detector may return before the caller's kind filter, assembly
+// attribution and limit are applied. Hot flags have thousands across all assemblies.
+constexpr std::size_t kChainAccessCap = 65536;
 
 // Classify a primary opcode by access direction.
 //   0x8B  MOV r, r/m   → "read"
@@ -253,6 +257,11 @@ const MethodIndexEntry* FindEnclosing(const OwnMemory::Vector<MethodIndexEntry>&
     return FieldXref::FindEnclosingMethodExact(idx, ip, LookupFunctionFragment);
 }
 
+bool SehIsGenericClass(fn_class_is_generic fn, const Il2CppClass* k) {
+    __try { return fn(k); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+
 struct ResolvedStaticField {
     Il2CppClass*   klass       = nullptr;
     void*          address     = nullptr;
@@ -355,19 +364,8 @@ ResolvedStaticField ResolveStaticField(const Il2CppImage* image,
     }
     void* staticBase = SehStaticData(r.class_get_static_data, out.klass);
     if (staticBase == nullptr) {
-        // Non-literal static field whose declaring class hasn't allocated
-        // a static-storage block. Two common causes: (1) the class hasn't
-        // been initialized yet (IL2CPP allocates lazily on first access —
-        // try touching a static method or reading another static field
-        // first), (2) the class is a generic open type whose per-
-        // instantiation storage hasn't been requested.
-        out.error =
-            "il2cpp_class_get_static_data returned null — the declaring "
-            "class has no allocated static storage block. Either the "
-            "class hasn't been initialised at runtime yet (try invoking "
-            "any of its static methods from CE / the Methods tab first), "
-            "or it's a generic open type without active instantiations. "
-            "Phase 28 v1 doesn't force class init.";
+        // Allocated on the class's first use. The chain scan needs the field's offset,
+        // not its address, so this is not an error.
         return out;
     }
     out.address = static_cast<std::uint8_t*>(staticBase) + out.offset;
@@ -579,8 +577,11 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
     // cut-off are applied here in that same order.
     bool ripCancelled = false;
     bool ripTruncated = false;
-    for (const auto& c : XrefScan::ScanRipRelative(sections, targetAddr,
-                                                   &ripCancelled, &ripTruncated)) {
+    std::vector<XrefScan::RipCandidate> ripCandidates;
+    if (targetAddr != 0) {
+        ripCandidates = XrefScan::ScanRipRelative(sections, targetAddr, &ripCancelled, &ripTruncated);
+    }
+    for (const auto& c : ripCandidates) {
         if (ripCancelled || ScanCancel::IsCancelRequested()) {
             result.cancelled = true;
             result.ok = false;
@@ -612,23 +613,26 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
     // Class-pointer chain fallback.
     //
     // Runs when the direct RIP scan returned 0 matches AND the field's
-    // static-storage address sits OUTSIDE GameAssembly.dll's module image.
+    // static-storage address sits OUTSIDE GameAssembly.dll's module image, or
+    // does not exist yet: the chain needs the field's offset, not its address.
     // IL2CPP allocates `static_fields` on the runtime heap for practically all
     // user-code statics, and a RIP-relative operand cannot reach it. The AOT
     // code goes through a 2-hop chain instead:
     //     mov R1, [rip + CLASS_PTR_DISP32]    ; hop 1 — class pointer load
     //     mov R2, [R1 + STATIC_FIELDS_OFF]    ; hop 2 — deref to static block
-    //     mov R3, [R2 + FIELD_OFFSET]         ; hop 3 — read (or write/lea)
+    //     mov R3, [R2 + FIELD_OFFSET]         ; hop 3 — any access to the field
     //
     // Stage A: locate every `.data` / `.rdata` slot holding
-    //   `(uintptr_t)target.klass` — these are the `[rip + DISP32]` targets
-    //   we'll scan for in stage B.
+    //   `(uintptr_t)target.klass`, or the token it holds until the first
+    //   method using it runs — these are the `[rip + DISP32]` targets we'll
+    //   scan for in stage B.
     // Stage B (executable scan + forward-trace, IL2CPPChainDetector): for
     //   each candidate hop-1 load, decode forward to confirm hops 2 + 3 with
     //   the expected offsets.
     //
     // When the static IS baked into the module image the direct scan is
     // authoritative and has already returned the matches.
+    EmptyXrefFacts facts;
     {
         const std::size_t gaSize = ModuleHelper::GetModuleSize(MagicStrings::ModuleIL2CPP);
         const std::uintptr_t gaLo = reinterpret_cast<std::uintptr_t>(gaBase);
@@ -636,73 +640,25 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
         const bool outsideModule  = (targetAddr < gaLo) || (targetAddr >= gaHi);
 
         if (result.matches.empty() && outsideModule && target.klass != nullptr) {
-            const std::size_t sfo = GetStaticFieldsOffsetInClass();
+            const std::size_t sfo = GetStaticFieldsOffsetInClass(target.klass);
             if (sfo == 0) {
                 Log::Write(MagicStrings::LogCategoryWalk,
                     "FieldXref: v2 chain detection unavailable — "
-                    "offsetof(static_fields) discovery failed at init");
+                    "offsetof(static_fields) not discovered yet");
             } else {
-                // ---- direct slots (the class pointer sits in .data now) -----
-                auto slots = EnumerateClassPointerSlots(target.klass);
-                const std::size_t v2SlotCount = slots.size();
-
-                // ---- lazy-init slots ----------------------------------------
-                //
-                // A per-method lazy-init slot discovered in `.text` belongs to
-                // the target when its current value is the class pointer, i.e.
-                // once the AOT method using it has executed in this session.
-                // Matching slots join the chain detector's input set.
-                std::size_t v3CandidateSlots   = 0;
-                std::size_t v3MatchingRuntime  = 0;
-                {
-                    const std::uintptr_t targetClassVal =
-                        reinterpret_cast<std::uintptr_t>(target.klass);
-                    const auto& lazySlots = EnumerateLazyInitSlots();
-                    v3CandidateSlots = lazySlots.size();
-
-                    // Dedup against the direct slots: a small set, so a linear
-                    // scan is fine.
-                    auto slotAlreadyKnown = [&slots](std::uintptr_t addr) {
-                        for (const auto& existing : slots) {
-                            if (existing.address == addr) return true;
-                        }
-                        return false;
-                    };
-
-                    for (const auto& ls : lazySlots) {
-                        if (ScanCancel::IsCancelRequested()) {
-                            result.cancelled = true;
-                            result.ok = false;
-                            result.matches.clear();
-                            return result;
-                        }
-                        if (slotAlreadyKnown(ls.slotAddress)) continue;
-
-                        std::uintptr_t slotValue = 0;
-                        if (!Memory::SafeReadBytes(
-                                reinterpret_cast<const void*>(ls.slotAddress),
-                                &slotValue, sizeof(slotValue)) ||
-                            slotValue != targetClassVal) {
-                            continue;
-                        }
-                        ++v3MatchingRuntime;
-
-                        ClassPointerSlot extra{};
-                        extra.address   = ls.slotAddress;
-                        extra.sectionVa = 0;
-                        slots.push_back(extra);
-                    }
-                }
-                const std::size_t v3MatchingSlots = v3MatchingRuntime;
+                const auto tokens = TypeInfoTokensOf(target.klass);
+                const auto slots  = EnumerateClassPointerSlots(target.klass, tokens);
+                facts.chainRan       = true;
+                facts.classHasTokens = !tokens.empty();
+                facts.sawTokenSlot   = std::any_of(slots.begin(), slots.end(),
+                    [](const ClassPointerSlot& s) { return s.holdsToken; });
 
                 Log::Write(MagicStrings::LogCategoryWalk,
                     "FieldXref: v2 starting — staticFieldsOffset=" +
                     std::to_string(sfo) + " fieldOffset=" +
                     std::to_string(target.offset) +
-                    " v2DirectSlots=" + std::to_string(v2SlotCount) +
-                    " v3LazyInitCandidates=" + std::to_string(v3CandidateSlots) +
-                    " v3MatchingRuntime=" + std::to_string(v3MatchingRuntime) +
-                    " totalSlots=" + std::to_string(slots.size()));
+                    " typeInfoTokens=" + std::to_string(tokens.size()) +
+                    " slots=" + std::to_string(slots.size()));
 
                 if (!slots.empty()) {
                     if (ScanCancel::IsCancelRequested()) {
@@ -715,7 +671,7 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                     bool chainCancelled = false;
                     bool chainTruncated = false;
                     auto chains = DetectFieldAccessChains(
-                        slots, sfo, target.offset, limit, &v2stats, &chainCancelled,
+                        slots, sfo, target.offset, kChainAccessCap, &v2stats, &chainCancelled,
                         &chainTruncated);
                     if (chainCancelled || ScanCancel::IsCancelRequested()) {
                         result.cancelled = true;
@@ -723,9 +679,9 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                         result.matches.clear();
                         return result;
                     }
-                    // The detector stops at `limit` chains before the kind filter
-                    // and the assembly attribution below, so even an empty result
-                    // is incomplete then.
+                    // The detector stops at its cap before the kind filter and the
+                    // assembly attribution below, so even an empty result is
+                    // incomplete then.
                     if (chainTruncated) result.truncated = true;
                     Log::Write(MagicStrings::LogCategoryWalk,
                         "FieldXref: v2 scan complete — hopOneCandidates=" +
@@ -735,41 +691,26 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                         " bytesScanned=" + std::to_string(v2stats.bytesScanned) +
                         " failedReads=" + std::to_string(v2stats.failedReads));
 
-                    // The slots found through lazy init alone, so each match can be
-                    // tagged with its confidence: "chain-lazy" for those,
-                    // "chain-exact" for the direct-slot set.
-                    std::unordered_set<std::uintptr_t> v3OnlySlots;
-                    if (v3MatchingSlots > 0) {
-                        v3OnlySlots.reserve(v3MatchingSlots);
-                        for (std::size_t i = v2SlotCount; i < slots.size(); ++i) {
-                            v3OnlySlots.insert(slots[i].address);
-                        }
-                    }
-
                     // Attribute each chain hit to its enclosing method via the
                     // method-pointer index. The chain shape gives the kind; the
                     // requested read/write filter is applied here, as on the
                     // direct-scan path.
-                    //
-                    // ChainMatch does not carry which slot hop-1 referenced, so a
-                    // hit is tagged "chain-lazy" only when no direct slot existed.
-                    const std::string confidenceTag =
-                        (v2SlotCount == 0 && v3MatchingSlots > 0)
-                            ? "chain-lazy"
-                            : "chain-exact";
-
                     std::size_t v2Dropped = 0;
                     for (const auto& c : chains) {
-                        if (kindFilter == FieldRefKind::Read  && c.refKind != "read")  {
-                            ++v2Dropped; continue;
-                        }
-                        if (kindFilter == FieldRefKind::Write && c.refKind != "write") {
-                            ++v2Dropped; continue;
+                        if (result.matches.size() >= limit) {
+                            result.truncated = true;
+                            break;
                         }
                         const MethodIndexEntry* enc =
                             FindEnclosing(methodIndex, c.hitIP);
                         if (enc == nullptr) {
                             ++v2Dropped;  // hit in a different assembly's code
+                            continue;
+                        }
+                        if ((kindFilter == FieldRefKind::Read  && c.refKind != "read") ||
+                            (kindFilter == FieldRefKind::Write && c.refKind != "write")) {
+                            facts.foundOtherKind = true;
+                            ++v2Dropped;
                             continue;
                         }
                         FieldRefMatch m;
@@ -783,44 +724,35 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                         m.hitAddress     = reinterpret_cast<void*>(c.hitIP);
                         m.isStatic       = true;
                         m.refKind        = c.refKind;
-                        m.confidence     = confidenceTag;
+                        m.confidence     = "chain-exact";
                         result.matches.push_back(std::move(m));
                     }
                     Log::Write(MagicStrings::LogCategoryWalk,
                         "FieldXref: v2 emitted " +
                         std::to_string(result.matches.size()) +
                         " matches (dropped " + std::to_string(v2Dropped) +
-                        " on kind/enclose filter, confidence=" +
-                        confidenceTag + ")");
+                        " on kind/enclose filter)");
                 }
             }
         }
     }
 
-    // Structural-limit advisory. IL2CPP allocates `static_fields` on the runtime
-    // heap during class init, so compiled code cannot RIP-address the field; it
-    // loads the Il2CppClass* from a slot and dereferences it. When the storage is
-    // outside the GameAssembly.dll image and nothing matched, the usual reason is
-    // that the slot is still empty, not that the field is unused. Storage inside
-    // the image makes the scan authoritative, so no note is needed there.
     if (result.matches.empty() && !result.truncated) {
-        std::size_t gaSize = ModuleHelper::GetModuleSize(MagicStrings::ModuleIL2CPP);
-        std::uintptr_t gaLo = reinterpret_cast<std::uintptr_t>(gaBase);
-        std::uintptr_t gaHi = gaLo + gaSize;
-        bool outsideModule = (targetAddr < gaLo) || (targetAddr >= gaHi);
-        if (outsideModule && candidateHits == 0) {
-            // Kept short and jargon-free: this is the UI banner text.
-            result.note =
-                "No matches found. The IL2CPP scanner can't detect "
-                "references to this field type yet. This usually means "
-                "either (a) the code that uses this field hasn't run in "
-                "the current game session — try playing the relevant "
-                "game content first, then re-scan, or (b) it's a "
-                "compiler-generated field (lambda cache, async-state-"
-                "machine, etc.) which isn't supported on the IL2CPP "
-                "backend in this build. Mono targets handle these cases "
-                "correctly via IL walking.";
+        const std::uintptr_t gaLo = reinterpret_cast<std::uintptr_t>(gaBase);
+        const std::uintptr_t gaHi = gaLo + ModuleHelper::GetModuleSize(MagicStrings::ModuleIL2CPP);
+        const auto& api = GetResolver();
+        facts.hasStorage      = targetAddr != 0;
+        facts.storageInModule = targetAddr >= gaLo && targetAddr < gaHi;
+        facts.foundOtherKind  = facts.foundOtherKind || candidateHits > 0;
+        facts.openGeneric     = api.class_is_generic != nullptr &&
+                                SehIsGenericClass(api.class_is_generic, target.klass);
+        facts.metadataVersion = Metadata::Parser::Get().version();
+        const EmptyXref verdict = ClassifyEmptyStaticXref(facts);
+        if (IsError(verdict)) {
+            result.error = EmptyXrefText(verdict);
+            return result;
         }
+        result.note = EmptyXrefText(verdict);
     }
 
     result.ok = true;

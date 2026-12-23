@@ -25,6 +25,10 @@ MonoType* SehSigNextParam(fn_signature_get_params fn, MonoMethodSignature* sig, 
     __try { return fn(sig, iter); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
+MonoClassField* SehNextField(fn_class_get_fields fn, MonoClass* k, void** iter) {
+    __try { return fn(k, iter); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
 #pragma warning(pop)
 
 template <typename A>
@@ -57,6 +61,32 @@ bool SignatureHasMVar(MonoMethod* method) {
     }
 }
 
+// Whether an own or inherited field is a type parameter, or a struct that holds one.
+// The depth bounds a corrupt chain; real ones are far shorter.
+bool StorageUsesParameter(MonoClass* klass, int depth) {
+    const auto& r = GetResolver();
+    if (r.class_get_fields == nullptr || r.field_get_type == nullptr || r.type_get_type == nullptr) return false;
+    for (; klass != nullptr && depth > 0; --depth) {
+        void* iter = nullptr;
+        while (MonoClassField* f = SehNextField(r.class_get_fields, klass, &iter)) {
+            MonoType* type = SehCall(r.field_get_type, f);
+            const int element = ElementType(type);
+            if (element == Shared::kElementTypeVar || element == Shared::kElementTypeMVar) return true;
+            if (element != Shared::kElementTypeGenericInst || r.class_from_mono_type == nullptr ||
+                r.class_is_valuetype == nullptr) {
+                continue;
+            }
+            MonoClass* fc = SehCall(r.class_from_mono_type, type);
+            if (fc != nullptr && fc != klass && SehCall(r.class_is_valuetype, fc) != 0 &&
+                StorageUsesParameter(fc, depth - 1)) {
+                return true;
+            }
+        }
+        klass = (r.class_get_parent != nullptr) ? SehCall(r.class_get_parent, klass) : nullptr;
+    }
+    return false;
+}
+
 }  // namespace
 
 bool IsOpenGenericClass(MonoClass* klass) {
@@ -72,6 +102,20 @@ bool IsOpenGenericClass(MonoClass* klass) {
         }
     }
     return Shared::IsOpenGenericClass(f);
+}
+
+bool IsOpenConstructedClass(MonoClass* klass) {
+    if (klass == nullptr) return false;
+    const auto& r = GetResolver();
+    const bool definition = IsOpenGenericClass(klass);
+    const Shared::ExportAnswer open = Ask(r.class_is_open_constructed, klass);
+    int element = Shared::kElementTypeUnknown;
+    bool storage = false;
+    if (!definition && open == Shared::ExportAnswer::Unbound) {
+        if (r.class_get_type != nullptr) element = ElementType(SehCall(r.class_get_type, klass));
+        storage = StorageUsesParameter(klass, 16);
+    }
+    return Shared::IsOpenConstructedClass(open, definition, element, storage);
 }
 
 bool IsOpenGenericMethod(MonoMethod* method) {

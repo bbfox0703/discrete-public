@@ -226,6 +226,14 @@ bool KlassLooksValid_Attached(MonoClass* klass) {
     return true;
 }
 
+// The way to mono_class_vtable: it aborts the process on a class with an open type
+// parameter. The caller holds a ThreadAttachGuard.
+MonoVTable* CreateVTable_Attached(MonoDomain* domain, MonoClass* klass) {
+    const auto& r = GetResolver();
+    if (r.class_vtable == nullptr || IsOpenConstructedClass(klass)) return nullptr;
+    return SehVTable(r.class_vtable, domain, klass);
+}
+
 // Assembly of a class. The caller holds a ThreadAttachGuard.
 std::string AssemblyOf_Attached(MonoClass* klass) {
     const auto& r = GetResolver();
@@ -484,7 +492,7 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
     // scan hits thousands of never-set-up classes, each one a roll of the dice, so
     // bulk scanners pass false.
     if (forceSetup && result.info.fields.empty() && r.class_vtable != nullptr) {
-        if (SehVTable(r.class_vtable, domain, klass) != nullptr) {
+        if (CreateVTable_Attached(domain, klass) != nullptr) {
             collectFields();
         }
     }
@@ -541,11 +549,17 @@ bool ClassIsValueType(MonoClass* klass) {
            SehClassIsValueType(r.class_is_valuetype, klass) != 0;
 }
 
-MonoVTable* ClassVTable(MonoClass* klass) {
-    const auto& r = GetResolver();
+MonoVTable* ClassVTable(MonoClass* klass, std::string* error) {
     MonoDomain* domain = GetRootDomain();
-    if (klass == nullptr || domain == nullptr || r.class_vtable == nullptr) return nullptr;
-    return SehVTable(r.class_vtable, domain, klass);
+    if (klass == nullptr || domain == nullptr) return nullptr;
+    MonoVTable* vt = CreateVTable_Attached(domain, klass);
+    if (vt == nullptr && error != nullptr) {
+        *error = IsOpenConstructedClass(klass)
+            ? "open generic class: it has no vtable and no instances of its own until its type "
+              "parameters are filled in"
+            : "mono_class_vtable returned null";
+    }
+    return vt;
 }
 
 bool ProbeKlassValid(MonoClass* klass) {
@@ -601,7 +615,7 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
             return facts;
         },
         [&]() {
-            vt = SehVTable(r.class_vtable, domain, klass);
+            vt = CreateVTable_Attached(domain, klass);
             return vt != nullptr;
         });
     out.flags  = storage.facts.flags;
@@ -613,9 +627,9 @@ StaticFieldAddress ResolveStaticFieldAddress(MonoClass* klass, const std::string
         return out;
     }
     if (vt == nullptr) {
-        out.reason = "vtable_null";
+        out.reason = IsOpenConstructedClass(klass) ? "open_generic" : "vtable_null";
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
-            "ResolveStaticFieldAddress: mono_class_vtable returned null");
+            "ResolveStaticFieldAddress: no vtable (" + out.reason + ")");
         return out;
     }
     void* base = SehStaticData(r.vtable_get_static_data, vt);
@@ -649,7 +663,7 @@ void* ResolveStaticBaseAddress(MonoClass* klass) {
     ThreadAttachGuard guard(domain);
     if (!guard.Attached()) return nullptr;
 
-    MonoVTable* vt = SehVTable(r.class_vtable, domain, klass);
+    MonoVTable* vt = CreateVTable_Attached(domain, klass);
     if (vt == nullptr) return nullptr;
     return SehStaticData(r.vtable_get_static_data, vt);
 }

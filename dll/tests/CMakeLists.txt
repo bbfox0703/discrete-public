@@ -25,16 +25,23 @@ add_executable(discrete_dll_test
     pipe_server_test.cpp
     runtime_core_test.cpp
     runtime_core_test.h
+    ${CMAKE_SOURCE_DIR}/dll/src/shared/BackendDetector.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/GroupScanSession.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Logger.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/MainThreadDispatcher.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Memory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ModuleHelper.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoResolver.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPClassPointerScanner.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPClassWalker.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPDomain.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPMetadataRegistration.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPMethodInvoker.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPResolver.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPStaticFieldsOffset.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPTypeParser.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/MetadataParserHostPath.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/MetadataParserRs.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/OwnMemory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/PipeServer.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/SnapshotSession.cpp
@@ -47,7 +54,7 @@ add_dependencies(discrete_dll_test discrete_pin_probe)
 # their own.
 target_compile_definitions(discrete_dll_test PRIVATE DISCRETE_PIPE_SERVER_TESTING)
 
-target_link_libraries(discrete_dll_test PRIVATE advapi32)
+target_link_libraries(discrete_dll_test PRIVATE advapi32 discrete_core)
 
 # The gate test walks the command table of the header itself; the runtime tests read the samples
 # tools/verify/mono_runtime_samples.py and il2cpp_runtime_samples.py unpack under out/.

@@ -2,6 +2,7 @@
 
 #include "IL2CPPLazyInitSlotScanner.h"
 
+#include "MetadataUsageToken.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/Memory.h"
@@ -303,26 +304,15 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
                     s.callTarget  = callTarget;
 
                     // Diagnostic: capture the slot's value when it is still a
-                    // metadata-usage token (high 32 bits zero, kind in 1..6).
+                    // metadata-usage token.
                     std::uint64_t slotVal = 0;
                     if (Memory::SafeReadBytes(
                             reinterpret_cast<const void*>(leaTarget),
                             &slotVal, sizeof(slotVal))) {
-                        const std::uint32_t hi32 =
-                            static_cast<std::uint32_t>(slotVal >> 32);
-                        const std::uint32_t lo32 =
-                            static_cast<std::uint32_t>(slotVal & 0xFFFFFFFFu);
-                        if (hi32 == 0 && lo32 != 0) {
-                            // Token-shaped. Decode kind = top 3 bits of lo32,
-                            // index = bottom 29 bits.
-                            const std::uint8_t  kind  =
-                                static_cast<std::uint8_t>((lo32 >> 29) & 0x7u);
-                            const std::uint32_t index = lo32 & 0x1FFFFFFFu;
-                            if (kind >= 1 && kind <= 6 && index != 0) {
-                                s.tokenAtScan = lo32;
-                                s.tokenKind   = kind;
-                                s.tokenIndex  = index;
-                            }
+                        if (const UsageToken t = DecodeUsageToken(slotVal); t.kind != 0) {
+                            s.tokenAtScan = static_cast<std::uint32_t>(slotVal);
+                            s.tokenKind   = t.kind;
+                            s.tokenIndex  = t.index;
                         }
                     }
 
@@ -334,9 +324,8 @@ bool DoScan(std::vector<LazyInitSlot>& outSlots) {
             &failedReads);
     }
 
-    // Dedup by slotAddress — many methods reference the same slot, and one entry
-    // per slot is enough: the lookup is "does the slot's current value match the
-    // target class ptr", whichever method's init-call wrote it.
+    // Dedup by slotAddress: many methods initialise the same slot, and an entry
+    // describes the slot, not the code that fills it.
     std::sort(outSlots.begin(), outSlots.end(),
         [](const LazyInitSlot& a, const LazyInitSlot& b) {
             return a.slotAddress < b.slotAddress;

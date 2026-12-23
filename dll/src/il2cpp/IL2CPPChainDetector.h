@@ -13,6 +13,12 @@
 //                                           ; (treated as READ; common
 //                                           ; pattern for value-type
 //                                           ; field access)
+//   OR
+//     cmp / addss / inc ... [R2 + FIELD_OFFSET] ; hop 3 — any other access,
+//                                           ; WRITE when it changes the field
+//
+// Every hop 3 of a chain is a match of its own: a load and a later store of the field
+// are a READ and a WRITE. One read-modify-write instruction is a WRITE.
 //
 // Why this exists
 // ---------------
@@ -26,18 +32,13 @@
 //
 // Register tracking caveats
 // -------------------------
-// * Tracks ONE live class-pointer register and ONE live static-fields
-//   register at any time. Pathological codegen that copies the class
-//   pointer to two registers and dereferences both paths in parallel
-//   will only match one path (the one we tracked). Unusual in practice
-//   — IL2CPP's translated C++ keeps the chain tight.
+// * Follows the fall-through path in a straight line: code reached by a taken
+//   branch or behind an unconditional jump is not part of the trace.
 // * Sub-register aliasing (rax / eax / ax / al all share storage) is
 //   handled by comparing registers in their 64-bit canonical form.
-// * The forward trace caps at 8 instructions per candidate. Compilers
-//   sometimes insert a null-check (`test rax, rax` / `jz null_path`)
-//   between hops — 8 is enough slack for that without admitting false
-//   chains across function calls (a CALL clobbers volatile registers
-//   and breaks the chain).
+// * The forward trace caps at 32 instructions per candidate. Compilers insert
+//   null and class-init checks between the hops. A CALL drops the volatile
+//   registers, so a chain does not leak across one.
 #pragma once
 
 #include "IL2CPPClassPointerScanner.h"
@@ -70,7 +71,7 @@ struct ChainScanStats {
     /// reason other than static-field access (type comparison, vtable
     /// lookup, etc.).
     std::size_t chainBroken = 0;
-    /// Successful chain matches (= `result.size()`).
+    /// Field accesses found (= `result.size()`); one chain can hold several.
     std::size_t chainsEmitted = 0;
     /// Bytes scanned across all executable sections.
     std::size_t bytesScanned = 0;

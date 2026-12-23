@@ -10,12 +10,17 @@
 //! mov R3, [R2 + field_offset]           ; hop 3 read   (or lea / movsxd /
 //! mov [R2 + field_offset], R3 / imm     ; hop 3 write   movzx / movsx /
 //!                                       ;               movss / movsd)
+//! cmp / add / addss ... [R2 + field_offset]  ; hop 3, any other instruction
 //! ```
 //!
-//! The scan loop, the hop matchers, the register-tracking rules and every
-//! limit are a line-by-line transcription of the C++ (see the comments on
-//! each function); the C++ header `IL2CPPChainDetector.h` stays the public
-//! API and `IL2CPPChainDetectorRs.cpp` forwards to [`dc_chain_detect`].
+//! One class-pointer load can serve several accesses, so the trace reports
+//! every hop 3 it passes until the chain ends.
+//!
+//! The scan loop, the first two hop matchers, the register-tracking rules and
+//! the limits follow the C++ (see the comments on each function), except that
+//! the byte after a hop 1's REX is not taken as a load of its own, an unreadable
+//! chunk is walked page by page, and the chunk overlap holds a whole trace
+//! window. The C++ header `IL2CPPChainDetector.h` stays the public API and `IL2CPPChainDetectorRs.cpp` forwards to [`dc_chain_detect`].
 //!
 //! The one non-mechanical part is instruction decoding. The legacy code asked
 //! Zydis a handful of questions per instruction (mnemonic, category, visible
@@ -38,13 +43,15 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 
 use crate::ffi::{CancelCheck, CancelFn, ReadFn, Reader, guard, try_insert, try_push};
-use decode::{Cat, Insn, InsnDecoder, Mn, Operand, Reg};
+use decode::{Cat, Insn, InsnDecoder, MemAct, MemFacts, Mn, Operand, Reg, is_hint};
 
 /// Code is scanned in 1 MiB chunks (bounds the working set on 200 MB images).
 const CHUNK_SIZE: usize = 1024 * 1024;
 /// Extra bytes read past each chunk so a candidate near the chunk end can
-/// still be decoded and traced; candidates are only *started* in the chunk.
-const TAIL_OVERLAP: usize = 128;
+/// still be decoded and traced; candidates are only *started* in the chunk. Holds a
+/// whole trace window: the rest of a 7-byte hop 1, then instructions of the
+/// architectural maximum of 15 bytes.
+const TAIL_OVERLAP: usize = 6 + MAX_FORWARD_TRACE * 15;
 /// Forward-trace window per hop-1 candidate (instructions).
 const MAX_FORWARD_TRACE: usize = 32;
 
@@ -205,6 +212,25 @@ fn match_hop_three_write(i: &Insn, sf: Reg, tfo: usize) -> bool {
         && mem_is(i.ops[0], sf, tfo)
 }
 
+/// Hop 3 in any form: `Some(is_write)`. An instruction outside the two lists
+/// above (`cmp byte [R2], 0`, `addss xmm0, [R2 + 4]`, `inc dword [R2]`, a VEX
+/// load) counts by what it does to its memory operand; read-modify-write is a
+/// write.
+fn match_hop_three(i: &Insn, mem: &MemFacts, bytes: &[u8], static_fields: &[Reg], tfo: usize) -> Option<bool> {
+    for &sf in static_fields {
+        if match_hop_three_read(i, sf, tfo) {
+            return Some(false);
+        }
+        if match_hop_three_write(i, sf, tfo) {
+            return Some(true);
+        }
+    }
+    let op = mem.operands().iter().find(|m| {
+        m.act != MemAct::None && !m.has_index && m.disp as usize == tfo && static_fields.contains(&m.base)
+    })?;
+    if is_hint(bytes) { None } else { Some(op.act == MemAct::Write) }
+}
+
 // --- forward trace (ChainState + TryForwardTrace) ----------------------------
 
 /// MS x64 ABI volatile registers, dropped from the tracked sets at a CALL.
@@ -250,9 +276,10 @@ impl ChainState {
     }
 }
 
-/// `TryForwardTrace`: follows the code after the hop-1 instruction. Returns
-/// (hop-3 IP, is_write) or None when the chain breaks (decode failure, RET /
-/// unconditional branch, no live register, window exhausted, end of bytes).
+/// `TryForwardTrace`: follows the code after the hop-1 instruction and hands
+/// every hop 3 to `on_hit(hop-3 IP, is_write)`, until that returns false or the
+/// chain ends (decode failure, RET / unconditional branch, no live register,
+/// window exhausted, end of bytes). Returns whether there was a hop 3.
 fn forward_trace(
     dec: &mut InsnDecoder,
     bytes: &[u8],
@@ -260,30 +287,30 @@ fn forward_trace(
     initial_class_ptr: Reg,
     sfo: usize,
     tfo: usize,
-) -> Option<(usize, bool)> {
+    mut on_hit: impl FnMut(usize, bool) -> bool,
+) -> bool {
+    let mut found = false;
     let mut state = ChainState::default();
     state.add_class_ptr(initial_class_ptr);
     let mut consumed = 0usize;
     let mut ip = start_ip;
     for _ in 0..MAX_FORWARD_TRACE {
         if consumed >= bytes.len() {
-            return None;
+            break;
         }
-        let insn = dec.decode(&bytes[consumed..])?;
+        let Some((insn, mem)) = dec.decode_with_mem(&bytes[consumed..]) else { break };
 
-        // hop 3 (terminal): every live static-fields register, read first.
-        for &sf in &state.static_fields {
-            if match_hop_three_read(&insn, sf, tfo) {
-                return Some((ip, false));
-            }
-            if match_hop_three_write(&insn, sf, tfo) {
-                return Some((ip, true));
+        // hop 3: matched before the register update, which may drop its base.
+        if let Some(is_write) = match_hop_three(&insn, &mem, &bytes[consumed..], &state.static_fields, tfo) {
+            found = true;
+            if !on_hit(ip, is_write) {
+                break;
             }
         }
 
         // RET / unconditional branch end the trace.
         if insn.cat == Cat::Ret || insn.cat == Cat::UncondBr {
-            return None;
+            break;
         }
 
         // hop 2: first live class-pointer register that matches wins.
@@ -329,13 +356,13 @@ fn forward_trace(
         }
 
         if state.is_empty() {
-            return None;
+            break;
         }
 
         consumed += insn.len;
         ip = ip.wrapping_add(insn.len);
     }
-    None
+    found
 }
 
 /// `ExtractHopOneDestReg`: the canonical destination register of the hop-1
@@ -407,9 +434,14 @@ pub(crate) fn detect_cancellable(
     let mut truncated = false;
     let mut oom_truncated = false;
     let mut cancelled = false;
-    // (resolved target, hit IP) pairs already emitted: collapses the REX /
-    // non-REX double match of one instruction across the whole scan.
+    // (resolved target, hit IP) pairs already emitted: several loads of one slot can
+    // reach the same access.
     let mut emitted: HashSet<(usize, usize)> = HashSet::new();
+    // The byte after the REX of the last hop 1. Read on its own it is a load of the
+    // same slot into another register (r8 becomes rax), so its trace would follow
+    // whatever class that register holds. Kept across spans: a REX can be the last
+    // byte of one.
+    let mut rex_tail_ip: Option<usize> = None;
 
     for &(sec_va, sec_size) in &sections {
         if truncated || cancelled {
@@ -468,6 +500,11 @@ pub(crate) fn detect_cancellable(
                     if !slot_set.contains(&target) {
                         continue;
                     }
+                    if off == 1 {
+                        rex_tail_ip = Some(insn_ip.wrapping_add(1));
+                    } else if rex_tail_ip == Some(insn_ip) {
+                        continue;
+                    }
 
                     stats.hop_one_candidates += 1;
                     let Some(class_ptr) = hop_one_dest(&mut dec, &span[p..p + insn_len]) else {
@@ -480,36 +517,32 @@ pub(crate) fn detect_cancellable(
                         class_ptr,
                         sfo,
                         tfo,
-                    );
-                    let Some((hit_ip, is_write)) = found else {
-                        stats.chain_broken += 1;
-                        continue;
-                    };
-                    match try_insert(&mut emitted, (target, hit_ip)) {
-                        Some(true) => {}
-                        Some(false) => continue,
-                        None => {
-                            truncated = true;
-                            oom_truncated = true;
-                            break;
-                        }
-                    }
-                    if !try_push(
-                        &mut result.matches,
-                        DcChainMatch {
-                            hit_ip,
-                            hop_one_ip: insn_ip,
-                            is_write: u8::from(is_write),
+                        |hit_ip, is_write| {
+                            match try_insert(&mut emitted, (target, hit_ip)) {
+                                Some(true) => {}
+                                Some(false) => return true,
+                                None => {
+                                    truncated = true;
+                                    oom_truncated = true;
+                                    return false;
+                                }
+                            }
+                            let m = DcChainMatch { hit_ip, hop_one_ip: insn_ip, is_write: u8::from(is_write) };
+                            if !try_push(&mut result.matches, m) {
+                                truncated = true;
+                                oom_truncated = true;
+                                return false;
+                            }
+                            // Checked after the push: match_limit 0 still yields one match.
+                            if result.matches.len() >= match_limit {
+                                truncated = true;
+                                return false;
+                            }
+                            true
                         },
-                    ) {
-                        truncated = true;
-                        oom_truncated = true;
-                        break;
-                    }
-                    // Checked after the push: match_limit 0 still yields one match.
-                    if result.matches.len() >= match_limit {
-                        truncated = true;
-                        break;
+                    );
+                    if !found {
+                        stats.chain_broken += 1;
                     }
                 }
                 stats.bytes_scanned += owned_len;

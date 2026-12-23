@@ -310,4 +310,37 @@ std::uint8_t GetTypeTag(std::int32_t typeIndex) {
     return tag;
 }
 
+std::vector<std::uint32_t> TypeIndicesOf(const Il2CppType* type) {
+    std::vector<std::uint32_t> out;
+    const State* s = EnsureFound();
+    if (s == nullptr || s->types == nullptr || type == nullptr) return out;
+
+    // Il2CppType: the data union (8 bytes), 16 bits of attributes, the type tag.
+    struct Head {
+        std::uint64_t data;
+        std::uint16_t attrs;
+        std::uint8_t  tag;
+        std::uint8_t  bits;
+        std::uint32_t pad;
+    };
+    static_assert(sizeof(Head) == 16);
+    Head want{};
+    if (!Memory::SafeReadBytes(type, &want, sizeof(want)) || want.tag == 0) return out;
+
+    constexpr std::size_t kBatch = 512;
+    const void* batch[kBatch];
+    for (std::size_t from = 0; from < s->typesCount; from += kBatch) {
+        const std::size_t n = (s->typesCount - from < kBatch) ? s->typesCount - from : kBatch;
+        if (!Memory::SafeReadBytesSeq(s->types + from, batch, n * sizeof(batch[0]))) continue;
+        for (std::size_t i = 0; i < n; ++i) {
+            Head have{};
+            if (batch[i] == nullptr || !Memory::SafeReadBytesSeq(batch[i], &have, sizeof(have))) continue;
+            if (have.tag == want.tag && have.data == want.data) {
+                out.push_back(static_cast<std::uint32_t>(from + i));
+            }
+        }
+    }
+    return out;
+}
+
 }  // namespace Discrete::IL2CPP::MetadataRegistration

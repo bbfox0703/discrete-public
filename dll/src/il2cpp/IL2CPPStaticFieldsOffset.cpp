@@ -14,6 +14,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -67,6 +68,35 @@ std::string Hex(std::uintptr_t v) {
     return buf;
 }
 
+// Where `staticData` sits in the class struct, or 0. The byte layout is the same for
+// every class: IL2CPP doesn't vary the struct per class.
+std::size_t FindPointerInClass(const Il2CppClass* klass, const void* staticData) {
+    const auto  targetVal  = reinterpret_cast<std::uintptr_t>(staticData);
+    const auto* klassBytes = reinterpret_cast<const std::uint8_t*>(klass);
+    for (std::size_t off = 0; off + kStepSize <= kScanLimit; off += kStepSize) {
+        std::uintptr_t probedVal = 0;
+        // Page boundary or AC-stripped page: a read fault means the scan has
+        // walked past the struct's tail.
+        if (!Memory::SafeReadBytes(klassBytes + off, &probedVal, sizeof(probedVal))) break;
+        if (probedVal == targetVal) return off;
+    }
+    return 0;
+}
+
+std::size_t OffsetFromKnownClass(Il2CppClass* known) {
+    const auto& r = GetResolver();
+    if (known == nullptr || !r.resolved || r.class_get_static_data == nullptr) return 0;
+    const void* staticData = SehStaticDataProbe(r.class_get_static_data, known);
+    if (staticData == nullptr) return 0;
+    const std::size_t off = FindPointerInClass(known, staticData);
+    if (off != 0) {
+        Log::Write(MagicStrings::LogCategoryInit,
+            "IL2CPPStaticFieldsOffset: discovered offsetof(static_fields)=" + Hex(off) +
+            " from the caller's class");
+    }
+    return off;
+}
+
 std::size_t DiscoverOffset() {
     const auto& r = GetResolver();
     if (!r.resolved || r.class_get_static_data == nullptr) {
@@ -91,6 +121,8 @@ std::size_t DiscoverOffset() {
     }
 
     auto assemblies = EnumerateAssemblies();
+    std::stable_partition(assemblies.begin(), assemblies.end(),
+                          [](const AssemblyEntry& a) { return a.name == "mscorlib"; });
     std::size_t classesProbed = 0;
 
     for (const auto& asmEntry : assemblies) {
@@ -110,37 +142,15 @@ std::size_t DiscoverOffset() {
             void* staticData = SehStaticDataProbe(r.class_get_static_data, ce.klass);
             if (staticData == nullptr) continue;
 
-            // Found a class with allocated static storage. Linear-scan
-            // its struct memory for the returned pointer value. The
-            // offset where it sits IS `offsetof(Il2CppClass, static_fields)`
-            // — same byte layout applies to every class because IL2CPP
-            // doesn't vary the struct per-class.
-            const std::uintptr_t targetVal =
-                reinterpret_cast<std::uintptr_t>(staticData);
-            const auto* klassBytes =
-                reinterpret_cast<const std::uint8_t*>(ce.klass);
-
-            for (std::size_t off = 0; off + kStepSize <= kScanLimit;
-                 off += kStepSize) {
-                std::uintptr_t probedVal = 0;
-                if (!Memory::SafeReadBytes(klassBytes + off,
-                                            &probedVal,
-                                            sizeof(probedVal))) {
-                    // Page boundary or AC-stripped page — stop probing.
-                    // Class struct should fit entirely in one mapped
-                    // page, so a read fault means we've walked into
-                    // uncommitted memory past the struct's tail.
-                    break;
-                }
-                if (probedVal == targetVal) {
-                    Log::Write(MagicStrings::LogCategoryInit,
-                        "IL2CPPStaticFieldsOffset: discovered offsetof(static_fields)=" +
-                        Hex(off) + " (probed via " +
-                        (ce.ns.empty() ? ce.name : ce.ns + "." + ce.name) +
-                        ", class " + std::to_string(classesProbed) +
-                        " in scan, static_fields=" + Hex(targetVal) + ")");
-                    return off;
-                }
+            const std::uintptr_t targetVal = reinterpret_cast<std::uintptr_t>(staticData);
+            if (const std::size_t off = FindPointerInClass(ce.klass, staticData); off != 0) {
+                Log::Write(MagicStrings::LogCategoryInit,
+                    "IL2CPPStaticFieldsOffset: discovered offsetof(static_fields)=" +
+                    Hex(off) + " (probed via " +
+                    (ce.ns.empty() ? ce.name : ce.ns + "." + ce.name) +
+                    ", class " + std::to_string(classesProbed) +
+                    " in scan, static_fields=" + Hex(targetVal) + ")");
+                return off;
             }
 
             // Pointer not found within scan window. Highly unusual —
@@ -171,13 +181,18 @@ std::size_t DiscoverOffset() {
 
 }  // namespace
 
-std::size_t GetStaticFieldsOffsetInClass() {
+std::size_t GetStaticFieldsOffsetInClass(Il2CppClass* known) {
     if (const std::size_t cached = g_offset.load(std::memory_order_acquire); cached != 0) {
         return cached;
     }
     std::lock_guard<std::mutex> lk(g_discoverMu);
     if (const std::size_t cached = g_offset.load(std::memory_order_relaxed); cached != 0) {
         return cached;
+    }
+    // Outside the throttle below: it reads one class, and the walk may just have failed.
+    if (const std::size_t off = OffsetFromKnownClass(known); off != 0) {
+        g_offset.store(off, std::memory_order_release);
+        return off;
     }
     const std::uint64_t now = ::GetTickCount64();
     if (!RetryPolicy::CanRetryNow(g_lastFailTickMs, now)) {

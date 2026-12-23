@@ -496,6 +496,14 @@ static field's storage so callers can `readMemory` it directly.
 //      "address": "0x..." }
 ```
 
+A field without an address returns `"error": "static field not resolvable: <field>"`,
+followed by ` (<reason>)` when the cause is known, and the `reason` on its own; test
+`reason`, not the text. Values: `open_generic` (Mono: the class has unfilled type
+parameters, so there is no storage), `vtable_null` (Mono), `static_data_null` (the
+runtime has no storage for the class; on IL2CPP the game has not used it yet, or it is
+an open generic, which never gets any), `thread_static`, `literal`, `not_static`, and
+`""` when the class has no field of that name or a runtime call is missing.
+
 ### `getMetadataStats` *(Both)*
 
 Summarizes type-name / namespace character-set statistics across all loaded
@@ -558,6 +566,9 @@ domain — the same value `findInstances` searches for.
 // → { "vtable": "0x..." }
 ```
 
+A class whose type parameters are not filled in (`List<T>` itself, not `List<int>`)
+has no vtable and no instances; the call returns an `error` that says so.
+
 ---
 
 ## Instance discovery & walking
@@ -566,7 +577,9 @@ domain — the same value `findInstances` searches for.
 
 Heap-scans every committed RW page for the class header pointer. In IL2CPP
 that's the `Il2CppClass*` (the first qword of every object); in Mono it's the
-`MonoVTable*`. Aligned to 8 bytes.
+`MonoVTable*`. Aligned to 8 bytes. On Mono, a class whose type parameters are not
+filled in (`List<T>` itself, not `List<int>`) has no vtable and no instances; the
+call returns an `error` that says so.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
@@ -923,11 +936,22 @@ single Unity field, returns every method that reads or writes it.
   address via `il2cpp_class_get_static_data(klass) + field.offset`, scan
   `GameAssembly.dll`'s `.text` for `mov reg, [rip+disp32]` /
   `lea reg, [rip+disp32]` / `mov [rip+disp32], reg` instructions whose
-  absolute target matches (+ a class-pointer chain detector + lazy-init slot
-  scanner fallback for runtime-heap `static_fields`), then attribute each hit
-  to its enclosing method: the `.pdata` entry covering the hit, followed through
-  chained entries (shrink-wrapped or cold code) to the function's primary entry,
-  must be a method of the scanned assembly. `confidence: "exact"`.
+  absolute target matches (`confidence: "exact"`). Most static fields live on the
+  runtime heap, where no instruction can name them directly; for those the scan
+  follows the class instead: a load of the class from its slot in the module, then
+  of its `static_fields`, then any instruction that accesses `field.offset`
+  (`confidence: "chain-exact"`). From metadata v27 on, a slot holds a token that
+  names its class until the first method using it runs, so code that has not run
+  yet is found too. Before v27 such a slot is empty: only code that has already
+  run is found. When no row is found, `note` says which of these applies; it is
+  absent when the `kind` filter alone removed the rows. The reply is an `error`
+  when the class is an open generic (`List<T>` itself, not `List<int>`) and has no
+  static storage, or when the scan could not run because the place of `static_fields`
+  in the class structure is not known yet, as right after start-up. Each hit is
+  attributed to its enclosing method: the `.pdata` entry covering the hit,
+  followed through chained entries (shrink-wrapped or cold code) to the function's
+  primary entry, must be a method of the scanned assembly. The compiler inlines
+  short methods, so a method that only calls a getter can be listed itself.
 * **IL2CPP instance** fields: decode the **declaring class's own
   methods** for `[gpReg + fieldOffset]` accesses (base ≠ `rip`/`rsp`/`rbp`,
   no index, `disp == field.offset`), classified read/write by the memory
@@ -955,9 +979,13 @@ accessors are missed; prefer Mono for exactness).
 | `limit`     | int    | optional; cap on returned rows. Default 200, hard cap 5000. |
 
 `truncated: true` means references may be missing: the scan stopped at `limit`,
-or memory ran out. On IL2CPP the class-pointer chain scan stops at `limit` chains
-before the `kind` filter and the assembly attribution, so fewer rows than `limit`,
-even none, can be truncated; scan again with a larger `limit`.
+or memory ran out. On IL2CPP the class chain scan also stops after 65,536
+accesses, counted before the `kind` filter and the assembly attribution, so fewer
+rows than `limit` can be truncated.
+
+A method has one row per accessing instruction. `count++` is a `read` and a `write` on
+Mono; on IL2CPP it is that when compiled to a load and a store, and a single `write`
+when compiled to one instruction, which `kind: "read"` then does not list.
 
 ```jsonc
 // Mono response shape (instance field PLY_WORK.HP)
@@ -1000,8 +1028,9 @@ even none, can be truncated; scan again with a larger `limit`.
 //     "type":          "System.Int32",
 //     "offset":        0,
 //     "isStatic":      true,
-//     "staticAddress": "0x00007FF876200000"  // IL2CPP-only — the resolved
-//                                            // target the RIP scan walked for
+//     "staticAddress": "0x00007FF876200000"  // IL2CPP-only — the field's storage;
+//                                            // absent while the game has not
+//                                            // used the class yet
 //   },
 //   "references": [
 //     {
@@ -1013,9 +1042,9 @@ even none, can be truncated; scan again with a larger `limit`.
 //       "methodFlags":   22,
 //       "isMethodStatic": true,
 //       "isStatic":      true,
-//       "kind":          "read",       // "read" for MOV r,[rip+] / LEA r,[rip+];
-//                                      // "write" for MOV [rip+],r
-//       "confidence":    "exact",      // RIP-relative encoding is unambiguous
+//       "kind":          "read",       // "write" when the instruction changes the
+//                                      // field; taking its address is a "read"
+//       "confidence":    "exact",      // or "chain-exact": reached through the class
 //       "address":       "0x00007FF876123450", // enclosing method's AOT entry
 //       "hitAddress":    "0x00007FF876123460"  // exact IP of the matching insn
 //     }
@@ -1300,8 +1329,9 @@ Diagnostic probe that dumps sample IL2CPP lazy-init metadata slots
 //   "ok": true, "totalSlots": 4120, "returned": 32,
 //   "slots": [
 //     { "slotAddress": "0x...", "leaIP": "0x...", "callIP": "0x...",
+//       "token": { "raw": "0x...", "kind": 1, "kindName": "TypeInfo", "index": 1234 },
 //       "callTarget": "0x...", "currentValue": "0x...",
-//       "currentValueClassName": "...",
+//       "valueLocation": "null" | "in-module" | "heap" | "non-pointer-like",
 //       "contextHex": "...", "contextSlotOffset": 16 }
 //   ]
 // }

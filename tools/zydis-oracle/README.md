@@ -18,7 +18,7 @@ and compares them with C++ code that calls the pinned Zydis directly.
 |---|---|---|
 | `oracle_chain::fuzz_random` | chain projection of `InsnDecoder::decode` (length, mnemonic class, operands, category, written registers — the facts the trace consults) | `native/oracle_chain.cpp` `oracle_project` |
 | `oracle_chain::golden_vectors` | every `("hex", "projection")` vector in `dll/rust/src/chain/tests.rs` | Zydis |
-| `oracle_chain::e2e_matches_legacy` | `chain::detect` on generated PE modules: match list + all stats | the legacy `DetectFieldAccessChains` (Zydis), transcribed in `oracle_chain.cpp` |
+| `oracle_chain::e2e_matches_legacy` | `chain::detect` on generated PE modules: match list + all stats | `DetectFieldAccessChains` over Zydis in `oracle_chain.cpp`: the legacy function, changed whenever the detector's rules change |
 | `oracle_chain::msvc_sort_matches_std_sort` | `chain/msvc_sort.rs` | MSVC `std::sort` |
 | `oracle_xref::fuzz_random` | xref projection of `InsnDecoder::decode_mem` (per-instruction hit list of the instance-field scan) | `native/oracle_xref.cpp` `oxr_project` |
 | `oracle_sweep::{chain,xref}_*` | both projections over exhaustive / structured encoding spaces (table in `src/oracle_sweep.rs`) | Zydis |
