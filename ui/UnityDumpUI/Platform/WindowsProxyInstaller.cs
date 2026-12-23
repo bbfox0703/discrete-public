@@ -19,21 +19,10 @@ namespace UnityDumpUI.Platform;
 
 public sealed class WindowsProxyInstaller : IProxyInstaller
 {
-    // The four files we ship in dist/ that this installer copies. The
-    // proxy filenames are also what the game looks up at startup, so
-    // they cannot be renamed.
-    private const string VersionDll = "version.dll";
-    private const string WinmmDll   = "winmm.dll";
-    private const string MonoDll    = "Discrete-Mono.dll";
-    private const string Il2cppDll  = "Discrete-IL2CPP.dll";
-    private static readonly string[] OurFileNames = { VersionDll, WinmmDll, MonoDll, Il2cppDll };
-
-    // An install writes "<dll>.discrete.tmp" and parks what it replaces as
-    // "<dll>.discrete.bak". A DLL the running game has mapped can be renamed but
-    // not deleted, so a backup may have to stay behind until the game is closed.
-    private const string StagedSuffix   = ".discrete.tmp";
-    private const string BackupSuffix   = ".discrete.bak";
-    private const string LeftoverFilter = ".discrete.*";
+    private const string VersionDll = ProxyFiles.VersionDll;
+    private const string WinmmDll   = ProxyFiles.WinmmDll;
+    private const string MonoDll    = ProxyFiles.MonoDll;
+    private const string Il2cppDll  = ProxyFiles.Il2cppDll;
 
     private readonly Func<bool, string>    _sourceDirProvider;
     private readonly Func<string, bool>    _isOurDll;
@@ -113,8 +102,9 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
         {
             return new ProxyInstallStatus(
                 gameExePath, ProxyKind.None, hasMono, hasIl2cpp,
-                "both Discrete version.dll and winmm.dll present — uninstall manually first",
-                foreignProxyPresent: foreignProxy);
+                "both Discrete version.dll and winmm.dll present — uninstall first",
+                foreignProxyPresent: foreignProxy,
+                hasRemovableFiles: true);
         }
         ProxyKind kind = ourVersion ? ProxyKind.Version
                        : ourWinmm   ? ProxyKind.Winmm
@@ -145,7 +135,17 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
             errorMessage: null,
             installedProxyVersion: installedVersion,
             sourceProxyVersion:    sourceVersion,
-            foreignProxyPresent:   foreignProxy);
+            foreignProxyPresent:   foreignProxy,
+            hasRemovableFiles:     HasRemovableFiles(dir));
+    }
+
+    private bool HasRemovableFiles(string dir)
+    {
+        foreach (string f in ProxyFiles.All)
+        {
+            if (_isOurDll(Path.Combine(dir, f))) return true;
+        }
+        return FindStagedAndParked(dir).Count > 0;
     }
 
     /// <summary>
@@ -154,7 +154,7 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
     /// when the file is missing or has no version resource (rare; would
     /// indicate a build that didn't pick up version.rc).
     /// </summary>
-    private static string? DefaultReadFileVersion(string path)
+    internal static string? DefaultReadFileVersion(string path)
     {
         try
         {
@@ -184,7 +184,7 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
     /// version resource, unreadable file). "Unknown" must never be treated as
     /// "ours" — the whole point is to refuse to destroy what we did not create.
     /// </summary>
-    private static bool DefaultIsOurDll(string path)
+    internal static bool DefaultIsOurDll(string path)
     {
         try
         {
@@ -264,7 +264,7 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
             {
                 string srcPath = Path.Combine(srcDir, f);
                 string dstPath = Path.Combine(dstDir, f);
-                string tmpPath = dstPath + StagedSuffix;
+                string tmpPath = dstPath + ProxyFiles.StagedSuffix;
                 // Listed before the copy: one that fails half-way leaves a file too.
                 stagedFiles.Add((f, tmpPath, dstPath));
                 File.Copy(srcPath, tmpPath, overwrite: true);
@@ -324,10 +324,10 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
     /// </summary>
     private static string Park(string path)
     {
-        string bak = path + BackupSuffix;
+        string bak = path + ProxyFiles.BackupSuffix;
         for (int n = 2; File.Exists(bak); ++n)
         {
-            bak = $"{path}.discrete.{n}.bak";
+            bak = ProxyFiles.NumberedBackup(path, n);
         }
         File.Move(path, bak);
         return bak;
@@ -340,20 +340,26 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
     private static List<string> RemoveLeftovers(string dir)
     {
         var kept = new List<string>();
-        foreach (string name in OurFileNames)
+        foreach (string path in FindStagedAndParked(dir))
         {
-            string[] found;
-            try { found = Directory.GetFiles(dir, name + LeftoverFilter); }
-            catch { continue; }
-            foreach (string path in found)
-            {
-                if (!path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
-                    !path.EndsWith(".bak", StringComparison.OrdinalIgnoreCase)) continue;
-                try { File.Delete(path); }
-                catch { kept.Add(Path.GetFileName(path)); }
-            }
+            try { File.Delete(path); }
+            catch { kept.Add(Path.GetFileName(path)); }
         }
         return kept;
+    }
+
+    private static List<string> FindStagedAndParked(string dir)
+    {
+        var found = new List<string>();
+        try
+        {
+            foreach (string path in Directory.GetFiles(dir, "*.discrete.*"))
+            {
+                if (ProxyFiles.IsStagedOrParked(Path.GetFileName(path))) found.Add(path);
+            }
+        }
+        catch { /* unreadable folder: the install or uninstall itself reports it */ }
+        return found;
     }
 
     private ProxyOperationResult UninstallSync(string gameExePath)
@@ -369,7 +375,7 @@ public sealed class WindowsProxyInstaller : IProxyInstaller
         List<string> leftovers;
         try
         {
-            foreach (string f in OurFileNames)
+            foreach (string f in ProxyFiles.All)
             {
                 string p = Path.Combine(dstDir, f);
                 if (!File.Exists(p)) continue;

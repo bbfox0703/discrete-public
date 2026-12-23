@@ -329,6 +329,14 @@
   <sys:String x:Key="Deploy.UninstallSelected">Uninstall selected</sys:String>
   <sys:String x:Key="Deploy.UpdateAll">Update all deployed</sys:String>
   <sys:String x:Key="Deploy.UpdateAllTooltip">Re-install with the proxy kind currently in place — push fresh DLLs after rebuilding DiscreteUI.</sys:String>
+  <sys:String x:Key="Deploy.FindLeftovers">Find leftovers</sys:String>
+  <sys:String x:Key="Deploy.FindLeftoversTooltip">Look through the Steam libraries for folders of uninstalled games that still hold our DLLs. Steam does not delete files it did not install. This only reports, it removes nothing.</sys:String>
+  <sys:String x:Key="Deploy.RemoveLeftovers">Remove checked…</sys:String>
+  <sys:String x:Key="Deploy.RemoveLeftoversTooltip">Move the DLLs of the checked folders to the Recycle Bin. You see the exact list first.</sys:String>
+  <sys:String x:Key="Deploy.LeftoverConfirmTitle">Remove leftover DLLs?</sys:String>
+  <sys:String x:Key="Deploy.LeftoverConfirmLead">The files below move to the Recycle Bin, so you can restore them from there. A folder is removed only when that leaves it completely empty. Files that are not ours are never touched.</sys:String>
+  <sys:String x:Key="Deploy.LeftoverConfirmYes">Move to Recycle Bin</sys:String>
+  <sys:String x:Key="Deploy.LeftoverConfirmNo">Cancel</sys:String>
   <sys:String x:Key="Deploy.ColName">Game</sys:String>
   <sys:String x:Key="Deploy.ColBackend">Backend</sys:String>
   <sys:String x:Key="Deploy.ColBitness">Bits</sys:String>

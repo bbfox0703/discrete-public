@@ -322,8 +322,25 @@ Phase 12c shipped a dedicated **Proxy Deploy** window — open via
 | Action | Behavior |
 |---|---|
 | **Install selected** | Install the **default kind** (radio choice) into every selected & supported row. If a row already has the OTHER kind, the installer's mutex install swaps it (handled by `WindowsProxyInstaller`). |
-| **Uninstall selected** | Remove every proxy + backend file from each selected row, regardless of which kind is currently in place. |
+| **Uninstall selected** | Remove every proxy + backend file from each selected row, regardless of which kind is currently in place. A file that was in use stays as `.discrete.bak`; the row then reads "Discrete files present, use Uninstall" and can be uninstalled again after the game is closed. |
 | **Update all deployed** | Re-install with the row's CURRENT kind (preserving the user's per-game choice) for every row that already has a proxy. Selection ignored. Useful after rebuilding `DiscreteUI.exe` to push fresh DLLs in one click. |
+
+### Leftovers of uninstalled games
+
+Steam deletes only the files it installed. Uninstall a game that still has our DLLs and its folder stays, without the
+`.exe` that the game list and **Uninstall selected** need. **Find leftovers** looks for those folders; **Remove
+checked…** cleans the ones you tick, after showing the exact list.
+
+| Rule | Detail |
+|---|---|
+| Where | The direct subfolders of every Steam library's `steamapps\common`. Manual copies elsewhere are not searched. |
+| Which files | DLLs under our four names that carry our version resource, and an install's own `.discrete.tmp` / `.discrete.bak` files. A third-party `version.dll` / `winmm.dll` is never touched. |
+| Not a leftover | A Steam `appmanifest` names the folder, or an `.exe` is in it. |
+| Listed but blocked | An `.exe` further down (a mod tool's helper, or a game Steam does not know), a manifest or folder that cannot be read, a junction, or a drive without a working Recycle Bin. The row says which. |
+| Removal | Files go to the Recycle Bin, never a permanent delete. The folder goes only when that leaves it empty; other files and subfolders keep it. |
+| Re-check | Everything is judged again at removal time, and nothing beyond the confirmed list is touched. |
+
+The scan and each removal are logged with the prefix `[leftovers]` in the UI's `init` log.
 
 ### Auto-detection
 
@@ -425,5 +442,6 @@ game directory.
 | [dll/src/proxy/winmm/winmm.def](../dll/src/proxy/winmm/winmm.def) | Export aliasing |
 | [ui/UnityDumpUI/ViewModels/ProxyDeployViewModel.cs](../ui/UnityDumpUI/ViewModels/ProxyDeployViewModel.cs) | UI VM — scan / install / uninstall / update commands |
 | [ui/UnityDumpUI/Views/ProxyDeployWindow.axaml](../ui/UnityDumpUI/Views/ProxyDeployWindow.axaml) | Bulk install panel |
-| `ui/UnityDumpUI.Core/Platform/WindowsProxyInstaller.cs` | Cross-process file ops + mutex install (swap if other kind present) |
+| `ui/UnityDumpUI/Platform/WindowsProxyInstaller.cs` | Cross-process file ops + mutex install (swap if other kind present) |
+| `ui/UnityDumpUI/Platform/WindowsProxyLeftoverCleaner.cs` | Finds and removes what uninstalled games left behind; the rules are in `UnityDumpUI.Core/Platform/ProxyLeftoverPolicy.cs` |
 | `ui/UnityDumpUI.Core/Platform/UnityGameScanner.cs` | Steam library + Registry scan + per-game backend / bitness detection |

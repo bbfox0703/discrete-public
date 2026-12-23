@@ -109,6 +109,48 @@
       </Grid>
     </Border>
 
+    <!-- Leftovers of uninstalled games. Cards rather than a grid: a row is a
+         path, a file list and a sentence, and all of it has to be readable. -->
+    <Border DockPanel.Dock="Bottom" Background="#1A000000"
+            CornerRadius="4" Padding="10,8" Margin="0,8,0,0">
+      <DockPanel>
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,Auto,*" ColumnSpacing="8">
+          <Button Grid.Column="0" Content="{StaticResource Deploy.FindLeftovers}"
+                  Command="{Binding FindLeftoversCommand}"
+                  ToolTip.Tip="{StaticResource Deploy.FindLeftoversTooltip}" />
+          <Button Grid.Column="1" Content="{StaticResource Deploy.RemoveLeftovers}"
+                  Command="{Binding RemoveLeftoversCommand}"
+                  ToolTip.Tip="{StaticResource Deploy.RemoveLeftoversTooltip}"
+                  IsVisible="{Binding HasLeftovers}" />
+          <TextBlock Grid.Column="2" Text="{Binding LeftoverStatus}"
+                     ToolTip.Tip="{Binding LeftoverStatus}"
+                     TextTrimming="CharacterEllipsis"
+                     Opacity="0.75" FontSize="12" VerticalAlignment="Center" />
+        </Grid>
+        <ScrollViewer MaxHeight="170" Margin="0,6,0,0"
+                      IsVisible="{Binding HasLeftovers}">
+          <ItemsControl ItemsSource="{Binding Leftovers}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="m:ProxyLeftoverRow">
+                <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                  <CheckBox Grid.Column="0" VerticalAlignment="Top"
+                            IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                            IsEnabled="{Binding CanSelect}" />
+                  <StackPanel Grid.Column="1" Margin="4,4,0,0">
+                    <TextBlock Text="{Binding Folder}" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding FilesText}" FontSize="11" Opacity="0.75" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding PlanText}" FontSize="11" Opacity="0.75" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding ResultText}" FontSize="11" FontWeight="SemiBold" TextWrapping="Wrap"
+                               IsVisible="{Binding ResultText, Converter={x:Static ObjectConverters.IsNotNull}}" />
+                  </StackPanel>
+                </Grid>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
     <!-- Game list -->
     <DataGrid x:Name="GamesGrid"
               ItemsSource="{Binding FilteredGames}"

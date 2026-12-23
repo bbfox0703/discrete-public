@@ -14,6 +14,9 @@
 //               user's per-game choice) for every row that already has a
 //               proxy. Selection ignored. Useful after rebuilding DiscreteUI
 //               to push fresh DLLs to every game in one click.
+//
+// Leftovers (folders of uninstalled games that still hold our DLLs) are a list
+// of their own and never enter Games: UpdateAll would reinstall into them.
 
 using System;
 using System.Collections.Generic;
@@ -32,12 +35,16 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
 {
     private readonly IUnityGameScanner _scanner;
     private readonly IProxyInstaller   _installer;
+    private readonly IProxyLeftoverCleaner? _leftoverCleaner;
+    private readonly CancellationTokenSource _leftoverCts = new();
     private CancellationTokenSource?   _scanCts;
 
-    public ProxyDeployViewModel(IUnityGameScanner scanner, IProxyInstaller installer)
+    public ProxyDeployViewModel(IUnityGameScanner scanner, IProxyInstaller installer,
+                                IProxyLeftoverCleaner? leftoverCleaner = null)
     {
-        _scanner   = scanner;
-        _installer = installer;
+        _scanner         = scanner;
+        _installer       = installer;
+        _leftoverCleaner = leftoverCleaner;
     }
 
     public ObservableCollection<ProxyGameRow> Games         { get; } = new();
@@ -75,6 +82,8 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(InstallSelectedCommand))]
     [NotifyCanExecuteChangedFor(nameof(UninstallSelectedCommand))]
     [NotifyCanExecuteChangedFor(nameof(UpdateAllDeployedCommand))]
+    [NotifyCanExecuteChangedFor(nameof(FindLeftoversCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RemoveLeftoversCommand))]
     private bool _isScanning;
 
     [ObservableProperty]
@@ -84,6 +93,8 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(InstallSelectedCommand))]
     [NotifyCanExecuteChangedFor(nameof(UninstallSelectedCommand))]
     [NotifyCanExecuteChangedFor(nameof(UpdateAllDeployedCommand))]
+    [NotifyCanExecuteChangedFor(nameof(FindLeftoversCommand))]
+    [NotifyCanExecuteChangedFor(nameof(RemoveLeftoversCommand))]
     private bool _isBusy;
 
     [ObservableProperty] private string? _errorMessage;
@@ -181,14 +192,12 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
     [RelayCommand(CanExecute = nameof(CanRunBulk))]
     private async Task UninstallSelectedAsync()
     {
-        // Match every "currently deployed" state, not just the unverifiable
-        // fallback. After the version-stamping work most rows live in
-        // DeployedCurrent / DeployedOutdated — earlier code checked only
-        // ProxyDeployStatus.Deployed and silently skipped them all.
+        // A row without an active proxy can still hold files of ours: a backup that
+        // was in use the first time, or both proxies at once.
         // Scope selection-based bulk ops to visible FilteredGames rows.
         await RunBulkAsync("Uninstall", row => _installer
             .UninstallAsync(row.ExePath, default),
-            row => row.IsSelected && IsDeployed(row),
+            row => row.IsSelected && (IsDeployed(row) || row.Game.HasRemovableFiles),
             useFiltered: true).ConfigureAwait(true);
     }
 
@@ -217,6 +226,95 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
         row.DeployStatus is ProxyDeployStatus.Deployed
                          or ProxyDeployStatus.DeployedCurrent
                          or ProxyDeployStatus.DeployedOutdated;
+
+    // ---------- Leftovers of uninstalled games ---------------------------
+
+    public ObservableCollection<ProxyLeftoverRow> Leftovers { get; } = new();
+
+    [ObservableProperty] private bool _hasLeftovers;
+
+    /// <summary>Outcome of the last leftover scan or removal; null before the first scan.</summary>
+    [ObservableProperty] private string? _leftoverStatus;
+
+    /// <summary>Shows the exact rows and returns true on an explicit yes. Set by the view;
+    /// without it nothing is ever removed.</summary>
+    public Func<IReadOnlyList<ProxyLeftoverRow>, Task<bool>>? ConfirmLeftoverRemoval { get; set; }
+
+    private bool CanFindLeftovers   => CanRunBulk && _leftoverCleaner is not null;
+    private bool CanRemoveLeftovers => CanFindLeftovers && Leftovers.Any(IsRemovable);
+
+    private static bool IsRemovable(ProxyLeftoverRow r) => r.IsSelected && r.CanSelect;
+
+    [RelayCommand(CanExecute = nameof(CanFindLeftovers))]
+    private async Task FindLeftoversAsync()
+    {
+        if (!CanFindLeftovers) return;
+        IsBusy = true;
+        try
+        {
+            ClearLeftovers();
+            LeftoverStatus = null;
+            ProxyLeftoverScan scan = await _leftoverCleaner!.FindAsync(_leftoverCts.Token).ConfigureAwait(true);
+            foreach (ProxyLeftover item in scan.Items)
+            {
+                var row = new ProxyLeftoverRow(item);
+                row.PropertyChanged += OnLeftoverRowChanged;
+                Leftovers.Add(row);
+            }
+            HasLeftovers = Leftovers.Count > 0;
+            LeftoverStatus =
+                (scan.Items.Count == 0 ? "No leftovers found" : $"{scan.Items.Count} leftover folder(s) found") +
+                $" in {scan.FoldersExamined} game folder(s)." +
+                (scan.Unreadable.Count == 0 ? string.Empty
+                    : $" Could not read: {string.Join(", ", scan.Unreadable.Take(3))}" +
+                      (scan.Unreadable.Count > 3 ? $" and {scan.Unreadable.Count - 3} more." : "."));
+        }
+        catch (OperationCanceledException) { /* window closed */ }
+        catch (Exception ex) { LeftoverStatus = $"Leftover scan failed: {ex.Message}"; }
+        finally { IsBusy = false; }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanRemoveLeftovers))]
+    private async Task RemoveLeftoversAsync()
+    {
+        if (!CanRemoveLeftovers || ConfirmLeftoverRemoval is not { } confirm) return;
+        // Busy from here on, so the list the user is asked about cannot be replaced under the dialog.
+        IsBusy = true;
+        try
+        {
+            List<ProxyLeftoverRow> rows = Leftovers.Where(IsRemovable).ToList();
+            if (!await confirm(rows).ConfigureAwait(true)) return;
+
+            int ok = 0;
+            foreach (ProxyLeftoverRow row in rows)
+            {
+                if (_leftoverCts.IsCancellationRequested) break;
+                ProxyLeftoverRemoval r;
+                try { r = await _leftoverCleaner!.RemoveAsync(row.Item, _leftoverCts.Token).ConfigureAwait(true); }
+                catch (Exception ex) { r = new ProxyLeftoverRemoval(false, ex.Message, 0, false); }
+                row.ResultText = r.Message;
+                row.IsRemoved  = r.Ok;
+                row.IsSelected = false;
+                if (r.Ok) ++ok;
+            }
+            LeftoverStatus = $"Cleaned {ok} of {rows.Count} folder(s)." +
+                             (ok < rows.Count ? " See the rows for what was left." : string.Empty);
+        }
+        catch (Exception ex) { LeftoverStatus = $"Removal failed: {ex.Message}"; }
+        finally { IsBusy = false; }
+    }
+
+    private void OnLeftoverRowChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ProxyLeftoverRow.IsSelected)) RemoveLeftoversCommand.NotifyCanExecuteChanged();
+    }
+
+    private void ClearLeftovers()
+    {
+        foreach (ProxyLeftoverRow r in Leftovers) r.PropertyChanged -= OnLeftoverRowChanged;
+        Leftovers.Clear();
+        HasLeftovers = false;
+    }
 
     // ---------- Helpers --------------------------------------------------
 
@@ -267,7 +365,8 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
                         row.Game.DataDirectoryName, r.Status.Kind, row.Game.Source,
                         installedProxyVersion: r.Status.InstalledProxyVersion,
                         sourceProxyVersion:    r.Status.SourceProxyVersion,
-                        foreignProxyPresent:   r.Status.ForeignProxyPresent);
+                        foreignProxyPresent:   r.Status.ForeignProxyPresent,
+                        hasRemovableFiles:     r.Status.HasRemovableFiles);
                     row.UpdateFrom(fresh, r.Status);
                     if (r.Ok) ++ok; else ++fail;
                 }
@@ -355,9 +454,10 @@ public sealed partial class ProxyDeployViewModel : ObservableObject, IDisposable
             r.PropertyChanged -= OnRowPropertyChanged;
     }
 
-    /// <summary>Cancel any active library scan and release row handlers.</summary>
+    /// <summary>Cancel whatever is running and release row handlers.</summary>
     public void Dispose()
     {
+        _leftoverCts.Cancel();   // not disposed: a removal in flight still reads its token
         CancellationTokenSource? cts = Interlocked.Exchange(ref _scanCts, null);
         if (cts is not null)
         {

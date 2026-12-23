@@ -34,7 +34,8 @@ public sealed class ProxyInstallStatus
                               string? errorMessage,
                               string? installedProxyVersion = null,
                               string? sourceProxyVersion    = null,
-                              string? foreignProxyPresent   = null)
+                              string? foreignProxyPresent   = null,
+                              bool hasRemovableFiles        = false)
     {
         GameExePath           = gameExePath;
         Kind                  = kind;
@@ -44,6 +45,7 @@ public sealed class ProxyInstallStatus
         InstalledProxyVersion = installedProxyVersion;
         SourceProxyVersion    = sourceProxyVersion;
         ForeignProxyPresent   = foreignProxyPresent;
+        HasRemovableFiles     = hasRemovableFiles;
     }
 
     public string    GameExePath      { get; }
@@ -67,6 +69,10 @@ public sealed class ProxyInstallStatus
     /// to the game .exe (e.g. <c>"version.dll"</c> from ReShade/ENB/SpecialK),
     /// or <c>null</c> when no non-Discrete proxy DLL occupies either slot.</summary>
     public string?   ForeignProxyPresent { get; }
+
+    /// <summary>True when an uninstall has something to remove, with or without an
+    /// active proxy: a backup that was in use, or a backend DLL on its own.</summary>
+    public bool      HasRemovableFiles { get; }
 
     /// <summary>True when at least one proxy file lives next to the .exe.</summary>
     public bool IsInstalled => Kind != ProxyKind.None;

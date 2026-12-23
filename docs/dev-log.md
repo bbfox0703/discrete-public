@@ -24,6 +24,29 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-23 (build 1615) — Proxy Deploy finds and removes the DLLs an uninstalled game left behind `[PROXY-LEFTOVER-2026-12-23]`
+
+- **What changes:** **Find leftovers** in the Proxy Deploy window lists the `steamapps\common` folders that still hold
+  our DLLs after Steam uninstalled the game; **Remove checked…** shows the exact list, then moves the files to the
+  Recycle Bin and removes the folder only when that leaves it empty. Rules:
+  [proxy-dlls.md](proxy-dlls.md#leftovers-of-uninstalled-games).
+- **Also:** **Uninstall selected** works again on a row whose only remains are `.discrete.bak` / `.discrete.tmp` files or
+  a lone backend DLL. It used to skip every row without a proxy, so a backup that was in use at the first uninstall
+  could not be cleared from the window. The row reads "Discrete files present, use Uninstall".
+- **Why:** Steam deletes only what it installed. Such a folder has no `.exe`, so the game list did not show it and the
+  uninstaller refused it. UE5CEDumper already had this cleanup; its safety rules are the model.
+- **Review:** three reviewers, then a refutation pass; three low findings, all fixed: a Recycle Bin smaller than the DLL
+  would have destroyed the file while reporting a move (size is now checked against `MaxCapacity`); an `.exe` in a
+  subfolder hid the leftover without a word (now a blocked row naming it); the first row label claimed an earlier
+  uninstall. A library path with forward slashes made every removal refuse; found by the disk run below, fixed.
+- **Tests:** C# 1900 (was 1857), Rust 121 / 122, C++ 2249 / 2243, all passed. On this PC: the real libraries (134
+  folders) give one leftover, `AtelierReslerianaRW`, three DLLs, folder kept. Real Recycle Bin on copies of our DLLs in
+  a scratch library: a locked file is kept and named, the rest arrives in the bin, the empty folder goes. In the AOT
+  build: scan, result row, tick, confirmation window, Cancel.
+- **Sizes:** `DiscreteUI.exe` 60,326,400 bytes (AOT), sha256 `d045660afbe57fed…`.
+- **Not verified:** confirming a removal inside the AOT build; the bin-capacity check against a really undersized bin
+  (unit-tested only, a size set by group policy is not read); a leftover of an x86 game.
+
 ## 2026-12-20 (no build change) — The pipe command reference ships in the release zip and is held to the code `[PIPE-DOC-SHIP-2026-12-20]`
 
 - **What changes:** `docs/pipe-protocol.md` opens with a Command index (all 54 commands: backend, purpose, a link to
