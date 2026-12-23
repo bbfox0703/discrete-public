@@ -97,6 +97,8 @@ public sealed partial class ProxyGameRow : ObservableObject
                 ProxyDeployStatus.NotDeployed      => "Not deployed",
                 _                                  => "Unsupported",
             };
+            if (DeployStatus == ProxyDeployStatus.NotDeployed && Game.HasRemovableFiles)
+                core += " — Discrete files present, use Uninstall";
             return string.IsNullOrEmpty(ForeignProxyPresent)
                 ? core
                 : $"{core} [other: {ForeignProxyPresent}]";

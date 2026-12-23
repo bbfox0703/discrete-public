@@ -1343,7 +1343,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void OpenProxyDeploy()
     {
         if (ShowProxyDeploy is null) return;
-        var vm = new ProxyDeployViewModel(_gameScanner, _proxyInstaller);
+        var vm = new ProxyDeployViewModel(_gameScanner, _proxyInstaller,
+            new UnityDumpUI.Platform.WindowsProxyLeftoverCleaner(
+                line => _logger.Write(UnityDumpUI.Core.Constants.LogCategoryInit, line)));
         _ = vm.RefreshCommand.ExecuteAsync(null);
         ShowProxyDeploy(vm);
     }

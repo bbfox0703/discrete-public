@@ -28,6 +28,7 @@ public partial class ProxyDeployWindow : Window
     public ProxyDeployWindow(ProxyDeployViewModel vm) : this()
     {
         DataContext = vm;
+        vm.ConfirmLeftoverRemoval = rows => new ProxyLeftoverConfirmWindow(rows).ShowDialog<bool>(this);
     }
 
     private static readonly IReadOnlyDictionary<string, IComparer> SortComparers =

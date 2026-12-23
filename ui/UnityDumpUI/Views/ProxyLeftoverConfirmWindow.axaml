@@ -1,0 +1,36 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:m="using:UnityDumpUI.Models"
+        x:Class="UnityDumpUI.Views.ProxyLeftoverConfirmWindow"
+        Width="720" Height="420"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Icon="avares://DiscreteUI/Assets/MainIcon.ico"
+        Title="{StaticResource Deploy.LeftoverConfirmTitle}">
+  <DockPanel LastChildFill="True" Margin="12">
+    <TextBlock DockPanel.Dock="Top" Text="{StaticResource Deploy.LeftoverConfirmLead}"
+               TextWrapping="Wrap" Opacity="0.8" Margin="0,0,0,8" />
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button Content="{StaticResource Deploy.LeftoverConfirmNo}"
+              IsCancel="True" Click="OnCancelClicked" />
+      <Button Content="{StaticResource Deploy.LeftoverConfirmYes}"
+              Classes="accent" Click="OnAcceptClicked" />
+    </StackPanel>
+
+    <ScrollViewer>
+      <ItemsControl x:Name="RowsList">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="m:ProxyLeftoverRow">
+            <StackPanel Margin="0,0,0,10" Spacing="2">
+              <TextBlock Text="{Binding Folder}" FontWeight="SemiBold" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding FilesText}" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding PlanText}" Opacity="0.7" TextWrapping="Wrap" />
+            </StackPanel>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

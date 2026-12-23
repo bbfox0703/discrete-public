@@ -47,7 +47,8 @@ public sealed class UnityGameEntry
                            string source,
                            string? installedProxyVersion = null,
                            string? sourceProxyVersion    = null,
-                           string? foreignProxyPresent   = null)
+                           string? foreignProxyPresent   = null,
+                           bool hasRemovableFiles        = false)
     {
         ExePath               = exePath;
         GameDirectory         = gameDirectory;
@@ -60,6 +61,7 @@ public sealed class UnityGameEntry
         InstalledProxyVersion = installedProxyVersion;
         SourceProxyVersion    = sourceProxyVersion;
         ForeignProxyPresent   = foreignProxyPresent;
+        HasRemovableFiles     = hasRemovableFiles;
     }
 
     public string       ExePath           { get; }
@@ -82,6 +84,8 @@ public sealed class UnityGameEntry
     /// <summary>Third-party proxy DLL filename(s) present next to the game .exe
     /// (e.g. ReShade's <c>version.dll</c>), or null when none.</summary>
     public string?      ForeignProxyPresent   { get; }
+    /// <summary>See <see cref="ProxyInstallStatus.HasRemovableFiles"/>.</summary>
+    public bool         HasRemovableFiles     { get; }
 
     public string BackendLabel => Backend switch
     {

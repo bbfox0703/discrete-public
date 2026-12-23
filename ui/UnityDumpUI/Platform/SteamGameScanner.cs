@@ -67,7 +67,7 @@ public sealed class SteamGameScanner : IUnityGameScanner
 
     // ---------- Steam library enumeration --------------------------------
 
-    private static IEnumerable<string> EnumerateSteamLibraries()
+    internal static IEnumerable<string> EnumerateSteamLibraries()
     {
         string? steamDir = ResolveSteamDir();
         if (string.IsNullOrEmpty(steamDir)) yield break;
@@ -217,6 +217,7 @@ public sealed class SteamGameScanner : IUnityGameScanner
         string?   installedVer   = null;
         string?   sourceVer      = null;
         string?   foreignProxy   = null;
+        bool      hasRemovable   = false;
         try
         {
             ProxyInstallStatus s = _proxyInstaller.DetectAsync(exePath).GetAwaiter().GetResult();
@@ -224,6 +225,7 @@ public sealed class SteamGameScanner : IUnityGameScanner
             installedVer   = s.InstalledProxyVersion;
             sourceVer      = s.SourceProxyVersion;
             foreignProxy   = s.ForeignProxyPresent;
+            hasRemovable   = s.HasRemovableFiles;
         }
         catch { /* tolerate */ }
 
@@ -233,7 +235,8 @@ public sealed class SteamGameScanner : IUnityGameScanner
             backend, bitness, dataDirName, installedProxy, source,
             installedProxyVersion: installedVer,
             sourceProxyVersion:    sourceVer,
-            foreignProxyPresent:   foreignProxy);
+            foreignProxyPresent:   foreignProxy,
+            hasRemovableFiles:     hasRemovable);
     }
 
     // ---------- PE header bitness ----------------------------------------
