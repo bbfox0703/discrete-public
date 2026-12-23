@@ -46,6 +46,9 @@ bool DetectAvx2() noexcept {
 const bool g_useAvx2 = DetectAvx2();
 
 bool RegionHasProtect(const void* addr, std::size_t size, DWORD requiredAny, DWORD forbiddenAny) noexcept {
+    // A range that wraps past the top of the address space would leave the loop below
+    // nothing to check.
+    if (size > UINTPTR_MAX - reinterpret_cast<std::uintptr_t>(addr)) return false;
     const std::uint8_t* p = static_cast<const std::uint8_t*>(addr);
     const std::uint8_t* end = p + size;
     while (p < end) {

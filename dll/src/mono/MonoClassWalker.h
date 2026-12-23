@@ -151,13 +151,14 @@ struct CompiledMethodAddress {
     bool          ambiguous  = false;  // true when >1 overload shares `methodName`
     std::size_t   matchCount = 0;
     void*         address    = nullptr;   // native code pointer after JIT
+    std::string   reason;                 // why there is no address; empty when no method has the name
     std::string   name;
     std::uint32_t token      = 0;
 };
 
 // JIT-compiles the uniquely-named method and returns its native entry-point.
-// Checks overload ambiguity and open-generic definitions BEFORE invoking
-// mono_compile_method. Wrapped in SEH; failure logs and returns ok=false.
+// Overload ambiguity is checked before anything is compiled. Failure logs and
+// returns ok=false; see MonoMethodCompiler.h for what is refused.
 CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& methodName);
 
 // --- enum decode ------------------------------------------------------------

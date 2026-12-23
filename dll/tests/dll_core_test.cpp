@@ -35,6 +35,7 @@
 #include "InstanceClassCheck.h"
 #include "RefreshingNameMap.h"
 #include "il2cpp_runtime_test.h"
+#include "mono_compile_test.h"
 #include "RuntimeHealth.h"
 #include "SafeChunkRead.h"
 #include "ScanCancel.h"
@@ -3186,7 +3187,7 @@ void Test_DR1_AobAddressOperands() {
     // Only the operand the predicate accepts is wildcarded.
     {
         PatternResult r = build();
-        WildcardAddressOperands(r, offsets, 2,
+        WildcardAddressOperands(r, r.bytes.data(), r.bytes.size(), offsets, 2,
                                 [](std::uintptr_t v) noexcept { return v == 0x04302010u; });
         CHECK(r.pattern == "68 ?? ?? ?? ?? B8 05 00 00 00 C3");
         CHECK(r.absAddrCount == 1);
@@ -3202,25 +3203,53 @@ void Test_DR1_AobAddressOperands() {
         const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(&target);
         const std::uint32_t low = static_cast<std::uint32_t>(addr);
         std::memcpy(r.bytes.data() + 1, &low, sizeof(low));
-        WildcardAddressOperands(r, offsets, 2, [](std::uintptr_t v) noexcept {
+        WildcardAddressOperands(r, r.bytes.data(), r.bytes.size(), offsets, 2, [](std::uintptr_t v) noexcept {
             return Discrete::Memory::IsReadable(reinterpret_cast<const void*>(v), 1);
         });
         CHECK(!r.wildcardMask[6]);
         // The operand is 4 bytes, so a 64-bit address does not survive in it.
         if (sizeof(void*) == 4) CHECK(r.wildcardMask[1] && r.absAddrCount == 1);
     }
+    // A range that ends at or past the top of the address space is no address; the operand -1 asks for one.
+    {
+        const auto at = [](std::uintptr_t v) { return reinterpret_cast<const void*>(v); };
+        CHECK(!Discrete::Memory::IsReadable(at(UINTPTR_MAX), 1));
+        CHECK(!Discrete::Memory::IsReadable(at(UINTPTR_MAX - 7), 16));
+        CHECK(!Discrete::Memory::IsWritable(at(UINTPTR_MAX), 1));
+        static const int local = 0;
+        CHECK(!Discrete::Memory::IsReadable(&local, SIZE_MAX));
+    }
     // Out-of-range positions and a null predicate change nothing.
     {
         PatternResult r = build();
         const std::size_t bad[] = {8, 11, static_cast<std::size_t>(-1)};
-        WildcardAddressOperands(r, bad, 3, [](std::uintptr_t) noexcept { return true; });
-        WildcardAddressOperands(r, offsets, 2, nullptr);
+        WildcardAddressOperands(r, r.bytes.data(), r.bytes.size(), bad, 3, [](std::uintptr_t) noexcept { return true; });
+        WildcardAddressOperands(r, r.bytes.data(), r.bytes.size(), offsets, 2, nullptr);
         CHECK(r.pattern == build().pattern);
         CHECK(r.absAddrCount == 0);
         // The last four bytes are in range.
         const std::size_t last[] = {7};
-        WildcardAddressOperands(r, last, 1, [](std::uintptr_t) noexcept { return true; });
+        WildcardAddressOperands(r, r.bytes.data(), r.bytes.size(), last, 1,
+                                [](std::uintptr_t) noexcept { return true; });
         CHECK(r.pattern == "68 10 20 30 04 B8 05 ?? ?? ?? ??");
+    }
+    // The window ends inside an instruction.
+    {
+        using Discrete::Aob::BuildPattern;
+        const auto yes = [](std::uintptr_t v) noexcept { return v == 0x04302010u; };
+        // The whole value comes from the bytes after the window; without them it stays literal.
+        CHECK(BuildPattern(code, 3, true, 32, yes, sizeof(code) - 3).pattern == "68 ?? ??");
+        CHECK(BuildPattern(code, 3, true, 32, yes, sizeof(code) - 3).absAddrCount == 1);
+        CHECK(BuildPattern(code, 3, true, 32, yes).pattern == "68 10 20");
+        CHECK(BuildPattern(code, 8, true, 32, yes, 3).pattern == "68 ?? ?? ?? ?? B8 05 00");
+        // sub rsp, 28; call rel32
+        const std::uint8_t call[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0x8E, 0x2F, 0x01, 0x00};
+        for (const std::size_t lookahead : {std::size_t{0}, std::size_t{1}, std::size_t{2}}) {
+            const PatternResult r = BuildPattern(call, 7, true, 64, nullptr, lookahead);
+            CHECK(r.pattern == "48 83 EC 28 E8 ?? ??");
+            CHECK(!r.decoderBailed && r.relBranchCount == 1 && r.instructionCount == 1);
+            CHECK(r.bytes.size() == 7 && r.requestedLength == 7);
+        }
     }
 }
 
@@ -3463,6 +3492,7 @@ int main(int argc, char** argv) {
     Test_RefreshingNameMap();
     RunIl2CppRuntimeSampleTests(g_checks, g_failures);
     RunPipeServerTests();
+    RunMonoCompileTests(g_checks, g_failures);
     RunRuntimeCoreTests(g_checks, g_failures);
 
     const char* arch = (sizeof(void*) == 4) ? "x86" : "x64";

@@ -46,15 +46,17 @@ PatternResult LiteralFallback(const std::uint8_t* bytes, std::size_t len) {
 PatternResult BuildPattern(const std::uint8_t* bytes, std::size_t len,
                            bool stopAtTerminal,
                            std::uint32_t bitness,
-                           AddressPredicate isAddress) {
-    // Contract sizes: pattern >= 3*len bytes, mask >= len, candidates >= len/5.
+                           AddressPredicate isAddress,
+                           std::size_t lookahead) {
+    const std::size_t avail = len + lookahead;
+    // Contract sizes: pattern >= 3*len bytes, mask >= len, candidates >= avail/5.
     std::string               pattern(len * 3, '\0');
     std::vector<std::uint8_t> mask(len, 0);
-    std::vector<std::size_t>  candidates(len / 5, 0);
+    std::vector<std::size_t>  candidates(avail / 5, 0);
     DcAobResult               out{};
 
     const std::int32_t ok = dc_aob_build_pattern_mode(
-        bytes, len, stopAtTerminal ? 1 : 0, bitness,
+        bytes, len, avail, stopAtTerminal ? 1 : 0, bitness,
         pattern.data(), pattern.size(),
         mask.data(), mask.size(),
         candidates.data(), candidates.size(),
@@ -84,7 +86,7 @@ PatternResult BuildPattern(const std::uint8_t* bytes, std::size_t len,
     r.bailedAt          = out.bailed_at;
     r.stoppedAtTerminal = (out.stopped_at_terminal != 0);
     r.requestedLength   = out.requested_length;
-    WildcardAddressOperands(r, candidates.data(), out.addr_candidate_count, isAddress);
+    WildcardAddressOperands(r, bytes, avail, candidates.data(), out.addr_candidate_count, isAddress);
     return r;
 }
 

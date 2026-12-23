@@ -226,7 +226,7 @@ tear-down:
 
 | Handler | Risky call |
 |---|---|
-| `findMethodInstances` | `mono_compile_method` (Mono JIT can fault on weird generics) |
+| `findMethodInstances`, `monoCompileMethod`, `callMethod` | compiling a method (a managed exception is caught by running it inside `mono_runtime_invoke`, see [mono-internals.md](mono-internals.md)) |
 | `callMethod` | `mono_runtime_invoke` / `il2cpp_runtime_invoke` (managed code can do anything) |
 | `getMethodAobPattern` | `SafeReadBytes` over arbitrary code addresses |
 | `walkInstance` | UTF-16 string decode + pointer dereferences |

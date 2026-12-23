@@ -548,14 +548,18 @@ pipe RPC (used by batch SDK header / symbol exporters).
 ### `monoCompileMethod` *(Mono)*
 
 Args: class spec + `"method": "<name>"`. JIT-compiles the uniquely-named
-method and returns its native entry-point. Overload ambiguity and open-generic
-definitions are rejected **before** calling `mono_compile_method` (returning
-`"error"` with `"ambiguous": true` / `"match_count": <n>`; use
-`findMethodInstances` for overloaded methods).
+method and returns its native entry-point. An overloaded name answers `"error"`
+with `"ambiguous": true` / `"match_count": <n>`; use `findMethodInstances` for it.
 
 ```jsonc
 // → { "method": "...", "token": <uint>, "address": "0x...", "ambiguous": false, "match_count": 1 }
 ```
+
+`"method not found: <name>"` means the class has no such method. Any other failure
+answers `"error": "method not compiled: <name> (<reason>)"` with `"ambiguous": false`.
+The reason says, for example, that the method is abstract or an interface method, that
+it or its class is an open generic, that compiling raised a managed exception (named,
+with its message: a static constructor that fails), or that the runtime faulted.
 
 ### `monoGetVTable` *(Mono)*
 
@@ -1562,7 +1566,7 @@ RIP-relative ModRM disp32 fields wildcarded.
 //       "isStatic":           false,
 //       "isVirtual":          false,
 //       "isAbstract":         false,
-//       "compiled":           true,             // false for abstract / generic-without-args
+//       "compiled":           true,             // false for abstract / generic-without-args / a compile that raised
 //       "address":            "0x7FF6A7773740", // post-JIT (Mono) / AOT (IL2CPP)
 //       "paramTypes":         ["System.Single", "System.Single", "System.Single"],
 //       "paramNames":         ["newX", "newY", "newZ"],   // empty when get_param_names unbound
@@ -1598,8 +1602,10 @@ disp32 → `??`. In 32-bit mode, absolute disp32 / moffs32 operands → `??` too
 so is a 4-byte operand that may be an address (`push imm32`, `mov reg, imm32`,
 `mov [mem], imm32`, ADD / SUB / CMP imm32, `[reg + disp32]`) when its value points
 into readable memory at the time of the call; bit masks and other constants stay
-literal. Unknown opcode → fall through with literal bytes (the AOB stays valid,
-just less version-stable across game patches). False positives
+literal. `length` usually ends inside an instruction; the bytes of its operand that
+are in the pattern are wildcarded like any other (`E8 ?? ??`). Unknown opcode → fall
+through with literal bytes (the AOB stays valid, just less version-stable across game
+patches) and `decoderBailed: true`; a cut-off last instruction does not set it. False positives
 (over-wildcarding) cause symbol ambiguity and are the failure mode we avoid.
 
 | Arg | Type | Notes |
@@ -1618,7 +1624,7 @@ just less version-stable across game patches). False positives
 //   "moduleOffset": "0x00000000005A3740",            // address - moduleBase
 //   "moduleSize":   47968256,
 //   "stats": {
-//     "instructions": 17,
+//     "instructions": 17,                            // wholly inside the pattern
 //     "wildcards":    8,
 //     "relBranches":  2,                             // CALL/JMP/Jcc immediates wildcarded
 //     "ripRel":       0,                             // RIP-relative disp32 fields wildcarded (64-bit)

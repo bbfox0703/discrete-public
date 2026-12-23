@@ -295,7 +295,10 @@ bogus / reversed slots, `sfo = 0`, NULL stats). The harness refused to run if
 flags left nothing to compare. Since the legacy removal (below) the same
 outputs are guarded by golden hashes. The chain hashes were recorded again on
 2026-12-23, when the detector began to report every access; its reference is now
-the Zydis oracle in `tools/zydis-oracle`, which has the same rules.
+the Zydis oracle in `tools/zydis-oracle`, which has the same rules. The aob hashes
+were recorded again the same day for the [lookahead](#aob-lookahead): the previous
+decoder reproduced the old hashes, and each window whose output changed agreed with
+that decoder run on a longer window, or differed by the intended rules alone.
 
 Before the harness, each port was checked by its author against a private
 oracle (legacy C++ compiled verbatim): AOB 600k random cases × x64/x86 ×
@@ -340,8 +343,17 @@ literal and reports its offset, and C++ (`Aob::WildcardAddressOperands`)
 wildcards it when the caller's predicate accepts the value. `getMethodAobPattern`
 passes `Memory::IsReadable`. Only opcodes that load, store, push, compare, add or
 subtract are reported; masks and factors (AND / OR / XOR / TEST / IMUL …) never
-are. Unit-tested on both triples (`aob.rs`, `dll_core_test.cpp`); no 32-bit game
-has confirmed it live.
+are. Unit-tested on both triples (`aob.rs`, `dll_core_test.cpp`), and checked
+against the runtime of a 32-bit game in a test host; no running 32-bit game has
+confirmed it.
+
+### AOB lookahead
+
+`dc_aob_build_pattern_mode` takes `len` (what the pattern covers) and `avail` (how
+many bytes the caller could read). The last instruction usually crosses `len`; it is
+decoded from the bytes that follow, or from zeros where there are none, which is
+enough to find the fields that begin inside the window. Whether a 4-byte value is an
+address takes all four bytes, so without them it stays literal.
 
 ## Live A/B (R1 + R2)
 

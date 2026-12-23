@@ -14,7 +14,7 @@ bool IsOpenGenericClass(MonoClass* klass);
 // an error for one, it aborts the process, and no SEH filter can stop that.
 bool IsOpenConstructedClass(MonoClass* klass);
 
-// `method` has type parameters of its own (`GetComponent<T>()`).
-bool IsOpenGenericMethod(MonoMethod* method);
+// `method`, declared by `klass`, has type parameters of its own (`GetComponent<T>()`).
+bool IsOpenGenericMethod(MonoClass* klass, MonoMethod* method);
 
 }  // namespace Discrete::Mono

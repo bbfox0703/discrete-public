@@ -3306,14 +3306,23 @@ void RegisterCoreHandlers() {
         if (length == 0)   length = 32;
         if (length > 128)  length = 128;
 
-        std::vector<std::uint8_t> buf(length);
-        if (!Memory::SafeReadBytes(reinterpret_cast<void*>(addr),
-                                   buf.data(), buf.size())) {
+        std::vector<std::uint8_t> buf(length + Aob::kInstructionLookahead);
+        if (!Memory::SafeReadBytes(reinterpret_cast<void*>(addr), buf.data(), length)) {
             return json{
                 {"error",   "address unreadable"},
                 {"address", formatHex(addr)},
                 {"length",  length},
             };
+        }
+        // The next page may not be readable; then what is left of this one will do.
+        const std::uintptr_t end = addr + length;
+        std::size_t lookahead = Aob::kInstructionLookahead;
+        if (!Memory::SafeReadBytes(reinterpret_cast<void*>(end), buf.data() + length, lookahead)) {
+            lookahead = (std::min)(lookahead, static_cast<std::size_t>((0x1000u - (end & 0xFFFu)) & 0xFFFu));
+            if (lookahead != 0 &&
+                !Memory::SafeReadBytes(reinterpret_cast<void*>(end), buf.data() + length, lookahead)) {
+                lookahead = 0;
+            }
         }
 
         // `length` is an upper bound on how much to sign, not a claim that the
@@ -3324,11 +3333,12 @@ void RegisterCoreHandlers() {
         // 32-bit code embeds absolute addresses as plain immediates; a value
         // that points into readable memory is taken for one.
         auto pr = Aob::BuildPattern(
-            buf.data(), buf.size(), stopAtTerminal,
+            buf.data(), length, stopAtTerminal,
             static_cast<std::uint32_t>(sizeof(void*) * 8),
             [](std::uintptr_t value) noexcept {
                 return Memory::IsReadable(reinterpret_cast<const void*>(value), 1);
-            });
+            },
+            lookahead);
 
         // Resolve containing module — needed for the AA script's
         // aobscanmodule(name, MODULE, AOB) form.
@@ -5325,7 +5335,9 @@ void RegisterCoreHandlers() {
                 };
             }
             return json{
-                {"error",       "mono_compile_method failed for: " + methodName},
+                {"error",       cm.reason.empty()
+                                    ? "method not found: " + methodName
+                                    : "method not compiled: " + methodName + " (" + cm.reason + ")"},
                 {"ambiguous",   false},
                 {"match_count", cm.matchCount},
             };

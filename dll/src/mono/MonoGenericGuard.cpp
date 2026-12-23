@@ -2,6 +2,7 @@
 
 #include "MonoGenericGuard.h"
 
+#include "../shared/Memory.h"
 #include "../shared/OpenGenericGuard.h"
 #include "../shared/SehFilter.h"
 #include "MonoResolver.h"
@@ -27,6 +28,19 @@ MonoType* SehSigNextParam(fn_signature_get_params fn, MonoMethodSignature* sig, 
 }
 MonoClassField* SehNextField(fn_class_get_fields fn, MonoClass* k, void** iter) {
     __try { return fn(k, iter); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+const MonoTableInfo* SehTableInfo(fn_image_get_table_info fn, MonoImage* img, int table) {
+    __try { return fn(img, table); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
+}
+bool SehRowCol(fn_metadata_decode_row_col fn, const MonoTableInfo* t, int row0, std::uint32_t col,
+               std::uint32_t* out) {
+    __try { *out = fn(t, row0, col); return true; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+const char* SehHeapPtr(fn_metadata_heap fn, MonoImage* img, std::uint32_t index) {
+    __try { return fn(img, index); }
     __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
 }
 #pragma warning(pop)
@@ -59,6 +73,35 @@ bool SignatureHasMVar(MonoMethod* method) {
         if (pt == nullptr) return false;
         if (ElementType(pt) == Shared::kElementTypeMVar) return true;
     }
+}
+
+// Reads the MethodDef row of `method`. Exact for every method that has one.
+Shared::ExportAnswer DeclaredGeneric(MonoClass* klass, MonoMethod* method) {
+    constexpr std::uint32_t kSignatureColumn = 4;  // ECMA-335 §II.22.26
+    constexpr auto kUnknown = Shared::ExportAnswer::Unbound;
+    const auto& r = GetResolver();
+    if (klass == nullptr || r.method_get_token == nullptr || r.class_get_image == nullptr ||
+        r.image_get_table_info == nullptr || r.table_info_get_rows == nullptr ||
+        r.metadata_decode_row_col == nullptr || r.metadata_blob_heap == nullptr) {
+        return kUnknown;
+    }
+    const std::uint32_t token = SehCall(r.method_get_token, method);
+    const std::uint32_t row   = token & 0x00FFFFFFu;
+    if ((token & 0xFF000000u) != MonoTokenMethodDef || row == 0u) return kUnknown;
+    MonoImage* image = SehCall(r.class_get_image, klass);
+    const MonoTableInfo* table = (image != nullptr) ? SehTableInfo(r.image_get_table_info, image, MonoTableMethod)
+                                                    : nullptr;
+    // The decoder asserts on a row the table does not have.
+    if (table == nullptr || static_cast<std::int64_t>(row) > SehCall(r.table_info_get_rows, table)) return kUnknown;
+    std::uint32_t index = 0;
+    if (!SehRowCol(r.metadata_decode_row_col, table, static_cast<int>(row - 1u), kSignatureColumn, &index)) {
+        return kUnknown;
+    }
+    const char* blob = SehHeapPtr(r.metadata_blob_heap, image, index);
+    std::uint8_t head[Shared::kMethodSignaturePrefix] = {};
+    std::size_t  got = 0;
+    while (blob != nullptr && got < sizeof(head) && Memory::SafeReadBytes(blob + got, &head[got], 1)) ++got;
+    return Shared::MethodSignatureIsGeneric(head, got);
 }
 
 // Whether an own or inherited field is a type parameter, or a struct that holds one.
@@ -118,12 +161,13 @@ bool IsOpenConstructedClass(MonoClass* klass) {
     return Shared::IsOpenConstructedClass(open, definition, element, storage);
 }
 
-bool IsOpenGenericMethod(MonoMethod* method) {
+bool IsOpenGenericMethod(MonoClass* klass, MonoMethod* method) {
     if (method == nullptr) return false;
-    const auto& r = GetResolver();
-    const Shared::ExportAnswer a = Ask(r.method_is_generic, method);
-    const bool hasMVar = (a == Shared::ExportAnswer::Unbound) && SignatureHasMVar(method);
-    return Shared::IsOpenGenericMethod(a, hasMVar);
+    constexpr auto kUnknown = Shared::ExportAnswer::Unbound;
+    const Shared::ExportAnswer runtime  = Ask(GetResolver().method_is_generic, method);
+    const Shared::ExportAnswer declared = (runtime == kUnknown) ? DeclaredGeneric(klass, method) : kUnknown;
+    const bool hasMVar = runtime == kUnknown && declared == kUnknown && SignatureHasMVar(method);
+    return Shared::IsOpenGenericMethod(runtime, declared, hasMVar);
 }
 
 }  // namespace Discrete::Mono

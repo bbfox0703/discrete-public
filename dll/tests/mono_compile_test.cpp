@@ -1,0 +1,258 @@
+// mono_compile_test.cpp — MonoMethodCompiler and MonoGenericGuard against a stand-in runtime that binds
+// what an old mono.dll exports: no *_method_is_generic, and a compile that must not be reached with a
+// method the runtime raises on.
+
+#include "mono_compile_test.h"
+
+#include "ManagedLayout.h"
+#include "MonoExceptionText.h"
+#include "MonoMethodCompiler.h"
+#include "MonoResolver.h"
+#include "RuntimeHealth.h"
+
+#include <windows.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace Discrete::Mono {
+
+struct MonoImage { int id; };
+struct MonoClass { const char* ns; const char* name; MonoClass* parent; MonoClassField* fields; std::size_t fieldCount; };
+struct MonoClassField { const char* name; int offset; };
+struct MonoMethod { std::uint32_t token; std::uint32_t flags; void* code; MonoObject* raises; bool faults; };
+struct MonoObject { MonoClass* klass; void* sync; void* data[6]; };
+
+}  // namespace Discrete::Mono
+
+namespace {
+
+using namespace Discrete::Mono;
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define CHECK(cond)                                                                \
+    do {                                                                           \
+        ++g_checks;                                                                \
+        if (!(cond)) {                                                             \
+            ++g_failures;                                                          \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);   \
+        }                                                                          \
+    } while (0)
+
+constexpr std::uint32_t kStatic   = 0x0010u;
+constexpr std::uint32_t kAbstract = 0x0400u;
+
+MonoImage g_corlib{1};
+MonoImage g_game{2};
+MonoClass g_handleClass{"System", "RuntimeMethodHandle", nullptr, nullptr, 0};
+MonoClass g_plainClass{"Game", "Player", nullptr, nullptr, 0};
+MonoClass g_genericClass{"Game", "Pool`1", nullptr, nullptr, 0};
+MonoMethod g_getFunctionPointer{0x06000001u, kStatic, nullptr, nullptr, false};
+
+int g_directCompiles = 0;
+int g_managedCompiles = 0;
+
+// Rows of the stand-in MethodDef table, each the blob index of its signature.
+const std::uint32_t kSignatureRows[] = {0, 3, 7, 14};
+const std::uint8_t kBlobs[] = {
+    0x02, 0x00, 0x01,                          // 0: static void ()
+    0x03, 0x20, 0x00, 0x01,                    // 3: instance void ()
+    0x06, 0x10, 0x01, 0x00, 0x1D, 0x1E, 0x00,  // 7: static T[] Empty<T>()
+    0x03, 0x30, 0x01, 0x00, 0x01,              // 14: instance void Do<T>()
+};
+
+const MonoTableInfo* ImageTable(MonoImage*, int table) {
+    return table == MonoTableMethod ? reinterpret_cast<const MonoTableInfo*>(kSignatureRows) : nullptr;
+}
+int TableRows(const MonoTableInfo*) { return static_cast<int>(std::size(kSignatureRows)); }
+std::uint32_t RowCol(const MonoTableInfo*, int row, std::uint32_t col) {
+    // The real decoder ends the process on a row the table does not have.
+    CHECK(row >= 0 && row < TableRows(nullptr) && col == 4u);
+    return kSignatureRows[row];
+}
+const char* BlobHeap(MonoImage*, std::uint32_t index) { return reinterpret_cast<const char*>(kBlobs + index); }
+
+void* CompileDirect(MonoMethod* m) {
+    ++g_directCompiles;
+    CHECK(m->raises == nullptr);  // an old mono.dll ends the process here
+    if (m->faults) *static_cast<volatile int*>(nullptr) = 1;
+    return m->code;
+}
+
+MonoObject* Invoke(MonoMethod* m, void* self, void** params, MonoObject** exc) {
+    ++g_managedCompiles;
+    CHECK(m == &g_getFunctionPointer && self == nullptr);
+    auto* target = *static_cast<MonoMethod**>(params[0]);
+    if (target->faults) *static_cast<volatile int*>(nullptr) = 1;
+    if (target->raises != nullptr) {
+        *exc = target->raises;
+        return nullptr;
+    }
+    static MonoObject boxed{};
+    boxed.data[0] = target->code;
+    return &boxed;
+}
+
+Resolver OldMono() {
+    Resolver r;
+    r.resolved = true;
+    r.compile_method = CompileDirect;
+    r.method_get_flags = [](MonoMethod* m, std::uint32_t*) { return m->flags; };
+    r.method_get_token = [](MonoMethod* m) { return m->token; };
+    r.class_get_name = [](MonoClass* k) { return k->name; };
+    r.class_get_namespace = [](MonoClass* k) { return k->ns; };
+    r.class_get_parent = [](MonoClass* k) { return k->parent; };
+    r.class_get_image = [](MonoClass*) { return &g_game; };
+    r.class_get_fields = [](MonoClass* k, void** iter) -> MonoClassField* {
+        const auto i = reinterpret_cast<std::size_t>(*iter);
+        *iter = reinterpret_cast<void*>(i + 1);
+        return i < k->fieldCount ? &k->fields[i] : nullptr;
+    };
+    r.field_get_name = [](MonoClassField* f) { return f->name; };
+    r.field_get_offset = [](MonoClassField* f) { return f->offset; };
+    r.object_get_class = [](MonoObject* o) { return o->klass; };
+    r.object_unbox = [](MonoObject* o) -> void* { return o->data; };
+    r.image_get_table_info = ImageTable;
+    r.table_info_get_rows = TableRows;
+    r.metadata_decode_row_col = RowCol;
+    r.metadata_blob_heap = BlobHeap;
+    return r;
+}
+
+void BindManagedCompiler(Resolver& r) {
+    r.runtime_invoke = Invoke;
+    r.get_corlib = [] { return &g_corlib; };
+    r.class_from_name = [](MonoImage* img, const char* ns, const char* name) -> MonoClass* {
+        return img == &g_corlib && std::strcmp(ns, "System") == 0 && std::strcmp(name, "RuntimeMethodHandle") == 0
+            ? &g_handleClass : nullptr;
+    };
+    r.class_get_method_from_name = [](MonoClass* k, const char* name, int params) -> MonoMethod* {
+        return k == &g_handleClass && std::strcmp(name, "GetFunctionPointer") == 0 && params == 1
+            ? &g_getFunctionPointer : nullptr;
+    };
+}
+
+struct PublishedResolver {
+    explicit PublishedResolver(const Resolver& r) { SetResolverForTests(&r); }
+    ~PublishedResolver() { SetResolverForTests(nullptr); }
+};
+
+struct FakeString {
+    alignas(void*) std::uint8_t bytes[128] = {};
+    explicit FakeString(const char* text) {
+        const auto len = static_cast<std::int32_t>(std::strlen(text));
+        std::memcpy(bytes + Discrete::ManagedLayout::kStringLengthOffset, &len, sizeof(len));
+        for (std::int32_t i = 0; i < len; ++i) {
+            bytes[Discrete::ManagedLayout::kStringCharsOffset + static_cast<std::size_t>(i) * 2] =
+                static_cast<std::uint8_t>(text[i]);
+        }
+    }
+};
+
+void Test_RefusedWithoutAskingTheRuntime() {
+    int code = 0;
+    Resolver r = OldMono();
+    const PublishedResolver published(r);
+    g_directCompiles = 0;
+
+    MonoMethod abstractMethod{0x06000002u, kAbstract, &code, nullptr, false};
+    CHECK(CompileMethod_Attached(&g_plainClass, &abstractMethod).reason.starts_with("abstract"));
+    // Its type parameter is nested in the return type (row 3), or used nowhere (row 4).
+    for (const std::uint32_t token : {0x06000003u, 0x06000004u}) {
+        MonoMethod generic{token, kStatic, &code, nullptr, false};
+        const CompileOutcome o = CompileMethod_Attached(&g_plainClass, &generic);
+        CHECK(o.address == nullptr && o.reason.starts_with("open generic"));
+    }
+    MonoMethod ofGenericClass{0x06000002u, 0, &code, nullptr, false};
+    CHECK(CompileMethod_Attached(&g_genericClass, &ofGenericClass).reason.starts_with("open generic"));
+    CHECK(!CompileMethod_Attached(&g_plainClass, nullptr).reason.empty());
+    CHECK(g_directCompiles == 0);
+
+    // Plain methods still compile, with a MethodDef row and without one.
+    for (const std::uint32_t token : {0x06000001u, 0x06000002u, 0x06000005u, 0x06000000u, 0u}) {
+        MonoMethod plain{token, 0, &code, nullptr, false};
+        const CompileOutcome o = CompileMethod_Attached(&g_plainClass, &plain);
+        CHECK(o.address == &code && o.reason.empty() && o.exception.empty());
+    }
+    CHECK(g_directCompiles == 5);
+
+    MonoMethod noCode{0x06000002u, 0, nullptr, nullptr, false};
+    CHECK(!CompileMethod_Attached(&g_plainClass, &noCode).reason.empty());
+
+    Discrete::RuntimeHealth::ResetForTests();
+    g_directCompiles = 0;
+    MonoMethod faulting{0x06000002u, 0, nullptr, nullptr, true};
+    const CompileOutcome faulted = CompileMethod_Attached(&g_plainClass, &faulting);
+    CHECK(faulted.address == nullptr && faulted.reason.find("SEH fault") != std::string::npos);
+    CHECK(g_directCompiles == 1);
+    CHECK(Discrete::RuntimeHealth::GetSnapshot().faulted);
+    Discrete::RuntimeHealth::ResetForTests();
+}
+
+void Test_ManagedExceptionComesBack() {
+    int code = 0;
+    Resolver r = OldMono();
+    BindManagedCompiler(r);
+    const PublishedResolver published(r);
+    g_directCompiles = g_managedCompiles = 0;
+
+    // `message` is the third field here, away from where newer class libraries keep `_message`.
+    MonoClassField fields[] = {{"inner_exception", static_cast<int>(offsetof(MonoObject, data[1]))},
+                               {"message", static_cast<int>(offsetof(MonoObject, data[2]))}};
+    MonoClass exceptionClass{"System", "Exception", nullptr, fields, 2};
+    MonoClass initClass{"System", "TypeInitializationException", &exceptionClass, nullptr, 0};
+    FakeString text("static constructor failed");
+    FakeString other("wrong field");
+    MonoObject raised{&initClass, nullptr, {nullptr, &other, &text}};
+
+    MonoMethod failing{0x06000002u, 0, &code, &raised, false};
+    const CompileOutcome o = CompileMethod_Attached(&g_plainClass, &failing);
+    CHECK(o.address == nullptr);
+    CHECK(o.exception == "System.TypeInitializationException: static constructor failed");
+    CHECK(o.reason.find(o.exception) != std::string::npos);
+    CHECK(!Discrete::RuntimeHealth::GetSnapshot().faulted);
+
+    MonoMethod plain{0x06000002u, 0, &code, nullptr, false};
+    CHECK(CompileMethod_Attached(&g_plainClass, &plain).address == &code);
+    CHECK(g_managedCompiles == 2 && g_directCompiles == 0);
+
+    // A runtime whose message field has the usual name and place, and one that names no fields.
+    fields[0] = {"_className", static_cast<int>(offsetof(MonoObject, data[0]))};
+    fields[1] = {"_message", static_cast<int>(offsetof(MonoObject, data[1]))};
+    CHECK(FormatException(&raised) == "System.TypeInitializationException: wrong field");
+    exceptionClass.fieldCount = 0;
+    CHECK(FormatException(&raised) == "System.TypeInitializationException: wrong field");
+    raised.data[1] = nullptr;
+    CHECK(FormatException(&raised) == "System.TypeInitializationException");
+}
+
+void Test_FaultInManagedCompilerIsRecorded() {
+    Resolver r = OldMono();
+    BindManagedCompiler(r);
+    const PublishedResolver published(r);
+    Discrete::RuntimeHealth::ResetForTests();
+    g_directCompiles = g_managedCompiles = 0;
+    MonoMethod faulting{0x06000002u, 0, nullptr, nullptr, true};
+    const CompileOutcome faulted = CompileMethod_Attached(&g_plainClass, &faulting);
+    CHECK(faulted.address == nullptr && faulted.reason.find("SEH fault") != std::string::npos);
+    CHECK(g_managedCompiles == 1 && g_directCompiles == 0);
+    CHECK(Discrete::RuntimeHealth::GetSnapshot().faulted);
+    Discrete::RuntimeHealth::ResetForTests();
+}
+
+}  // namespace
+
+void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
+    // First: it needs the direct compile, and CompileMethod_Attached keeps the managed
+    // compiler once it has found one.
+    Test_RefusedWithoutAskingTheRuntime();
+    Test_ManagedExceptionComesBack();
+    Test_FaultInManagedCompilerIsRecorded();
+    checks += g_checks;
+    failures += g_failures;
+}

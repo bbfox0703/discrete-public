@@ -24,6 +24,39 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-23 (build 1625) — Compiling a method no longer closes a game on old Mono; AOB patterns keep no address bytes at their end `[MONO-COMPILE-GUARD-2026-12-23]` `[AOB-TAIL-2026-12-23]`
+
+- **What changes (Mono):** `findMethodInstances`, `monoCompileMethod` and `callMethod` on an abstract or interface
+  method, or on a class whose static constructor fails, return an error that names the cause. On an old `mono.dll` they
+  ended the game. Some generic methods there faulted and locked the session with `runtime_corrupted_restart_game`; they
+  are refused now. Exceptions on old Mono carry their message, not only the type.
+- **What changes (AOB):** the operand bytes of the last instruction are wildcarded when `length` cuts it. They stayed
+  literal, so a pattern could break with the next game update. `decoderBailed` now means an unknown opcode, and
+  `instructions` counts the whole ones.
+- **Why (Mono):** old `mono_compile_method` raises a managed exception, and without a managed caller the runtime ends
+  the process. corlib's `RuntimeMethodHandle.GetFunctionPointer(IntPtr)` wraps the same function, so it now runs inside
+  `mono_runtime_invoke`. Old Mono exports no `*_method_is_generic`, and the fallback saw a type parameter only at the
+  top level of a signature; the GENERIC bit of the MethodDef signature decides now.
+- **Why (AOB):** the decoder saw only the requested bytes. It now reads up to 15 more.
+- **Also:** `Memory::IsReadable` and `IsWritable` said yes for a range that wraps past the top of the address space, so
+  the 32-bit constant `-1` was wildcarded as an address. The test was run without the fix first and failed on both
+  architectures.
+- **How it was measured:** the shipped DLLs on game runtimes in a test host. Cities in Motion 2 (x86, old Mono), 904
+  methods: deaths 32 -> 0, lockouts 208 -> 0; 1,159 patterns: cut 530 -> 0, address bytes kept 77 -> 0. Endless Legend
+  (x64, old Mono) and Farthest Frontier (x64, bdwgc): 117,860 methods compiled, no death, and all 68,797 addresses that
+  were compared equal the direct compile. Farthest Frontier IL2CPP, 1,510 patterns: address bytes kept 301 -> 0; 6 stop
+  at an unknown opcode.
+- **Golden:** the eight aob hashes were recorded again. The old decoder reproduced the old hashes; about 610,000 of the
+  676,000 changed results were checked against it on a longer window, the rest follow from the new rules alone, none
+  unexplained.
+- **Review:** three reviewers, each followed by a verifier. Nine findings, eight confirmed and fixed. The ninth asked
+  for a unit test of `callMethod`'s new guard; that path was run in the test host only.
+- **Tests:** C# 1900, Rust 128 / 129 (was 126 / 127), C++ 2368 / 2362 (was 2293 / 2287), CE Lua 78 + 368, golden
+  1589 + 33, all passed.
+- **Sizes:** `DiscreteUI.exe` 60,326,400 bytes (AOT), sha256 `449aaab2f72f5b74…`.
+- **Not verified:** anything inside a running game. A game with an old `mono.dll` whose class library is stripped of
+  `GetFunctionPointer` still compiles directly and can still close; the `walk` log warns once. No such game was found.
+
 ## 2026-12-23 (build 1623) — `build.cmd` builds its own repository from any folder `[BUILD-CMD-ROOT-2026-12-23]`
 
 - **What changes:** `build.cmd` with arguments runs the `build.ps1` beside it and writes `build_log.txt` there, whatever

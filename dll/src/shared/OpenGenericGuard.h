@@ -6,6 +6,8 @@
 // whatever exports their runtime has, dll_core_test feeds it every combination.
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 namespace Discrete::Shared {
@@ -49,12 +51,29 @@ inline bool IsOpenConstructedClass(ExportAnswer isOpenConstructed, bool isOpenGe
     return elementType == kElementTypeVar || elementType == kElementTypeMVar || storageUsesParameter;
 }
 
-// `signatureHasMVar`: some parameter or the return type is a bare method type
-// parameter. Only consulted when the runtime cannot answer, and blind to nested
-// uses (`List<T>`, `T[]`).
-inline bool IsOpenGenericMethod(ExportAnswer isGeneric, bool signatureHasMVar) noexcept {
-    return (isGeneric != ExportAnswer::Unbound) ? isGeneric == ExportAnswer::Yes
-                                                : signatureHasMVar;
+// Longest prefix of a signature blob MethodSignatureIsGeneric looks at.
+inline constexpr std::size_t kMethodSignaturePrefix = 5;
+
+// Whether a MethodDef's signature blob (ECMA-335 §II.23.2.1), length prefix
+// included, declares type parameters. Unbound when `size` bytes do not reach the
+// calling convention.
+inline ExportAnswer MethodSignatureIsGeneric(const std::uint8_t* blob, std::size_t size) noexcept {
+    constexpr std::uint8_t kGeneric = 0x10;
+    if (size == 0) return ExportAnswer::Unbound;
+    // Compressed length: 0xxxxxxx is one byte, 10xxxxxx two, 110xxxxx four.
+    const std::size_t at = (blob[0] & 0x80u) == 0 ? 1u : (blob[0] & 0x40u) == 0 ? 2u : 4u;
+    if (at >= size) return ExportAnswer::Unbound;
+    return (blob[at] & kGeneric) != 0 ? ExportAnswer::Yes : ExportAnswer::No;
+}
+
+// `declaredGeneric`: what the method's own metadata says. `signatureHasMVar`: some
+// parameter or the return type is a bare method type parameter; blind to nested uses
+// (`List<T>`, `T[]`), so it is consulted last, for a method without metadata.
+inline bool IsOpenGenericMethod(ExportAnswer isGeneric, ExportAnswer declaredGeneric,
+                                bool signatureHasMVar) noexcept {
+    if (isGeneric != ExportAnswer::Unbound) return isGeneric == ExportAnswer::Yes;
+    if (declaredGeneric != ExportAnswer::Unbound) return declaredGeneric == ExportAnswer::Yes;
+    return signatureHasMVar;
 }
 
 }  // namespace Discrete::Shared

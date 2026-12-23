@@ -11,6 +11,7 @@
 #include "../shared/SehFilter.h"
 #include "MonoDomain.h"
 #include "MonoGenericGuard.h"
+#include "MonoMethodCompiler.h"
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
@@ -168,12 +169,6 @@ MonoVTable* SehVTable(fn_class_vtable fn, MonoDomain* d, MonoClass* k) {
 }
 void* SehStaticData(fn_vtable_get_static_data fn, MonoVTable* v) {
     __try { return fn(v); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
-}
-void* SehCompile(fn_compile_method fn, MonoMethod* m) {
-    __try { return fn(m); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) {
-        RuntimeHealth::MarkRuntimeFault("mono_compile_method", GetExceptionCode());
-        return nullptr;
-    }
 }
 MonoImage* SehClassImageProbe(fn_class_get_image fn, MonoClass* k) {
     __try { return fn(k); } __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return nullptr; }
@@ -673,16 +668,25 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
     if (klass == nullptr || methodName.empty()) return out;
 
     const auto& r = GetResolver();
-    if (!r.resolved || r.class_get_methods == nullptr || r.compile_method == nullptr) return out;
+    if (!r.resolved || r.class_get_methods == nullptr || r.compile_method == nullptr) {
+        out.reason = "mono runtime not resolved";
+        return out;
+    }
 
     MonoDomain* domain = GetRootDomain();
-    if (domain == nullptr) return out;
+    if (domain == nullptr) {
+        out.reason = "no mono root domain";
+        return out;
+    }
 
     ThreadAttachGuard guard(domain);
-    if (!guard.Attached()) return out;
+    if (!guard.Attached()) {
+        out.reason = "mono_thread_attach failed";
+        return out;
+    }
 
     // Scan all overloads first so an ambiguous lookup is detected BEFORE
-    // mono_compile_method, which has side effects.
+    // compiling, which has side effects.
     MonoMethod* match = nullptr;
     std::size_t matchCount = 0;
     void* iter = nullptr;
@@ -694,6 +698,11 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
             if (match == nullptr) match = m;
             ++matchCount;
         }
+    }
+    // A fault ends the enumeration the way the last method does.
+    if (RuntimeHealth::HasFaulted()) {
+        out.reason = RuntimeHealth::FormatReason();
+        return out;
     }
     out.matchCount = matchCount;
     out.ambiguous  = (matchCount > 1u);
@@ -708,19 +717,14 @@ CompiledMethodAddress CompileMethodByName(MonoClass* klass, const std::string& m
         return out;
     }
 
-    if (IsOpenGenericClass(klass) || IsOpenGenericMethod(match)) {
+    CompileOutcome compiled = CompileMethod_Attached(klass, match);
+    if (compiled.address == nullptr) {
         Discrete::Log::Write(MagicStrings::LogCategoryWalk,
-            "CompileMethodByName: skipped open generic method '" + methodName + "'");
+            "CompileMethodByName: no code for '" + methodName + "': " + compiled.reason);
+        out.reason = std::move(compiled.reason);
         return out;
     }
-
-    void* p = SehCompile(r.compile_method, match);
-    if (p == nullptr) {
-        Discrete::Log::Write(MagicStrings::LogCategoryWalk,
-            "CompileMethodByName: mono_compile_method returned null / faulted");
-        return out;
-    }
-    out.address = p;
+    out.address = compiled.address;
     out.ok = true;
     return out;
 }

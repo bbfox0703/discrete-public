@@ -366,10 +366,31 @@ void Test_BR5_OpenGenericGuard() {
     CHECK(!IsOpenConstructedClass(ExportAnswer::Unbound, false, kElementTypeGenericInst, false));
     CHECK(!IsOpenConstructedClass(ExportAnswer::Unbound, false, cls, false));
 
-    CHECK(IsOpenGenericMethod(ExportAnswer::Yes, false));
-    CHECK(!IsOpenGenericMethod(ExportAnswer::No, true));
-    CHECK(IsOpenGenericMethod(ExportAnswer::Unbound, true));
-    CHECK(!IsOpenGenericMethod(ExportAnswer::Unbound, false));
+    // The runtime decides, then the method's metadata, then its bare parameters.
+    CHECK(IsOpenGenericMethod(ExportAnswer::Yes, ExportAnswer::No, false));
+    CHECK(!IsOpenGenericMethod(ExportAnswer::No, ExportAnswer::Yes, true));
+    CHECK(IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::Yes, false));
+    CHECK(!IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::No, true));
+    CHECK(IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::Unbound, true));
+    CHECK(!IsOpenGenericMethod(ExportAnswer::Unbound, ExportAnswer::Unbound, false));
+
+    // static IEnumerable<T> Empty<T>(): the parameter is nested in the return type.
+    const std::uint8_t empty[] = {0x07, 0x10, 0x01, 0x00, 0x15, 0x12};
+    CHECK(MethodSignatureIsGeneric(empty, sizeof(empty)) == ExportAnswer::Yes);
+    const std::uint8_t instanceGeneric[] = {0x04, 0x30, 0x01, 0x00, 0x01};
+    CHECK(MethodSignatureIsGeneric(instanceGeneric, sizeof(instanceGeneric)) == ExportAnswer::Yes);
+    const std::uint8_t instancePlain[] = {0x03, 0x20, 0x00, 0x01};
+    CHECK(MethodSignatureIsGeneric(instancePlain, sizeof(instancePlain)) == ExportAnswer::No);
+    // Two- and four-byte length prefixes; the second length byte is not the convention.
+    const std::uint8_t two[] = {0x80, 0x90, 0x00, 0x10};
+    CHECK(MethodSignatureIsGeneric(two, sizeof(two)) == ExportAnswer::No);
+    const std::uint8_t four[] = {0xC0, 0x00, 0x40, 0x00, 0x10};
+    CHECK(MethodSignatureIsGeneric(four, sizeof(four)) == ExportAnswer::Yes);
+    CHECK(sizeof(four) == kMethodSignaturePrefix);
+    // Too short to tell.
+    CHECK(MethodSignatureIsGeneric(four, 4) == ExportAnswer::Unbound);
+    CHECK(MethodSignatureIsGeneric(empty, 1) == ExportAnswer::Unbound);
+    CHECK(MethodSignatureIsGeneric(empty, 0) == ExportAnswer::Unbound);
 }
 
 // ------------------------------------------------------ metadata usage tokens

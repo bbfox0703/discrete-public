@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1623**（2026-12-23，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
+| **Current build** | **#1625**（2026-12-23，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
 | **Current phase** | 2026-11-23 稽核已全數結案（118 筆 + 複檢殘留）。狀態看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
 | **Branches** | `dev` |
-| **Tests** | C# 1900、Rust 126（x64）/ 127（x86）、C++ 2293 / 2287、CE Lua 78 + 368、golden 1589 + 33（樣本在 private repo）|
+| **Tests** | C# 1900、Rust 128（x64）/ 129（x86）、C++ 2368 / 2362、CE Lua 78 + 368、golden 1589 + 33（樣本在 private repo）|
 | **Mid-flight** | 無。待實機項目見 control table；姊妹 repo 的對應清單見 [sibling-sync-2026-11-29.md](sibling-sync-2026-11-29.md)。 |
 
 **Last updated**: 2026-12-23
@@ -20,6 +20,7 @@
 > ✅ **`dist/` 已用對齊後的版本重建**(2026-08-16,`build.cmd publish` → build **#1417**):`libSkiaSharp` 12.25→**11.63 MB**、`libHarfBuzzSharp` 2.04→**1.82 MB**,即 Avalonia 12.1.0 實際依據的 SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3。使用者已用這份 build 實測 UI。
 
 **待 live-smoke(none blocking)**:
+- 🧱 **舊版 Mono 的方法編譯與 AOB 結尾(2026-12-23,build #1625)** — 已在測試宿主驗過,還沒在執行中的遊戲驗。Cities in Motion 2(x86,舊版 `mono.dll`):對 interface 方法、以及靜態建構式會失敗的類別的方法取位址,遊戲不關閉,只顯示原因。
 - 🔎 **Open generic 與 IL2CPP static xref(2026-12-23,build #1621 起)** — 已在測試宿主驗過,還沒在執行中的遊戲驗。① Mono 版:對 `Pair<K,V>` 之類的泛型定義按 Find instances / 取 static 位址,遊戲不關閉,只顯示錯誤。② IL2CPP(v27+):剛進主選單就對 static 欄位 Find References,應列出還沒執行過的方法;Kind 改成沒有的那一種時,結果是空的而且沒有錯誤。
 - 🛡️ **Proxy pre-CRT gate(2026-08-27)—— 離線驗證已過、實機正向對照已過,「真的踩到窗口」那一半待補** — ① 離線 rig(`uv run python tools/verify/proxy_precrt_gate.py --all`)在 x64 上已含 negative control:pre-gate binary 五個 probe 全 `0xC0000005`,加 gate 後全乾淨返回,四個 forward 都打到真 DLL。② **實機正向對照已過**:Utawarerumono(IL2CPP / Unity 6000.0.67f1 / metadata v31),裝 build **#1431** 的 **/MT** `version.dll` proxy,整條 pipeline 全通(104 assemblies、`findInstances` 3 筆、`walkInstance` 24 欄位),**無 `[PROXY] WARN`** —— 這正面證明 gate 沒有誤拒也沒有把 null latch 住,是我這批改動自己引入的風險。log:`Logs\63444`。③ **⚠️ 仍待補、而且測試條件要改**:該遊戲 `HKCU\...\AppCompatFlags\Layers` 其實**有** `~ HIGHDPIAWARE`(跟 Octopath 同一個 layer),但 module list 裡**只有 `apphelp.dll`、沒有 `AcGenral.dll`** —— 而 `AcGenral` 才是帶 `NS_DXGICompat` hookset、會去 call 尚未初始化模組的那個。**所以「有 compat layer」不等於 shim hookset 有載入,判準要改成「init log 的 module list 裡有沒有 `AcGenral.dll`」**(`grep -i acgenral <pid>\init\current.log`,我們本來就會印整份 module list,零成本)。要找的是 AcGenral 真的在行程裡的目標。④ **x86 至今只是 by construction**(本機無 32-bit Python,rig 明講未測試),要真的驗需要 32-bit 直譯器,或直接拿 x86 Mono 遊戲實跑。
 - 🎨 **Skia/HarfBuzz 版本對齊(2026-08-16)—— 首輪 UI 實測 OK,持續觀察中** — 使用者已用 build #1417(對齊後的 dist)實測 UI,渲染無異常。**但這項的 PASS 定義是「連續幾次日常使用都沒事」而非單次跑綠**(UE5CEDumper 那邊在舊版本上也是跑了很多 session 才炸),所以**不關閉**:之後每次用 UI 時順便留意缺字 / 字距 / 文字裁切 / DataGrid 畫不出來 / 繁中字串;**一旦 crash 就是明確 FAIL**(抓 WER dump,回報 faulting module 是否仍為 `libSkiaSharp`)。見下方 🎨 批次。
@@ -54,7 +55,7 @@
 - [x] **R1 實機 smoke(IL2CPP)** ✅(2026-11-14,Utawarerumono,見下方 R2 實機 smoke)— `init` log 有 banner、`metadata` log 有 `MetadataParser: loaded version=31 …`,parser-backed RPC 與 legacy 一致。
 - [x] **Rust core 版號與 C++ DLL / UI 同一套**(2026-11-14)— `dc_core_version()` = `discrete_core ` + C++ `DISCRETE_BUILD_BANNER`(`0.1.0.<build> <git> (<config>, <timestamp>)`),由 `RustCore.cmake` 把 `BuildInfo.h` 的同一組值傳給 cargo、`build.rs` 組字串;`RustCore::Init` 不一致時寫 WARN;`Cargo.toml` 版本與 `project(VERSION)` 不符時 build 失敗。實機(build #1469)兩行 banner 相同、無 WARN。
 - [x] **Mono x64 實機** ✅(2026-11-14,活俠傳,已改為 x64 Mono,build #1469,`Mortal.Core`)— banner 兩行一致無 WARN、AOB 300/300 self-match、value scan 7/7、group scan 4/4。腳本兩個修正:開 `setKeepForeground`(遊戲失焦會暫停)、寫入前先用 `scanFieldValue` 反查確認欄位擁有者(`findInstances` 可能回傳失效物件)。⚠️ 遊戲資料夾原本的 x86 proxy 已無法載入,已換成 x64 dist,舊檔備份在 scratchpad。
-- [ ] **x86 實機** — 本機目前沒有 32-bit Mono 遊戲(活俠傳已轉 x64)。
+- [ ] **x86 實機** — 本機的 32-bit Mono 遊戲是 Cities in Motion 2(Unity 4.3.4,舊版 `mono.dll`);其 runtime 已在測試 host 裡驗過(`[MONO-COMPILE-GUARD-2026-12-23]`),尚未注入執行中的遊戲。
 - [x] **R1 收尾** ✅(2026-11-14)— 刪除 `MetadataParser.cpp`、`MetadataParser.h` 的 legacy 半邊、CMake `DISCRETE_RUST_METADATA`(與 `DISCRETE_METADATA_RUST` define)、`metadata-cli-legacy`、`metadata_rust_diff.py`(git history 最後在 `5748299`)。刪之前重跑差分 7 fixtures / 1589 checks / 0 差異,再錄成 golden:`tools/verify/metadata_golden.py` + `metadata_golden.json`(每個 check 的 exit code + stdout + stderr 或輸出檔的 sha256;以 metadata + GameAssembly.dll 的 sha256 為 key,check 以序號命名,不含 class / method / field 名稱,只留遊戲資料夾名當提示;回報時遮掉 CLI 輸出的所有路徑,換安裝位置也能比對);legacy binary 對同一份 golden 也 1589/1589,竄改 hash 會 FAIL。原本計畫錄完整 `dump-parser` baseline,但每個遊戲 33–121 MB 且是遊戲資料,改成只存 hash。
 - [ ] **補 corpus** — 裝到 v24.0/v24.1(R-Type Dimensions EX)、v27(Townscaper / 廖添丁)或 v35–37 的遊戲時:`metadata_golden.py --record <fixture>`,再用 `5748299` checkout 編出的 `metadata-cli-legacy.exe` 跑 `metadata_golden.py --exe` 確認一致(步驟見 rust-core.md R1 gate)。
 - [x] **x64 Debug IL2CPP `C2712`**(既有問題,非 Rust 造成)✅ FIXED(2026-11-14,`ff2e3fc`,merge `42e5907`)— `IL2CPPAddressFinder.cpp` heap sweep 改成 SEH-leaf 形狀(`__try` 移進 `Seh*` helper);merge 後 `build.cmd il2cpp debug`(含 Rust core)build + link 乾淨。純重構,未實機。

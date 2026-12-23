@@ -2303,7 +2303,8 @@ Phase 18a-3's hand-rolled x64 length disassembler in
 through with literal bytes, no wildcards) on any opcode it doesn't
 fully model. The bailout is reported in the wire response as
 `decoderBailed: true, bailedAt: N`. **Do not try to "fix" this by
-over-wildcarding** — false positives cause symbol ambiguity, which is
+over-wildcarding** (an instruction cut off by the requested length is not a
+bailout: the decoder looks past the window) — false positives cause symbol ambiguity, which is
 the failure mode we cannot accept. A literal-bytes pattern is less
 version-stable but always points at the right address.
 

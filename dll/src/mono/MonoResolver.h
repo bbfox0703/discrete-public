@@ -62,6 +62,8 @@ using fn_free                   = void           (*)(void*);
 using fn_class_vtable           = MonoVTable*    (*)(MonoDomain*, MonoClass*);
 using fn_vtable_get_static_data = void*          (*)(MonoVTable*);
 using fn_compile_method         = void*          (*)(MonoMethod*);
+using fn_get_corlib             = MonoImage*     (*)();
+using fn_class_get_method_from_name = MonoMethod* (*)(MonoClass*, const char* /*name*/, int /*param_count*/);
 // Open-generic guards, see MonoGenericGuard.h. There `class_is_inflated` and
 // `class_get_type` / `type_get_type` are the fallback for runtimes that lack the
 // direct export.
@@ -150,10 +152,12 @@ using fn_gc_references_cb       = int            (*)(MonoObject* /*obj*/, MonoCl
 using fn_gc_walk_heap           = void           (*)(int /*flags*/, fn_gc_references_cb /*cb*/, void* /*data*/);
 using fn_object_get_size        = std::uint32_t  (*)(MonoObject*);
 
-// MONO_TABLE_TYPEDEF row index in a MonoImage; pass to image_get_table_info.
+// Metadata table numbers; pass to image_get_table_info.
 inline constexpr int          MonoTableTypedef = 2;
-// CLI metadata token base for TypeDef rows.
-inline constexpr std::uint32_t MonoTokenTypeDef = 0x02000000;
+inline constexpr int          MonoTableMethod  = 6;
+// CLI metadata token bases of their rows.
+inline constexpr std::uint32_t MonoTokenTypeDef   = 0x02000000;
+inline constexpr std::uint32_t MonoTokenMethodDef = 0x06000000;
 
 struct Resolver {
     bool         resolved = false;
@@ -203,6 +207,8 @@ struct Resolver {
     fn_class_vtable           class_vtable           = nullptr;
     fn_vtable_get_static_data vtable_get_static_data = nullptr;
     fn_compile_method         compile_method         = nullptr;
+    fn_get_corlib             get_corlib             = nullptr;
+    fn_class_get_method_from_name class_get_method_from_name = nullptr;
     fn_class_is_generic       class_is_generic       = nullptr;
     fn_class_is_inflated      class_is_inflated      = nullptr;
     fn_class_is_open_constructed class_is_open_constructed = nullptr;
@@ -252,6 +258,11 @@ struct Resolver {
 // Singleton accessor. First call probes the loaded mono module and binds every
 // export. Subsequent calls return the cached resolver. Always non-null.
 const Resolver& GetResolver();
+
+#if defined(DISCRETE_MONO_RESOLVER_TESTING)
+// Makes GetResolver return `r`; null goes back to probing. `r` outlives its use.
+void SetResolverForTests(const Resolver* r);
+#endif
 
 // Binds every export against the mono module loaded now and publishes nothing. GetResolver keeps its
 // first success for the life of the process; a test that binds against several runtimes cannot use it.

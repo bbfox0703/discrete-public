@@ -128,8 +128,12 @@ set(DLL_MONO_SOURCES
     src/mono/MonoClassWalker.h
     src/mono/MonoAddressFinder.cpp
     src/mono/MonoAddressFinder.h
+    src/mono/MonoExceptionText.cpp
+    src/mono/MonoExceptionText.h
     src/mono/MonoGenericGuard.cpp
     src/mono/MonoGenericGuard.h
+    src/mono/MonoMethodCompiler.cpp
+    src/mono/MonoMethodCompiler.h
     src/mono/MonoMethodFinder.cpp
     src/mono/MonoMethodFinder.h
     src/mono/MonoMethodInvoker.cpp

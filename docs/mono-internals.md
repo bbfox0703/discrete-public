@@ -312,12 +312,23 @@ has. Every `findMethodInstances` call routes through
 `mono_compile_method`, which can take a few ms on first call and
 zero on subsequent calls (cached by the runtime).
 
+**Never call the export directly.** An old `mono.dll` raises a managed exception for a
+method without a body and for a class whose static constructor fails. With no managed
+caller to catch it, the runtime ends the process, and SEH does not see it. The bdwgc
+runtime returns null instead. `CompileMethod_Attached` (`MonoMethodCompiler.h`) refuses
+abstract methods and open generics, then invokes corlib's
+`RuntimeMethodHandle.GetFunctionPointer(IntPtr)`, a wrapper around the same function,
+through `mono_runtime_invoke`: the address is the same and an exception comes back as a
+value. A class library stripped of that method leaves the direct call; on an old
+`mono.dll` the `walk` log then warns once.
+
 ### Generic methods
 
-For generic methods that haven't been instantiated with concrete
-type arguments, `mono_compile_method` either returns 0 or returns a
-non-functional placeholder. We mark these as `compiled: false` in
-the response and let the caller decide. Typical workflow: find a
+A generic method that hasn't been instantiated with concrete type
+arguments has no code; an old `mono.dll` faults when asked to compile
+one. We never ask, and mark these as `compiled: false` in the response.
+Where the runtime does not export `*_method_is_generic`, the GENERIC bit
+of the method's signature blob in the MethodDef table answers it. Typical workflow: find a
 non-generic overload of the same method, or wait for the game to
 instantiate the generic before calling `findMethodInstances` again.
 

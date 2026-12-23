@@ -194,12 +194,12 @@ typedef int32_t (*dc_cancel_fn)(void* ctx);
 
 typedef struct DcAobResult {
     size_t  length;               // bytes the pattern covers (after terminal trim)
-    size_t  instruction_count;
+    size_t  instruction_count;    // instructions wholly inside the pattern
     size_t  rel_branch_count;     // CALL/JMP/Jcc relative immediates wildcarded
     size_t  rip_rel_count;        // RIP-relative ModRM disp32 wildcarded (64-bit mode)
     size_t  abs_addr_count;       // absolute disp32 / moffs32 wildcarded (32-bit mode)
     size_t  addr_candidate_count; // entries written to candidates_out
-    size_t  bailed_at;            // valid when decoder_bailed
+    size_t  bailed_at;            // offset of the unknown opcode's instruction, when decoder_bailed
     size_t  requested_length;     // the `len` passed in
     size_t  pattern_len;          // bytes written to pattern_out
     uint8_t decoder_bailed;       // 0 / 1
@@ -220,17 +220,22 @@ int32_t dc_aob_build_pattern(const uint8_t* bytes, size_t len, int32_t stop_at_t
 
 // Same as dc_aob_build_pattern with an explicit ISA mode (`bitness`: 32 for x86
 // protected mode, 64 for x86-64 long mode; any other value zeroes *out and
-// returns 0). In 32-bit mode 0x40..0x4F decode as INC/DEC r32, and 0xA0..0xA3,
+// returns 0) and lookahead: `bytes` holds `avail` readable bytes, the pattern
+// covers the first `len` of them (avail < len returns 0), and the rest is what
+// follows in memory. An instruction usually straddles `len`; its operand bytes
+// inside the pattern are wildcarded either way, but only the lookahead tells the
+// value of a possible address. In 32-bit mode 0x40..0x4F decode as INC/DEC r32, and 0xA0..0xA3,
 // mod=00 rm=101 and SIB base=101 are absolute addresses, wildcarded.
 //
 // candidates_out (32-bit mode) receives the ascending byte offsets of the
 // 4-byte operands that were left literal but may hold an absolute address
 // (`push imm32`, `mov r32, imm32`, `mov eax, [ecx + disp32]`, ...). The caller
 // decides from the operand's value whether it is one, because that takes a look
-// at the process memory map. It needs len / 5 entries, which always holds the
-// full list; a smaller capacity returns 0. In 64-bit mode there are none, and it
+// at the process memory map. A candidate begins before `len` and ends at or before
+// `avail`. It needs avail / 5 entries, which always holds the full list; a smaller
+// capacity returns 0. In 64-bit mode there are none, and it
 // may be NULL with capacity 0.
-int32_t dc_aob_build_pattern_mode(const uint8_t* bytes, size_t len,
+int32_t dc_aob_build_pattern_mode(const uint8_t* bytes, size_t len, size_t avail,
                                   int32_t stop_at_terminal, uint32_t bitness,
                                   char* pattern_out, size_t pattern_cap,
                                   uint8_t* mask_out, size_t mask_cap,
