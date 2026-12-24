@@ -448,12 +448,13 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         string ns  = TargetNamespace ?? string.Empty;
         string cls = TargetName!;
 
-        // De-dup on (assembly, class, address): re-bookmarking the same instance
+        // De-dup on the full class and the address: re-bookmarking the same instance
         // just refreshes the label and moves it to the top.
         for (int i = Bookmarks.Count - 1; i >= 0; i--)
         {
             InstanceBookmark b = Bookmarks[i];
             if (string.Equals(b.Assembly, asm, StringComparison.Ordinal)
+                && string.Equals(b.Namespace ?? string.Empty, ns, StringComparison.Ordinal)
                 && string.Equals(b.Class, cls, StringComparison.Ordinal)
                 && string.Equals(b.Address, address, StringComparison.OrdinalIgnoreCase))
                 Bookmarks.RemoveAt(i);
@@ -491,16 +492,19 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 bookmark.Assembly, bookmark.Namespace, bookmark.Class,
                 InstanceLimit, aliveOnly: true, null, Sane, ct).ConfigureAwait(true);
             if (ct.IsCancellationRequested) return;
-            if (!string.IsNullOrEmpty(r.Error) || r.Matches.Count == 0)
+            // Prefer the exact saved address if it's still alive; otherwise
+            // re-anchor to the first live instance and update the pin.
+            string? chosen = r.Matches.Count == 0 ? null : r.Matches[0];
+            if (string.IsNullOrEmpty(r.Error)
+                && (r.Matches.Contains(bookmark.Address, StringComparer.OrdinalIgnoreCase)
+                    || (r.ReachedLimit && await IsAliveAsync(bookmark, ct).ConfigureAwait(true))))
+                chosen = bookmark.Address;
+            if (ct.IsCancellationRequested) return;
+            if (!string.IsNullOrEmpty(r.Error) || chosen is null)
             {
                 ErrorMessage = $"Bookmark '{bookmark.DisplayLabel}': no live instance of {bookmark.ClassDisplay} — it may be stale (game restarted or object destroyed). Use Find instances to re-pick.";
                 return;
             }
-            // Prefer the exact saved address if it's still alive; otherwise
-            // re-anchor to the first live instance and update the pin.
-            string chosen = r.Matches[0];
-            foreach (string a in r.Matches)
-                if (string.Equals(a, bookmark.Address, StringComparison.OrdinalIgnoreCase)) { chosen = a; break; }
             if (!string.Equals(chosen, bookmark.Address, StringComparison.OrdinalIgnoreCase))
             {
                 bookmark.Address = chosen;   // re-anchored across a restart
@@ -517,6 +521,24 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         {
             LeaveFindLane();
         }
+    }
+
+    /// <summary>Whether an object of the bookmark's class still starts at its address.</summary>
+    private async Task<bool> IsAliveAsync(InstanceBookmark bookmark, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(bookmark.Address)) return false;
+        WhatIsAtResult at = await _backend.WhatIsAtAsync(bookmark.Address, ct: ct).ConfigureAwait(true);
+        if (!at.Found
+            || !TryParseHexAddr(bookmark.Address, out ulong saved) || !AddrEquals(at.Instance, saved)
+            || !string.Equals(at.Class, bookmark.Class, StringComparison.Ordinal)
+            || !string.Equals(at.Namespace ?? string.Empty, bookmark.Namespace ?? string.Empty, StringComparison.Ordinal))
+            return false;
+
+        // aliveOnly's own test: a destroyed Unity object has no native one behind the header.
+        int ptrSize = GamePointerSize == 4 ? 4 : 8;
+        ReadMemoryResult native = await _backend.ReadMemoryAsync(
+            HexAdd(bookmark.Address, 2 * ptrSize), ptrSize, ct).ConfigureAwait(true);
+        return string.IsNullOrEmpty(native.Error) && (native.Hex ?? string.Empty).AsSpan().ContainsAnyExcept('0');
     }
 
     private enum FindLane { Entered, Busy, Superseded }
@@ -635,6 +657,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             RelatedStatus = RelatedObjects.Count == 0
                 ? "No related objects found."
                 : $"{RelatedObjects.Count} related object(s) — double-click (or Go) to re-inspect.";
+            if (r.Note is not null) RelatedStatus += $" Warning: {r.Note}.";
         }
         catch (OperationCanceledException) { /* superseded */ }
         catch (Exception ex)
@@ -1274,12 +1297,21 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         {
             if (ct.IsCancellationRequested) return;
 
-            // 1) Exact hit among materialised rows → select it.
+            // 1) Exact hit among materialised rows → select it. A struct starts where its
+            //    first member does, and the member is what holds the value.
             WalkedFieldNode? hit = null;
             foreach (WalkedFieldNode n in Fields)
             {
-                if (AddrEquals(n.Address, target) || AddrEquals(n.EffectiveAddress, target))
-                { hit = n; break; }
+                if (hit is null ? AddrEquals(n.Address, target) || AddrEquals(n.EffectiveAddress, target)
+                                : ReferenceEquals(n.Parent, hit) && AddrEquals(n.Address, target))
+                    hit = n;
+                if (hit is not null && hit.Kind != WalkedFieldKind.ValueStruct) break;
+            }
+            if (hit is { Kind: WalkedFieldKind.ValueStruct, IsExpanded: false, CanExpand: true })
+            {
+                await ToggleExpandAsync(hit).ConfigureAwait(true);
+                if (ct.IsCancellationRequested) return;
+                if (hit.IsExpanded) continue;
             }
             if (hit is not null)
             {
@@ -1593,7 +1625,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (!InstanceFieldClassifier.TryParseCollectionType(node.Type ?? string.Empty,
                                      out string elementType, out bool isList)) return;
 
+        const int maxShown = 256;
         string arrayAddr = node.EffectiveAddress!;
+        int? listCount = null;
         if (isList)
         {
             // List<T>._items is the FIRST instance field, so it sits right
@@ -1606,8 +1640,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             // bitness handling already used for managed-string decode.
             int ptrSize  = GamePointerSize == 4 ? 4 : 8;
             int itemsOff = 2 * ptrSize;
+            // _size follows it; the array behind _items is as long as the list's capacity.
             ReadMemoryResult mem = await _backend.ReadMemoryAsync(
-                HexAdd(arrayAddr, itemsOff), ptrSize, ct).ConfigureAwait(true);
+                HexAdd(arrayAddr, itemsOff), ptrSize + 4, ct).ConfigureAwait(true);
             if (!string.IsNullOrEmpty(mem.Error) || string.IsNullOrEmpty(mem.Hex))
             {
                 node.LoadHint = $"List._items unreadable: {mem.Error ?? "no hex"}";
@@ -1615,14 +1650,25 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             }
             // ParseLittleEndianHexQword byte-swaps whatever byte count it's
             // given, so the x86 4-byte blob parses to the right address.
-            arrayAddr = "0x" + ParseLittleEndianHexQword(mem.Hex!);
+            int ptrChars = Math.Min(2 * ptrSize, mem.Hex!.Length);
+            arrayAddr = "0x" + ParseLittleEndianHexQword(mem.Hex[..ptrChars]);
+            if (mem.Hex.Length >= ptrChars + 8
+                && uint.TryParse(ParseLittleEndianHexQword(mem.Hex.Substring(ptrChars, 8)), NumberStyles.HexNumber,
+                                 CultureInfo.InvariantCulture, out uint size)
+                && size <= int.MaxValue)
+                listCount = (int)size;
+            if (listCount == 0)
+            {
+                node.LoadHint = $"[0 of {elementType}]";
+                return;
+            }
         }
 
         (string ns, string name)? elemSpec = SplitFullName(elementType);
         WalkArrayResult result = await _backend.WalkArrayAsync(
             arrayAddr,
             elementType: elementType,
-            limit: 256,
+            limit: Math.Min(listCount ?? maxShown, maxShown),
             elementSize: null,
             elementAssembly:  elemSpec is null ? null : (TargetAssembly ?? string.Empty),
             elementNamespace: elemSpec?.ns,
@@ -1642,7 +1688,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 ? result.ElementClassName!
                 : $"{result.ElementClassNamespace}.{result.ElementClassName}")
             : elementType;
-        node.LoadHint = $"[{result.Length} of {elemLabel}, showing {result.Count}]"
+        ulong length = listCount is { } n && (ulong)n <= result.Length ? (ulong)n : result.Length;
+        node.LoadHint = $"[{length} of {elemLabel}, showing {result.Count}]"
             + (result.ElementLayout == "assumed" ? " (element size unknown, read as pointers)" : string.Empty);
 
         if (result.Elements is null) return;

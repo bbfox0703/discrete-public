@@ -342,6 +342,13 @@ public class SnapshotValueLocatorEngineTests
         Assert.Null(Find(r, "Game.Unit", "near"));
     }
 
+    [Theory]
+    [InlineData("-7,5", -75)]
+    [InlineData("1,5", 15)]
+    [InlineData("12,34", 1234)]
+    public void Exact_ADecimalComma_IsNoThousandsSeparator(string typed, int notThis)
+        => Assert.Null(Find(Exact(typed, IntF("i", notThis)), "Game.Unit", "i"));
+
     [Fact]
     public void Exact_ABigInteger_DoesNotMatchItsNeighbour()
     {

@@ -12,10 +12,9 @@
 //   * TreeView — Roots collection; each row has a lazy Children list
 //   * Right-click → Inspect (cross-tab handoff) / Copy address
 //
-// Cross-tab handoff: `NavigateToInspectorRequested(string address)` event
-// is raised by the code-behind context menu. MainWindowViewModel wires
-// that to `Inspector.FocusOnInstance(addr)` + `SelectedDetailTabIndex
-// = TabIndexInspector`.
+// Cross-tab handoff: the code-behind context menu raises
+// `NavigateToInspectorRequested`, and MainWindowViewModel opens the
+// GameObject on the Inspector tab.
 
 using System;
 using System.Collections.Generic;
@@ -133,8 +132,9 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     /// Raised when the user activates a node (right-click → Inspect or
     /// double-click). <see cref="MainWindowViewModel"/> consumes this
     /// to flip the right-pane tab and populate the Inspector's address.
+    /// The second argument is the assembly that holds GameObject in this game.
     /// </summary>
-    public event Action<string>? NavigateToInspectorRequested;
+    public event Action<string, string>? NavigateToInspectorRequested;
 
     /// <summary>Drop what belongs to the game that was connected: the tree holds
     /// addresses in that process, and another game has not had runInBackground
@@ -347,7 +347,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     public void NavigateToInspector(SceneNode node)
     {
         if (string.IsNullOrEmpty(node.Address)) return;
-        NavigateToInspectorRequested?.Invoke(node.Address);
+        NavigateToInspectorRequested?.Invoke(node.Address, _enumerator.UnityEngineAssembly);
     }
 }
 
@@ -447,6 +447,7 @@ public sealed partial class SceneNode : ObservableObject
                 $"SceneNode.LoadChildrenAsync({Address}) failed: {ex.GetType().Name}: {ex.Message}");
             Children.Clear();
             Children.Add(CreateDummy($"<load failed: {ex.Message}>"));
+            _childrenLoaded = false;   // opening the node again asks again
         }
     }
 }

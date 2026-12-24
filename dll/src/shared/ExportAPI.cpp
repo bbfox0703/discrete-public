@@ -1560,7 +1560,8 @@ bool PackJsonValueToBytes(const json& v, Memory::ValueDataType dt, std::uint8_t 
         }
         case Memory::ValueDataType::Float: {
             double dv; if (!asF64(dv)) return false;
-            float t = static_cast<float>(dv); std::memcpy(out, &t, 4); return true;
+            float t = 0.0f; if (!Discrete::ExportHelpers::NarrowToFloat(dv, t)) return false;
+            std::memcpy(out, &t, 4); return true;
         }
         case Memory::ValueDataType::Double: {
             double dv; if (!asF64(dv)) return false;
@@ -2571,61 +2572,22 @@ void RegisterCoreHandlers() {
                 out["string_error"] = "chars unreadable";
                 return out;
             }
-            // UTF-16 → UTF-8 with U+FFFD on lone surrogates. Track "not text"
-            // signals along the way: an embedded NUL, C0 control chars, or
-            // lone surrogates. A real managed string used as a game field
-            // (name / version / path) has none of these; when a "String"
-            // field's pointer actually points at a non-string object (a
-            // mis-typed/stale reference), the bytes decode to exactly that
-            // noise — so we flag it instead of dumping a wall of mojibake.
-            // CJK-safe: ordinary CJK code points are >= 0x20 and not surrogates.
-            std::size_t nulCount = 0, ctrlCount = 0, replCount = 0;
-            std::string utf8;
-            utf8.reserve(static_cast<std::size_t>(len));
-            auto pushCp = [&utf8](std::uint32_t cp) {
-                if (cp < 0x80u) utf8.push_back(static_cast<char>(cp));
-                else if (cp < 0x800u) {
-                    utf8.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-                    utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                } else if (cp < 0x10000u) {
-                    utf8.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-                    utf8.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-                    utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                } else {
-                    utf8.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-                    utf8.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-                    utf8.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-                    utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-                }
-            };
-            for (std::size_t i = 0; i < chars.size(); ++i) {
-                std::uint16_t raw = chars[i];
-                if (raw == 0) ++nulCount;
-                else if (raw < 0x20u && raw != 0x09u && raw != 0x0Au && raw != 0x0Du) ++ctrlCount;
-                std::uint32_t cp = raw;
-                if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < chars.size()) {
-                    std::uint32_t lo = chars[i + 1];
-                    if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                        cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
-                        ++i;
-                    } else {
-                        cp = 0xFFFDu; ++replCount;
-                    }
-                } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
-                    cp = 0xFFFDu; ++replCount;
-                }
-                pushCp(cp);
-            }
+            // When a "String" field's pointer actually points at a non-string object
+            // (a mis-typed/stale reference), the bytes decode to noise, so we flag it
+            // instead of dumping a wall of mojibake. CJK-safe: ordinary CJK code
+            // points are >= 0x20 and not surrogates.
+            Discrete::ExportHelpers::Utf16Text text =
+                Discrete::ExportHelpers::DecodeUtf16(chars.data(), chars.size());
             // "Not text" guard — see the comment above. Embedded NUL is a hard
             // signal; otherwise require >= 25% control/lone-surrogate chars on
             // a string long enough to judge.
-            std::size_t suspicious = ctrlCount + replCount;
-            if (len >= 2 && (nulCount > 0 || suspicious * 4 >= static_cast<std::size_t>(len))) {
+            std::size_t suspicious = text.ctrlCount + text.replCount;
+            if (len >= 2 && (text.nulCount > 0 || suspicious * 4 >= static_cast<std::size_t>(len))) {
                 out["string_error"]  = "not text (pointer is not a real string)";
                 out["string_length"] = len;
                 return out;
             }
-            out["string"] = std::move(utf8);
+            out["string"] = std::move(text.utf8);
             out["string_length"] = len;
         } else {
             // Known Unity math value-structs are plain N-float / N-byte blobs
@@ -3441,7 +3403,10 @@ void RegisterCoreHandlers() {
             std::memcpy(buf, &v, 8); size = 8;
         } else if (ty == "float" || ty == "single" || ty == "System.Single") {
             if (!jv.is_number()) return json{{"error", "'value' not a number"}};
-            float w = static_cast<float>(jv.get<double>());
+            float w = 0.0f;
+            if (!Discrete::ExportHelpers::NarrowToFloat(jv.get<double>(), w)) {
+                return json{{"error", "'value' out of range for float"}};
+            }
             std::memcpy(buf, &w, 4); size = 4;
         } else if (ty == "double" || ty == "System.Double") {
             if (!jv.is_number()) return json{{"error", "'value' not a number"}};
@@ -3531,17 +3496,12 @@ void RegisterCoreHandlers() {
                     if (len == 0 || rd(sptr + ManagedLayout::kStringCharsOffset, chars.data(),
                                        static_cast<std::size_t>(len) * 2u)) {
                         decoded = true;
-                        for (std::uint16_t c : chars) s.push_back(c < 0x80 ? static_cast<char>(c) : '?');
+                        s = Discrete::ExportHelpers::DecodeUtf16(chars.data(), chars.size()).utf8;
                     }
                 }
             }
             const std::string want = hasVal && p["value"].is_string() ? p["value"].get<std::string>() : std::string{};
-            if (op == "nonempty" || op == "nonnull") return !s.empty();
-            if (op == "empty"    || op == "null")    return s.empty();
-            if (op == "==")       return s == want;
-            if (op == "!=")       return s != want;
-            if (op == "contains") return s.find(want) != std::string::npos;
-            return decoded;  // unknown op → presence test
+            return Discrete::ExportHelpers::EvalStringFieldPredicate(op, decoded, s, want);
         }
 
         // --- pointer / reference: nonnull/null, ==, != ----------------------
@@ -6936,47 +6896,52 @@ void RegisterCoreHandlers() {
             }
             std::string ty = a.value("type", std::string{});
             CallArg out;
+            const auto integer = [&a](auto& slot) {
+                std::uint64_t bits = 0;
+                if (!Discrete::ExportHelpers::ParseCallIntArg(a, bits)) return false;
+                slot = static_cast<std::remove_reference_t<decltype(slot)>>(bits);
+                return true;
+            };
+            const json notInteger{{"error", std::string{"args["} + std::to_string(i) + "].value not an integer"}};
+            if ((ty == "char" || ty == "string" || ty == "address" || ty == "intptr" || ty == "uintptr" || ty == "ptr") &&
+                !a.contains("value")) {
+                return json{{"error", std::string{"args["} + std::to_string(i) + "].value missing"}};
+            }
 
             if (ty == "null") {
                 out.kind = CallArgKind::Null;
             } else if (ty == "bool" || ty == "boolean") {
                 out.kind = CallArgKind::Bool;
-                if (a.contains("value")) {
-                    if      (a["value"].is_boolean())          out.i64 = a["value"].get<bool>() ? 1 : 0;
-                    else if (a["value"].is_number_integer())    out.i64 = a["value"].get<std::int64_t>();
-                    else if (a["value"].is_number_unsigned())   out.u64 = a["value"].get<std::uint64_t>();
+                bool b = false;
+                if (!Discrete::ExportHelpers::ParseCallBoolArg(a, b)) {
+                    return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a bool"}};
                 }
-            } else if (ty == "byte"   || ty == "uint8")  { out.kind = CallArgKind::Byte;   out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "sbyte"  || ty == "int8")   { out.kind = CallArgKind::SByte;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "int16"  || ty == "short")  { out.kind = CallArgKind::Int16;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "uint16" || ty == "ushort") { out.kind = CallArgKind::UInt16; out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "int32"  || ty == "int")    { out.kind = CallArgKind::Int32;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "uint32" || ty == "uint")   { out.kind = CallArgKind::UInt32; out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "int64"  || ty == "long")   { out.kind = CallArgKind::Int64;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "uint64" || ty == "ulong")  { out.kind = CallArgKind::UInt64; out.u64 = a.value("value", std::uint64_t{0}); }
+                out.i64 = b ? 1 : 0;
+            } else if (ty == "byte"   || ty == "uint8")  { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::Byte; }
+              else if (ty == "sbyte"  || ty == "int8")   { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::SByte; }
+              else if (ty == "int16"  || ty == "short")  { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::Int16; }
+              else if (ty == "uint16" || ty == "ushort") { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::UInt16; }
+              else if (ty == "int32"  || ty == "int")    { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::Int32; }
+              else if (ty == "uint32" || ty == "uint")   { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::UInt32; }
+              else if (ty == "int64"  || ty == "long")   { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::Int64; }
+              else if (ty == "uint64" || ty == "ulong")  { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::UInt64; }
               else if (ty == "float"  || ty == "single" || ty == "double") {
                   out.kind = (ty == "double") ? CallArgKind::Double : CallArgKind::Float;
-                  if (!Discrete::ExportHelpers::ParseCallFloatArg(a, out.f)) {
-                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a number"}};
+                  if (const char* why = Discrete::ExportHelpers::CallFloatArgError(a, ty != "double", out.f)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value " + why}};
                   }
               }
               else if (ty == "char")   { out.kind = CallArgKind::Char;
-                  if (a.contains("value")) {
-                      if (a["value"].is_string()) {
-                          std::uint16_t ch = 0;
-                          if (!Discrete::ExportHelpers::DecodeFirstUtf16CodeUnit(
-                                  a["value"].get_ref<const std::string&>(), ch)) {
-                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid UTF-8 char"}};
-                          }
-                          out.u64 = ch;
-                      } else {
-                          std::uint16_t ch = 0;
-                          if (!Discrete::ExportHelpers::ParseJsonCharCode(a["value"], ch)) {
-                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a char code (0-65535)"}};
-                          }
-                          out.u64 = ch;
+                  std::uint16_t ch = 0;
+                  if (a["value"].is_string()) {
+                      if (!Discrete::ExportHelpers::DecodeFirstUtf16CodeUnit(
+                              a["value"].get_ref<const std::string&>(), ch)) {
+                          return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid UTF-8 char"}};
                       }
+                  } else if (!Discrete::ExportHelpers::ParseJsonCharCode(a["value"], ch)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a char code (0-65535)"}};
                   }
+                  out.u64 = ch;
               }
               else if (ty == "string") {
                   out.kind = CallArgKind::String;
@@ -6984,14 +6949,11 @@ void RegisterCoreHandlers() {
               }
               else if (ty == "address" || ty == "intptr" || ty == "uintptr" || ty == "ptr") {
                   out.kind = CallArgKind::Address;
-                  if (a.contains("value")) {
-                      std::uintptr_t addr = 0;
-                      if (parseAddr(a["value"], addr)) {
-                          out.u64 = addr;
-                      } else {
-                          return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid address"}};
-                      }
+                  std::uintptr_t addr = 0;
+                  if (!parseAddr(a["value"], addr)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid address"}};
                   }
+                  out.u64 = addr;
               }
               else if (ty == "value-struct" || ty == "valuestruct" || ty == "struct") {
                   out.kind = CallArgKind::ValueStruct;
@@ -10231,47 +10193,52 @@ void RegisterCoreHandlers() {
             }
             std::string ty = a.value("type", std::string{});
             CallArg out;
+            const auto integer = [&a](auto& slot) {
+                std::uint64_t bits = 0;
+                if (!Discrete::ExportHelpers::ParseCallIntArg(a, bits)) return false;
+                slot = static_cast<std::remove_reference_t<decltype(slot)>>(bits);
+                return true;
+            };
+            const json notInteger{{"error", std::string{"args["} + std::to_string(i) + "].value not an integer"}};
+            if ((ty == "char" || ty == "string" || ty == "address" || ty == "intptr" || ty == "uintptr" || ty == "ptr") &&
+                !a.contains("value")) {
+                return json{{"error", std::string{"args["} + std::to_string(i) + "].value missing"}};
+            }
 
             if (ty == "null") {
                 out.kind = CallArgKind::Null;
             } else if (ty == "bool" || ty == "boolean") {
                 out.kind = CallArgKind::Bool;
-                if (a.contains("value")) {
-                    if      (a["value"].is_boolean())          out.i64 = a["value"].get<bool>() ? 1 : 0;
-                    else if (a["value"].is_number_integer())    out.i64 = a["value"].get<std::int64_t>();
-                    else if (a["value"].is_number_unsigned())   out.u64 = a["value"].get<std::uint64_t>();
+                bool b = false;
+                if (!Discrete::ExportHelpers::ParseCallBoolArg(a, b)) {
+                    return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a bool"}};
                 }
-            } else if (ty == "byte"   || ty == "uint8")  { out.kind = CallArgKind::Byte;   out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "sbyte"  || ty == "int8")   { out.kind = CallArgKind::SByte;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "int16"  || ty == "short")  { out.kind = CallArgKind::Int16;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "uint16" || ty == "ushort") { out.kind = CallArgKind::UInt16; out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "int32"  || ty == "int")    { out.kind = CallArgKind::Int32;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "uint32" || ty == "uint")   { out.kind = CallArgKind::UInt32; out.u64 = a.value("value", std::uint64_t{0}); }
-              else if (ty == "int64"  || ty == "long")   { out.kind = CallArgKind::Int64;  out.i64 = a.value("value", std::int64_t{0}); }
-              else if (ty == "uint64" || ty == "ulong")  { out.kind = CallArgKind::UInt64; out.u64 = a.value("value", std::uint64_t{0}); }
+                out.i64 = b ? 1 : 0;
+            } else if (ty == "byte"   || ty == "uint8")  { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::Byte; }
+              else if (ty == "sbyte"  || ty == "int8")   { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::SByte; }
+              else if (ty == "int16"  || ty == "short")  { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::Int16; }
+              else if (ty == "uint16" || ty == "ushort") { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::UInt16; }
+              else if (ty == "int32"  || ty == "int")    { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::Int32; }
+              else if (ty == "uint32" || ty == "uint")   { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::UInt32; }
+              else if (ty == "int64"  || ty == "long")   { if (!integer(out.i64)) return notInteger; out.kind = CallArgKind::Int64; }
+              else if (ty == "uint64" || ty == "ulong")  { if (!integer(out.u64)) return notInteger; out.kind = CallArgKind::UInt64; }
               else if (ty == "float"  || ty == "single" || ty == "double") {
                   out.kind = (ty == "double") ? CallArgKind::Double : CallArgKind::Float;
-                  if (!Discrete::ExportHelpers::ParseCallFloatArg(a, out.f)) {
-                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a number"}};
+                  if (const char* why = Discrete::ExportHelpers::CallFloatArgError(a, ty != "double", out.f)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value " + why}};
                   }
               }
               else if (ty == "char")   { out.kind = CallArgKind::Char;
-                  if (a.contains("value")) {
-                      if (a["value"].is_string()) {
-                          std::uint16_t ch = 0;
-                          if (!Discrete::ExportHelpers::DecodeFirstUtf16CodeUnit(
-                                  a["value"].get_ref<const std::string&>(), ch)) {
-                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid UTF-8 char"}};
-                          }
-                          out.u64 = ch;
-                      } else {
-                          std::uint16_t ch = 0;
-                          if (!Discrete::ExportHelpers::ParseJsonCharCode(a["value"], ch)) {
-                              return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a char code (0-65535)"}};
-                          }
-                          out.u64 = ch;
+                  std::uint16_t ch = 0;
+                  if (a["value"].is_string()) {
+                      if (!Discrete::ExportHelpers::DecodeFirstUtf16CodeUnit(
+                              a["value"].get_ref<const std::string&>(), ch)) {
+                          return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid UTF-8 char"}};
                       }
+                  } else if (!Discrete::ExportHelpers::ParseJsonCharCode(a["value"], ch)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a char code (0-65535)"}};
                   }
+                  out.u64 = ch;
               }
               else if (ty == "string") {
                   out.kind = CallArgKind::String;
@@ -10279,14 +10246,11 @@ void RegisterCoreHandlers() {
               }
               else if (ty == "address" || ty == "intptr" || ty == "uintptr" || ty == "ptr") {
                   out.kind = CallArgKind::Address;
-                  if (a.contains("value")) {
-                      std::uintptr_t addr = 0;
-                      if (parseAddr(a["value"], addr)) {
-                          out.u64 = addr;
-                      } else {
-                          return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid address"}};
-                      }
+                  std::uintptr_t addr = 0;
+                  if (!parseAddr(a["value"], addr)) {
+                      return json{{"error", std::string{"args["} + std::to_string(i) + "].value not a valid address"}};
                   }
+                  out.u64 = addr;
               }
               else if (ty == "value-struct" || ty == "valuestruct" || ty == "struct") {
                   out.kind = CallArgKind::ValueStruct;

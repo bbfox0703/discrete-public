@@ -172,7 +172,7 @@ public sealed class StatFinderService
                 map[f.Name] = f;       // last-wins; name is the confirm key
             return (true, map);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (Export.TemplateExportHelpers.IsTolerable(ex))
         {
             Log($"ProbeClass {className}: {ex.Message}");
             return (false, null);

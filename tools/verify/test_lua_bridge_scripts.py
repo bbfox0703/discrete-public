@@ -12,6 +12,7 @@ Covers:
   2. callMethod arguments reach the wire exactly: int64 / uint64 at their limits,
      doubles at full precision, -0.0, and NaN / Infinity as the tagged strings.
      A non-finite number anywhere else raises instead of becoming null.
+     The teleport helpers find the engine classes in a split and in a single engine DLL.
   3. registerMethodSymbol counts only compiled matches when it decides whether a
      signature filter is ambiguous.
   4. The RPC wait polls at 1 ms first and backs off to 20 ms, in all three files.
@@ -156,6 +157,33 @@ eq(wire(argFloat(-1/0)), '"-Infinity"', "-Infinity is a tagged string")
 eq(wire(argDouble(0/0)), '"NaN"', "NaN is a tagged string")
 check(not pcall(argFloat, "abc"), "a non-numeric float raises")
 
+for name, make in pairs({ argByte = argByte, argInt8 = argInt8, argSByte = argSByte, argInt16 = argInt16,
+                          argUInt16 = argUInt16, argInt32 = argInt32, argUInt32 = argUInt32 }) do
+  eq(wire(make(7)), "7", name .. " of an integer")
+  eq(wire(make(7.0)), "7", name .. " of an integral float")
+  eq(wire(make("7")), "7", name .. " of a numeric string")
+  check(not pcall(make, nil), name .. ": nil raises")
+  check(not pcall(make, 1.5), name .. ": a fraction raises")
+  check(not pcall(make, "abc"), name .. ": text raises")
+end
+eq(wire(argInt32(-7)), "-7", "a negative int32")
+eq(wire(argUInt32(0xFFFFFFFF)), "4294967295", "uint32 max")
+eq(wire(argBool(true)), "true", "argBool true")
+eq(wire(argBool(1)), "true", "argBool 1")
+eq(wire(argBool("true")), "true", "argBool 'true'")
+eq(wire(argBool(false)), "false", "argBool false")
+eq(wire(argBool(0)), "false", "argBool 0")
+eq(wire(argBool("False")), "false", "argBool 'False'")
+check(not pcall(argBool, nil), "a nil bool raises")
+check(not pcall(argBool, "yes"), "an unreadable bool raises")
+eq(wire(argChar("A")), "65", "argChar of a letter")
+eq(wire(argChar(66)), "66", "argChar of a code unit")
+eq(wire(argChar("\u{4E2D}")), '"\u{4E2D}"', "argChar of a character beyond ASCII")
+check(not pcall(argChar, nil), "a nil char raises")
+check(not pcall(argChar, ""), "an empty char raises")
+check(not pcall(argString, nil), "a nil string raises")
+eq(wire(argString("")), '""', "an empty string is a string")
+
 printed = {}
 prettyPrint({ returnValue = 0xFFFFFFFFFFFFFFFF, returnType = "System.UInt64" })
 check(printed[1]:find("18446744073709551615", 1, true) ~= nil, "a UInt64 result prints unsigned")
@@ -167,6 +195,62 @@ setField("0x10", "uint64", 0xFFFFFFFFFFFFFFFF)
 check(sent[1]:find('"value":18446744073709551615', 1, true) ~= nil, "setField uint64 max")
 setField("0x10", "System.Double", 3.141592653589793)
 check(sent[2]:find('"value":3.1415926535897931', 1, true) ~= nil, "setField double")
+
+-- The engine is one UnityEngine.dll before Unity 2017.2, and split into modules after. The
+-- reply is the text the DLL uses, for the assembly that the request names.
+local realWriter = connectToPipe
+local function engineOf(images, result)
+  sent = {}
+  connectToPipe = function(name)
+    local p = realWriter(name)
+    local resp, pos = nil, 0
+    p.writeString = function(s)
+      sent[#sent + 1] = s
+      local asm = s:match('"assembly":"([^"]*)"')
+      resp = '{"id":1,"result":' .. (images[asm] and result or
+             ('{"error":"assembly not found: ' .. tostring(asm) .. '"}')) .. '}\n'
+      return #s
+    end
+    p.readByte = function() pos = pos + 1; return resp:byte(pos) end
+    return p
+  end
+end
+local function askedFor()
+  local t = {}
+  for i, s in ipairs(sent) do t[i] = s:match('"assembly":"([^"]*)"') end
+  return table.concat(t, " ")
+end
+local BOTH = "UnityEngine.CoreModule UnityEngine"
+local POSITION = '{"ok":true,"returnStructBytes":"0000803f0000004000004040"}'
+
+engineOf({ ["UnityEngine"] = true }, '{"ok":true,"returnValue":"0x2000"}')
+eq(unityResolveTransform("0x1000"), "0x2000", "one UnityEngine.dll: the transform")
+eq(askedFor(), BOTH, "after the module that is not there")
+engineOf({ ["UnityEngine"] = true }, POSITION)
+local px, py, pz = unityGetPosition("0x2000")
+eq(table.concat({ px, py, pz }, " "), "1.0 2.0 3.0", "one UnityEngine.dll: the position")
+eq(select("#", unityGetPosition("0x2000")), 3, "a position is three values")
+eq(select("#", decodeStructFloats({ returnStructBytes = "0000803f00000040" }, 1)), 1, "as many floats as asked for")
+check(decodeStructFloats({ returnStructBytes = "0000803f" }, 3) == nil, "too few bytes are no position")
+engineOf({ ["UnityEngine.CoreModule"] = true }, '{"ok":true,"returnValue":"0x2000",' .. POSITION:sub(2))
+check(pcall(unityTeleportTo, "0x1000", unityGetPosition("0x3000")), "one object is moved to another's position")
+check(sent[#sent]:find('"bytes":"0000803f0000004000004040"', 1, true) ~= nil, "the position that was read")
+engineOf({ ["UnityEngine"] = true }, '{"ok":true,"returnValue":"0x2000"}')
+eq(unityTeleportTo("0x1000", 1, 2, 3), true, "one UnityEngine.dll: the teleport")
+eq(askedFor(), BOTH .. " " .. BOTH, "resolves the transform, then moves it")
+check(sent[4]:find('"bytes":"0000803f0000004000004040"', 1, true) ~= nil, "to the position given")
+
+engineOf({ ["UnityEngine.CoreModule"] = true, ["UnityEngine"] = true }, POSITION)
+unityGetPosition("0x2000")
+eq(askedFor(), "UnityEngine.CoreModule", "a split engine answers the first time")
+engineOf({ ["UnityEngine.CoreModule"] = true, ["UnityEngine"] = true }, '{"error":"method_not_found"}')
+check(not pcall(unitySetPosition, "0x2000", 1, 2, 3), "another error raises")
+eq(askedFor(), "UnityEngine.CoreModule", "and is not asked again elsewhere")
+engineOf({}, POSITION)
+ok, r = pcall(unityResolveTransform, "0x1000")
+check(not ok and tostring(r):find("assembly not found: UnityEngine.CoreModule", 1, true) ~= nil,
+      "a missing module is reported by its name")
+connectToPipe = realWriter
 
 -- ---------------------------------------------------------------- 3. ambiguity
 dofile(dir .. "/unity_symbols.lua")

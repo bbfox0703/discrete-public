@@ -576,6 +576,56 @@ public class PlayerLocatorTests
         finally { await fp2.DisposeAsync().ConfigureAwait(true); }
     }
 
+    // The addresses of the sample are the old game's.
+    [Fact]
+    public async Task Movement_FinishedInAnotherGame_IsRefused()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using TeleportFakePipe first = await TeleportFakePipe.StartAsync(new[]
+        {
+            AddrOk("System.Type", "0x9000"),
+            AddrOk("UnityEngine.Transform[]", "0x9100"),
+            """ { "count": 1, "length": 1, "is_pointer": true, "elements": [ { "index": 0, "ptr": "0xA000" } ] } """,
+            Vector3Ok(0f, 0f, 0f),
+        }, ct);
+        await using TeleportFakePipe second = await TeleportFakePipe.StartAsync(System.Array.Empty<string>(), ct);
+        var locator = new PlayerLocator(first.Adapter);
+        MovementSample sample = await locator.BeginMovementSampleAsync(SweepOnly(), ct);
+        Assert.Single(sample.Tracks);
+
+        first.Adapter.ReplacePipe(second.Client);
+        PlayerLocateResult r = await locator.FinishMovementSampleAsync(sample, SweepOnly(), ct);
+
+        Assert.False(r.Ok);
+        Assert.Contains("connection", r.Error);
+        Assert.Empty(second.Unexpected);
+    }
+
+    // Movement while the sample is taken, and auto-detect: a reconnect mixes two games.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASearchThatSpansTwoGames_IsRefused(bool movement)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TeleportFakePipe first = null!;
+        await using CommandPipe other = await CommandPipe.StartAsync((_, _) => Task.FromResult("{\"ok\":false,\"error\":\"no\"}"));
+        first = await TeleportFakePipe.StartAsync(new[] { AddrOk("System.Type", "0x9000") }, ct, _ =>
+        {
+            first.Adapter.ReplacePipe(other.Client);
+            return Task.CompletedTask;
+        });
+        await using TeleportFakePipe _ = first;
+        var locator = new PlayerLocator(first.Adapter);
+
+        (bool ok, string? error) = movement
+            ? await locator.BeginMovementSampleAsync(SweepOnly(), ct) is var s ? (s.Ok, s.Error) : default
+            : await locator.LocateAsync(ct: ct) is var r ? (r.Ok, r.Error) : default;
+
+        Assert.False(ok);
+        Assert.Contains("connection", error);
+    }
+
     [Fact]
     public async Task Movement_NothingMoves_NoCandidates()
     {

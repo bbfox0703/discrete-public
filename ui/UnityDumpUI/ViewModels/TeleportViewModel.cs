@@ -401,8 +401,14 @@ public sealed partial class TeleportViewModel : ObservableObject
 
             // A fresh locator per run — its engine-assembly cache must not
             // outlive a reconnect to a different game.
+            int connection = _backend.ConnectionId;
             var locator = new PlayerLocator(_backend, _logger);
             PlayerLocateResult r = await locator.LocateAsync().ConfigureAwait(true);
+            if (_backend.ConnectionId != connection)
+            {
+                StatusMessage = PlayerLocator.ConnectionChangedHint;
+                return;
+            }
             if (!r.Ok)
             {
                 StatusMessage = r.Error ?? "Auto-detect failed.";
@@ -446,6 +452,7 @@ public sealed partial class TeleportViewModel : ObservableObject
             AutoDetectCandidates.Clear();
             HasAutoDetectResults = false;
 
+            int connection = _backend.ConnectionId;
             var locator = new PlayerLocator(_backend, _logger);
 
             MovementStatus = "Building the object pool…";
@@ -465,7 +472,7 @@ public sealed partial class TeleportViewModel : ObservableObject
             // Countdown while the user moves. The sample already captured start
             // positions; we just wait, then capture the end positions.
             int seconds = Math.Clamp((int)Math.Round(MovementSampleSeconds), 2, 20);
-            for (int s = seconds; s > 0; s--)
+            for (int s = seconds; s > 0 && _backend.ConnectionId == connection; s--)
             {
                 string trunc = sample.Truncated
                     ? $" (sampling {sample.Tracks.Count} of {sample.SceneTransformTotal} objects)"
@@ -477,6 +484,11 @@ public sealed partial class TeleportViewModel : ObservableObject
 
             PlayerLocateResult r = await locator.FinishMovementSampleAsync(sample).ConfigureAwait(true);
             MovementStatus = string.Empty;
+            if (_backend.ConnectionId != connection)
+            {
+                StatusMessage = PlayerLocator.ConnectionChangedHint;
+                return;
+            }
             if (!r.Ok)
             {
                 StatusMessage = r.Error ?? "Movement detection failed.";

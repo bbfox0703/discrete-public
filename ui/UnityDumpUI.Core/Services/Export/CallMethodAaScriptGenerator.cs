@@ -48,6 +48,8 @@ public sealed class CallMethodArg
     public required string TypeName  { get; init; }   // "System.Int32" / "System.String" / …
     public required string ValueText { get; init; }   // user's text input (ignored when IsNull)
     public          bool   IsNull    { get; init; }
+    /// <summary>The game was asked, and the type is not an enum.</summary>
+    public          bool   NotAnEnum { get; init; }
 }
 
 public static class CallMethodAaScriptGenerator
@@ -237,6 +239,8 @@ public static class CallMethodAaScriptGenerator
         // otherwise treat as an address literal (typical for reference-type
         // params where the user pastes a findInstances address).
         if (string.IsNullOrWhiteSpace(raw)) return "argNull()";
+        if (!a.NotAnEnum && CallArgFactory.TryParseEnumNumber(a.TypeName, raw, out int number))
+            return $"argInt32({number.ToString(CultureInfo.InvariantCulture)})";
         return $"argAddress('{LuaText.Quoted(raw)}')";
     }
 

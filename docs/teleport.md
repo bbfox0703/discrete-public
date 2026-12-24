@@ -129,7 +129,8 @@ main-thread-only):
 - `Transform.get_forward` (returnStruct) — for directional teleport
 
 `UnityEngine.CoreModule` is tried first, falling back to the monolithic
-`UnityEngine` assembly on class-not-found.
+`UnityEngine` assembly when the game answers `assembly not found` or
+`class not found`.
 
 ## Auto-detect player (target acquisition, wave A)
 

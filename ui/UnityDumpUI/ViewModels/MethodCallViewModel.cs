@@ -306,16 +306,22 @@ public sealed partial class MethodCallViewModel : ObservableObject
             if (IsKnownPrimitive(p.TypeName)) continue;
             if (string.IsNullOrEmpty(p.TypeName)) continue;
 
-            // Split CLR class name into namespace + class. For nested types
-            // (with `+` in the name) skip — the metadata lookup expects flat
-            // type names. Generics (with `<…>`) also skip.
-            if (p.TypeName.IndexOf('+') >= 0 || p.TypeName.IndexOf('<') >= 0) continue;
-            int dot = p.TypeName.LastIndexOf('.');
+            // A type inside a constructed generic (`<…>`) is not looked up by that name.
+            if (p.TypeName.Contains('<')) continue;
+            // The lookup spells a nested type Outer/Inner.
+            int nested = p.TypeName.IndexOfAny(new[] { '+', '/' });
+            int dot = nested < 0 ? p.TypeName.LastIndexOf('.') : p.TypeName.LastIndexOf('.', nested);
             string typeNs   = dot >= 0 ? p.TypeName.Substring(0, dot) : string.Empty;
-            string typeName = dot >= 0 ? p.TypeName.Substring(dot + 1) : p.TypeName;
+            string typeName = p.TypeName.Substring(dot + 1).Replace('+', '/');
             if (string.IsNullOrEmpty(typeName)) continue;
 
-            await ProbeEnumAsync(p, typeNs, typeName, ct).ConfigureAwait(true);
+            if (await ProbeEnumAsync(p, typeNs, typeName, ct).ConfigureAwait(true) || nested >= 0) continue;
+
+            // The runtimes write the class around a nested type like a namespace.
+            int outer = typeNs.LastIndexOf('.');
+            if (typeNs.Length > 0)
+                await ProbeEnumAsync(p, outer >= 0 ? typeNs.Substring(0, outer) : string.Empty,
+                                     $"{typeNs.Substring(outer + 1)}/{typeName}", ct).ConfigureAwait(true);
         }
     }
 
@@ -326,7 +332,8 @@ public sealed partial class MethodCallViewModel : ObservableObject
     /// UnityEngine.CoreModule. Anything else is rare enough to leave as
     /// TextBox so we don't pay an O(N-assemblies) probe cost per param.
     /// </summary>
-    private async Task ProbeEnumAsync(MethodCallParamRow row, string typeNs, string typeName,
+    /// <returns>Whether the game has a type of that name.</returns>
+    private async Task<bool> ProbeEnumAsync(MethodCallParamRow row, string typeNs, string typeName,
                                       CancellationToken ct)
     {
         var candidates = new List<string>(2) { Assembly };
@@ -338,14 +345,14 @@ public sealed partial class MethodCallViewModel : ObservableObject
 
         foreach (string asm in candidates)
         {
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) return false;
             GetEnumValuesResult res;
             try
             {
                 res = await _backend.GetEnumValuesAsync(asm, typeNs, typeName, ct)
                                     .ConfigureAwait(true);
             }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException) { return false; }
             catch (Exception ex)
             {
                 _logger.Write(Constants.LogCategoryView,
@@ -353,14 +360,16 @@ public sealed partial class MethodCallViewModel : ObservableObject
                 continue;
             }
 
+            if (res.Parent is not null) row.NotAnEnum = true;   // named when the class is something else
             if (!string.IsNullOrEmpty(res.Error)) continue;
             if (res.Values is null || res.Values.Count == 0) continue;
 
             var choices = BuildEnumChoices(res.Values);
             if (choices.Count == 0) continue;
             row.ApplyEnumChoices(choices, res.UnderlyingType ?? "System.Int32");
-            return;
+            return true;
         }
+        return row.NotAnEnum;
     }
 
     /// <summary>
@@ -436,6 +445,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
                 TypeName  = WireTypeName(p),
                 ValueText = p.ValueText ?? string.Empty,
                 IsNull    = p.IsNull,
+                NotAnEnum = p.NotAnEnum,
             });
         }
 
@@ -588,10 +598,16 @@ public sealed partial class MethodCallViewModel : ObservableObject
         // Unknown / non-primitive formal type — accept hex address. This
         // covers reference-type params like `MyClass`, `string[]`, etc. —
         // the user typically gets the address from findInstances and
-        // pastes it here. Empty input becomes a null reference.
+        // pastes it here. Empty input becomes a null reference, and a short
+        // number is the value of an enum that could not be listed.
         if (string.IsNullOrWhiteSpace(raw))
         {
             arg = CallArgFactory.Null();
+            return true;
+        }
+        if (!p.NotAnEnum && CallArgFactory.TryParseEnumNumber(p.TypeName, raw, out int number))
+        {
+            arg = CallArgFactory.Int("int32", number);
             return true;
         }
         return TryAddress(raw, out arg, out err);
@@ -722,6 +738,8 @@ public sealed partial class MethodCallParamRow : ObservableObject
     public string Name        { get; }
     /// <summary>True for reference-type params — the "null" checkbox is enabled.</summary>
     public bool   IsReference { get; }
+    /// <summary>The game was asked, and the type is not an enum.</summary>
+    public bool   NotAnEnum   { get; set; }
 
     [ObservableProperty]
     private string _valueText = string.Empty;

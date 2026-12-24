@@ -25,6 +25,74 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1636) — A bad argument or a game change is reported instead of giving a wrong result `[CALL-ARGS-AND-GAME-CHANGE-2026-12-24]`
+
+The open item of build 1635 and the suspected bugs that the coverage measurement had listed. The Lua and C# fixes got a
+test that failed first; the DLL's value checks moved into `ExportHelpers.h`, where `dll_core_test` covers them.
+
+- **What changes (calls and writes):**
+  - `callMethod` refuses a missing, `null` or fractional value for an integer, and a text for a bool. It sent 0 or cut the
+    fraction. It and `setInstanceField` refuse a finite number that a float cannot hold; the game got infinity.
+  - CE Lua: `unityGetPosition` returns three values, so `unityTeleportTo(a, unityGetPosition(b))` works. The `arg*`
+    builders raise on `nil` and on a fraction. `argBool(0)` and `argBool("false")` are false.
+  - A `string` in `fieldFilter` compares as Unicode. Every character outside ASCII was a `?`, so a Chinese or Japanese
+    text never matched, and two different ones were equal.
+  - Call method finds the names of a nested enum. For an enum that cannot be listed, a short number is sent as the number,
+    not as an address. A reference, an array or a pointer still takes an address, and 0 is null.
+- **What changes (after a game change):**
+  - The export base address goes back to the one the user typed. The address of the inspected instance is no longer saved
+    or used for the next game. The Symbol Finder is emptied and its running search ends.
+  - Auto-detect and Detect by movement stop when the connection changes. They sent addresses of the old game to the new.
+- **What changes (results that were wrong or missing without a word):**
+  - Copied CE fields leave out static fields and name them; their address was the instance plus the static offset.
+  - Symbol and `il2cpp.h` export report the DLL's error and the missing assemblies, not only the row cap.
+  - Teleport and gravity report a position reply without bytes. It was read as (0, 0, 0). A CharacterController is
+    switched on again when the call that switches it off breaks off.
+  - A bookmark keeps its object when that object is behind the instance limit, and two classes of one name in two
+    namespaces are two bookmarks.
+  - Go to a found value opens the struct down to the member. A `List<T>` shows its count, not its capacity. A Scene node
+    that failed to load says why and loads again when it is opened again.
+  - Find by value refuses `7,5` (it was read as 75), and a tolerance or Delta that is not a number.
+  - The Stat Finder stops at once on Cancel or when the game is gone.
+- **What changes (settings):** the settings file is read while another program has it open, with a few retries. A file that
+  could not be loaded is copied to `settings.json.bak` before the first save. It was replaced with the defaults.
+- **Independent review:** five findings, all fixed before this build: a 0 typed for a class parameter was sent as an
+  integer; a `float` argument of `callMethod` could still become infinity; `argString(nil)` sent the text `nil`; one
+  refused child call hid all children in Show related; a bookmark could open a destroyed object.
+- **Tests:** C# 2156 (was 2099), Rust 128 / 129, C++ 2608 / 2601, CE Lua 87 + 475 (was 378), all passed.
+- **Sizes:** `DiscreteUI.exe` 60,553,216 bytes (AOT), sha256 `4142c0639518aacb…`; `Discrete-IL2CPP.dll` 2,203,648, `c9999e1d01dff88f…`;
+  `Discrete-Mono.dll` 1,650,688, `5c1a1a7f4022f0f3…` (x86 1,484,288, `335b3d3e0be9c776…`); `metadata-cli.exe` 729,600,
+  `3e512a05658c45d6…`.
+- **Not verified:** a running game, and the windows themselves.
+- **Limits:** an unlisted enum that is not an `Int32` underneath is still refused by the game's side
+  (`arg_type_mismatch`). A type inside a constructed generic is not looked up, so its row stays a text box.
+
+## 2026-12-24 (build 1635) — Teleport, speed, gravity and player detection work on games with one UnityEngine.dll `[ONE-ENGINE-DLL-2026-12-24]`
+
+Found while the coverage of the tests was measured.
+
+- **What changes:**
+  - On a game older than Unity 2017.2 (Kingdom, LEAVES, Endless Legend) these find the engine classes: Teleport with its
+    CharacterController switch, game speed and gravity, Auto-detect and Detect by movement, and in CE Lua
+    `unityResolveTransform`, `unityGetPosition`, `unitySetPosition` and `unityTeleportTo`.
+  - Inspect on a row of the Scene tab opens the GameObject in the assembly that the game has it in.
+- **Why:** the callers try `UnityEngine.CoreModule`, then `UnityEngine`, but went on only after `class not found`. The DLL
+  answers `assembly not found: UnityEngine.CoreModule` when there is no such image, so the second name was never tried.
+  Player detection also kept the wrong assembly for the rest of the run. The Scene tab had `UnityEngine.CoreModule`
+  written in. The old test used the text that such a game does not send.
+- **One rule:** the three C# copies of the candidates and of the test are now `EngineAssemblies`. When no assembly has the
+  class, the error names the missing module, not the single DLL that a split engine may not have.
+- **Tests:** C# 2099 (was 2084), Rust 128 / 129, C++ 2571 / 2564, CE Lua 87 + 378 (was 368), all passed. The new
+  `MonolithicUnityTests` drive a fake game that has only `mscorlib`, `UnityEngine` and `Assembly-CSharp`, with the DLL's
+  own texts; one test fails when `ExportAPI.cpp` words them another way. The teleport, tweak, detection and Lua tests
+  failed before the fix.
+- **Sizes:** `DiscreteUI.exe` 60,506,624 bytes (AOT), sha256 `6776cba5fdc15fea…`; `Discrete-IL2CPP.dll` 2,197,504, `9514c444e47ac82d…`;
+  `Discrete-Mono.dll` 1,644,032, `d60682583f074afc…` (x86 1,482,240, `a18e37ca7932a29b…`); `metadata-cli.exe` 729,600,
+  `4d0af5971062ff88…`. The DLL sources did not change.
+- **Not verified:** a running game. The one line that connects the Scene tab to the main window has no test.
+- **Open:** `unityGetPosition` returns a fourth value, the read position of `string.unpack`. In
+  `unityTeleportTo(a, unityGetPosition(b))` it arrives as `opts` and raises an error.
+
 ## 2026-12-24 (build 1634) — Capped lists say so, assemblies loaded later are recognised, the test scripts pick the right game `[LOW-FINDINGS-2026-12-24]`
 
 Fourth and last batch of the review of the whole repository: the 37 findings that were left, all of low severity. One

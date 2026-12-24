@@ -154,7 +154,7 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
     private bool _isBusy;
 
     [ObservableProperty]
-    private string _statusMessage = "Pick an assembly, type a name substring, press Search.";
+    private string _statusMessage = IdleStatus;
 
     [ObservableProperty]
     private string? _errorMessage;
@@ -171,8 +171,8 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
     public async Task SearchAsync()
     {
         _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var ct = _searchCts.Token;
+        var cts = _searchCts = new CancellationTokenSource();
+        var ct = cts.Token;
 
         IsBusy        = true;
         ErrorMessage  = null;
@@ -215,6 +215,7 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
             SearchSymbolsResult result = userAssemblies is not null
                 ? await _backend.SearchSymbolsAsync(userAssemblies, pat, kinds, Limit, StaticOnly, ct).ConfigureAwait(true)
                 : await _backend.SearchSymbolsAsync(SelectedAssembly!.Name, pat, kinds, Limit, StaticOnly, ct).ConfigureAwait(true);
+            ct.ThrowIfCancellationRequested();
 
             if (!string.IsNullOrEmpty(result.Error))
             {
@@ -245,7 +246,7 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
                 ? $"{Matches.Count} hit(s) (GLOBAL truncated); scanned {result.ScannedClasses} class(es) across {scopeLabel} in {sw.ElapsedMilliseconds} ms. Narrow the pattern or raise the limit.{missingNote}{perAsmNote}"
                 : $"{Matches.Count} hit(s) in {result.ScannedClasses} class(es) across {scopeLabel} ({sw.ElapsedMilliseconds} ms).{missingNote}{perAsmNote}";
         }
-        catch (OperationCanceledException) { /* superseded by a fresher search */ }
+        catch (Exception) when (ct.IsCancellationRequested) { /* superseded by a fresher search */ }
         catch (Exception ex)
         {
             ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
@@ -255,7 +256,7 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            if (ReferenceEquals(_searchCts, cts)) IsBusy = false;
         }
     }
 
@@ -269,6 +270,26 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
         && (SearchAllUserAssemblies
                 ? Assemblies.Count > 0
                 : SelectedAssembly is not null);
+
+    /// <summary>Drop what was found in the game that was left. The search inputs stay.</summary>
+    public void ResetForNewConnection()
+    {
+        _searchCts?.Cancel();
+        _searchCts = null;
+        IsBusy = false;
+        SelectedAssembly = null;
+        Matches.Clear();
+        ClassFacets.Rebuild(Array.Empty<string>());
+        FilteredMatches.Clear();
+        Findings.Clear();
+        MethodFindings.Clear();
+        ErrorMessage         = null;
+        StatusMessage        = IdleStatus;
+        FindingsStatus       = IdleFindingsStatus;
+        MethodFindingsStatus = IdleMethodFindingsStatus;
+    }
+
+    private const string IdleStatus = "Pick an assembly, type a name substring, press Search.";
 
     /// <summary>Wired from the view's DataGrid double-click / Enter handlers.</summary>
     public void Activate(SymbolFinderRow row) => NavigateRequested?.Invoke(row);
@@ -297,7 +318,9 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
     /// keyword score only, no game probe (faster).</summary>
     [ObservableProperty] private bool _confirmLive = true;
 
-    [ObservableProperty] private string _findingsStatus =
+    [ObservableProperty] private string _findingsStatus = IdleFindingsStatus;
+
+    private const string IdleFindingsStatus =
         "Auto-find keyword-scores every field name in the user assemblies for gameplay signals (HP / Gold / Damage / Speed …).";
 
     /// <summary>
@@ -310,8 +333,8 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
     public async Task FindGameplayFieldsAsync()
     {
         _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var ct = _searchCts.Token;
+        var cts = _searchCts = new CancellationTokenSource();
+        var ct = cts.Token;
 
         IsBusy = true;
         ErrorMessage = null;
@@ -338,12 +361,14 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
             if (ConfirmLive)
             {
                 var findings = await _statFinder.DetectAsync(userAssemblies, ct: ct).ConfigureAwait(true);
+                ct.ThrowIfCancellationRequested();
                 foreach (var f in findings) Findings.Add(new StatFindingRow(f));
                 shown = findings.Count;
             }
             else
             {
                 var scored = await _statFinder.ScoreAsync(userAssemblies, ct: ct).ConfigureAwait(true);
+                ct.ThrowIfCancellationRequested();
                 foreach (var f in scored)
                     Findings.Add(new StatFindingRow(new StatFinding { Field = f, Confidence = f.Score }));
                 shown = scored.Count;
@@ -355,7 +380,7 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
                 ? $"{shown} gameplay field(s) — {confirmed} confirmed live — across {asmLabel} ({sw.ElapsedMilliseconds} ms). ✓ = a live instance holds a plausible value now; try those in CE first."
                 : $"{shown} gameplay field(s) scored across {asmLabel} ({sw.ElapsedMilliseconds} ms). Tick 'Confirm live values' to verify each against a running instance.";
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (Exception) when (ct.IsCancellationRequested) { /* superseded */ }
         catch (Exception ex)
         {
             ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
@@ -364,7 +389,7 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            if (ReferenceEquals(_searchCts, cts)) IsBusy = false;
         }
     }
 
@@ -386,7 +411,9 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
     /// Buy / Sell). Off by default — those verbs are noisier.</summary>
     [ObservableProperty] private bool _includeGameplayActions;
 
-    [ObservableProperty] private string _methodFindingsStatus =
+    [ObservableProperty] private string _methodFindingsStatus = IdleMethodFindingsStatus;
+
+    private const string IdleMethodFindingsStatus =
         "Auto-find keyword-scores every method name for gameplay verbs (SetHealth / AddGold / Teleport / Kill / God …) — invoke targets.";
 
     /// <summary>#7 — keyword-score every method in the user assemblies, surfacing
@@ -395,8 +422,8 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
     public async Task FindGameplayMethodsAsync()
     {
         _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var ct = _searchCts.Token;
+        var cts = _searchCts = new CancellationTokenSource();
+        var ct = cts.Token;
 
         IsBusy = true;
         ErrorMessage = null;
@@ -418,13 +445,14 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
             MethodFindingsStatus = $"Scoring methods across {asmLabel}…";
             var scored = await _statFinder
                 .ScoreMethodsAsync(userAssemblies, IncludeGameplayActions, ct: ct).ConfigureAwait(true);
+            ct.ThrowIfCancellationRequested();
             foreach (var m in scored) MethodFindings.Add(new MethodFindingRow(m));
             sw.Stop();
             MethodFindingsStatus =
                 $"{scored.Count} gameplay method(s) across {asmLabel} ({sw.ElapsedMilliseconds} ms). "
                 + "Right-click → Send class to Browser, then invoke from the Methods tab.";
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (Exception) when (ct.IsCancellationRequested) { /* superseded */ }
         catch (Exception ex)
         {
             ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
@@ -433,7 +461,7 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
         }
         finally
         {
-            IsBusy = false;
+            if (ReferenceEquals(_searchCts, cts)) IsBusy = false;
         }
     }
 

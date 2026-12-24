@@ -133,6 +133,41 @@ public static class CallArgFactory
         return ValueStruct(b);
     }
 
+    /// <summary>The Vector3 a call returned, or null when the reply does not carry one: zeros
+    /// in its place would read as the world origin.</summary>
+    public static (float X, float Y, float Z)? DecodeVector3(CallMethodResult r)
+    {
+        if (r.ReturnStructBytes is not { Length: >= 24 } hex || !IsHex(hex.AsSpan(0, 24))) return null;
+        float[] v = DecodeStructFloats(hex, 3);
+        return (v[0], v[1], v[2]);
+    }
+
+    private static bool IsHex(ReadOnlySpan<char> text)
+    {
+        foreach (char c in text)
+            if (!char.IsAsciiHexDigit(c)) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// The number typed for a parameter of a type that can be an enum. False for text that can
+    /// be an address (hex, or as long as one), and for a type that takes a reference or a
+    /// pointer: there a 0 is null.
+    /// </summary>
+    public static bool TryParseEnumNumber(string typeName, string? raw, out int value)
+    {
+        value = 0;
+        if (typeName.EndsWith(']') || typeName.EndsWith('*') || typeName.EndsWith('&')
+            || typeName == "System.Object" || typeName.StartsWith("System.Nullable", StringComparison.Ordinal))
+            return false;
+        ReadOnlySpan<char> s = raw.AsSpan().Trim();
+        bool negative = s.Length > 0 && s[0] == '-';
+        int digits = negative ? s.Length - 1 : s.Length;
+        return (negative || digits < 8)
+            && int.TryParse(s, System.Globalization.NumberStyles.AllowLeadingSign,
+                            System.Globalization.CultureInfo.InvariantCulture, out value);
+    }
+
     /// <summary>
     /// Decode the little-endian float components of a value-struct return
     /// (<see cref="CallMethodResult.ReturnStructBytes"/>). Returns exactly

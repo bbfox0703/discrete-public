@@ -527,8 +527,9 @@ public sealed partial class PivotViewModel : ObservableObject
             if (snapA < 0 || snapB < 0 || snapA >= all.Count || snapB >= all.Count)
             { ErrorMessage = "Pick snapshot A and snapshot B for delta mode."; return; }
             if (snapA == snapB) { ErrorMessage = "Snapshot A and B must differ."; return; }
-            if (!double.TryParse(LocatorDelta, NumberStyles.Any, CultureInfo.InvariantCulture, out deltaVal))
-            { ErrorMessage = "Enter a numeric Delta (e.g. -750)."; return; }
+            if (!double.TryParse(LocatorDelta, NumberStyles.Float, CultureInfo.InvariantCulture, out deltaVal)
+                || !double.IsFinite(deltaVal))
+            { ErrorMessage = "Enter a numeric Delta (e.g. -750 or 1.5)."; return; }
             rowsForHydrate = new List<PivotSnapshotRow> { all[snapA], all[snapB] };
             snaps = all.Select(r => r.Snapshot).ToList();
         }
@@ -541,6 +542,15 @@ public sealed partial class PivotViewModel : ObservableObject
             snaps = selected.Select(r => r.Snapshot).ToList();
         }
 
+        double? tol = null;
+        if (!string.IsNullOrWhiteSpace(LocatorTolerance))
+        {
+            if (!double.TryParse(LocatorTolerance, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv)
+                || !double.IsFinite(tv) || tv < 0)
+            { ErrorMessage = "Enter a tolerance of 0 or more (e.g. 0.01), or leave it empty."; return; }
+            tol = tv;
+        }
+
         try
         {
             IsRunning = true;
@@ -550,9 +560,6 @@ public sealed partial class PivotViewModel : ObservableObject
             await lease.HydrateAsync().ConfigureAwait(true);
 
             RefreshKnownClassesAndFields();
-
-            double? tol = double.TryParse(LocatorTolerance, NumberStyles.Any, CultureInfo.InvariantCulture, out var tv)
-                ? tv : (double?)null;
 
             var sw = Stopwatch.StartNew();
             var locQuery = new ValueLocatorQuery

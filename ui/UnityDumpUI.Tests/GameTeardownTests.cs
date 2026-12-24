@@ -57,7 +57,29 @@ public class GameTeardownTests : IDisposable
         search.SelectedRow = hit;
         search.GroupResults.Add(new GroupCandidateRow(new GroupCandidate { InstanceAddr = "0x6000" }));
 
-        MainWindowViewModel.ResetPerGameTabs(inspector, lookup, scene, teleport, search);
+        var browser = new AssemblyBrowserViewModel(backend, _logger);
+        browser.MirrorBaseAddress("0x7000");
+        var finder = new SymbolFinderViewModel(backend, _logger, new()) { Pattern = "Gold", ErrorMessage = "old" };
+        var symbol = new SymbolFinderRow(new SearchSymbolMatch { Class = "Hero", Name = "gold" });
+        finder.Matches.Add(symbol);
+        finder.FilteredMatches.Add(symbol);
+        finder.Findings.Add(new StatFindingRow(new StatFinding
+        {
+            Field = new InterestingField
+            {
+                Assembly = "Asm", Namespace = "", Class = "Hero", Name = "gold", Type = "System.Int32", Offset = 16,
+                IsStatic = false, Category = default, IsNumeric = true, MatchedKeywords = Array.Empty<string>(),
+            },
+        }));
+        finder.MethodFindings.Add(new MethodFindingRow(new InterestingMethod
+        {
+            Assembly = "Asm", Namespace = "", Class = "Hero", Name = "AddGold", IsStatic = false,
+            Category = default, Score = 3, MatchedKeywords = Array.Empty<string>(),
+        }));
+        string? idleFindings = finder.FindingsStatus, idleMethods = finder.MethodFindingsStatus;
+        finder.FindingsStatus = finder.MethodFindingsStatus = finder.StatusMessage = "3 found";
+
+        MainWindowViewModel.ResetPerGameTabs(inspector, lookup, scene, teleport, search, browser, finder);
 
         Assert.Null(inspector.GameKey);
         Assert.False(inspector.HasTarget);
@@ -74,8 +96,70 @@ public class GameTeardownTests : IDisposable
         Assert.Null(search.SelectedRow);
         Assert.Empty(search.GroupResults);
         Assert.Equal("100", search.ValueText);
+        Assert.Equal("INSTANCE_ADDRESS", browser.CeXmlBaseAddress);
+        Assert.Empty(finder.Matches);
+        Assert.Empty(finder.FilteredMatches);
+        Assert.Empty(finder.Findings);
+        Assert.Empty(finder.MethodFindings);
+        Assert.Equal(idleFindings, finder.FindingsStatus);
+        Assert.Equal(idleMethods, finder.MethodFindingsStatus);
+        Assert.NotEqual("3 found", finder.StatusMessage);
+        Assert.Null(finder.ErrorMessage);
+        Assert.Equal("Gold", finder.Pattern);
         await inspector.DisposeAsync().ConfigureAwait(true);
     });
+
+    // The instance the Inspector shows is an address of this run of the game. What the
+    // user typed is theirs.
+    [Fact]
+    public void AMirroredExportBase_IsNeitherSavedNorKept_ATypedOneIsBoth()
+    {
+        var browser = new AssemblyBrowserViewModel(
+            new BackendAdapter(new PipeClient("tests-never-connect")), _logger);
+        var saved = new UserSettings();
+
+        browser.MirrorBaseAddress("0x7000");
+        Assert.Equal("0x7000", browser.CeXmlBaseAddress);
+        browser.WriteExportSettings(saved);
+        Assert.Equal("INSTANCE_ADDRESS", saved.ExportCeXmlBaseAddress);
+
+        browser.CeXmlBaseAddress = "game.exe+1234";
+        browser.MirrorBaseAddress("0x8000");
+        browser.WriteExportSettings(saved);
+        Assert.Equal("game.exe+1234", saved.ExportCeXmlBaseAddress);
+        browser.ResetForNewConnection();
+        Assert.Equal("game.exe+1234", browser.CeXmlBaseAddress);
+    }
+
+    [Fact]
+    public Task SymbolSearch_WhoseGameIsLeft_LeavesTheTabEmpty() => UiThread.Run(async () =>
+    {
+        var held = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using CommandPipe game = await CommandPipe.StartAsync((_, _) => held.Task);
+        var assembly = new AssemblyItem("Assembly-CSharp", null);
+        var finder = new SymbolFinderViewModel(game.Adapter, _logger, new() { assembly })
+            { SearchAllUserAssemblies = false, SelectedAssembly = assembly, Pattern = "gold" };
+        Task search = finder.SearchCommand.ExecuteAsync(null);
+        await UiThread.Until(() => !game.Seen.IsEmpty, "the search reached the game");
+
+        finder.ResetForNewConnection();
+        held.SetResult("{\"count\":1,\"matches\":[{\"kind\":\"field\",\"class\":\"Hero\",\"name\":\"gold\"}]}");
+        await search;
+
+        Assert.Empty(finder.Matches);
+        Assert.Null(finder.ErrorMessage);
+        Assert.False(finder.IsBusy);
+    });
+
+    [Fact]
+    public void ASymbolDump_NamesWhatItLeftOut()
+    {
+        Assert.Null(MainWindowViewModel.SymbolDumpGaps(new DumpIl2cppSymbolsResult()));
+        string? gaps = MainWindowViewModel.SymbolDumpGaps(
+            new DumpIl2cppSymbolsResult { Truncated = true, MissingAssemblies = new() { "Game.Core" } });
+        Assert.Contains("Game.Core", gaps);
+        Assert.Contains("1,000,000", gaps);
+    }
 
     [Fact]
     public Task AddressLookup_ClearedWhileItRuns_StaysEmpty() => UiThread.Run(async () =>

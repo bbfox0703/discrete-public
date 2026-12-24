@@ -696,15 +696,28 @@ local function floatValue(v, label)
     return n
 end
 
+-- Lua counts 0 and "false" as true, which a caller handing over a flag never means.
+local function boolValue(v, label)
+    if type(v) == "boolean" then return v end
+    if type(v) == "number"  then return v ~= 0 end
+    if type(v) == "string"  then
+        local s = v:lower()
+        if s == "true"  or s == "1" then return true  end
+        if s == "false" or s == "0" then return false end
+    end
+    error(TAG .. " " .. label .. ": bad bool value: " .. tostring(v))
+end
+
+-- A nil value would leave its key out of the JSON, so every builder refuses one.
 function argNull()                  return { type = "null"   } end
-function argBool(v)                 return { type = "bool",   value = v and true or false } end
-function argByte(v)                 return { type = "byte",   value = v } end
-function argInt8(v)                 return { type = "sbyte",  value = v } end  -- alias for clarity
-function argSByte(v)                return { type = "sbyte",  value = v } end
-function argInt16(v)                return { type = "int16",  value = v } end
-function argUInt16(v)               return { type = "uint16", value = v } end
-function argInt32(v)                return { type = "int32",  value = v } end
-function argUInt32(v)               return { type = "uint32", value = v } end
+function argBool(v)                 return { type = "bool",   value = boolValue(v, "argBool") } end
+function argByte(v)                 return { type = "byte",   value = int64Value(v, "argByte") } end
+function argInt8(v)                 return { type = "sbyte",  value = int64Value(v, "argInt8") } end  -- alias for clarity
+function argSByte(v)                return { type = "sbyte",  value = int64Value(v, "argSByte") } end
+function argInt16(v)                return { type = "int16",  value = int64Value(v, "argInt16") } end
+function argUInt16(v)               return { type = "uint16", value = int64Value(v, "argUInt16") } end
+function argInt32(v)                return { type = "int32",  value = int64Value(v, "argInt32") } end
+function argUInt32(v)               return { type = "uint32", value = int64Value(v, "argUInt32") } end
 function argInt64(v)                return { type = "int64",  value = int64Value(v, "argInt64") } end
 function argUInt64(v)               return { type = "uint64", value = uint64Value(v, "argUInt64") } end
 function argFloat(v)                return { type = "float",  value = floatValue(v, "argFloat") } end
@@ -716,9 +729,12 @@ function argChar(v)
     if type(v) == "string" and #v == 1 then
         return { type = "char", value = string.byte(v) }
     end
-    return { type = "char", value = v }
+    if type(v) == "string" and v ~= "" then return { type = "char", value = v } end
+    if type(v) == "string" then error(TAG .. " argChar: an empty string has no character") end
+    return { type = "char", value = int64Value(v, "argChar") }
 end
 function argString(s)
+    if s == nil then error(TAG .. " argString: nil is no string (a null reference is argNull())") end
     return { type = "string", value = tostring(s) }
 end
 
@@ -842,16 +858,25 @@ local function hexToRaw(hex)
 end
 
 --- Decode a value-struct return (result.returnStructBytes) into `count`
---- little-endian floats. Returns nil when the field is absent.
+--- little-endian floats. Returns nil when the field is absent or too short.
 function decodeStructFloats(result, count)
     if not result or not result.returnStructBytes then return nil end
-    return string.unpack("<" .. string.rep("f", count), hexToRaw(result.returnStructBytes))
+    local raw = hexToRaw(result.returnStructBytes)
+    if #raw < 4 * count then return nil end
+    -- string.unpack returns the position after the last float too.
+    local floats = { string.unpack("<" .. string.rep("f", count), raw) }
+    return table.unpack(floats, 1, count)
 end
 
 -- UnityEngine engine types live in UnityEngine.CoreModule (modular Unity) or
--- the monolithic UnityEngine assembly. Try CoreModule first, fall back on
--- class-not-found.
+-- the monolithic UnityEngine assembly. Try CoreModule first, and the other one
+-- when the game has no such assembly or no such class in it.
 local ENGINE_ASMS = { "UnityEngine.CoreModule", "UnityEngine" }
+
+local function isNotHere(e)
+    e = tostring(e or "")
+    return e:find("assembly not found", 1, true) ~= nil or e:find("class not found", 1, true) ~= nil
+end
 
 local function callEngine(class, method, instance, args, o)
     o = o or {}
@@ -864,10 +889,9 @@ local function callEngine(class, method, instance, args, o)
             returnStruct     = o.returnStruct,
             returnStructSize = o.returnStructSize,
         })
-        last = r
-        if not (r.error and tostring(r.error):find("class not found")) then
-            return r
-        end
+        if not isNotHere(r.error) then return r end
+        -- A game without the module has no single DLL either: keep the miss that names the module.
+        if not (last and r.error:find("assembly not found", 1, true)) then last = r end
     end
     return last
 end
@@ -1066,14 +1090,7 @@ local function _wireValueFor(wireType, v)
     end
     local t = wireType:lower()
     if t == "bool" or t == "boolean" or t == "system.boolean" then
-        if type(v) == "boolean" then return v end
-        if type(v) == "number"  then return v ~= 0 end
-        if type(v) == "string"  then
-            local s = v:lower()
-            if s == "true"  or s == "1" then return true  end
-            if s == "false" or s == "0" then return false end
-        end
-        error(TAG .. " setField: bad bool value: " .. tostring(v))
+        return boolValue(v, "setField")
     end
     if t == "int64"  or t == "long"   or t == "system.int64"  then
         return int64Value(v, "setField")

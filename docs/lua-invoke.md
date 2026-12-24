@@ -121,7 +121,18 @@ that exactly one overload matches; otherwise the response is
 | `null`    |           | (value ignored)              | Reference null. Slot holds NULL ptr. |
 | `value-struct` | `valuestruct`, `struct` | `bytes` (NOT `value`): hex string or JSON byte array | **Teleport wave 1.** Value type by value (Vector3/Quaternion/user struct). `bytes` = the struct's raw little-endian memory image; the DLL points `params[i]` at a padded backing buffer (128 B cap). Lua builders: `argVector3` / `argQuaternion` / `argValueStruct`. |
 
-The Lua builders keep 64-bit and floating-point values exact. `argInt64` /
+An integer may also be a decimal / `0x` string. A missing or `null` `value`, and
+one the tag cannot hold (a fraction for an integer, text for `bool`), is an error and the method is not called:
+`args[i].value missing` / `not an integer` / `not a bool` / `not a number` /
+`out of range for float` (a finite number a `float` cannot hold). Only
+`null` and `value-struct` go without a `value`.
+
+The Lua builders refuse most of it before anything is sent: `nil`, an empty
+`argChar` and a fractional integer raise. Every integer builder takes a decimal
+or `0x` string too. `argBool` takes `true` / `false`, a number (0 is false) or
+the texts `"true"` / `"false"` / `"1"` / `"0"`.
+
+They keep 64-bit and floating-point values exact. `argInt64` /
 `argUInt64` (and `setField` with those types) take an integer, a decimal or
 `0x` string, or a float holding an exact integer, and raise on anything else;
 write values outside Lua's signed 64-bit range as a hex literal or a string
@@ -211,7 +222,8 @@ using the runtime's `class_value_size`; supply `"returnStructSize": <bytes>`
 as a fallback when that export is unbound (12 for Vector3, 16 for Quaternion).
 Off by default — the legacy `note` shape is unchanged for callers that don't
 ask. Lua: `callUnityMethod(..., { returnStruct = true, returnStructSize = 12 })`
-then `decodeStructFloats(result, 3)`.
+then `decodeStructFloats(result, 3)`: the three floats, or `nil` when the reply
+does not carry that many.
 
 ### Error codes (in `result.error` or `result.ok=false` paths)
 
@@ -221,7 +233,8 @@ then `decodeStructFloats(result, 3)`.
 | `il2cpp_runtime_invoke unbound` / `mono_runtime_invoke unbound` | Unity build missing the export | none — pre-Unity-2018? |
 | `il2cpp_string_new unbound` / `mono_string_new unbound` | runtime missing the string-alloc export, but a wire `type: string` arg was sent | drop the string arg, or pass an `address` you allocated yourself |
 | `il2cpp_string_new returned null` / `mono_string_new returned null` | string allocation failed inside the runtime | usually OOM or a corrupt domain; rare |
-| `class not found: …` | bad assembly / namespace / name | fix the triple |
+| `assembly not found: …` | no loaded assembly has that name. Before Unity 2017.2 every engine class is in `UnityEngine`; there is no `UnityEngine.CoreModule` | use the name `getAssemblies` lists |
+| `class not found: …` | no loaded assembly has that namespace + name | fix the names |
 | `method_not_found` | no overload matches name + signature | drop the `signatureMatch` filter or fix it |
 | `ambiguous_method` | >1 overload matches | tighten `signatureMatch` (use parens-bounded `(System.Int32)` form to dodge `Int32` ⊂ `UInt32` substring matches) |
 | `method_is_abstract` | method has no body to invoke | pick a concrete override; instance dispatch routes through the overload's actual native entry |
@@ -229,6 +242,7 @@ then `decodeStructFloats(result, 3)`.
 | `instance_class_mismatch` | `instance` is an object whose class neither is nor derives from the class the call names; the runtime does not check `this`, and an engine method called on another class's object faults inside it and leaves the game unable to exit | name the class the object is (e.g. `GameObject.get_transform` on a GameObject, not `Component.get_transform`), or pass an object of that class. Struct and interface methods are not checked |
 | `instance_not_an_object` | `instance` points at memory with no class pointer | pass a live managed object pointer |
 | `arg_count_mismatch` | wire `args.length != formal param count` | match the parameter count |
+| `args[i].value …` | the value is missing or does not fit its `type` tag | pass a value of that type (see the table of tags) |
 | `arg_type_mismatch` | wire arg `type` (or struct byte size) does not match formal parameter type | match the method signature's formal parameter types |
 | `native_crash_in_runtime_invoke` | SEH caught a hard crash inside the JIT/AOT entry point | check the log file and the method's actual signature |
 

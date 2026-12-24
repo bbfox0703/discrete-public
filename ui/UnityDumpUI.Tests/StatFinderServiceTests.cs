@@ -79,6 +79,35 @@ public class StatFinderServiceTests
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
 
+    [Fact]
+    public async Task DetectAsync_CancelledDuringAProbe_DoesNotReturnAsIfItHadFinished()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { Dump, FindOne }, TestContext.Current.CancellationToken,
+            i => { if (i == 1) stop.Cancel(); return Task.CompletedTask; });
+        await Assert.ThrowsAnyAsync<System.OperationCanceledException>(
+            () => new StatFinderService(fp.Adapter).DetectAsync(new[] { "Assembly-CSharp" }, ct: stop.Token));
+    }
+
+    [Fact]
+    public async Task DetectAsync_WhenTheGameGoesAway_SaysSo()
+    {
+        CommandPipe game = null!;
+        var gone = new TaskCompletionSource<string>();
+        Task left = Task.CompletedTask;
+        game = await CommandPipe.StartAsync((cmd, _) =>
+        {
+            if (cmd != "findInstances") return Task.FromResult(Dump.ReplaceLineEndings(" "));
+            left = Task.Run(async () => await game.DisposeAsync());
+            return gone.Task;
+        });
+        await Assert.ThrowsAsync<PipeDisconnectedException>(
+            () => new StatFinderService(game.Adapter).DetectAsync(
+                new[] { "Assembly-CSharp" }, ct: TestContext.Current.CancellationToken));
+        await left;
+    }
+
     private const string MethodDump = """
         { "rows": [
             { "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Player",

@@ -212,7 +212,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (e.PropertyName == nameof(LiveInspectionViewModel.SelectedInstance)
                 && Inspector.SelectedInstance is { } row)
             {
-                Browser.CeXmlBaseAddress = row.Address;
+                Browser.MirrorBaseAddress(row.Address);
             }
         };
 
@@ -1132,7 +1132,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _pipe.Disconnected     += OnPipeDisconnected;
         _bulkPipe.Disconnected += OnPipeDisconnected;
         _backend.ReplacePipe(_pipe, _bulkPipe);
-        ResetPerGameTabs(Inspector, AddressLookup, Scene, Teleport, ValueSearch);
+        ResetPerGameTabs(Inspector, AddressLookup, Scene, Teleport, ValueSearch, Browser, SymbolFinder);
         _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
             "PipeClients recreated for next Connect");
     }
@@ -1141,7 +1141,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// otherwise start with this one's addresses and flags.</summary>
     internal static void ResetPerGameTabs(LiveInspectionViewModel inspector, AddressLookupViewModel addressLookup,
                                           SceneExplorerViewModel scene, TeleportViewModel teleport,
-                                          ValueSearchViewModel valueSearch)
+                                          ValueSearchViewModel valueSearch,
+                                          AssemblyBrowserViewModel browser, SymbolFinderViewModel symbolFinder)
     {
         inspector.GameKey = null;   // the bookmarks are kept per game
         inspector.ClearCommand.Execute(null);
@@ -1149,6 +1150,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         scene.ResetForNewConnection();
         teleport.ResetForNewConnection();
         valueSearch.ResetForNewConnection();
+        browser.ResetForNewConnection();
+        symbolFinder.ResetForNewConnection();
     }
 
     /// <summary>
@@ -1518,6 +1521,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SupportsStableMethodSymbols &&
         !BulkGate.IsBusy;
 
+    /// <summary>What the dump left out, or null when it is whole.</summary>
+    internal static string? SymbolDumpGaps(DumpIl2cppSymbolsResult dump)
+        => Gaps(dump.Error, dump.MissingAssemblies, dump.Truncated);
+
+    private static string? Gaps(string? error, List<string>? missing, bool truncated)
+    {
+        var gaps = new List<string>();
+        if (!string.IsNullOrEmpty(error)) gaps.Add(error);
+        if (missing is { Count: > 0 })
+            gaps.Add($"{missing.Count} assemblies missing on the runtime side ({string.Join(", ", missing)})");
+        if (truncated) gaps.Add("output truncated at the 1,000,000-row hard cap");
+        return gaps.Count == 0 ? null : string.Join("; ", gaps);
+    }
+
     private async Task ExportSymbolsAsync(
         string filterDescription,
         string ext,
@@ -1570,6 +1587,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                     includeMethods: true)
                 .ConfigureAwait(true);
 
+            if (dump.Rows.Count == 0 && !string.IsNullOrEmpty(dump.Error))
+            {
+                ErrorMessage = $"symbol export failed: {dump.Error}";
+                return;
+            }
+
             ulong modBase = 0;
             if (!string.IsNullOrEmpty(dump.ModuleBase))
             {
@@ -1587,11 +1610,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"export symbols {ext} -> {path} ({dump.Rows.Count} rows, " +
                 $"scanned={dump.ScannedClasses}, truncated={dump.Truncated})");
-            if (dump.Truncated)
-            {
-                ErrorMessage = "Symbol dump hit the 1,000,000-row safety cap — " +
-                               "output is incomplete.";
-            }
+            if (SymbolDumpGaps(dump) is { } gaps) ErrorMessage = $"Symbols written; {gaps}.";
         }
         catch (Exception ex)
         {
@@ -1660,6 +1679,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 .DumpClassInfoAsync(userAssemblies)
                 .ConfigureAwait(true);
 
+            if (bulk.Rows.Count == 0 && !string.IsNullOrEmpty(bulk.Error))
+            {
+                ErrorMessage = $"il2cpp.h export failed: {bulk.Error}";
+                return;
+            }
+
             // Off the UI thread: every field of every class is resolved against the whole pool.
             (string text, Il2cppHeaderBatchExporter.BatchStats stats) = await Task
                 .Run(() => Il2cppHeaderBatchExporter.RenderFromBulk(userAssemblies, bulk))
@@ -1683,14 +1708,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 problems.Add(
                     $"{stats.ClassesFailed} class(es) failed ReadClassInfo — see // SKIPPED markers");
             }
-            if (bulk.MissingAssemblies is { Count: > 0 } missing)
-            {
-                problems.Add($"{missing.Count} assemblies missing on the runtime side ({string.Join(", ", missing)})");
-            }
-            if (bulk.Truncated)
-            {
-                problems.Add("output truncated at the 1,000,000-row hard cap");
-            }
+            if (Gaps(bulk.Error, bulk.MissingAssemblies, bulk.Truncated) is { } gaps) problems.Add(gaps);
             if (problems.Count > 0)
             {
                 ErrorMessage = "il2cpp.h written; " + string.Join("; ", problems) + ".";
@@ -2009,16 +2027,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// <see cref="LiveInspectionViewModel.SetTarget"/> + `FocusOnInstance`
     /// so the existing `walkInstance` cascade kicks off automatically.
     /// </summary>
-    private void OnSceneNavigateToInspector(string gameObjectAddress)
+    private void OnSceneNavigateToInspector(string gameObjectAddress, string engineAssembly)
     {
         if (string.IsNullOrEmpty(gameObjectAddress)) return;
         try
         {
-            Inspector.SetTarget(
-                assembly:  "UnityEngine.CoreModule",
-                @namespace: "UnityEngine",
-                name: "GameObject");
-            Inspector.FocusOnInstance(gameObjectAddress);
+            InspectGameObject(Inspector, gameObjectAddress, engineAssembly);
             SelectedDetailTabIndex = TabIndexInspector;
         }
         catch (Exception ex)
@@ -2027,6 +2041,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"OnSceneNavigateToInspector({gameObjectAddress}): {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    internal static void InspectGameObject(
+        LiveInspectionViewModel inspector, string gameObjectAddress, string engineAssembly)
+    {
+        inspector.SetTarget(engineAssembly, "UnityEngine", "GameObject");
+        inspector.FocusOnInstance(gameObjectAddress);
     }
 
     /// <summary>

@@ -67,10 +67,10 @@ public sealed class SceneEnumerator
     private const string GameObjectTypeFqnCoreModule = "UnityEngine.GameObject, UnityEngine.CoreModule";
     private const string GameObjectTypeFqnMonolithic = "UnityEngine.GameObject, UnityEngine";
 
-    /// <summary>Currently-resolved engine assembly name for downstream calls.
+    /// <summary>The assembly that holds UnityEngine.GameObject in the connected game.
     /// Falls back to CoreModule before <see cref="ResolveGameObjectTypeAsync"/>
     /// has run — keeps tests + first-time callers on the historical default.</summary>
-    private string UnityEngineAssembly =>
+    public string UnityEngineAssembly =>
         Cache.Assembly ?? UnityCoreModuleAssembly;
 
     public SceneEnumerator(BackendAdapter backend, FileLogger logger)
@@ -396,10 +396,22 @@ public sealed class SceneEnumerator
     /// past that — fortunately gameplay GameObjects rarely have more
     /// than that under one parent.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The game did not answer; the object may
+    /// have children all the same.</exception>
     public async Task<IReadOnlyList<GameObjectRef>> GetChildrenAsync(
         string gameObjectAddress, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(gameObjectAddress)) return Array.Empty<GameObjectRef>();
+        (List<GameObjectRef> children, string? refusal) = await ReadChildrenAsync(gameObjectAddress, ct)
+            .ConfigureAwait(false);
+        return refusal is null ? children : throw new InvalidOperationException(refusal);
+    }
+
+    /// <summary>The children read until the game refused a call, and why it did.</summary>
+    private async Task<(List<GameObjectRef> Children, string? Refusal)> ReadChildrenAsync(
+        string gameObjectAddress, CancellationToken ct)
+    {
+        var children = new List<GameObjectRef>();
+        if (string.IsNullOrEmpty(gameObjectAddress)) return (children, null);
 
         // 1. GameObject.transform (property accessor).
         var transformR = await _backend.CallMethodAsync(
@@ -409,11 +421,11 @@ public sealed class SceneEnumerator
             instanceAddress: gameObjectAddress,
             mainThread: true,
             ct: ct).ConfigureAwait(false);
-        if (!transformR.Ok || transformR.ReturnValue.ValueKind != JsonValueKind.String)
-            return Array.Empty<GameObjectRef>();
+        if (Refusal("get_transform", transformR) is { } noTransform) return (children, noTransform);
+        if (transformR.ReturnValue.ValueKind != JsonValueKind.String) return (children, null);
         string? transformAddr = transformR.ReturnValue.GetString();
         if (string.IsNullOrEmpty(transformAddr) || transformAddr == "0x0000000000000000")
-            return Array.Empty<GameObjectRef>();
+            return (children, null);
 
         // 2. Transform.childCount.
         var countR = await _backend.CallMethodAsync(
@@ -423,13 +435,11 @@ public sealed class SceneEnumerator
             instanceAddress: transformAddr,
             mainThread: true,
             ct: ct).ConfigureAwait(false);
-        if (!countR.Ok || countR.ReturnValue.ValueKind != JsonValueKind.Number)
-            return Array.Empty<GameObjectRef>();
+        if (Refusal("get_childCount", countR) is { } noCount) return (children, noCount);
+        if (countR.ReturnValue.ValueKind != JsonValueKind.Number) return (children, null);
         int childCount = countR.ReturnValue.GetInt32();
-        if (childCount <= 0) return Array.Empty<GameObjectRef>();
 
         // 3. Loop GetChild(i) → child Transform → its GameObject → name.
-        var children = new List<GameObjectRef>(childCount);
         for (int i = 0; i < childCount; ++i)
         {
             ct.ThrowIfCancellationRequested();
@@ -441,6 +451,8 @@ public sealed class SceneEnumerator
                 instanceAddress: transformAddr,
                 mainThread: true,
                 ct: ct).ConfigureAwait(false);
+            // An exception is about this child, which can be gone by now; an error is not.
+            if (!string.IsNullOrEmpty(childTrR.Error)) return (children, Refusal("GetChild", childTrR));
             if (!childTrR.Ok || childTrR.ReturnValue.ValueKind != JsonValueKind.String) continue;
             string? childTrAddr = childTrR.ReturnValue.GetString();
             if (string.IsNullOrEmpty(childTrAddr) || childTrAddr == "0x0000000000000000") continue;
@@ -453,6 +465,7 @@ public sealed class SceneEnumerator
                 instanceAddress: childTrAddr,
                 mainThread: true,
                 ct: ct).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(childGoR.Error)) return (children, Refusal("get_gameObject", childGoR));
             if (!childGoR.Ok || childGoR.ReturnValue.ValueKind != JsonValueKind.String) continue;
             string? childGoAddr = childGoR.ReturnValue.GetString();
             if (string.IsNullOrEmpty(childGoAddr) || childGoAddr == "0x0000000000000000") continue;
@@ -460,8 +473,11 @@ public sealed class SceneEnumerator
             string name = await GetNameAsync(childGoAddr, ct).ConfigureAwait(false) ?? string.Empty;
             children.Add(new GameObjectRef(childGoAddr, name, childCount: null));
         }
-        return children;
+        return (children, null);
     }
+
+    private static string? Refusal(string method, CallMethodResult r)
+        => r.Ok && string.IsNullOrEmpty(r.Error) ? null : $"{method}: {r.Error ?? r.Exception ?? "failed"}";
 
     /// <summary>
     /// Build the "related objects" list for an inspected instance: its
@@ -518,10 +534,15 @@ public sealed class SceneEnumerator
         }
 
         // 3. Direct children (reuse the Scene tree walk).
-        foreach (GameObjectRef child in await GetChildrenAsync(go, ct).ConfigureAwait(false))
+        (List<GameObjectRef> children, string? refusal) = await ReadChildrenAsync(go, ct).ConfigureAwait(false);
+        foreach (GameObjectRef child in children)
             objects.Add(GameObjectRow(RelatedKind.Child, child.Name, child.Address, asm));
 
-        return new RelatedObjectsResult { Objects = objects };
+        return new RelatedObjectsResult
+        {
+            Objects = objects,
+            Note    = refusal is null ? null : $"not every child was read ({refusal})",
+        };
     }
 
     private RelatedObject GameObjectRow(RelatedKind kind, string name, string address, string asm) => new()
@@ -657,6 +678,8 @@ public sealed class RelatedObjectsResult
 {
     public IReadOnlyList<RelatedObject> Objects { get; init; } = Array.Empty<RelatedObject>();
     public string? Error { get; init; }
+    /// <summary>What <see cref="Objects"/> lacks, or null when it is whole.</summary>
+    public string? Note  { get; init; }
 }
 
 /// <summary>Result envelope from

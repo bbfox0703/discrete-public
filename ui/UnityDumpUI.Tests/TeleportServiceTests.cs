@@ -426,6 +426,60 @@ public class TeleportServiceTests
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
 
+    // The call went through, but the reply carries no struct: that is no position.
+    [Theory]
+    [InlineData("")]
+    [InlineData("00002041")]
+    [InlineData("not hex, not hex, not hex")]
+    public async Task APositionWithoutItsBytes_IsAnError_NotTheOrigin(string bytes)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string position = "000020410000a0410000f041";
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(new[]
+        {
+            StructOk("UnityEngine.Vector3", bytes),
+            StructOk("UnityEngine.Vector3", position), StructOk("UnityEngine.Vector3", bytes),
+            StructOk("UnityEngine.Vector3", bytes),
+            StructOk("UnityEngine.Vector3", position), StructOk("UnityEngine.Vector3", bytes),
+        }, ct);
+        var svc = new TeleportService(fp.Adapter);
+
+        TeleportPose pose = await svc.ReadPoseAsync("0x2000", ct);
+        Assert.False(pose.Ok);
+        Assert.Contains("get_position", pose.Error);
+
+        pose = await svc.ReadPoseAsync("0x2000", ct);
+        Assert.True(pose.Ok);
+        Assert.Equal(10.0, pose.X, 3);
+        Assert.False(pose.HasRotation);
+
+        (bool ok, string? error) = await svc.TeleportDirectionalAsync("0x2000", 5, horizontal: false, ct: ct);
+        Assert.False(ok);
+        Assert.Contains("get_position", error);
+        (ok, error) = await svc.TeleportDirectionalAsync("0x2000", 5, horizontal: false, ct: ct);
+        Assert.False(ok);
+        Assert.Contains("get_forward", error);
+        Assert.Equal(6, (await fp.ServerTask).Count);
+    }
+
+    [Fact]
+    public async Task WritePose_CancelledWhileTheControllerIsSwitchedOff_SwitchesItOnAgain()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var driver = new MovementDriver { Kind = MovementDriverKind.CharacterController, ComponentAddress = "0xCC00" };
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(new[] { VoidOk, VoidOk }, ct,
+            i => { if (i == 0) stop.Cancel(); return Task.CompletedTask; });
+
+        await Assert.ThrowsAnyAsync<System.OperationCanceledException>(
+            () => new TeleportService(fp.Adapter).WritePoseAsync("0xCC01", 1, 2, 3, euler: null, driver, stop.Token));
+
+        List<string> sent = await fp.ServerTask.WaitAsync(System.TimeSpan.FromSeconds(10), ct);
+        JsonElement last = TeleportFakePipe.Params(sent[1]);
+        Assert.Equal("set_enabled", last.GetProperty("method").GetString());
+        Assert.Equal(JsonValueKind.True, last.GetProperty("args")[0].GetProperty("value").ValueKind);
+    }
+
     [Fact]
     public async Task WritePose_NoDriver_WritesDirectly()
     {

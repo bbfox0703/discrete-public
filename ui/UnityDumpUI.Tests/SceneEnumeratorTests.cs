@@ -329,6 +329,37 @@ public class SceneEnumeratorTests
         Assert.Equal(15000, r.TotalInScene);
     }
 
+    // A paused game does not answer; opened again after it runs, the node has its children.
+    [Fact]
+    public Task ANodeWhoseChildrenDidNotLoad_AsksAgainWhenOpenedAgain() => UiThread.Run(async () =>
+    {
+        bool paused = true;
+        static string Returns(string value) => $"{{\"ok\":true,\"returnType\":\"System.Object\",\"returnValue\":{value}}}";
+        await using CommandPipe game = await CommandPipe.StartAsync((_, args) => Task.FromResult(
+            paused ? "{\"ok\":false,\"error\":\"main thread timeout\"}"
+            : args.GetProperty("method").GetString() switch
+            {
+                "get_childCount" => Returns("1"),
+                "get_name"       => Returns("\"Sword\""),
+                _                => Returns("\"0x3000\""),
+            }));
+        using var logger = new FileLogger(Path.Combine(Path.GetTempPath(), $"DiscreteUITestLogs_{Guid.NewGuid():N}"));
+        var node = new UnityDumpUI.ViewModels.SceneNode(
+            new SceneEnumerator(game.Adapter, logger), logger, "0x1000", "Hero") { IsExpanded = true };
+        await UiThread.Until(() => node.Children.Count == 1 && node.Children[0].Name.Contains("main thread timeout"),
+                             "the failure is shown");
+
+        paused = false;
+        node.IsExpanded = false;
+        node.IsExpanded = true;
+
+        await UiThread.Until(() => node.Children.Count == 1 && node.Children[0].Name == "Sword", "the child is there");
+        int asked = game.Seen.Count;
+        node.IsExpanded = false;
+        node.IsExpanded = true;
+        Assert.Equal(asked, game.Seen.Count);
+    });
+
     [Fact]
     public async Task ResetForNewConnection_DropsTheTreeAndTheRunInBackgroundFlags()
     {

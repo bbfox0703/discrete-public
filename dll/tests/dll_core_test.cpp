@@ -659,6 +659,51 @@ void Test_RpcNumericOperands() {
     CHECK(!ParseFieldWriteUInt64(json::parse("1e20"), u));
     CHECK(ParseFieldWriteUInt64(json::parse("18446744073709551615"), u) && u == UINT64_MAX);
 
+    // A float field takes what rounds to a float, never an infinity made from a number.
+    float narrowed = 0.0f;
+    constexpr float kFloatMax = (std::numeric_limits<float>::max)();
+    CHECK(NarrowToFloat(1.5, narrowed) && narrowed == 1.5f);
+    CHECK(NarrowToFloat(3.4028235e38, narrowed) && narrowed == kFloatMax);
+    CHECK(NarrowToFloat(-3.4028235e38, narrowed) && narrowed == -kFloatMax);
+    CHECK(!NarrowToFloat(3.4028236e38, narrowed));
+    CHECK(!NarrowToFloat(1e39, narrowed) && !NarrowToFloat(-1e300, narrowed));
+
+    // callMethod integers: the marshaler cuts them, so any 64-bit pattern is taken.
+    std::uint64_t bits = 0;
+    CHECK(ParseCallIntArg(json::parse(R"({"value":-1})"), bits) && bits == UINT64_MAX);
+    CHECK(ParseCallIntArg(json::parse(R"({"value":4294967295})"), bits) && bits == UINT32_MAX);
+    CHECK(ParseCallIntArg(json::parse(R"({"value":18446744073709551615})"), bits) && bits == UINT64_MAX);
+    CHECK(ParseCallIntArg(json::parse(R"({"value":5.0})"), bits) && bits == 5);
+    CHECK(!ParseCallIntArg(json::parse(R"({"type":"int32"})"), bits));
+    CHECK(!ParseCallIntArg(json::parse(R"({"value":null})"), bits));
+    CHECK(!ParseCallIntArg(json::parse(R"({"value":5.5})"), bits));
+    CHECK(!ParseCallIntArg(json::parse(R"({"value":"abc"})"), bits));
+
+    bool flag = false;
+    CHECK(ParseCallBoolArg(json::parse(R"({"value":true})"), flag) && flag);
+    CHECK(ParseCallBoolArg(json::parse(R"({"value":0})"), flag) && !flag);
+    CHECK(ParseCallBoolArg(json::parse(R"({"value":-1})"), flag) && flag);
+    CHECK(!ParseCallBoolArg(json::parse(R"({"type":"bool"})"), flag));
+    CHECK(!ParseCallBoolArg(json::parse(R"({"value":"true"})"), flag));
+    CHECK(!ParseCallBoolArg(json::parse(R"({"value":null})"), flag));
+
+    // A string predicate compares text beyond ASCII. U+52C7 U+8005, "?" and U+1F600.
+    const std::uint16_t hero[] = {0x52C7, 0x8005, 0x003F, 0xD83D, 0xDE00};
+    const Utf16Text text = DecodeUtf16(hero, 5);
+    CHECK(text.utf8 == "\xE5\x8B\x87\xE8\x80\x85?\xF0\x9F\x98\x80");
+    CHECK(text.nulCount == 0 && text.ctrlCount == 0 && text.replCount == 0);
+    const std::uint16_t noise[] = {0x0041, 0x0000, 0x0001, 0x0009, 0xD800, 0x0042, 0xDC00};
+    const Utf16Text bad = DecodeUtf16(noise, 7);
+    CHECK(bad.nulCount == 1 && bad.ctrlCount == 1 && bad.replCount == 2);
+    CHECK(bad.utf8 == std::string("A\0\x01\t\xEF\xBF\xBD" "B\xEF\xBF\xBD", 11));
+    CHECK(DecodeUtf16(nullptr, 0).utf8.empty());
+    CHECK(EvalStringFieldPredicate("==", true, text.utf8, json::parse(R"("\u52c7\u8005?\ud83d\ude00")").get<std::string>()));
+    CHECK(EvalStringFieldPredicate("contains", true, text.utf8, "\xE8\x80\x85"));
+    CHECK(!EvalStringFieldPredicate("==", true, text.utf8, "?????"));
+    CHECK(!EvalStringFieldPredicate("contains", true, "\xE5\x8B\x87", "?"));
+    CHECK(EvalStringFieldPredicate("!=", true, "a", "b") && EvalStringFieldPredicate("empty", false, "", ""));
+    CHECK(EvalStringFieldPredicate("other", true, "", "") && !EvalStringFieldPredicate("other", false, "", ""));
+
     // fieldFilter compares 64-bit integers exactly.
     auto eval = [](const char* type, auto value, const char* op, const char* operand) {
         std::uint8_t bytes[8] = {};
@@ -3033,6 +3078,20 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(!ParseCallFloatArg(json{{"value", "inf"}}, d));
         CHECK(!ParseCallFloatArg(json{{"value", json::array({1.0})}}, d));
         CHECK(d == 5.0);                                           // refused: out untouched
+
+        // A float argument beyond the float range would arrive as an infinity.
+        using Discrete::ExportHelpers::CallFloatArgError;
+        const auto why = [&d](const json& arg, bool single) {
+            const char* e = CallFloatArgError(arg, single, d);
+            return std::string{e != nullptr ? e : ""};
+        };
+        CHECK(why(json{{"value", 1e39}}, true) == "out of range for float");
+        CHECK(why(json{{"value", -1e39}}, true) == "out of range for float");
+        CHECK(why(json{{"type", "float"}}, true) == "not a number");
+        CHECK(d == 5.0);
+        CHECK(why(json{{"value", 1e39}}, false).empty() && d == 1e39);
+        CHECK(why(json{{"value", 3.4e38}}, true).empty() && d == 3.4e38);
+        CHECK(why(json{{"value", "Infinity"}}, true).empty() && std::isinf(d));
     }
 
     // 2. UTF-8 -> first UTF-16 code unit (System.Char)
