@@ -312,8 +312,9 @@ public sealed class SnapshotStore : IAsyncDisposable
     // rows are the exact same shape as SaveSnapshotAsync writes, and each class
     // belongs to exactly one chunk (one plan row per class) so there are no PK
     // collisions across Append calls. An in-progress row carries
-    // payload_bytes = -1 (the sentinel) so ListSnapshotsAsync hides it and
-    // OpenAsync sweeps it if the capture crashed before Finish.
+    // payload_bytes = -1 (the sentinel) so ListSnapshotsAsync hides it, PruneAsync
+    // neither counts nor removes it, and OpenAsync sweeps it if the capture
+    // crashed before Finish.
 
     /// <summary>Begin a streaming save: insert the <c>snapshots</c> metadata row
     /// with the incomplete sentinel (<c>payload_bytes = -1</c>) and return its
@@ -599,17 +600,14 @@ public sealed class SnapshotStore : IAsyncDisposable
         }
     }
 
-    /// <summary>Sum of <c>payload_bytes</c> across all snapshots. Used by
-    /// the prune algorithm + UI status line. Cheap — single aggregate.</summary>
+    /// <summary>Sum of <c>payload_bytes</c> across all finished snapshots, for the
+    /// UI status line. Cheap — single aggregate.</summary>
     public async Task<long> GetTotalPayloadBytesAsync(CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            using var cmd = _connection.CreateCommand();
-            cmd.CommandText = "SELECT COALESCE(SUM(payload_bytes), 0) FROM snapshots;";
-            var v = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
-            return v is null or DBNull ? 0L : Convert.ToInt64(v, CultureInfo.InvariantCulture);
+            return await SumPayloadBytesUnlockedAsync(ct).ConfigureAwait(false);
         }
         finally
         {
@@ -620,8 +618,9 @@ public sealed class SnapshotStore : IAsyncDisposable
     /// <summary>Enforce the size budget by deleting the
     /// oldest snapshots until total payload bytes fall at or under
     /// <paramref name="thresholdBytes"/>. Always leaves at least
-    /// <paramref name="minRetain"/> snapshot(s) regardless of size, so
-    /// a single wide snap that exceeds the budget doesn't self-destruct.
+    /// <paramref name="minRetain"/> finished snapshot(s) regardless of size, so
+    /// a single wide snap that exceeds the budget doesn't self-destruct. A
+    /// capture still streaming in does not count as one.
     /// <para/>
     /// Returns the count of snapshots removed + bytes freed (pre-VACUUM).
     /// VACUUM is decided by the caller — <see cref="ShouldVacuumAsync"/>
@@ -669,6 +668,7 @@ public sealed class SnapshotStore : IAsyncDisposable
                     probe.CommandText = """
                         SELECT id, payload_bytes
                           FROM snapshots
+                         WHERE payload_bytes >= 0
                          ORDER BY captured_at_utc ASC, id ASC
                          LIMIT 1;
                         """;
@@ -817,22 +817,21 @@ public sealed class SnapshotStore : IAsyncDisposable
         );
         """;
 
-    /// <summary>Single-aggregate SUM of payload_bytes. <b>Caller must
-    /// hold _gate</b> — used by PruneAsync inside its own lock so it
-    /// doesn't recursively re-enter the semaphore.</summary>
+    /// <summary>Single-aggregate SUM of payload_bytes over the finished
+    /// snapshots. <b>Caller must hold _gate</b>.</summary>
     private async Task<long> SumPayloadBytesUnlockedAsync(CancellationToken ct)
     {
         using var cmd = _connection.CreateCommand();
-        cmd.CommandText = "SELECT COALESCE(SUM(payload_bytes), 0) FROM snapshots;";
+        cmd.CommandText = "SELECT COALESCE(SUM(payload_bytes), 0) FROM snapshots WHERE payload_bytes >= 0;";
         var v = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return v is null or DBNull ? 0L : Convert.ToInt64(v, CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Row count of snapshots table. Caller must hold _gate.</summary>
+    /// <summary>Number of finished snapshots. Caller must hold _gate.</summary>
     private async Task<int> CountSnapshotsUnlockedAsync(CancellationToken ct)
     {
         using var cmd = _connection.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM snapshots;";
+        cmd.CommandText = "SELECT COUNT(*) FROM snapshots WHERE payload_bytes >= 0;";
         var v = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return v is null or DBNull ? 0 : Convert.ToInt32(v, CultureInfo.InvariantCulture);
     }

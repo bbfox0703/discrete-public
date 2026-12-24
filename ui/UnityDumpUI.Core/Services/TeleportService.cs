@@ -125,9 +125,12 @@ public sealed class TeleportService
     private readonly BackendAdapter _adapter;
     private readonly int _mainThreadTimeoutMs;
 
-    // Cached managed Type* for UnityEngine.CharacterController (per process).
-    private string? _ccTypeAddress;
-    private bool    _ccTypeResolved;
+    // Managed Type* of UnityEngine.CharacterController in the process behind
+    // Connection; a null Address means the type is not loaded there. A pointer
+    // from another process must never reach this one: the DLL hands a reference
+    // argument to the runtime unchecked.
+    private sealed record ControllerType(int Connection, string? Address);
+    private ControllerType? _ccType;
 
     private readonly FileLogger? _logger;
 
@@ -139,6 +142,10 @@ public sealed class TeleportService
     }
 
     private void Log(string message) => _logger?.Write("Teleport", message);
+
+    /// <summary>The connection the engine calls go over; see
+    /// <see cref="BackendAdapter.ConnectionId"/>.</summary>
+    public int ConnectionId => _adapter.ConnectionId;
 
     /// <summary>
     /// Resolve the UnityEngine.Transform of a picked target. Pass
@@ -184,10 +191,12 @@ public sealed class TeleportService
         if (string.IsNullOrEmpty(transformAddress) || transformAddress == "0x0")
             return (MovementDriver.Transform, transformAddress ?? string.Empty, null);
 
-        string? ccType = await ResolveCharacterControllerTypeAsync(ct).ConfigureAwait(false);
+        (string? ccType, string? probeError) = await ResolveCharacterControllerTypeAsync(ct).ConfigureAwait(false);
         if (ccType is null)
             return (MovementDriver.Transform, transformAddress,
-                "CharacterController type not loaded — plain Transform write.");
+                probeError is null
+                    ? "CharacterController type not loaded — plain Transform write."
+                    : $"CharacterController check failed ({probeError}) — plain Transform write.");
 
         // Manual walk — GetComponentInParent is stripped on many IL2CPP builds;
         // GetComponent + get_parent both survive stripping. Returns the nearest CC.
@@ -394,16 +403,15 @@ public sealed class TeleportService
     // --- driver internals ---
 
     // Resolve + cache the managed Type* for UnityEngine.CharacterController.
-    // Null (cached) when the type isn't loaded — a game with no CharacterController.
-    private async Task<string?> ResolveCharacterControllerTypeAsync(CancellationToken ct)
+    // (null, null) = the game has no such type, which is cached too. (null, error)
+    // = the game did not answer. That is not cached, nor is a throw: a paused game
+    // would otherwise lose CharacterController detection for the whole connection.
+    private async Task<(string? address, string? error)> ResolveCharacterControllerTypeAsync(CancellationToken ct)
     {
-        if (_ccTypeResolved) return _ccTypeAddress;
-        // Latch the cache ONLY on a clean (non-throwing) finish. Setting the flag
-        // up-front would leave a wrong entry in the cache on a transient failure (pipe
-        // disconnect / cancellation mid-probe): the flag would stay latched with
-        // a null address, permanently disabling CharacterController detection for
-        // the life of this service. On a throw we leave it unresolved so the next
-        // call re-probes.
+        int connection = _adapter.ConnectionId;
+        if (_ccType is { } known && known.Connection == connection) return (known.Address, null);
+
+        string? error = null;
         foreach (string fqn in CharacterControllerTypeFqns)
         {
             CallMethodResult r = await _adapter.CallMethodAsync(
@@ -412,19 +420,19 @@ public sealed class TeleportService
                 signatureMatch: "(System.String)",
                 mainThread: true, mainThreadTimeoutMs: _mainThreadTimeoutMs,
                 ct: ct).ConfigureAwait(false);
-            string? addr = r.Ok ? AsAddress(r) : null;
-            if (!string.IsNullOrEmpty(addr) && addr != "0x0")
+            if (!r.Ok || !string.IsNullOrEmpty(r.Error))
             {
-                _ccTypeAddress  = addr;
-                _ccTypeResolved = true;
-                return addr;
+                error = r.Error ?? r.Exception ?? "Type.GetType failed";
+                continue;
+            }
+            if (AsAddress(r) is { } addr)
+            {
+                _ccType = new ControllerType(connection, addr);
+                return (addr, null);
             }
         }
-        // Both probes ran cleanly and the type genuinely isn't loaded — cache the
-        // negative so we don't re-probe every SetTarget.
-        _ccTypeAddress  = null;
-        _ccTypeResolved = true;
-        return null;
+        if (error is null) _ccType = new ControllerType(connection, null);
+        return (null, error);
     }
 
     // Component.GetComponent[InParent](System.Type) on a transform — returns the

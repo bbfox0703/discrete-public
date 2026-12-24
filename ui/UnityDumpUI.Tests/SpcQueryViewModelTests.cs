@@ -450,4 +450,48 @@ public class SpcQueryViewModelTests : IDisposable
         Assert.False(fired);
         Assert.StartsWith(ClipboardCopy.NothingCopiedPrefix, spc.StatusMessage);
     }
+
+    [Fact]
+    public async Task Run_FillsTheGridWithOneReset()
+    {
+        // Each Add makes the grid lay itself out again, so a run that matches
+        // every field must not raise one per row.
+        var (snap, spc) = BuildVms();
+        var rows = Enumerable.Range(0, 500).Select(i => ("Foo", $"f{i}", "1", true)).ToArray();
+        snap.Snapshots.Add(MakeEnv("b1", "s1", "A", "2026-05-29T10:00:00Z", rows));
+        snap.Snapshots.Add(MakeEnv("b1", "s1", "B", "2026-05-29T11:00:00Z", rows));
+        foreach (var row in spc.SelectionRows) row.PredicateKind = SpcPredicateKind.Any;
+        var raised = new List<System.Collections.Specialized.NotifyCollectionChangedAction>();
+        spc.Results.CollectionChanged += (_, e) => raised.Add(e.Action);
+
+        await spc.RunAsync();
+
+        Assert.Equal(500, spc.Results.Count);
+        Assert.Equal(new[] { System.Collections.Specialized.NotifyCollectionChangedAction.Reset }, raised);
+    }
+
+    [Fact]
+    public async Task AnotherGamesUnsavedSnapshots_AreUntickedInThePickers()
+    {
+        var (snap, spc) = BuildVms();
+        var pivot = new PivotViewModel(snap, new FileLogger(Path.Combine(_tempDir, "logs-pivot")));
+        await snap.OnGameDbContextAsync("b1", "GameA.exe", Ct);
+        SnapshotEnvelope kept = MakeEnv("b1", "s1", "A", "2026-05-29T10:00:00Z");
+        SnapshotEnvelope untickedByUser = MakeEnv("b1", "s1", "A2", "2026-05-29T10:30:00Z");
+        kept.IsDirty = untickedByUser.IsDirty = true;
+        snap.Snapshots.Add(kept);
+        snap.Snapshots.Add(untickedByUser);
+        bool[] Ticks() => spc.SelectionRows.Select(r => r.Include).Concat(pivot.SelectionRows.Select(r => r.Include)).ToArray();
+        spc.SelectionRows[1].Include = pivot.SelectionRows[1].Include = false;
+
+        // Nothing saved here or there, so the list itself does not change.
+        await snap.OnGameDbContextAsync("b2", "GameB.exe", Ct);
+        Assert.Equal(new[] { false, false, false, false }, Ticks());
+        snap.Snapshots.Add(MakeEnv("b2", "s2", "B", "2026-05-29T11:00:00Z"));
+        Assert.Equal(new[] { false, false, true, false, false, true }, Ticks());
+
+        // Its own game again.
+        await snap.OnGameDbContextAsync("b1", "GameA.exe", Ct);
+        Assert.Equal(new[] { true, false, true, false }, Ticks());
+    }
 }

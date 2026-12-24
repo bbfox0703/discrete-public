@@ -892,9 +892,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
             DispatcherBannerMessage = "Calling Application.set_runInBackground(true)…";
 
+            int connection = _backend.ConnectionId;
             SetRunInBackgroundResult r =
                 await Scene.Enumerator.SetApplicationRunInBackgroundAsync(
                     true, _connectCts?.Token ?? default).ConfigureAwait(true);
+            // Says nothing about the game that is connected now.
+            if (connection != _backend.ConnectionId) return;
 
             if (r.Ok)
             {
@@ -1007,9 +1010,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // Mark snapshots from a different game build
             // as stale: after a switch to another game they are still in
             // the dropdown but not diffable against its snapshots. The
-            // snapshot's DisplayName carries the flag. We DON'T delete
-            // them — user might reconnect to the same game later and
-            // want to keep them.
+            // snapshot's DisplayName carries the flag. Opening this game's
+            // DB drops the saved ones and keeps the unsaved.
             if (!string.IsNullOrEmpty(hs.GameBuildId))
             {
                 foreach (var s in Snapshot.Snapshots)
@@ -1129,8 +1131,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _pipe.Disconnected     += OnPipeDisconnected;
         _bulkPipe.Disconnected += OnPipeDisconnected;
         _backend.ReplacePipe(_pipe, _bulkPipe);
+        ResetPerGameTabs();
         _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
             "PipeClients recreated for next Connect");
+    }
+
+    /// <summary>The view models live as long as the window, so the next game would
+    /// otherwise start with this one's addresses and flags.</summary>
+    private void ResetPerGameTabs()
+    {
+        Scene.ResetForNewConnection();
+        Teleport.ResetForNewConnection();
     }
 
     /// <summary>
@@ -1208,7 +1219,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             DispatcherBannerVisible = false;
             DispatcherBannerMessage = string.Empty;
             RunInBackgroundUnavailable = false;
-            Scene.RunInBackgroundUnavailable = false;
 
             // Stale data is misleading — wipe the browser too.
             Browser.Assemblies.Clear();

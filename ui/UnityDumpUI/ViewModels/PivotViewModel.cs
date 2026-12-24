@@ -964,7 +964,7 @@ public sealed partial class PivotViewModel : ObservableObject
             {
                 SelectionRows.Add(new PivotSnapshotRow
                 {
-                    Snapshot = snap, Index = i, Include = true,
+                    Snapshot = snap, Index = i,
                 });
             }
         }
@@ -1660,13 +1660,8 @@ public sealed partial class PivotViewModel : ObservableObject
 /// <summary>One row in the snapshot-picker grid. Mirrors
 /// <see cref="SpcSnapshotRow"/> but without the per-snap predicate
 /// fields — pivot doesn't have them.</summary>
-public sealed partial class PivotSnapshotRow : ObservableObject
+public sealed class PivotSnapshotRow : SnapshotPickRow
 {
-    public required SnapshotEnvelope Snapshot { get; init; }
-    [ObservableProperty] private int  _index;
-    [ObservableProperty] private bool _include;
-
-    public string DisplayLabel => $"[{Index}] {Snapshot.DisplayName}";
 }
 
 /// <summary>One result row. Wraps a <see cref="PivotRow"/> with a

@@ -274,4 +274,62 @@ public class SceneEnumeratorTests
             await server.DisposeAsync().ConfigureAwait(true);
         }
     }
+
+    [Fact]
+    public async Task Enumerate_AfterTheConnectionChanged_ResolvesTheTypeAgain()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string stripped = """{ "ok": false, "error": "method not found" }""";
+        static string Type(string address) => $$"""
+            { "ok": true, "returnType": "System.Type", "returnValue": "{{address}}",
+              "elapsedMs": 1, "method": { "address": "0x0", "signature": "()", "humanSuffix": "" } }
+            """;
+        // The first game answers for the monolithic assembly, the second for CoreModule.
+        await using TeleportFakePipe first = await TeleportFakePipe.StartAsync(
+            new[] { Type("0x0000000000000000"), Type("0x0000000000001111"), stripped, stripped, stripped }, ct);
+        await using TeleportFakePipe second = await TeleportFakePipe.StartAsync(
+            new[] { Type("0x0000000000002222"), stripped, stripped, stripped }, ct);
+        using var logger = new FileLogger(Path.Combine(Path.GetTempPath(), $"DiscreteUITestLogs_{Guid.NewGuid():N}"));
+        var enumerator = new SceneEnumerator(first.Adapter, logger);
+
+        await enumerator.EnumerateGameObjectAddressesAsync(limit: 10, ct);
+        string findFirst = (await first.ServerTask)[2];
+        Assert.Equal("UnityEngine", TeleportFakePipe.Params(findFirst).GetProperty("assembly").GetString());
+        Assert.Contains("0x0000000000001111", findFirst);
+
+        first.Adapter.ReplacePipe(second.Client);
+        await enumerator.EnumerateGameObjectAddressesAsync(limit: 10, ct);
+
+        List<string> sent = await second.ServerTask;
+        Assert.Equal("GetType", TeleportFakePipe.Params(sent[0]).GetProperty("method").GetString());
+        Assert.Equal("UnityEngine.CoreModule", TeleportFakePipe.Params(sent[1]).GetProperty("assembly").GetString());
+        Assert.Contains("0x0000000000002222", sent[1]);
+        Assert.DoesNotContain("0x0000000000001111", sent[1]);
+    }
+
+    [Fact]
+    public async Task ResetForNewConnection_DropsTheTreeAndTheRunInBackgroundFlags()
+    {
+        await using var client = new PipeClient("DiscreteUITest_unused");
+        using var logger = new FileLogger(Path.Combine(Path.GetTempPath(), $"DiscreteUITestLogs_{Guid.NewGuid():N}"));
+        var enumerator = new SceneEnumerator(new BackendAdapter(client), logger);
+        var vm = new UnityDumpUI.ViewModels.SceneExplorerViewModel(enumerator, logger)
+        {
+            RunInBackgroundEnabled = true,
+            RunInBackgroundUnavailable = true,
+            ErrorMessage = "old",
+        };
+        vm.Roots.Add(new UnityDumpUI.ViewModels.SceneNode(enumerator, logger, "0x1", "old"));
+        vm.SelectedNode = vm.Roots[0];
+        Assert.False(vm.EnableRunInBackgroundCommand.CanExecute(null));
+
+        vm.ResetForNewConnection();
+
+        Assert.Empty(vm.Roots);
+        Assert.Null(vm.SelectedNode);
+        Assert.False(vm.RunInBackgroundEnabled);
+        Assert.False(vm.RunInBackgroundUnavailable);
+        Assert.Null(vm.ErrorMessage);
+        Assert.True(vm.EnableRunInBackgroundCommand.CanExecute(null));
+    }
 }

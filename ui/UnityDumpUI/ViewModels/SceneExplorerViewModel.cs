@@ -47,7 +47,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     /// <see cref="MainWindowViewModel"/> can reuse it for cross-tab affordances
     /// like the connection-bar "Enable runInBackground" banner
     /// without spinning up a second SceneEnumerator that would maintain its
-    /// own (out-of-sync) <c>_resolvedUnityEngineAssembly</c> cache.</summary>
+    /// own (out-of-sync) engine-assembly cache.</summary>
     public SceneEnumerator Enumerator => _enumerator;
 
     public ObservableCollection<SceneNode> Roots { get; } = new();
@@ -85,8 +85,9 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     /// True once <c>Application.runInBackground = true</c> has been
     /// successfully applied via <see cref="EnableRunInBackgroundCommand"/>.
     /// Drives the button's IsEnabled in XAML so the user can't double-
-    /// click it. The flag is per-session (resets when the user reconnects
-    /// — the underlying Unity state also resets when the game restarts).
+    /// click it. The flag is per connection
+    /// (<see cref="ResetForNewConnection"/>) — the underlying Unity state
+    /// also resets when the game restarts.
     /// </summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(EnableRunInBackgroundCommand))]
@@ -97,8 +98,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     /// <c>method_not_found</c> — the target stripped
     /// <c>Application.set_runInBackground</c> (IL2CPP code stripping), so the
     /// toggle can never succeed on this game. Greys out the Enable button; the
-    /// status/error explains the focus workaround. Reset by
-    /// <see cref="MainWindowViewModel"/> on disconnect.
+    /// status/error explains the focus workaround. Per connection too.
     /// </summary>
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(EnableRunInBackgroundCommand))]
@@ -118,8 +118,10 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     /// </summary>
     [ObservableProperty] private bool _showFocusFixPanel;
 
+    private const string IdleStatus = "Type a name pattern (or leave blank for first N) and press Search.";
+
     [ObservableProperty]
-    private string _statusMessage = "Type a name pattern (or leave blank for first N) and press Search.";
+    private string _statusMessage = IdleStatus;
 
     [ObservableProperty]
     private string? _errorMessage;
@@ -133,6 +135,20 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     /// to flip the right-pane tab and populate the Inspector's address.
     /// </summary>
     public event Action<string>? NavigateToInspectorRequested;
+
+    /// <summary>Drop what belongs to the game that was connected: the tree holds
+    /// addresses in that process, and another game has not had runInBackground
+    /// set.</summary>
+    public void ResetForNewConnection()
+    {
+        _searchCts?.Cancel();
+        SelectedNode = null;
+        Roots.Clear();
+        RunInBackgroundEnabled = false;
+        RunInBackgroundUnavailable = false;
+        ErrorMessage = null;
+        StatusMessage = IdleStatus;
+    }
 
     [RelayCommand(CanExecute = nameof(CanSearch))]
     public async Task SearchAsync()
@@ -208,6 +224,8 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
                 ct.ThrowIfCancellationRequested();
                 ++scanned;
                 string? name = await _enumerator.GetNameAsync(addr, ct).ConfigureAwait(true);
+                // The answer can arrive after the reset that emptied the tree.
+                ct.ThrowIfCancellationRequested();
                 string nameOrPlaceholder = name ?? string.Empty;
 
                 if (!string.IsNullOrEmpty(pattern)
@@ -279,6 +297,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
 
             SetRunInBackgroundResult r =
                 await _enumerator.SetApplicationRunInBackgroundAsync(true, ct).ConfigureAwait(true);
+            ct.ThrowIfCancellationRequested();
             if (r.Ok)
             {
                 RunInBackgroundEnabled = true;

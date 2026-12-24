@@ -8,6 +8,7 @@
 // answers a queue of canned callMethod results and captures every request).
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Threading;
@@ -225,5 +226,167 @@ public class GameTweaksTests : IDisposable
         await vm.ApplyTimeScaleCommand.ExecuteAsync(null);
 
         Assert.Contains("Not connected", vm.TimeScaleStatus);
+    }
+
+    private static float SentGravityY(string requestLine)
+    {
+        JsonElement p = TeleportFakePipe.Params(requestLine);
+        Assert.Equal("set_gravity", p.GetProperty("method").GetString());
+        return CallArgFactory.DecodeStructFloats(p.GetProperty("args")[0].GetProperty("bytes").GetString(), 3)[1];
+    }
+
+    [Fact]
+    public async Task Gravity_BaseIsReadAgainInAnotherGame()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string moon = CallArgFactory.Vector3(0f, -1.6f, 0f).Bytes!;
+        string heavy = CallArgFactory.Vector3(0f, -20f, 0f).Bytes!;
+        await using TeleportFakePipe first = await TeleportFakePipe.StartAsync(new[] { StructOk(moon), VoidOk }, ct);
+        await using TeleportFakePipe second = await TeleportFakePipe.StartAsync(new[] { StructOk(heavy), VoidOk, VoidOk }, ct);
+        uint pid = 100;
+        var vm = new TeleportViewModel(first.Adapter, _logger, () => pid) { GravityScaleInput = 0.5 };
+        await vm.ApplyGravityCommand.ExecuteAsync(null);
+        Assert.Equal(-0.8, SentGravityY((await first.ServerTask)[1]), 3);
+
+        first.Adapter.ReplacePipe(second.Client);
+        pid = 200;
+        vm.GravityScaleInput = 0.5;
+        await vm.ApplyGravityCommand.ExecuteAsync(null);
+        await vm.ResetGravityCommand.ExecuteAsync(null);
+
+        var sent = await second.ServerTask;
+        Assert.Equal(-10.0, SentGravityY(sent[1]), 3);
+        Assert.Equal(-20.0, SentGravityY(sent[2]), 3);
+        Assert.Contains("restored to base", vm.GravityStatus);
+    }
+
+    [Fact]
+    public async Task Gravity_BaseOutlivesAReconnectToTheSameProcess()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string heavy = CallArgFactory.Vector3(0f, -20f, 0f).Bytes!;
+        await using TeleportFakePipe first = await TeleportFakePipe.StartAsync(new[] { StructOk(heavy), VoidOk }, ct);
+        await using TeleportFakePipe second = await TeleportFakePipe.StartAsync(new[] { VoidOk }, ct);
+        var vm = new TeleportViewModel(first.Adapter, _logger, () => 100) { GravityScaleInput = 0.1 };
+        await vm.ApplyGravityCommand.ExecuteAsync(null);
+
+        first.Adapter.ReplacePipe(second.Client);
+        vm.ResetForNewConnection();
+        await vm.ResetGravityCommand.ExecuteAsync(null);
+
+        Assert.Equal(-20.0, SentGravityY((await second.ServerTask)[0]), 3);
+        Assert.Contains("restored to base", vm.GravityStatus);
+    }
+
+    [Fact]
+    public async Task Gravity_ACommandDuringAPendingWrite_UsesTheBaseAlreadyRead()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string heavy = CallArgFactory.Vector3(0f, -20f, 0f).Bytes!;
+        var writeSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { StructOk(heavy), VoidOk, VoidOk }, ct, async index =>
+            {
+                if (index != 1) return;
+                writeSeen.SetResult();
+                await release.Task;
+            });
+        var vm = new TeleportViewModel(fp.Adapter, _logger) { GravityScaleInput = 0 };
+
+        Task apply = vm.ApplyGravityCommand.ExecuteAsync(null);
+        await writeSeen.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Task reset = vm.ResetGravityCommand.ExecuteAsync(null);
+        release.SetResult();
+        await Task.WhenAll(apply, reset).WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+        Assert.Equal(-20.0, SentGravityY((await fp.ServerTask)[2]), 3);
+    }
+
+    [Fact]
+    public async Task Gravity_AnApplyDuringAPendingReset_DoesNotReadOurOwnValue()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var writeSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { VoidOk, VoidOk }, ct, async index =>
+            {
+                if (index != 0) return;
+                writeSeen.SetResult();
+                await release.Task;
+            });
+        var vm = new TeleportViewModel(fp.Adapter, _logger);
+
+        Task reset = vm.ResetGravityCommand.ExecuteAsync(null);
+        await writeSeen.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+        vm.GravityScaleInput = 0.5;
+        Task apply = vm.ApplyGravityCommand.ExecuteAsync(null);
+        release.SetResult();
+        await Task.WhenAll(reset, apply).WaitAsync(TimeSpan.FromSeconds(30), ct);
+
+        Assert.Equal(-4.905, SentGravityY((await fp.ServerTask)[1]), 3);
+        Assert.Contains("Unity's default", vm.GravityStatus);
+    }
+
+    [Fact]
+    public async Task ResetGravity_WhenTheGamesOwnIsNotKnown_SaysItIsUnitysDefault()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(new[] { VoidOk, VoidOk }, ct);
+        var vm = new TeleportViewModel(fp.Adapter, _logger);
+
+        await vm.ResetGravityCommand.ExecuteAsync(null);
+        Assert.Contains("Unity's default", vm.GravityStatus);
+        Assert.DoesNotContain("restored", vm.GravityStatus);
+
+        // Reading now would return the value just written, not the game's.
+        vm.GravityScaleInput = 0.5;
+        await vm.ApplyGravityCommand.ExecuteAsync(null);
+        Assert.Contains("Unity's default", vm.GravityStatus);
+        List<string> sent = await fp.ServerTask;
+        Assert.Equal(-9.81, SentGravityY(sent[0]), 3);
+        Assert.Equal(-4.905, SentGravityY(sent[1]), 3);
+        Assert.Empty(fp.Unexpected);
+    }
+
+    [Fact]
+    public async Task ApplyGravity_WhenNothingWasWritten_ReadsTheGamesOwnNextTime()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string failed = """{ "ok": false, "error": "main thread timeout" }""";
+        string heavy = CallArgFactory.Vector3(0f, -20f, 0f).Bytes!;
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { failed, failed, StructOk(heavy), VoidOk }, ct);
+        var vm = new TeleportViewModel(fp.Adapter, _logger) { GravityScaleInput = 0.5 };
+
+        await vm.ApplyGravityCommand.ExecuteAsync(null);
+        Assert.Contains("Failed", vm.GravityStatus);
+        await vm.ApplyGravityCommand.ExecuteAsync(null);
+
+        Assert.Equal(-10.0, SentGravityY((await fp.ServerTask)[3]), 3);
+        Assert.DoesNotContain("Unity's default", vm.GravityStatus);
+    }
+
+    [Fact]
+    public async Task ResetForNewConnection_DropsWhatBelongsToTheOldGame()
+    {
+        await using var client = new PipeClient("DiscreteUITest_unused");
+        var vm = new TeleportViewModel(new BackendAdapter(client), _logger)
+        {
+            HasTarget = true,
+            TargetAddressInput = "0x1234",
+            HasAutoDetectResults = true,
+            GravityStatus = "Gravity = 2x base",
+        };
+        vm.AutoDetectCandidates.Add(new PlayerCandidateRowViewModel(new PlayerCandidate { TransformAddress = "0x1" }, vm));
+
+        vm.ResetForNewConnection();
+
+        Assert.False(vm.HasTarget);
+        Assert.Empty(vm.TargetAddressInput);
+        Assert.False(vm.HasAutoDetectResults);
+        Assert.Empty(vm.AutoDetectCandidates);
+        Assert.Empty(vm.GravityStatus);
     }
 }

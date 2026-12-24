@@ -39,9 +39,12 @@ public sealed partial class TeleportViewModel : ObservableObject
     private readonly Dictionary<string, TeleportHotkeyBinding> _bindings       = new(StringComparer.Ordinal);
     private TeleportHotkeyRow? _capturingRow;
 
-    public TeleportViewModel(BackendAdapter backend, FileLogger logger)
+    /// <param name="connectedGamePid">The process id of the connected game; the
+    /// adapter's own answer when null.</param>
+    public TeleportViewModel(BackendAdapter backend, FileLogger logger, Func<uint?>? connectedGamePid = null)
     {
         _backend    = backend;
+        _connectedGamePid = connectedGamePid ?? (() => backend.ConnectedGamePid);
         _logger     = logger;
         _controller = new TeleportController(new TeleportService(backend, logger: logger));
         _tweaks     = new GameTweaksService(backend, logger: logger);
@@ -230,10 +233,33 @@ public sealed partial class TeleportViewModel : ObservableObject
     [ObservableProperty] private double _gravityScaleInput = 1.0;
     [ObservableProperty] private string _gravityStatus = string.Empty;
 
-    // The game's base gravity, captured ONCE before our first change so the scale
-    // is relative to the real starting value (survives repeated Apply). Null until
-    // the first gravity Apply.
-    private (float X, float Y, float Z)? _baseGravity;
+    /// <summary>The gravity a game had before our first change to it, so the scale is
+    /// relative to the real starting value (survives repeated Apply).
+    /// <c>IsGamesOwn</c> is false when that value is not known and Unity's default
+    /// stands in.</summary>
+    private sealed record BaseGravity(uint? Pid, int Connection, float X, float Y, float Z, bool IsGamesOwn);
+
+    private readonly Func<uint?> _connectedGamePid;
+    private BaseGravity? _baseGravity;
+
+    // One gravity command at a time: a read behind another command's pending write
+    // returns our own value and not the game's.
+    private readonly SemaphoreSlim _gravityGate = new(1, 1);
+
+    // Null when the kept one is another game's. It outlives a reconnect to the same
+    // process, where the gravity is still the one we set. The connection decides
+    // when a process id is not known.
+    private BaseGravity? CurrentBaseGravity
+    {
+        get
+        {
+            if (_baseGravity is not { } b) return null;
+            bool sameGame = b.Pid is { } pid && _connectedGamePid() is { } now
+                ? pid == now
+                : b.Connection == _backend.ConnectionId;
+            return sameGame ? b : null;
+        }
+    }
 
     [RelayCommand]
     private Task ApplyTimeScaleAsync() => ApplyTimeScaleCoreAsync(ClampScale(TimeScaleInput, 100.0));
@@ -266,14 +292,18 @@ public sealed partial class TeleportViewModel : ObservableObject
     private async Task ApplyGravityAsync()
     {
         if (!_backend.IsConnected) { GravityStatus = "Not connected — connect to a running game first."; return; }
-        // Capture the game's base gravity ONCE, before our first change.
-        _baseGravity ??= await _tweaks.GetGravityAsync().ConfigureAwait(true) ?? DefaultGravity;
-        (float X, float Y, float Z) b = _baseGravity.Value;
         float s = ClampScale(GravityScaleInput, 20.0);
-        (bool ok, string? error) = await _tweaks.SetGravityAsync(b.X * s, b.Y * s, b.Z * s).ConfigureAwait(true);
-        GravityStatus = ok
-            ? $"Gravity = {s:0.###}× base (Y {b.Y * s:0.##})."
-            : $"Failed: {error ?? "unknown error"}";
+        await RunGravityCommandAsync(async () =>
+        {
+            BaseGravity b = CurrentBaseGravity ?? await ReadBaseGravityAsync().ConfigureAwait(true);
+            (bool ok, string? error) = await _tweaks.SetGravityAsync(b.X * s, b.Y * s, b.Z * s).ConfigureAwait(true);
+            // The stand-in counts once it was written: from then on a read returns
+            // our own value.
+            if (ok || b.IsGamesOwn) _baseGravity = b;
+            GravityStatus = ok
+                ? $"Gravity = {s:0.###}× {(b.IsGamesOwn ? "base" : "Unity's default, the game's own is not known")} (Y {b.Y * s:0.##})."
+                : $"Failed: {error ?? "unknown error"}";
+        }).ConfigureAwait(true);
     }
 
     [RelayCommand]
@@ -281,9 +311,36 @@ public sealed partial class TeleportViewModel : ObservableObject
     {
         GravityScaleInput = 1.0;
         if (!_backend.IsConnected) { GravityStatus = "Not connected."; return; }
-        (float X, float Y, float Z) b = _baseGravity ?? DefaultGravity;
-        (bool ok, string? error) = await _tweaks.SetGravityAsync(b.X, b.Y, b.Z).ConfigureAwait(true);
-        GravityStatus = ok ? "Gravity restored to base." : $"Failed: {error ?? "unknown error"}";
+        await RunGravityCommandAsync(async () =>
+        {
+            BaseGravity b = CurrentBaseGravity ?? DefaultGravity(_connectedGamePid(), _backend.ConnectionId);
+            (bool ok, string? error) = await _tweaks.SetGravityAsync(b.X, b.Y, b.Z).ConfigureAwait(true);
+            if (ok) _baseGravity = b;
+            GravityStatus = !ok ? $"Failed: {error ?? "unknown error"}"
+                : b.IsGamesOwn ? "Gravity restored to base."
+                : $"Gravity set to Unity's default (Y {b.Y:0.##}); the game's own value is not known.";
+        }).ConfigureAwait(true);
+    }
+
+    private async Task RunGravityCommandAsync(Func<Task> command)
+    {
+        int connection = _backend.ConnectionId;
+        await _gravityGate.WaitAsync().ConfigureAwait(true);
+        try
+        {
+            // It was meant for the game that was connected when it was pressed.
+            if (connection == _backend.ConnectionId) await command().ConfigureAwait(true);
+        }
+        finally { _gravityGate.Release(); }
+    }
+
+    private async Task<BaseGravity> ReadBaseGravityAsync()
+    {
+        uint? pid = _connectedGamePid();
+        int connection = _backend.ConnectionId;
+        return await _tweaks.GetGravityAsync().ConfigureAwait(true) is { } g
+            ? new BaseGravity(pid, connection, g.X, g.Y, g.Z, IsGamesOwn: true)
+            : DefaultGravity(pid, connection);
     }
 
     [RelayCommand]
@@ -294,7 +351,8 @@ public sealed partial class TeleportViewModel : ObservableObject
         return ApplyGravityAsync();
     }
 
-    private static readonly (float X, float Y, float Z) DefaultGravity = (0f, -9.81f, 0f);
+    private static BaseGravity DefaultGravity(uint? pid, int connection)
+        => new(pid, connection, 0f, -9.81f, 0f, IsGamesOwn: false);
 
     private static float ClampScale(double v, double max) => (float)Math.Clamp(v, 0.0, max);
 
@@ -304,6 +362,23 @@ public sealed partial class TeleportViewModel : ObservableObject
     private static bool TryParseInvariant(string? value, out double result) =>
         double.TryParse(value, System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out result);
+
+    /// <summary>Drop what belongs to the game that was connected: the target, its pose
+    /// and the detected candidates are addresses in that process. Saved markers are
+    /// coordinates and stay.</summary>
+    public void ResetForNewConnection()
+    {
+        _controller.ClearTarget();
+        HasTarget = false;
+        ClearPose();
+        TargetAddressInput = string.Empty;
+        TargetIsGameObject = false;
+        AutoDetectCandidates.Clear();
+        HasAutoDetectResults = false;
+        GravityStatus = string.Empty;
+        TimeScaleStatus = string.Empty;
+        StatusMessage = null;
+    }
 
     // ------------------------------------------------------------------
     // Commands

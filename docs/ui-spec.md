@@ -495,6 +495,8 @@ Three responsibilities layered on one tab:
    `%LOCALAPPDATA%\discrete\snapshots\` (overridable in
    Settings). Filename `{exe_basename}_{build_id[0:8]}.db`. 💾 Save
    button per envelope; 🗑 Delete-from-DB removes both memory + disk.
+   Unsaved envelopes stay in the list when the game or the DB folder
+   changes; one of another game is saved into that game's DB.
    Auto-eviction after Diff drops every persisted envelope NOT
    currently in A/B back to lazy metadata-only. Auto-prune keeps
    the DB under threshold (default 200 MB).

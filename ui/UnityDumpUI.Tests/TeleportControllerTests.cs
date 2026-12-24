@@ -112,4 +112,26 @@ public class TeleportControllerTests
         }
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
+
+    [Fact]
+    public async Task Target_IsGoneAfterTheConnectionChanged_MarkersStay()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using TeleportFakePipe first = await TeleportFakePipe.StartAsync(
+            new[] { TransformOk, PosOk("0000c8420000484300009643"), EulerErr }, ct);
+        // No answers: a request over this pipe would be the old address reaching the new game.
+        await using TeleportFakePipe second = await TeleportFakePipe.StartAsync(System.Array.Empty<string>(), ct);
+        var controller = new TeleportController(new TeleportService(first.Adapter));
+        Assert.Null(await controller.SetTargetAsync("0x1000", false, ct, detectDriver: false));
+        Assert.Null(await controller.SaveMarkerAsync(0, ct));
+
+        first.Adapter.ReplacePipe(second.Client);
+
+        Assert.False(controller.HasTarget);
+        Assert.Equal("no target resolved", await controller.RecallMarkerAsync(0, ct));
+        Assert.Equal("no target resolved", await controller.RecallLastAsync(ct));
+        Assert.Equal("no target resolved", await controller.SaveMarkerAsync(1, ct));
+        Assert.False((await controller.ReadPoseAsync(ct)).Ok);
+        Assert.True(controller.Markers.Get(0).Valid);
+    }
 }

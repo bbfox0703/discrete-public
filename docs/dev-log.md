@@ -24,6 +24,40 @@ Entries for **builds ≤1561** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1626) — The UI no longer sends one game's addresses to the next; unsaved snapshots survive a game switch `[UI-STATE-2026-12-24]`
+
+- **What changes (another game or a restart):** Scene Explorer and Teleport resolve their type addresses, the assembly
+  name and the target again on every connection. They kept them for the life of the window, so the next game got
+  addresses of the last one, which the DLL passes to the runtime unchecked. The scene tree, the auto-detect results and
+  the runInBackground flags are cleared too. Teleport markers stay: they are coordinates.
+- **What changes (gravity):** the base gravity belongs to the game process. It was written into the next game as "base".
+  It survives a reconnect to the same process. When the game's own value is not known, the status says that Unity's
+  default was used.
+- **What changes (SPC Query):** a run fills the grid in one step. A query that matches every field added its rows one by
+  one, and the grid laid itself out again for each.
+- **What changes (snapshots):**
+  - A capture still streaming in is not counted by auto-prune, which could delete the one finished snapshot because of
+    it.
+  - Cancelling a capture ends the session in the game, which holds the decoded data there, and removes the partial row.
+    The status says "Snapshot cancelled." and no longer stays at "Cancelling…".
+  - Unsaved snapshots stay in the list when the game or the DB folder changes. They were dropped without a word. One
+    of another game is saved into that game's own DB, and is unticked in SPC Query and Class Pivot.
+  - A DB folder that does not open leaves the old DB in use, and is tried again the next time Settings is applied.
+- **Why:** the view models live as long as the window, and no code told them that the connection had changed.
+  `BackendAdapter.ConnectionId` now decides whether a kept address counts.
+- **Review:** the four items are the first batch of a review of the whole repository. The fix itself had two review
+  rounds, each finding checked by a second reader: 23 findings, all confirmed, 21 of them fixed. The other two are
+  older than this change and left as they were: cancelling in the moment `snapshotBegin` succeeds can leave its session
+  open, and changing the DB folder during a capture ends that capture.
+- **Tests:** C# 1923 (was 1900), Rust 128 / 129, C++ 2368 / 2362, CE Lua 78 + 368, golden 1589 + 33, all passed. With
+  the old behaviours put back in nine files, 15 of the new tests failed.
+- **Test harness:** `TeleportFakePipe` answers a request past its last canned answer with an error and fails the test.
+  Such a request used to hang the whole run.
+- **Sizes:** `DiscreteUI.exe` 60,361,216 bytes (AOT), sha256 `15fb6fa8dc01b530…`.
+- **Not verified:** anything with a running game or in the app window. The calls that `MainWindowViewModel` makes to
+  reset the tabs have no test; the cached type addresses and the Teleport target are refused without them, the scene
+  tree is not. Closing the app still drops unsaved snapshots without a question.
+
 ## 2026-12-23 (build 1625) — Compiling a method no longer closes a game on old Mono; AOB patterns keep no address bytes at their end `[MONO-COMPILE-GUARD-2026-12-23]` `[AOB-TAIL-2026-12-23]`
 
 - **What changes (Mono):** `findMethodInstances`, `monoCompileMethod` and `callMethod` on an abstract or interface
