@@ -25,6 +25,17 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (no build change) — The docs say where the class addresses of a symbol dump really are `[SYMBOL-CLASS-ADDRESS-2026-12-24]`
+
+- **What changes:** [pipe-protocol.md](pipe-protocol.md) and [export-formats.md](export-formats.md) no longer say that the
+  class rows of `dumpIl2cppSymbols` lie in the `.data` of `GameAssembly.dll`. They are valid for one run of the game and
+  have no module-relative offset; method rows are as documented before.
+- **Why:** the runtime allocates `Il2CppClass` structures. In Farthest Frontier 0 of 5012 class addresses were in the module.
+- **Open:** the exporters still write class labels, and a `.dd64` one lands on a wrong address. The comments in the handler,
+  `ProtocolModels.cs` and `SymbolExporter.cs` still say what the docs said.
+
+-----
+
 ## 2026-12-24 (build 1640) — Snapshots hold objects only, and scans of a large game end in seconds `[OBJECT-HEADERS-2026-12-24]`
 
 Three findings of the live smoke of builds 1621-1636.

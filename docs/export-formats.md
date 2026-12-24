@@ -17,7 +17,7 @@
 | **CE XML (.CT)** | Drop-in cheat-table address list. Open directly in Cheat Engine. Live mode embeds real instance addresses → cheats work immediately without scanning. | `.CT` |
 | **CSX (Structure Dissect)** | CE's "Structure Dissect" feature. Snapshot the class layout for offset-relative reuse across many instances of the same type. | `.csx` |
 | **SDK header (.h)** | Plain C/C++ struct definition with `+0xNN` offset comments. For external consumers (mods, native tools, RE notes). | `.h` |
-| **x64dbg `.dd64`** | Debugger label database — class metadata pointers + method entry points, module-relative to `GameAssembly.dll`. IL2CPP only. | `.dd64` |
+| **x64dbg `.dd64`** | Debugger label database — method entry points, module-relative to `GameAssembly.dll`, and class metadata pointers (this run of the game only, see [Class rows](#class-rows)). IL2CPP only. | `.dd64` |
 | **Ghidra symbol text** | Same payload as `.dd64` but in `ImportSymbolsScript.py` format (absolute address). IL2CPP only. | `.txt` |
 | **IDA `.idc`** | Same payload as `.dd64` but as a `MakeName` / `MakeComm` IDC script. IL2CPP only. | `.idc` |
 
@@ -546,6 +546,17 @@ Without the suffix, every `Update`/`Start`/`OnEnable` (Unity message
 methods) would collide across hundreds of classes. The suffix is what
 keeps x64dbg from silently dropping all-but-one of every overload set.
 
+### Class rows
+
+A class row holds the address of the `Il2CppClass` structure, which the runtime
+allocates while the game runs. It is not inside `GameAssembly.dll`:
+
+- The address is valid for this run of the game only. After a restart, export again.
+- In Ghidra and IDA, with only `GameAssembly.dll` loaded, the address is outside the image.
+- A `.dd64` label is relative to a module, so a class label there does not land on the class.
+
+Method rows are not affected: they are code inside `GameAssembly.dll`.
+
 ### Per-format details
 
 #### x64dbg `.dd64`
@@ -567,7 +578,7 @@ keeps x64dbg from silently dropping all-but-one of every overload set.
 }
 ```
 
-- `address` is **module-relative HEX with** a `0x` prefix. x64dbg reads the
+- `address` is **module-relative HEX with** a `0x` prefix (for [class rows](#class-rows) the result is not usable). x64dbg reads the
   field with the format `0x%llX`; without the prefix every address is 0, and all
   labels land on the module's base. The module's base is added at load time.
 - Method rows always get a paired comment (`{Assembly}:{Namespace}.{Class}`)
@@ -590,7 +601,7 @@ Game_Player__Move_Vector3 0x00007FF6DEADBEEF f
 - No comment or blank line: the script reads every line as a symbol and stops at
   one that is none.
 - Type letter: `f` for method rows (Ghidra marks them as function
-  symbols), `l` for class rows (plain label on a data pointer).
+  symbols), `l` for class rows (plain label, see [Class rows](#class-rows)).
 - Import via the bundled `ImportSymbolsScript.py` once the
   `GameAssembly.dll` image is loaded into the project.
 
