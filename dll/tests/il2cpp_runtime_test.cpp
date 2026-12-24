@@ -283,6 +283,18 @@ void CheckObjectHeaders(HMODULE ga) {
         CHILD_CHECK(missing(below, std::unordered_set<std::uintptr_t>(it->second.begin(), it->second.end())) == 0);
     }
 
+    // The sweep and the lookup agree on what an object is.
+    std::size_t looked = 0, refused = 0;
+    for (const auto& [klass, found] : all.byClass) {
+        for (std::size_t i = 0; i < found.size() && i < 4; ++i) {
+            const auto at = IL2CPP::WhatIsAt(found[i], 8);
+            ++looked;
+            if (!at.found || at.instance != found[i]) ++refused;
+        }
+    }
+    CHILD_CHECK(looked >= 8);   // four of each class made above
+    CHILD_CHECK(refused == 0);
+
     const std::uintptr_t text = made[stringClass][90];
     const auto hit = IL2CPP::WhatIsAt(text + Discrete::ManagedLayout::kStringLengthOffset, 4096);
     CHILD_CHECK(hit.found && hit.instance == text && hit.field.scalarTypes == std::vector<std::string>{"System.Int32"});

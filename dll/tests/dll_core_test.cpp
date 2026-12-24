@@ -170,6 +170,51 @@ void Test_Il2CppObjectHeaderRule() {
     if constexpr (sizeof(void*) == 8) CHECK(!can(kAddr, kInImage));
 }
 
+void Test_MonoObjectHeaderRule() {
+    using namespace Discrete::Mono;
+    constexpr std::uintptr_t kPtr = sizeof(void*), kAddr = 0x40000, kVtable = 0x30000;
+    const MonoObjectLayout bdwgc = MonoObjectLayout::Of(true), legacy = MonoObjectLayout::Of(false);
+    std::uintptr_t inClass = 0;      // a pointer the class struct holds
+    bool readable = true;
+    auto can = [&](std::uintptr_t addr, std::uintptr_t sync, const MonoObjectLayout& layout) {
+        return CanBeMonoObjectHeader(addr, sync, layout, [&](std::uintptr_t w) { return w == kVtable; },
+            [&](std::uintptr_t (&head)[kMonoClassHeadWords]) {
+                std::fill(std::begin(head), std::end(head), std::uintptr_t{0});
+                head[26] = inClass;
+                return readable;
+            });
+    };
+    for (const MonoObjectLayout& layout : {bdwgc, legacy}) {
+        inClass = 0;
+        CHECK(can(kAddr, 0, layout));
+        CHECK(can(kAddr, 0x1234, layout));                 // a lock held by a thread
+        CHECK(!can(kAddr + 4, 0, layout));
+        CHECK(!can(kAddr, kVtable, layout));               // two vtables in a row: a table
+        inClass = kAddr - kPtr;                            // MonoClassRuntimeInfo, first domain
+        CHECK(!can(kAddr, 0, layout));
+        inClass = kAddr - 2 * kPtr;                        // and the second
+        CHECK(!can(kAddr, 0, layout));
+        inClass = kAddr;
+        CHECK(can(kAddr, 0, layout));
+        inClass = kAddr - 16 * kPtr;
+        CHECK(can(kAddr, 0, layout));
+        inClass = kAddr - kPtr;
+        readable = false;                                  // nothing speaks against it
+        CHECK(can(kAddr, 0, layout));
+        readable = true;
+    }
+    inClass = 0;
+    CHECK(can(kAddr + 8, 0, legacy));
+    CHECK(can(kAddr + 8, 0, bdwgc) == (kPtr == 4));        // granules of two pointers
+    if constexpr (sizeof(void*) == 8) {
+        const auto plain = static_cast<std::uintptr_t>(0x1DBF63D00F0ull);
+        CHECK(!can(kAddr, plain, bdwgc));                  // a bare pointer is no lock word
+        CHECK(can(kAddr, plain | 2u, bdwgc));              // an inflated lock is
+        CHECK(can(kAddr, plain, legacy));                  // there it is the monitor
+        CHECK(!can(kAddr, static_cast<std::uintptr_t>(0x48FFFFFF60858B48ull), legacy));
+    }
+}
+
 void Test_GroupProbeRule() {
     using namespace Discrete::GroupScan;
     using DT = Discrete::Memory::ValueDataType;
@@ -3992,6 +4037,7 @@ int main(int argc, char** argv) {
     Test_FieldShape();
     Test_CH2_PlanArraySlots();
     Test_Il2CppObjectHeaderRule();
+    Test_MonoObjectHeaderRule();
     Test_GroupProbeRule();
     Test_ScanRejectAndDenormals();
     Test_ScanGoesOnPastALostPage();

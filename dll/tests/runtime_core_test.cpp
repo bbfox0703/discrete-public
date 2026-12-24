@@ -917,6 +917,51 @@ void Test_AR15_OwnMemoryRegistry() {
     CHECK(!bad.load());
 }
 
+void Test_RegionListScope() {
+    using namespace Discrete::Memory;
+    constexpr std::size_t kPage = 4096;
+    auto* pages = static_cast<std::uint8_t*>(::VirtualAlloc(nullptr, 3 * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(pages != nullptr);
+    if (pages == nullptr) return;
+    DWORD old = 0;
+    CHECK(::VirtualProtect(pages + 2 * kPage, kPage, PAGE_NOACCESS, &old) != 0);
+    pages[kPage - 1] = 7;
+    const auto image = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
+    const auto heap = reinterpret_cast<std::uintptr_t>(pages);
+
+    auto check = [&](bool firstPageThere) {
+        std::uint8_t two[2] = {};
+        CHECK(SafeReadBytes(pages + kPage - 1, two, 2) == firstPageThere);
+        CHECK(!firstPageThere || two[0] == 7);
+        CHECK(SafeReadBytes(pages + kPage, two, 2));
+        CHECK(!SafeReadBytes(pages + 2 * kPage, two, 2));
+        CHECK(!SafeReadBytes(pages + 2 * kPage - 1, two, 2));   // into the page behind
+        CHECK(!SafeReadBytesSeq(pages + 2 * kPage - 1, two, 2));
+        CHECK(!SafeReadBytes(reinterpret_cast<const void*>(UINTPTR_MAX), two, 2));
+        CHECK(PointsIntoLoadedFile(image + 0x10));
+        CHECK(!PointsIntoLoadedFile(heap + kPage));
+        CHECK(!PointsIntoLoadedFile(0x10));
+    };
+    check(true);
+    CHECK(MayBeReadable(heap + 2 * kPage, 1));              // no list to ask
+    {
+        RegionListScope outer;
+        CHECK(MayBeReadable(heap, 2 * kPage) && !MayBeReadable(heap + kPage, kPage + 1));
+        CHECK(!MayBeReadable(UINTPTR_MAX - 8, 8) && !MayBeReadable(0x10, 8));
+        check(true);
+        { RegionListScope inner; check(true); }
+        check(true);                                           // still the outer list
+        CHECK(::VirtualFree(pages, kPage, MEM_DECOMMIT) != 0);  // gone after the list was made
+        check(false);
+        void* later = ::VirtualAlloc(nullptr, kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        std::uint8_t b = 1;
+        CHECK(later != nullptr && SafeReadBytes(later, &b, 1) && b == 0);
+        ::VirtualFree(later, 0, MEM_RELEASE);
+    }
+    check(false);
+    ::VirtualFree(pages, 0, MEM_RELEASE);
+}
+
 void Test_BR14_SystemEnum() {
     using Discrete::ExportHelpers::IsSystemEnum;
     CHECK(IsSystemEnum("System", "Enum"));
@@ -1121,6 +1166,7 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR10_PagedSweep();
     Test_BR12_LongKlassNames();
     Test_BR13_PublishOnce();
+    Test_RegionListScope();
     Test_BR14_SystemEnum();
     Test_AR15_OwnMemoryIsNotScanned();
     Test_AR15_OwnMemoryRegistry();

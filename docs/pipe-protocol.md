@@ -652,7 +652,7 @@ no instances; the call returns an `error` that says so.
 | `sane` | bool | optional, default false. Read this class's **managed reference fields** (non-static, non-value-type — from class metadata) and require each to be null OR point to readable committed memory, and each `System.Boolean` field to hold 0 or 1. Drops stale/freed/torn slots that hold garbage (e.g. `0x8800D300C75AB77B`) in a reference field. Generic, no per-class config. Response reports `filter.sane_dropped`, `filter.sane_ref_fields` and `filter.sane_bool_fields` (both counts 0 ⇒ nothing to check, sane skipped). Other value types and `IntPtr` (native pointers like `m_CachedPtr`) are NOT checked. |
 | `fieldFilter` | array | optional. AND-combined predicates `{offset,type,op,value}` evaluated per candidate (see below). The **generic targeting engine** — the caller supplies the per-class predicate; nothing is class- or game-specific. |
 | `skipMapped` | bool | optional, default true. Leave out `MEM_MAPPED` regions (file mappings, which can hold class-pointer values). |
-| `excludeArena` | bool | optional, default true. **IL2CPP only.** Drop a word that holds the class pointer without starting an object; it does not count toward `limit` (see below). |
+| `excludeArena` | bool | optional, default true. Drop a word that holds the class pointer (Mono: the vtable pointer) without starting an object; it does not count toward `limit` (see below). |
 | `liveOnly` | bool | optional, default false. **Mono only** (IL2CPP answers `filter.live_walk: false` and `filter.live_walk_unavailable: true` and scans as usual). Enumerate via `mono_gc_walk_heap` (live objects only) instead of the raw scan. ⚠️ **`mono_gc_walk_heap` is a no-op stub on Unity's bdwgc/Boehm builds** (verified on Core Keeper: 0 objects) — the functional bdwgc path is the unity-liveness API (deferred). When the walk yields nothing, `liveOnly` falls back to the raw scan and sets `filter.live_walk_unsupported`; `filter.live_walk` reports whether the walk actually drove the result, and `filter.live_walk_unavailable` that the runtime does not offer it. |
 
 **`fieldFilter` predicate** — each entry: `{ "offset": <uint>, "type": <managed type>, "op": <op>, "value": <operand> }`
@@ -672,7 +672,7 @@ no instances; the call returns an `error` that says so.
   "scan_stats": { "regions_total": 2210, "regions_scanned": 1804, "regions_skip_image": 310,
                   "regions_skip_mapped": 12, "regions_skip_stack": 84,
                   "bytes_scanned": 1932735283, "thread_stacks": 84,
-                  "excluded_matches": 7 }   // dropped by excludeArena; IL2CPP only
+                  "excluded_matches": 7 }   // dropped by excludeArena
 }
 // Mono result:
 {
@@ -683,14 +683,14 @@ no instances; the call returns an `error` that says so.
   "filter": { "applied": true, "raw_count": 100, "validate_dropped": 0,
               "alive_dropped": 5, "field_dropped": 76, "kept": 19,
               "live_walk": false },  // live_walk=true when mono_gc_walk_heap was used
-  "scan_stats": { ... }          // as above, without excluded_matches
+  "scan_stats": { ... }          // as above
 }
 ```
 
 > **Reducing false positives — which lever?** Three fake profiles, three tools:
 > 1. *Transient stack/register slots* → `validate` (on by default).
 > 2. *Destroyed Unity shells* → `aliveOnly` (m_CachedPtr); or Mono `liveOnly`.
-> 3. *Dead/uncollected objects + runtime bookkeeping* → Mono `liveOnly` (`mono_gc_walk_heap`); IL2CPP `excludeArena` (default on): drops a word that holds the class pointer without starting an object (a metadata table, a class struct), judged by the word itself and the one behind it, and never counts it toward `limit`.
+> 3. *Dead/uncollected objects + runtime bookkeeping* → Mono `liveOnly` (`mono_gc_walk_heap`); `excludeArena` (default on, both backends): drops a word that holds the class or vtable pointer without starting an object (IL2CPP: a metadata table, a class struct; Mono: the runtime's lists of vtables, constants in compiled code), judged by the word itself and the one behind it, and never counts it toward `limit`.
 > 3b. *Stale / freed / torn slots* (valid header, but reference fields hold garbage) → `sane` (reference-field pointer validation). Generic, both backends.
 > 4. *Live but semantically-uninteresting siblings* (pooled / template / prefab instances of the same class — e.g. Core Keeper's ~80 PlayerControllers) → **only `fieldFilter`** can separate these, because they are genuinely live, valid objects. Liveness/arena filters do not remove them.
 
@@ -1505,7 +1505,7 @@ must forget the id and scan again.
 Stateless single-shot scan for primitive or string values across the managed
 heap (`classScope: false`) or across live instances of one class
 (`classScope: true`). The class-scoped instance set is that of `findInstances`,
-whose `skipMapped`, `excludeArena` (IL2CPP) and post-scan filter arguments it
+whose `skipMapped`, `excludeArena` and post-scan filter arguments it
 accepts.
 
 | Arg | Type | Notes |

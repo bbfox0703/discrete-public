@@ -63,12 +63,6 @@ bool InsideKlassStruct(const OwnMemory::Vector<std::uintptr_t>& sortedKlasses, s
     return it != sortedKlasses.begin() && addr - *std::prev(it) < kKlassHeaderBytes;
 }
 
-bool PointsIntoLoadedFile(std::uintptr_t p) {
-    MEMORY_BASIC_INFORMATION mbi{};
-    return ::VirtualQuery(reinterpret_cast<const void*>(p), &mbi, sizeof(mbi)) != 0 &&
-           mbi.State == MEM_COMMIT && (mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED);
-}
-
 // Whether the class pointer at `addr` can start an object; see
 // AddressBounds::CanBeIl2CppObjectHeader.
 template <typename InsideKlassFn, typename IsKlassFn>
@@ -77,7 +71,7 @@ bool IsHeaderAt(std::uintptr_t addr, InsideKlassFn&& insideKlass, IsKlassFn&& is
     return Memory::SafeReadBytesSeq(reinterpret_cast<const void*>(addr + ManagedLayout::kPointerSize),
                                     &monitor, ManagedLayout::kPointerSize) &&
            AddressBounds::CanBeIl2CppObjectHeader(addr, monitor, insideKlass, isKlass,
-                                                  PointsIntoLoadedFile);
+                                                  Memory::PointsIntoLoadedFile);
 }
 
 // The vectors are immutable once published: a lookup copies the shared_ptr, never them.
@@ -1721,13 +1715,15 @@ bool SweepInParallel(const std::vector<SweepChunk>& chunks, unsigned int nthread
 }
 
 // Calls `onHit(instanceAddr, klass)` for every member of `set` that can start an
-// object.
+// object. `known` is every class there is: a class outside `set` in the word behind
+// marks metadata just as well.
 template <typename OnHit>
-std::size_t SweepForKlasses(const SweepChunk& c, const SweepSet& set, OnHit&& onHit) {
+std::size_t SweepForKlasses(const SweepChunk& c, const SweepSet& set, const SweepSet& known,
+                            OnHit&& onHit) {
     return SweepChunkWords(c.base, c.size, [&](std::uintptr_t addr, std::uintptr_t word) {
         if (word < set.lo || word > set.hi ||
             (addr & (AddressBounds::kIl2CppObjectAlignment - 1u)) != 0u) return;
-        if (set.Contains(word) && set.IsHeader(addr)) onHit(addr, word);
+        if (set.Contains(word) && known.IsHeader(addr)) onHit(addr, word);
     });
 }
 
@@ -1788,14 +1784,16 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
 
     const std::vector<SweepChunk> chunks = CollectSweepChunks(&out);
 
-    SweepSet set;
+    SweepSet set, known;
     set.klasses = sets->classSet;
+    known.klasses = sets->classSet;
+    const bool seeded = SeedDynamicKlasses(*sets, chunks);
     if (dynamicScope != nullptr) {
-        if (!SeedDynamicKlasses(*sets, chunks)) out.dynamicTruncated = true;
+        if (!seeded) out.dynamicTruncated = true;
         const KlassFieldOffsets* offsets = KlassOffsets();
-        auto known = sets->dynamic.Klasses();
-        std::sort(known.begin(), known.end());   // a cap keeps a stable subset
-        for (const auto& [klass, kind] : known) {
+        auto dynamic = sets->dynamic.Klasses();
+        std::sort(dynamic.begin(), dynamic.end());   // a cap keeps a stable subset
+        for (const auto& [klass, kind] : dynamic) {
             if (kind != DynamicKlassKind::Instance || offsets == nullptr) continue;
             std::uintptr_t image = 0;
             if (!Memory::SafeReadBytes(reinterpret_cast<const void*>(klass + offsets->imageOffset),
@@ -1807,7 +1805,9 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
             set.klasses.push_back(klass);
         }
     }
+    for (const auto& [klass, kind] : sets->dynamic.Klasses()) known.klasses.push_back(klass);
     set.Seal();
+    known.Seal();
 
     // Each thread caps its per-class list; the merge sorts by address and
     // truncates again, so the captured subset is the lowest-address one whatever
@@ -1818,7 +1818,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
     out.incomplete = !SweepInParallel(chunks, nthreads,
         [&](unsigned int tid, const SweepChunk& c) {
             auto& map = perThread[tid];
-            qScanned[tid] += SweepForKlasses(c, set, [&](std::uintptr_t addr, std::uintptr_t klass) {
+            qScanned[tid] += SweepForKlasses(c, set, known, [&](std::uintptr_t addr, std::uintptr_t klass) {
                 auto& list = map[reinterpret_cast<Il2CppClass*>(klass)];
                 if (list.size() < perClassCap) list.push_back(addr);
             });
@@ -1957,7 +1957,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     const bool complete = SweepInParallel(chunks, nthreads,
         [&](unsigned int tid, const SweepChunk& c) {
             auto& vec = perThread[tid];
-            qScanned[tid] += SweepForKlasses(c, set, [&](std::uintptr_t addr, std::uintptr_t klass) {
+            qScanned[tid] += SweepForKlasses(c, set, set, [&](std::uintptr_t addr, std::uintptr_t klass) {
                 vec.emplace_back(addr, klass);
             });
         });

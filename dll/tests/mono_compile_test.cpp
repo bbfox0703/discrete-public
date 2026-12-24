@@ -358,6 +358,28 @@ void Test_ClassesOfALateAssembly() {
     const AddressLookup hit = WhatIsAt(at, 8);
     CHECK(hit.found && hit.instance == at && hit.klassPtr == reinterpret_cast<std::uintptr_t>(&late));
 
+    // The same word in a list of vtables is no object, for a lookup and a scan alike.
+    const auto rejects = RuntimeTableFilter(&late);
+    CHECK(static_cast<bool>(rejects) && !rejects(at));
+    object[1] = object[0];
+    CHECK(rejects(at));
+    CHECK(WhatIsAt(at, 8).instance != at);
+    const auto listed = [&](const std::uintptr_t* slot) {
+        const auto all = FindAllInstances(8192);
+        const auto it = all.byClass.find(&late);
+        return it != all.byClass.end() &&
+               std::count(it->second.begin(), it->second.end(), reinterpret_cast<std::uintptr_t>(slot)) != 0;
+    };
+    // Off the stack, which no walk looks at.
+    auto* heap = static_cast<std::uintptr_t*>(::VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(heap != nullptr);
+    if (heap != nullptr) {
+        heap[0] = heap[8] = heap[9] = object[0];
+        CHECK(listed(heap));
+        CHECK(!listed(heap + 8));
+        ::VirtualFree(heap, 0, MEM_RELEASE);
+    }
+
     // A list that cannot be read keeps the classes there are.
     g_loadedImages.clear();
     ExpireImageRecheckForTests();
