@@ -444,4 +444,43 @@ public class TeleportServiceTests
         }
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
+
+    [Fact]
+    public async Task DetectDriver_AfterTheConnectionChanged_ProbesTheTypeAgain()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        // The first game has no CharacterController type at all.
+        await using TeleportFakePipe first = await TeleportFakePipe.StartAsync(
+            new[] { Ref("0x0"), Ref("0x0") }, ct);
+        await using TeleportFakePipe second = await TeleportFakePipe.StartAsync(
+            new[] { Ref("0xCC7E"), Ref("0xCC00"), Ref("0xCC01") }, ct);
+        var svc = new TeleportService(first.Adapter);
+
+        Assert.Equal(MovementDriverKind.Transform, (await svc.DetectMovementDriverAsync("0x2000", ct)).Item1.Kind);
+        // Cached: the first pipe has no third answer to give.
+        Assert.Equal(MovementDriverKind.Transform, (await svc.DetectMovementDriverAsync("0x2000", ct)).Item1.Kind);
+        Assert.Equal(2, (await first.ServerTask).Count);
+
+        first.Adapter.ReplacePipe(second.Client);
+        Assert.Equal(MovementDriverKind.CharacterController,
+            (await svc.DetectMovementDriverAsync("0x3000", ct)).Item1.Kind);
+        Assert.Contains("0xCC7E", (await second.ServerTask)[1]);
+    }
+
+    [Fact]
+    public async Task DetectDriver_AFailedTypeProbe_IsNotRememberedAsNotLoaded()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        const string timedOut = """ { "ok": false, "error": "main thread timeout", "elapsedMs": 1 } """;
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { timedOut, timedOut, Ref("0xCC7E"), Ref("0xCC00"), Ref("0xCC01") }, ct);
+        var svc = new TeleportService(fp.Adapter);
+
+        var (driver, _, note) = await svc.DetectMovementDriverAsync("0x2000", ct);
+        Assert.Equal(MovementDriverKind.Transform, driver.Kind);
+        Assert.Contains("main thread timeout", note);
+
+        Assert.Equal(MovementDriverKind.CharacterController,
+            (await svc.DetectMovementDriverAsync("0x2000", ct)).Item1.Kind);
+    }
 }

@@ -137,7 +137,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
         => SelectionRows.Where(r => r.Include).ToList();
 
     /// <summary>Result rows from the last successful query.</summary>
-    public ObservableCollection<SpcMatch> Results { get; } = new();
+    public BulkObservableCollection<SpcMatch> Results { get; } = new();
 
     /// <summary>Status text under the run button — query outcome,
     /// preflight warnings, or errors.</summary>
@@ -218,8 +218,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 
     /// <summary>Sync SelectionRows to mirror the underlying snapshots
     /// pool. Preserves the per-row Predicate + Include flag when an
-    /// envelope was already in the list. New rows default to Include=ON
-    /// + PredicateKind=Any.</summary>
+    /// envelope was already in the list. New rows default to
+    /// PredicateKind=Any.</summary>
     private void SyncSelectionRows()
     {
         var snapById = new Dictionary<SnapshotEnvelope, SpcSnapshotRow>();
@@ -247,7 +247,6 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                 {
                     Snapshot       = snap,
                     Index          = i,
-                    Include        = true,
                     PredicateKind  = SpcPredicateKind.Any,
                 });
             }
@@ -387,8 +386,9 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             var matches = await Task.Run(() => SpcQueryEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
 
-            Results.Clear();
-            foreach (var m in matches) Results.Add(m);
+            // One Reset: predicate Any matches every field, and a grid laid out
+            // again per added row hangs the window.
+            Results.ReplaceAll(matches);
 
             // Post-run eviction. Drop only envelopes that
             // weren't loaded before we started — keeps "user already
@@ -494,11 +494,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 }
 
 /// <summary>One row in the snapshot-picker / predicate-editor grid.</summary>
-public sealed partial class SpcSnapshotRow : ObservableObject
+public sealed partial class SpcSnapshotRow : SnapshotPickRow
 {
-    public required SnapshotEnvelope Snapshot      { get; init; }
-    [ObservableProperty] private int  _index;
-    [ObservableProperty] private bool _include;
     [ObservableProperty] private SpcPredicateKind _predicateKind;
     [ObservableProperty] private string _operandText  = string.Empty;
     [ObservableProperty] private string _operand2Text = string.Empty;
@@ -524,9 +521,4 @@ public sealed partial class SpcSnapshotRow : ObservableObject
         return double.TryParse(s, System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : null;
     }
-
-    /// <summary>UI label for the snapshot — mirrors
-    /// <see cref="SnapshotEnvelope.DisplayName"/> but adds the index so
-    /// the user sees the predicate-chain order at a glance.</summary>
-    public string DisplayLabel => $"[{Index}] {Snapshot.DisplayName}";
 }

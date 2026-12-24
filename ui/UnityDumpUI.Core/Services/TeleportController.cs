@@ -7,8 +7,9 @@
 //
 // The resolved Transform pointer is cached (Unity has no stable re-resolution
 // chain — the user-picked target IS the anchor). If the target moves in memory
-// or despawns, re-run SetTargetAsync to re-resolve. The TeleportViewModel
-// (Task 6) is a thin Avalonia wrapper over this controller.
+// or despawns, re-run SetTargetAsync to re-resolve. A target belongs to the
+// connection it was resolved over. The TeleportViewModel (Task 6) is a thin
+// Avalonia wrapper over this controller.
 
 using System;
 using System.Threading;
@@ -25,8 +26,13 @@ public sealed class TeleportController
 {
     private readonly TeleportService _service;
     private readonly TeleportMarkerStore _markers = new();
-    private string? _transform;
+    private string? _resolvedTransform;
+    private int _targetConnection;
     private MovementDriver _driver = MovementDriver.Transform;
+
+    // Null once the connection changed: the address means nothing in another process.
+    private string? CurrentTransform =>
+        _targetConnection == _service.ConnectionId ? _resolvedTransform : null;
 
     public TeleportController(TeleportService service)
     {
@@ -35,7 +41,7 @@ public sealed class TeleportController
 
     public TeleportMarkerStore Markers => _markers;
 
-    public bool HasTarget => !string.IsNullOrEmpty(_transform);
+    public bool HasTarget => !string.IsNullOrEmpty(CurrentTransform);
 
     /// <summary>The resolved movement driver of the current target (Transform /
     /// CharacterController). Drives which write path teleports take + the UI note.</summary>
@@ -56,18 +62,19 @@ public sealed class TeleportController
         string targetAddress, bool targetIsGameObject, CancellationToken ct = default,
         bool detectDriver = true)
     {
+        int connection = _service.ConnectionId;
         (string? transform, string? error) = await _service
             .ResolveTransformAsync(targetAddress, targetIsGameObject, ct).ConfigureAwait(false);
         if (transform is null)
         {
-            _transform = null;
-            _driver = MovementDriver.Transform;
+            ClearTarget();
             return error;
         }
 
         if (!detectDriver)
         {
-            _transform = transform;
+            _resolvedTransform = transform;
+            _targetConnection = connection;
             _driver = MovementDriver.Transform;
             LastDriverNote = null;
             return error;
@@ -75,7 +82,8 @@ public sealed class TeleportController
 
         (MovementDriver driver, string effective, string? note) = await _service
             .DetectMovementDriverAsync(transform, ct).ConfigureAwait(false);
-        _transform = effective;
+        _resolvedTransform = effective;
+        _targetConnection = connection;
         _driver = driver;
         LastDriverNote = note;
         return error;
@@ -83,21 +91,22 @@ public sealed class TeleportController
 
     public void ClearTarget()
     {
-        _transform = null;
+        _resolvedTransform = null;
         _driver = MovementDriver.Transform;
+        LastDriverNote = null;
     }
 
     /// <summary>Read the live pose of the resolved target.</summary>
     public Task<TeleportPose> ReadPoseAsync(CancellationToken ct = default) =>
-        _transform is null
+        CurrentTransform is not { } transform
             ? Task.FromResult(new TeleportPose { Ok = false, Error = "no target resolved" })
-            : _service.ReadPoseAsync(_transform, ct);
+            : _service.ReadPoseAsync(transform, ct);
 
     /// <summary>Save the current pose into a marker slot.</summary>
     public async Task<string?> SaveMarkerAsync(int slot, CancellationToken ct = default)
     {
-        if (_transform is null) return "no target resolved";
-        TeleportPose pose = await _service.ReadPoseAsync(_transform, ct).ConfigureAwait(false);
+        if (CurrentTransform is not { } transform) return "no target resolved";
+        TeleportPose pose = await _service.ReadPoseAsync(transform, ct).ConfigureAwait(false);
         if (!pose.Ok) return pose.Error ?? "read failed";
         _markers.Save(slot, TeleportMarker.From(pose));
         return null;
@@ -106,21 +115,21 @@ public sealed class TeleportController
     /// <summary>Recall a marker slot (auto-saves the pre-jump pose for undo).</summary>
     public async Task<string?> RecallMarkerAsync(int slot, CancellationToken ct = default)
     {
-        if (_transform is null) return "no target resolved";
+        if (CurrentTransform is not { } transform) return "no target resolved";
         TeleportMarker m = _markers.Get(slot);
         if (!m.Valid) return "marker slot is empty";
-        await SaveLastAsync(ct).ConfigureAwait(false);
-        return await WriteMarkerAsync(m, ct).ConfigureAwait(false);
+        await SaveLastAsync(transform, ct).ConfigureAwait(false);
+        return await WriteMarkerAsync(transform, m, ct).ConfigureAwait(false);
     }
 
     /// <summary>One-way undo: return to the pre-jump pose. Never overwrites the
     /// "last" slot, so repeated undo lands on the same spot.</summary>
     public async Task<string?> RecallLastAsync(CancellationToken ct = default)
     {
-        if (_transform is null) return "no target resolved";
+        if (CurrentTransform is not { } transform) return "no target resolved";
         TeleportMarker m = _markers.Last;
         if (!m.Valid) return "nothing to undo";
-        return await WriteMarkerAsync(m, ct).ConfigureAwait(false);
+        return await WriteMarkerAsync(transform, m, ct).ConfigureAwait(false);
     }
 
     /// <summary>Force-teleport to explicit world coordinates (auto-saves undo).</summary>
@@ -128,10 +137,10 @@ public sealed class TeleportController
         double x, double y, double z, (double x, double y, double z)? euler = null,
         CancellationToken ct = default)
     {
-        if (_transform is null) return "no target resolved";
-        await SaveLastAsync(ct).ConfigureAwait(false);
+        if (CurrentTransform is not { } transform) return "no target resolved";
+        await SaveLastAsync(transform, ct).ConfigureAwait(false);
         (bool ok, string? error) = await _service
-            .WritePoseAsync(_transform, x, y, z, euler, _driver, ct).ConfigureAwait(false);
+            .WritePoseAsync(transform, x, y, z, euler, _driver, ct).ConfigureAwait(false);
         return ok ? null : error;
     }
 
@@ -139,27 +148,27 @@ public sealed class TeleportController
     public async Task<string?> TeleportDirectionalAsync(
         double distance, bool horizontal, CancellationToken ct = default)
     {
-        if (_transform is null) return "no target resolved";
-        await SaveLastAsync(ct).ConfigureAwait(false);
+        if (CurrentTransform is not { } transform) return "no target resolved";
+        await SaveLastAsync(transform, ct).ConfigureAwait(false);
         (bool ok, string? error) = await _service
-            .TeleportDirectionalAsync(_transform, distance, horizontal, _driver, ct).ConfigureAwait(false);
+            .TeleportDirectionalAsync(transform, distance, horizontal, _driver, ct).ConfigureAwait(false);
         return ok ? null : error;
     }
 
     public void ClearMarker(int slot) => _markers.Clear(slot);
 
-    private async Task SaveLastAsync(CancellationToken ct)
+    private async Task SaveLastAsync(string transform, CancellationToken ct)
     {
-        TeleportPose pose = await _service.ReadPoseAsync(_transform!, ct).ConfigureAwait(false);
+        TeleportPose pose = await _service.ReadPoseAsync(transform, ct).ConfigureAwait(false);
         if (pose.Ok) _markers.SetLast(TeleportMarker.From(pose));
     }
 
-    private async Task<string?> WriteMarkerAsync(TeleportMarker m, CancellationToken ct)
+    private async Task<string?> WriteMarkerAsync(string transform, TeleportMarker m, CancellationToken ct)
     {
         (double x, double y, double z)? euler =
             m.HasRotation ? (m.EulerX, m.EulerY, m.EulerZ) : null;
         (bool ok, string? error) = await _service
-            .WritePoseAsync(_transform!, m.X, m.Y, m.Z, euler, _driver, ct).ConfigureAwait(false);
+            .WritePoseAsync(transform, m.X, m.Y, m.Z, euler, _driver, ct).ConfigureAwait(false);
         return ok ? null : error;
     }
 }

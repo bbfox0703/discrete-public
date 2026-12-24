@@ -26,22 +26,32 @@ public sealed class SceneEnumerator
     private readonly BackendAdapter _backend;
     private readonly FileLogger     _logger;
 
-    // Cached managed Type pointer for UnityEngine.GameObject. First
-    // EnumerateAsync resolves it via Type.GetType; subsequent calls reuse.
-    // Per-process — invalidated when pipe disconnects (UI replays the
-    // whole VM on next Connect so the cache dies naturally).
-    private string? _gameObjectTypeAddress;
+    /// <summary>What this enumerator learned about one game process.
+    /// <para><c>GameObjectType</c> is the managed Type pointer of
+    /// UnityEngine.GameObject, from Type.GetType.</para>
+    /// <para><c>Assembly</c> is the assembly that holds UnityEngine.GameObject.
+    /// Unity 5.4+ split the monolithic UnityEngine.dll into per-module DLLs
+    /// (`UnityEngine.CoreModule`, `UnityEngine.PhysicsModule`, …); legacy
+    /// Unity 5.3- + a few 32-bit Mono builds still ship the monolithic
+    /// `UnityEngine.dll`. Downstream engine calls pass it so the assembly arg
+    /// matches the runtime's loaded image list.</para>
+    /// Null = not yet resolved.</summary>
+    private sealed record EngineCache(int Connection, string? GameObjectType, string? Assembly);
 
-    // The assembly name that actually held UnityEngine.GameObject
-    // on this target. Unity 5.4+ split the monolithic UnityEngine.dll into
-    // per-module DLLs (`UnityEngine.CoreModule`, `UnityEngine.PhysicsModule`,
-    // …); legacy Unity 5.3- + a few 32-bit Mono builds still ship the
-    // monolithic `UnityEngine.dll`. We try CoreModule first (modern
-    // default) and fall back to monolithic if Type.GetType returns null.
-    // The survivor is reused for every downstream Object / GameObject /
-    // Transform / Component call so the assembly arg matches the runtime's
-    // loaded image list. Null = not yet resolved.
-    private string? _resolvedUnityEngineAssembly;
+    private EngineCache _cache = new(Connection: 0, GameObjectType: null, Assembly: null);
+
+    // A pointer from another process must never reach this one: the DLL hands a
+    // reference argument to the runtime unchecked. So what was learned over an
+    // earlier connection reads as "not yet resolved".
+    private EngineCache Cache
+    {
+        get
+        {
+            int connection = _backend.ConnectionId;
+            EngineCache cache = _cache;
+            return cache.Connection == connection ? cache : new EngineCache(connection, null, null);
+        }
+    }
 
     // Last underlying error from ResolveGameObjectTypeAsync's probe loop.
     // Surfaced in the EnumerateResult.Failure message so the user sees
@@ -61,7 +71,7 @@ public sealed class SceneEnumerator
     /// Falls back to CoreModule before <see cref="ResolveGameObjectTypeAsync"/>
     /// has run — keeps tests + first-time callers on the historical default.</summary>
     private string UnityEngineAssembly =>
-        _resolvedUnityEngineAssembly ?? UnityCoreModuleAssembly;
+        Cache.Assembly ?? UnityCoreModuleAssembly;
 
     public SceneEnumerator(BackendAdapter backend, FileLogger logger)
     {
@@ -288,10 +298,11 @@ public sealed class SceneEnumerator
         // the one that already failed), then the remaining one. If no
         // resolution has happened yet, try CoreModule → monolithic.
         var attempts = new List<string>(2);
-        if (_resolvedUnityEngineAssembly is not null)
+        EngineCache known = Cache;
+        if (known.Assembly is not null)
         {
-            attempts.Add(_resolvedUnityEngineAssembly);
-            if (!string.Equals(_resolvedUnityEngineAssembly,
+            attempts.Add(known.Assembly);
+            if (!string.Equals(known.Assembly,
                                 UnityCoreModuleAssembly, StringComparison.Ordinal))
             {
                 attempts.Add(UnityCoreModuleAssembly);
@@ -323,7 +334,7 @@ public sealed class SceneEnumerator
                     $"SceneEnumerator: Application.runInBackground = {value} via {asm}");
                 // Lock in the survivor so EnumerateGameObjects + GetName etc.
                 // use the same assembly afterwards.
-                _resolvedUnityEngineAssembly ??= asm;
+                if (known.Assembly is null) _cache = known with { Assembly = asm };
                 return SetRunInBackgroundResult.Success(asm);
             }
             lastErr = r.Exception ?? r.Error ?? "unknown failure";
@@ -539,21 +550,22 @@ public sealed class SceneEnumerator
     /// <c>UnityEngine.GameObject</c>. First call goes over the wire to
     /// <c>System.Type.GetType(string)</c>; subsequent calls return the
     /// cached address (Type instances are GC-rooted for the process
-    /// lifetime once created).
+    /// lifetime once created) for as long as the connection lasts.
     ///
     /// <para>Probes the module-split FQN
     /// <c>"UnityEngine.GameObject, UnityEngine.CoreModule"</c> (Unity 5.4+)
     /// first, then falls back to the monolithic
     /// <c>"UnityEngine.GameObject, UnityEngine"</c> (Unity 5.3- + a few
     /// 32-bit Mono ports). Remembers which assembly form worked in
-    /// <see cref="_resolvedUnityEngineAssembly"/> so every downstream
+    /// <see cref="UnityEngineAssembly"/> so every downstream
     /// Object / GameObject / Transform / Component call passes the
     /// matching assembly arg to the DLL's <c>mono_class_from_name</c>
     /// lookup.</para>
     /// </summary>
     private async Task<string?> ResolveGameObjectTypeAsync(CancellationToken ct)
     {
-        if (_gameObjectTypeAddress is not null) return _gameObjectTypeAddress;
+        EngineCache known = Cache;
+        if (known.GameObjectType is not null) return known.GameObjectType;
 
         // Probe order — modern module-split first (matches every Unity 5.4+
         // build we've seen), then legacy monolithic for older targets and
@@ -589,8 +601,7 @@ public sealed class SceneEnumerator
             string? addr = r.ReturnValue.GetString();
             if (string.IsNullOrEmpty(addr) || addr == "0x0000000000000000") continue;
 
-            _gameObjectTypeAddress       = addr;
-            _resolvedUnityEngineAssembly = probe.Assembly;
+            _cache = known with { GameObjectType = addr, Assembly = probe.Assembly };
             _logger.Write(Constants.LogCategoryView,
                 $"SceneEnumerator: resolved GameObject Type via \"{probe.Fqn}\" "
                 + $"(downstream assembly = {probe.Assembly})");

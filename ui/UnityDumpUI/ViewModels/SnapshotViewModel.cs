@@ -87,6 +87,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     private          UserSettings        _settings;
     private          SnapshotStore?      _store;
     private          string?             _currentGameModule;
+    private          string?             _currentGameBuildId;
 
     /// <summary>Active per-game SQLite DB, or <c>null</c> when not yet
     /// connected to a game (no handshake). Switched on every successful
@@ -133,9 +134,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// handshake. Idempotent — if the same build_id is already open the
     /// call is a no-op.
     /// <para/>
-    /// Caller is expected to have flagged in-memory unsaved snapshots
-    /// for the user (via <see cref="GetUnsavedDirtySnapshots"/>) BEFORE
-    /// invoking this — switching DB drops the in-memory list.</summary>
+    /// Unsaved snapshots stay in the list: memory is the one place they
+    /// exist. Those of another game are marked stale, and
+    /// <see cref="SaveSnapshotAsync"/> puts them in that game's DB.</summary>
     public async Task OnGameDbContextAsync(
         string gameBuildId, string gameModule, CancellationToken ct = default)
     {
@@ -150,37 +151,59 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // Same game build → keep the existing store + in-memory list.
             return;
         }
+        ErrorMessage = null;
+        await SwitchStoreAsync(gameBuildId, gameModule, ct).ConfigureAwait(true);
+    }
 
-        // Switching context: tear down any prior store + clear in-memory
-        // list (caller is responsible for warning the user about unsaved
-        // snapshots first).
-        if (_store is not null)
-        {
-            try { await _store.DisposeAsync().ConfigureAwait(true); } catch { /* best effort */ }
-            _store = null;
-        }
-        Snapshots.Clear();
-        SelectedSnapshotA = null;
-        SelectedSnapshotB = null;
-        DiffRows.Clear();
-        FilteredDiffRows.ReplaceAll(null);
+    /// <summary>Open the DB of <paramref name="gameBuildId"/> in the configured
+    /// folder and make it the active one. When it does not open, the store in use
+    /// stays if it belongs to the same game (a bad folder in the settings), and is
+    /// closed if it belongs to another.</summary>
+    private async Task SwitchStoreAsync(string gameBuildId, string gameModule, CancellationToken ct)
+    {
+        _currentGameBuildId = gameBuildId;
+        _currentGameModule  = gameModule;
 
+        SnapshotStore? opened = null;
+        List<PersistedSnapshotMeta> rows;
         try
         {
-            string dir = ResolveSnapshotDbDirectory();
-            string fileName = SnapshotStore.ResolveDatabaseFileName(gameModule, gameBuildId);
-            string dbPath = System.IO.Path.Combine(dir, fileName);
-            _store = await SnapshotStore.OpenAsync(
-                dbPath, gameBuildId, gameModule,
-                logger: _logger, ct: ct).ConfigureAwait(true);
-            _currentGameModule = gameModule;
-
+            opened = await OpenStoreAsync(gameBuildId, gameModule, ct).ConfigureAwait(true);
             // Lazy-load metadata only — class blobs decompress on
             // first diff selection (see EnsureLoadedAsync).
-            var rows = await _store.ListSnapshotsAsync(ct).ConfigureAwait(true);
-            foreach (var meta in rows)
+            rows = await opened.ListSnapshotsAsync(ct).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            if (opened is not null)
             {
-                Snapshots.Add(BuildEnvelopeFromMeta(meta));
+                try { await opened.DisposeAsync().ConfigureAwait(true); } catch { /* best effort */ }
+            }
+            ErrorMessage = $"Failed to open snapshot DB: {ex.Message}";
+            if (_store is { } inUse && string.Equals(inUse.GameBuildId, gameBuildId, StringComparison.Ordinal))
+            {
+                ErrorMessage += $" Still using {inUse.DatabasePath}.";
+            }
+            else
+            {
+                await CloseStoreAsync().ConfigureAwait(true);
+                RecomputeStaleFlags(gameBuildId, currentSessionId: null);
+            }
+            _logger.Write(SnapshotStore.LogCategory,
+                $"SwitchStoreAsync FAILED: {ex.GetType().Name}: {ex.Message}");
+            return;
+        }
+
+        await CloseStoreAsync().ConfigureAwait(true);
+        _store = opened;
+        string fileName = System.IO.Path.GetFileName(opened.DatabasePath);
+        try
+        {
+            // Saved ones first; a new capture is added at the end.
+            int kept = Snapshots.Count;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                Snapshots.Insert(i, BuildEnvelopeFromMeta(rows[i]));
             }
             RecomputeStaleFlags(gameBuildId, currentSessionId: null);
 
@@ -192,15 +215,44 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // The DB name / saved-count / size already shows in the persistent
             // DbStatusLine strip on the tab, so don't restate it here.
             // Keep StatusMessage for capture/diff feedback.
-            StatusMessage = "Open “📸 New snapshot…” to capture; pick A and B to diff.";
+            StatusMessage = kept == 0
+                ? "Open “📸 New snapshot…” to capture; pick A and B to diff."
+                : $"Kept {kept:N0} unsaved snapshot(s) in memory. Save or drop them; they are lost when the app closes.";
             _logger.Write(SnapshotStore.LogCategory,
-                $"opened per-game DB {fileName} for buildId={gameBuildId} ({Snapshots.Count} saved)");
+                $"opened per-game DB {fileName} for buildId={gameBuildId} ({rows.Count} saved, {kept} unsaved kept)");
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"Failed to open snapshot DB: {ex.Message}";
+            ErrorMessage = $"Snapshot DB opened, but cleaning it up failed: {ex.Message}";
             _logger.Write(SnapshotStore.LogCategory,
-                $"OnGameDbContextAsync FAILED: {ex.GetType().Name}: {ex.Message}");
+                $"SwitchStoreAsync clean-up FAILED: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private Task<SnapshotStore> OpenStoreAsync(string gameBuildId, string gameModule, CancellationToken ct)
+        => SnapshotStore.OpenAsync(
+            System.IO.Path.Combine(ResolveSnapshotDbDirectory(),
+                SnapshotStore.ResolveDatabaseFileName(gameModule, gameBuildId)),
+            gameBuildId, gameModule, logger: _logger, ct: ct);
+
+    /// <summary>Close the active store. The snapshots saved in it leave the list,
+    /// because their row ids mean nothing in another DB; the unsaved ones stay.</summary>
+    private async Task CloseStoreAsync()
+    {
+        SelectedSnapshotA = null;
+        SelectedSnapshotB = null;
+        DiffRows.Clear();
+        FilteredDiffRows.ReplaceAll(null);
+        for (int i = Snapshots.Count - 1; i >= 0; i--)
+        {
+            if (!Snapshots[i].IsDirty || Snapshots[i].PersistedId is not null) Snapshots.RemoveAt(i);
+        }
+
+        SnapshotStore? old = _store;
+        _store = null;
+        if (old is not null)
+        {
+            try { await old.DisposeAsync().ConfigureAwait(true); } catch { /* best effort */ }
         }
     }
 
@@ -286,17 +338,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
     }
 
     /// <summary>Persist + apply a new UserSettings instance. Triggers a
-    /// re-open of the snapshot store if <c>SnapshotDbDirectory</c>
-    /// changed; otherwise just kicks an auto-prune so the threshold
-    /// update takes immediate effect.</summary>
+    /// re-open of the snapshot store when the one in use is not in
+    /// <c>SnapshotDbDirectory</c>; otherwise just kicks an auto-prune so the
+    /// threshold update takes immediate effect.</summary>
     public async Task ApplySettingsAsync(UserSettings updated, CancellationToken ct = default)
     {
         if (updated is null) return;
-        bool dirChanged = !string.Equals(
-            _settings.SnapshotDbDirectory ?? string.Empty,
-            updated.SnapshotDbDirectory   ?? string.Empty,
-            StringComparison.OrdinalIgnoreCase);
-
+        ErrorMessage = null;
         _settings = updated;
         if (_settingsStore is not null)
         {
@@ -309,20 +357,37 @@ public sealed partial class SnapshotViewModel : ObservableObject
             }
         }
 
-        if (dirChanged && _store is not null)
+        // By where the store is and not by what changed in the dialog: a folder
+        // that did not open is tried again.
+        if (_currentGameBuildId is { } buildId
+            && (_store is null || !IsSameFolder(
+                    System.IO.Path.GetDirectoryName(_store.DatabasePath), ResolveSnapshotDbDirectory())))
         {
             // Reopen against the same buildId/module under the new dir.
-            string buildId = _store.GameBuildId;
-            string module  = _currentGameModule ?? "unknown";
-            await _store.DisposeAsync().ConfigureAwait(true);
-            _store = null;
-            await OnGameDbContextAsync(buildId, module, ct).ConfigureAwait(true);
+            await SwitchStoreAsync(buildId, _currentGameModule ?? "unknown", ct).ConfigureAwait(true);
         }
         else
         {
             await AutoPruneAndMaybeVacuumAsync(ct).ConfigureAwait(true);
         }
         OnPropertyChanged(nameof(DbStatusLine));
+    }
+
+    private static bool IsSameFolder(string? a, string? b)
+    {
+        if (a is null || b is null) return false;
+        try
+        {
+            return string.Equals(Normalise(a), Normalise(b), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or System.IO.IOException
+            or System.Security.SecurityException)
+        {
+            return false;   // a typed path can be anything; opening it says what is wrong
+        }
+
+        static string Normalise(string path) =>
+            System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
     }
 
     private string ResolveSnapshotDbDirectory()
@@ -980,8 +1045,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanCancelCapture))]
     private async Task CancelCaptureAsync()
     {
+        // Null while a finished capture cleans up: its result is on screen.
+        if (_cts is null) return;
         StatusMessage = "Cancelling…";
-        _cts?.Cancel();
+        _cts.Cancel();
         // Also notify the DLL's cooperative ScanCancel flag so an
         // in-flight snapshotBegin heap walk / decode stops immediately instead
         // of running to completion while the pipe waits for its reply.
@@ -1039,6 +1106,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // 全抓 scope after exclusions); the wide heap walk is the
         // unavoidable cost.
         StartElapsedTimer("Capturing (heap walk + decode)");
+
+        // What a capture that does not finish leaves behind: the DLL's session,
+        // which holds the decoded payload in the game, and a partial DB row.
+        string?        openSession   = null;
+        SnapshotStore? streamStore   = null;
+        long           unfinishedRow = 0;
 
         var sw = Stopwatch.StartNew();
         try
@@ -1115,6 +1188,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 StatusMessage = "snapshotBegin failed.";
                 return;
             }
+            openSession = begin.SnapshotId;
 
             // Stream class payloads in chunks. A Mono snapshotChunk is a pure
             // JSON slice server-side (IL2CPP decodes in it). Server caps at 200.
@@ -1140,13 +1214,16 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // tracks one chunk, not the snapshot size. Diff/pivot/SPC/export
             // lazy-load from disk via EnsureLoadedAsync. AutoSave-OFF (or no
             // store) keeps the in-memory + dirty + manual-💾 path unchanged.
-            bool stream = _store is not null && _settings.AutoSaveSnapshots;
+            // One store for the whole capture: the row id means nothing in the DB
+            // that a settings change can make the active one meanwhile.
+            streamStore = _settings.AutoSaveSnapshots ? _store : null;
+            bool stream = streamStore is not null;
             long streamRowId       = 0;
             long streamPayloadBytes = 0;
             int  streamFieldValues  = 0;
             if (stream)
             {
-                streamRowId = await _store!.BeginStreamingSaveAsync(new SnapshotStreamBeginRequest
+                streamRowId = await streamStore!.BeginStreamingSaveAsync(new SnapshotStreamBeginRequest
                 {
                     Label             = string.IsNullOrWhiteSpace(PendingLabel) ? null : PendingLabel.Trim(),
                     CapturedAtUtc     = begin.CapturedAt,
@@ -1163,8 +1240,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     IncludeUnchanged  = IncludeUnchangedRows,
                     AssemblyFilter    = string.IsNullOrWhiteSpace(ScopeAssembliesText) ? null : ScopeAssembliesText.Trim(),
                 }, ct).ConfigureAwait(true);
+                unfinishedRow = streamRowId;
                 // Fresh gzip/insert accumulators for this capture.
-                _store!.ResetCaptureTelemetry();
+                streamStore.ResetCaptureTelemetry();
             }
 
             // Non-streaming path accumulates here; streaming leaves it empty
@@ -1225,7 +1303,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     var writeSw = Stopwatch.StartNew();
                     var (chunkBytes, chunkFvc) = await Task.Run(async () =>
                     {
-                        long b = await _store!.AppendClassesAsync(streamRowId, capturedClasses, ct).ConfigureAwait(false);
+                        long b = await streamStore!.AppendClassesAsync(streamRowId, capturedClasses, ct).ConfigureAwait(false);
                         int  f = SnapshotEnvelope.CountFieldValues(capturedClasses);
                         return (b, f);
                     }, ct).ConfigureAwait(true);
@@ -1285,23 +1363,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 cursor = chunk.NextCursor;
             }
 
-            // Always release the server-side session even if we errored mid-chunk.
-            try { await _backend.SnapshotEndAsync(begin.SnapshotId, ct).ConfigureAwait(true); }
-            catch { /* best effort */ }
+            if (chunkError) return;   // the error message is already set
 
-            // A chunk error mid-stream leaves a partial on-disk row.
-            // Drop it (the sentinel would otherwise be swept next open, but
-            // delete now so the DB doesn't carry dead rows) and bail out of the
-            // capture; the error message is already set.
-            if (chunkError)
-            {
-                if (stream && streamRowId > 0)
-                {
-                    try { await _store!.DeleteSnapshotAsync(streamRowId, ct).ConfigureAwait(true); }
-                    catch { /* best effort */ }
-                }
-                return;
-            }
+            // Before the local work below, which can take seconds: the session
+            // holds memory in the game.
+            openSession = null;
+            await EndCaptureSessionAsync(begin.SnapshotId).ConfigureAwait(true);
 
             // Refresh the game-memory banner from the LAST chunk
             // (streaming). For a streaming capture the post-decode growth only
@@ -1331,8 +1398,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 // sentinel) and build a metadata-only envelope: classes live on
                 // disk, hydrated on demand by EnsureLoadedAsync. No Intern, no
                 // FieldIndex, no SaveSnapshotAsync — it's already persisted.
-                await _store!.FinishStreamingSaveAsync(streamRowId, streamPayloadBytes, streamFieldValues, ct)
+                await streamStore!.FinishStreamingSaveAsync(streamRowId, streamPayloadBytes, streamFieldValues, ct)
                     .ConfigureAwait(true);
+                unfinishedRow = 0;
                 fieldValueCountForStatus = streamFieldValues;
                 env = new SnapshotEnvelope
                 {
@@ -1377,6 +1445,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     GameSessionId  = begin.GameSessionId,
                     TotalClasses   = begin.TotalClasses,
                     TotalInstances = begin.TotalInstances,
+                    GameModule     = _currentGameModule ?? string.Empty,
                     Classes        = classes,
                 };
                 // Don't build the FieldIndex at capture — it is a dominant
@@ -1461,7 +1530,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // answerable straight from the log. fetch = pipe round-trip + re-expand;
             // write = off-thread gzip + SQLite insert (streaming only).
             string perfSplit = stream
-                ? $" write={capWriteMs}ms [gzip={_store!.LastCaptureGzipMs}ms insert={_store.LastCaptureInsertMs}ms]"
+                ? $" write={capWriteMs}ms [gzip={streamStore!.LastCaptureGzipMs}ms insert={streamStore.LastCaptureInsertMs}ms]"
                 : " (non-stream; written via SaveSnapshot)";
             _logger.Write(Constants.LogCategoryView,
                 $"Snapshot.perf: id={begin.SnapshotId} backend={GuessBackend()} chunks={chunkCount} classes={env.TotalClasses} " +
@@ -1488,7 +1557,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     $"WS {gcBeforeWs:N0} -> {GetWorkingSet():N0} B");
             });
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (OperationCanceledException)
+        {
+            StatusMessage = "Snapshot cancelled.";
+        }
         catch (Exception ex)
         {
             ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
@@ -1498,8 +1570,46 @@ public sealed partial class SnapshotViewModel : ObservableObject
         finally
         {
             StopElapsedTimer();
+            _cts = null;
+            // Still busy: the next capture must find the game's memory released.
+            if (openSession is not null)
+                await EndCaptureSessionAsync(openSession).ConfigureAwait(true);
+            if (unfinishedRow > 0)
+                await DropUnfinishedRowAsync(streamStore!, unfinishedRow).ConfigureAwait(true);
             IsBusy = false;
             _bulkLease?.Dispose(); _bulkLease = null;
+        }
+    }
+
+    // Takes no token: the capture's own one is already cancelled when this
+    // matters most. A paused game answers when it runs again, so the wait is
+    // bounded and the request is not: it stays queued, and the pipe stays in step.
+    private async Task EndCaptureSessionAsync(string snapshotId)
+    {
+        Task end = _backend.SnapshotEndAsync(snapshotId, CancellationToken.None);
+        _ = end.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        try { await end.WaitAsync(EndSessionWait).ConfigureAwait(true); }
+        catch (Exception ex)
+        {
+            // The DLL drops the session itself when the connection is gone.
+            _logger.Write(Constants.LogCategoryView,
+                $"snapshotEnd {snapshotId} failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static readonly TimeSpan EndSessionWait = TimeSpan.FromSeconds(5);
+
+    private async Task DropUnfinishedRowAsync(SnapshotStore store, long rowId)
+    {
+        // Off the UI thread: the row can already hold hundreds of MB, and
+        // Microsoft.Data.Sqlite runs synchronously.
+        try { await Task.Run(() => store.DeleteSnapshotAsync(rowId, CancellationToken.None)).ConfigureAwait(true); }
+        catch (Exception ex)
+        {
+            // The next open sweeps it.
+            _logger.Write(SnapshotStore.LogCategory,
+                $"unfinished row {rowId} not deleted: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -1734,9 +1844,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     // ── Persistence commands ───────────────────────────────────────────
 
     /// <summary>Snapshots present in the in-memory list that have NOT
-    /// been persisted to disk yet. Caller (UI / app-close handler)
-    /// surfaces these to the user before destructive actions like
-    /// closing the app or switching games.</summary>
+    /// been persisted to disk yet, those of an earlier game included.</summary>
     public IReadOnlyList<SnapshotEnvelope> GetUnsavedDirtySnapshots()
     {
         var list = new List<SnapshotEnvelope>();
@@ -1747,19 +1855,32 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
     /// <summary>Persist a single envelope. Idempotent — if already saved
     /// (<see cref="SnapshotEnvelope.PersistedId"/> != null), no-op.
-    /// Triggers prune + vacuum heuristic after success.</summary>
+    /// Triggers prune + vacuum heuristic after success. A snapshot of another
+    /// game goes into that game's DB and leaves the list.</summary>
     [RelayCommand]
     public async Task SaveSnapshotAsync(SnapshotEnvelope env)
     {
         if (env is null) return;
         if (env.PersistedId is not null) return;
-        if (_store is null)
+        string? activeBuildId = _store?.GameBuildId ?? _currentGameBuildId;
+        bool ofAnotherGame = env.GameBuildId.Length > 0 && activeBuildId is not null
+            && !string.Equals(env.GameBuildId, activeBuildId, StringComparison.Ordinal);
+        if (_store is null && !ofAnotherGame)
         {
-            ErrorMessage = "Snapshot DB is not open — connect to a game first.";
+            ErrorMessage = activeBuildId is null
+                ? "Snapshot DB is not open — connect to a game first."
+                : "This game's snapshot DB did not open — choose another folder in Settings.";
             return;
         }
+        SnapshotStore? otherGame = null;
         try
         {
+            if (ofAnotherGame)
+            {
+                otherGame = await OpenStoreAsync(
+                    env.GameBuildId, env.GameModule, CancellationToken.None).ConfigureAwait(true);
+            }
+            SnapshotStore store = otherGame ?? _store!;
             int fieldValueCount = env.ClassesLoaded ? env.FieldValueCount : 0;
             var req = new SnapshotPersistRequest
             {
@@ -1769,8 +1890,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
                                         : env.CapturedAtUtc,
                 GameBuildId       = env.GameBuildId,
                 GameSessionId     = env.GameSessionId,
-                TargetProcess     = _currentGameModule ?? string.Empty,
-                Backend           = _store.GameBuildId == env.GameBuildId ? GuessBackend() : "unknown",
+                TargetProcess     = store.TargetProcess,
+                Backend           = otherGame is null ? GuessBackend() : "unknown",
                 UnityVersion      = null,
                 PointerSize       = null,
                 TotalClasses      = env.TotalClasses,
@@ -1792,7 +1913,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // them on a background thread — otherwise they'd block the UI
             // thread and the elapsed ticker below could never render. The
             // store serialises its own access via an internal gate.
-            var saveTask = Task.Run(() => _store.SaveSnapshotAsync(req));
+            var saveTask = Task.Run(() => store.SaveSnapshotAsync(req));
             bool announced = false;
             while (!saveTask.IsCompleted)
             {
@@ -1809,10 +1930,23 @@ public sealed partial class SnapshotViewModel : ObservableObject
             long id = await saveTask.ConfigureAwait(true);
             if (announced)
                 StatusMessage = $"Saved snapshot {env.ShortLabel} to DB in {saveSw.Elapsed.TotalSeconds:0.0}s (id={id}).";
+            if (!ReferenceEquals(store, _store))
+            {
+                // In a DB that is not the open one, where the id would name
+                // another row.
+                env.IsDirty = false;
+                DropOne(env, "saved");
+                StatusMessage = $"Saved snapshot {env.ShortLabel} to {System.IO.Path.GetFileName(store.DatabasePath)}. "
+                    + "It is listed again when that game is connected.";
+                _logger.Write(SnapshotStore.LogCategory,
+                    $"SaveSnapshotAsync ok id={id} label=\"{env.Label}\" in {store.DatabasePath}");
+                return;
+            }
+            // Together, before anything is awaited: a store switch sorts the list by them.
             env.PersistedId    = id;
-            env.PersistedBytes = await _store.GetTotalPayloadBytesAsync().ConfigureAwait(true)
-                                 - (await SumOtherPersistedBytesAsync(id).ConfigureAwait(true));
             env.IsDirty        = false;
+            env.PersistedBytes = await store.GetTotalPayloadBytesAsync().ConfigureAwait(true)
+                                 - (await SumOtherPersistedBytesAsync(store, id).ConfigureAwait(true));
             StatusMessage = $"Saved snapshot {env.ShortLabel} to DB (id={id}).";
             _logger.Write(SnapshotStore.LogCategory,
                 $"SaveSnapshotAsync ok id={id} label=\"{env.Label}\"");
@@ -1826,16 +1960,22 @@ public sealed partial class SnapshotViewModel : ObservableObject
             _logger.Write(SnapshotStore.LogCategory,
                 $"SaveSnapshotAsync FAILED: {ex.GetType().Name}: {ex.Message}");
         }
+        finally
+        {
+            if (otherGame is not null)
+            {
+                try { await otherGame.DisposeAsync().ConfigureAwait(true); } catch { /* best effort */ }
+            }
+        }
     }
 
     /// <summary>Sum of payload_bytes for every snapshot EXCEPT the given
     /// id — backs out the freshly-saved envelope's own bytes
     /// when computing its PersistedBytes display value.</summary>
-    private async Task<long> SumOtherPersistedBytesAsync(long excludeId)
+    private static async Task<long> SumOtherPersistedBytesAsync(SnapshotStore store, long excludeId)
     {
-        if (_store is null) return 0;
         long total = 0;
-        var list = await _store.ListSnapshotsAsync().ConfigureAwait(true);
+        var list = await store.ListSnapshotsAsync().ConfigureAwait(true);
         foreach (var m in list)
             if (m.Id != excludeId) total += m.PayloadBytes;
         return total;
@@ -2578,6 +2718,10 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     public string   CapturedAtUtc  { get; init; } = string.Empty;
     public string   GameBuildId    { get; init; } = string.Empty;
     public string   GameSessionId  { get; init; } = string.Empty;
+    /// <summary>Main module of the game it was captured from; with
+    /// <see cref="GameBuildId"/> it names the DB the snapshot belongs in. Empty on
+    /// a snapshot that came out of a DB.</summary>
+    public string   GameModule     { get; init; } = string.Empty;
     public int      TotalClasses   { get; init; }
     public int      TotalInstances { get; init; }
     // Settable (not init-only) so Unload() can REPLACE the reference instead of

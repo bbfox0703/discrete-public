@@ -137,6 +137,49 @@ public class SnapshotStoreStreamingTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Prune_NeitherCountsNorRemovesARowStillStreaming()
+    {
+        await using var store = await SnapshotStore.OpenAsync(TempDb("prune"), "build1", "Game.exe", ct: Ct);
+        long streaming = await store.BeginStreamingSaveAsync(MakeBeginRequest("streaming", total: 2), Ct);
+        await store.AppendClassesAsync(streaming, MakeClasses(2), Ct);
+        long saved = await store.BeginStreamingSaveAsync(MakeBeginRequest("saved", total: 2), Ct);
+        long bytes = await store.AppendClassesAsync(saved, MakeClasses(2), Ct);
+        await store.FinishStreamingSaveAsync(saved, bytes, fieldValueCount: 4, Ct);
+        Assert.Equal(bytes, await store.GetTotalPayloadBytesAsync(Ct));
+
+        // Over the budget, but the one finished snapshot there is.
+        await store.PruneAsync(1, minRetain: 1, ct: Ct);
+
+        Assert.Equal(saved, Assert.Single(await store.ListSnapshotsAsync(Ct)).Id);
+        // The streaming one can still finish.
+        await store.FinishStreamingSaveAsync(streaming, bytes, fieldValueCount: 4, Ct);
+        Assert.Equal(2, (await store.ListSnapshotsAsync(Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Prune_PassesOverAnOlderRowStillStreaming()
+    {
+        await using var store = await SnapshotStore.OpenAsync(TempDb("prune2"), "build1", "Game.exe", ct: Ct);
+        async Task<(long Id, long Bytes)> Begin(string label)
+        {
+            // One capture time for all, so the lowest id is the oldest.
+            long id = await store.BeginStreamingSaveAsync(MakeBeginRequest(label, total: 2), Ct);
+            return (id, await store.AppendClassesAsync(id, MakeClasses(2), Ct));
+        }
+        var streaming = await Begin("streaming");
+        var older = await Begin("older");
+        await store.FinishStreamingSaveAsync(older.Id, older.Bytes, fieldValueCount: 4, Ct);
+        var newer = await Begin("newer");
+        await store.FinishStreamingSaveAsync(newer.Id, newer.Bytes, fieldValueCount: 4, Ct);
+
+        await store.PruneAsync(1, minRetain: 1, ct: Ct);
+
+        Assert.Equal(newer.Id, Assert.Single(await store.ListSnapshotsAsync(Ct)).Id);
+        await store.FinishStreamingSaveAsync(streaming.Id, streaming.Bytes, fieldValueCount: 4, Ct);
+        Assert.Contains(await store.ListSnapshotsAsync(Ct), m => m.Id == streaming.Id);
+    }
+
     // ─── helpers ───────────────────────────────────────────────────────
 
     private static IEnumerable<List<SnapshotClassEntry>> Chunk(List<SnapshotClassEntry> src, int size)
@@ -196,4 +239,6 @@ public class SnapshotStoreStreamingTests : IDisposable
             PointerSize = 8, TotalClasses = total, TotalInstances = total * 2,
             InstanceCap = 256, ArrayCap = 64, IncludeUnchanged = false, AssemblyFilter = null,
         };
+
+
 }

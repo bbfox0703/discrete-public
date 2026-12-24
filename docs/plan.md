@@ -8,18 +8,19 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1625**（2026-12-23，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
+| **Current build** | **#1626**（2026-12-24，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
 | **Current phase** | 2026-11-23 稽核已全數結案（118 筆 + 複檢殘留）。狀態看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
 | **Branches** | `dev` |
-| **Tests** | C# 1900、Rust 128（x64）/ 129（x86）、C++ 2368 / 2362、CE Lua 78 + 368、golden 1589 + 33（樣本在 private repo）|
+| **Tests** | C# 1923、Rust 128（x64）/ 129（x86）、C++ 2368 / 2362、CE Lua 78 + 368、golden 1589 + 33（樣本在 private repo）|
 | **Mid-flight** | 無。待實機項目見 control table；姊妹 repo 的對應清單見 [sibling-sync-2026-11-29.md](sibling-sync-2026-11-29.md)。 |
 
-**Last updated**: 2026-12-23
+**Last updated**: 2026-12-24
 
 > ✅ **`dist/` 已用對齊後的版本重建**(2026-08-16,`build.cmd publish` → build **#1417**):`libSkiaSharp` 12.25→**11.63 MB**、`libHarfBuzzSharp` 2.04→**1.82 MB**,即 Avalonia 12.1.0 實際依據的 SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3。使用者已用這份 build 實測 UI。
 
 **待 live-smoke(none blocking)**:
+- 🔁 **換遊戲後的 UI 狀態與 snapshot 保留(2026-12-24,build #1626)** — 單元測試已過,還沒在執行中的遊戲與視窗裡驗。① 用過 Scene Explorer 與 Teleport 後關掉遊戲、連到另一款(或重開同一款):Search 與 Set target 正常,遊戲不關閉。② 改過重力後連到另一款:重力以那一款自己的值為基準。③ 不存檔的 snapshot 在換遊戲後還在清單裡,存檔後會出現在原本那款遊戲的 DB。④ 擷取到一半按 Cancel:狀態是「Snapshot cancelled.」,清單沒有多一筆。⑤ SPC Query 全部用 Any 執行,視窗不卡住。
 - 🧱 **舊版 Mono 的方法編譯與 AOB 結尾(2026-12-23,build #1625)** — 已在測試宿主驗過,還沒在執行中的遊戲驗。Cities in Motion 2(x86,舊版 `mono.dll`):對 interface 方法、以及靜態建構式會失敗的類別的方法取位址,遊戲不關閉,只顯示原因。
 - 🔎 **Open generic 與 IL2CPP static xref(2026-12-23,build #1621 起)** — 已在測試宿主驗過,還沒在執行中的遊戲驗。① Mono 版:對 `Pair<K,V>` 之類的泛型定義按 Find instances / 取 static 位址,遊戲不關閉,只顯示錯誤。② IL2CPP(v27+):剛進主選單就對 static 欄位 Find References,應列出還沒執行過的方法;Kind 改成沒有的那一種時,結果是空的而且沒有錯誤。
 - 🛡️ **Proxy pre-CRT gate(2026-08-27)—— 離線驗證已過、實機正向對照已過,「真的踩到窗口」那一半待補** — ① 離線 rig(`uv run python tools/verify/proxy_precrt_gate.py --all`)在 x64 上已含 negative control:pre-gate binary 五個 probe 全 `0xC0000005`,加 gate 後全乾淨返回,四個 forward 都打到真 DLL。② **實機正向對照已過**:Utawarerumono(IL2CPP / Unity 6000.0.67f1 / metadata v31),裝 build **#1431** 的 **/MT** `version.dll` proxy,整條 pipeline 全通(104 assemblies、`findInstances` 3 筆、`walkInstance` 24 欄位),**無 `[PROXY] WARN`** —— 這正面證明 gate 沒有誤拒也沒有把 null latch 住,是我這批改動自己引入的風險。log:`Logs\63444`。③ **⚠️ 仍待補、而且測試條件要改**:該遊戲 `HKCU\...\AppCompatFlags\Layers` 其實**有** `~ HIGHDPIAWARE`(跟 Octopath 同一個 layer),但 module list 裡**只有 `apphelp.dll`、沒有 `AcGenral.dll`** —— 而 `AcGenral` 才是帶 `NS_DXGICompat` hookset、會去 call 尚未初始化模組的那個。**所以「有 compat layer」不等於 shim hookset 有載入,判準要改成「init log 的 module list 裡有沒有 `AcGenral.dll`」**(`grep -i acgenral <pid>\init\current.log`,我們本來就會印整份 module list,零成本)。要找的是 AcGenral 真的在行程裡的目標。④ **x86 至今只是 by construction**(本機無 32-bit Python,rig 明講未測試),要真的驗需要 32-bit 直譯器,或直接拿 x86 Mono 遊戲實跑。
