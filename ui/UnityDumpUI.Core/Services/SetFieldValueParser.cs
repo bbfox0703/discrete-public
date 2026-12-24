@@ -67,6 +67,13 @@ public static class SetFieldValueParser
                     error = $"'{s}' is not a number";
                     return false;
                 }
+                // JSON has no form for NaN or an infinity. A number too large for the
+                // field becomes one: here for a double, in the game for a Single.
+                if (!double.IsFinite(d) || (info.ByteSize == sizeof(float) && !float.IsFinite((float)d)))
+                {
+                    error = $"'{s}' is not a finite number the field can hold";
+                    return false;
+                }
                 value = SetFieldValueFactory.Float(d);
                 return true;
 

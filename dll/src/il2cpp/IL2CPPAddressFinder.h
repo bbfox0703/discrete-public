@@ -83,11 +83,11 @@ struct ClassRangeStats {
 // the runtime domain. Idempotent; safe to call from any thread. Returns true
 // when the cache holds at least one entry. Internally walks every assembly
 // → image → class enumerated by IL2CPPClassWalker, so it costs one full
-// class enumeration on first call (~tens of ms for typical games).
+// class enumeration on first call (~tens of ms for typical games). A later call
+// adds the assemblies loaded since, at most once per Shared::kImageRecheckMs.
 bool BuildClassRangeCache();
 
-// Discard cached state so the next BuildClassRangeCache pass picks up newly
-// loaded assemblies (e.g. after a `scan` RPC).
+// Discard cached state so the next BuildClassRangeCache enumerates everything again.
 void InvalidateClassRangeCache();
 
 // Give back the instance list that ReverseLookupIndex::Build keeps for a run of

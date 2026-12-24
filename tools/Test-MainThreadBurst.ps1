@@ -63,7 +63,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Open-Pipe {
-    $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'DiscreteBfx', 'InOut')
+    # The plain name can lead to another game, so it serves only when no game has its own pipe.
+    $names = @(if ($env:DISCRETE_PID) { "DiscreteBfx_$env:DISCRETE_PID" } else { Get-ChildItem '\\.\pipe\' | Where-Object Name -like 'DiscreteBfx_*' | ForEach-Object Name })
+    if ($names.Count -gt 1) { throw "Several games answer ($($names -join ', ')). Set `$env:DISCRETE_PID to the process id to test." }
+    $c = New-Object System.IO.Pipes.NamedPipeClientStream('.', $(if ($names) { $names[0] } else { 'DiscreteBfx' }), 'InOut')
     $c.Connect(5000)
     return @{
         client = $c
@@ -96,8 +99,8 @@ function Send-Raw($pipe, $rawJson) {
     return ($line | ConvertFrom-Json)
 }
 
-function Send-Cmd($pipe, $cmd, $args) {
-    $req = @{ id = 1; cmd = $cmd; args = $args } | ConvertTo-Json -Compress -Depth 8
+function Send-Cmd($pipe, $cmd, $body) {
+    $req = @{ id = 1; cmd = $cmd; args = $body } | ConvertTo-Json -Compress -Depth 8
     $pipe.writer.WriteLine($req)
     $line = $pipe.reader.ReadLine()
     if (-not $line) { throw "Empty response from $cmd" }

@@ -90,7 +90,7 @@ def find_vcvars():
     """vcvars64.bat of the newest Visual Studio with the C++ x64 tools."""
     vswhere = pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) /         "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if vswhere.is_file():
-        r = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+        r = subprocess.run([str(vswhere), "-latest", "-prerelease", "-products", "*", "-requires",
                             "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         bat = pathlib.Path(r.stdout.strip()) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"

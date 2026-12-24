@@ -110,6 +110,10 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
     [ObservableProperty] private string _valueFilter = string.Empty;
     partial void OnValueFilterChanged(string value) => RefilterRows();
 
+    /// <summary>The DLL caps a scan at this many instances.</summary>
+    public const int MaxInstanceLimit = 4096;
+
+    /// <summary>How many instances to list, and so to freeze. Read at the next scan.</summary>
     [ObservableProperty] private int     _instanceLimit = 256;
     [ObservableProperty] private bool    _isBusy;
     [ObservableProperty] private string? _errorMessage;
@@ -118,7 +122,24 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(CountLabel))]
     private int _matchCount;
 
-    public string CountLabel => $"{MatchCount} live";
+    /// <summary>The last scan stopped at its limit, so there may be more instances
+    /// than it listed.</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CountLabel))]
+    private bool _limitReached;
+
+    public string CountLabel => LimitReached ? $"{MatchCount}+ (limit reached)" : $"{MatchCount} live";
+
+    private Task<ListFieldValuesResult> ListInstancesAsync(CancellationToken ct) =>
+        _backend.ListFieldValuesAcrossInstancesAsync(
+            TargetAssembly, TargetNamespace, TargetName,
+            FieldOffset, FieldType, Math.Clamp(InstanceLimit, 1, MaxInstanceLimit), ct);
+
+    private void SetMatchCount(ListFieldValuesResult? result)
+    {
+        MatchCount   = result?.Count ?? 0;
+        LimitReached = result?.LimitReached ?? (result is { Limit: > 0 } && result.Count >= result.Limit);
+    }
 
     /// <summary>
     /// View-supplied clipboard write — same pattern as the other VMs (wired
@@ -138,18 +159,14 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
         ErrorMessage = null;
         try
         {
-            ListFieldValuesResult result = await _backend
-                .ListFieldValuesAcrossInstancesAsync(
-                    TargetAssembly, TargetNamespace, TargetName,
-                    FieldOffset, FieldType, InstanceLimit, ct)
-                .ConfigureAwait(true);
+            ListFieldValuesResult result = await ListInstancesAsync(ct).ConfigureAwait(true);
             if (ct.IsCancellationRequested) return;
             if (result.Cancelled || string.Equals(result.Error, "cancelled", StringComparison.Ordinal))
             {
                 ErrorMessage = "Field scan cancelled.";
                 Rows.Clear();
                 FilteredRows.Clear();
-                MatchCount = 0;
+                SetMatchCount(null);
                 return;
             }
             if (!string.IsNullOrEmpty(result.Error))
@@ -157,7 +174,7 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
                 ErrorMessage = result.Error;
                 Rows.Clear();
                 FilteredRows.Clear();
-                MatchCount = 0;
+                SetMatchCount(null);
                 return;
             }
             Rows.Clear();
@@ -171,7 +188,7 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
                         FormatValue(r)));
                 }
             }
-            MatchCount = result.Count;
+            SetMatchCount(result);
             RefilterRows();
             _logger.Write(Constants.LogCategoryView,
                 $"listFieldValuesAcrossInstances {ClassLabel} +0x{FieldOffset:X} {FieldType}: {result.Count} matches");
@@ -228,10 +245,11 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
     }
 
     // ---------- Class-wide Freeze -----------------------------------------
-    // Freeze the field at a constant value across EVERY live instance, on a
-    // timer, re-enumerating periodically so respawned / new instances get frozen
-    // too and freed ones drop off. Rides findInstances (via the existing refresh)
-    // + setInstanceField (the write-side sibling of the read this window does).
+    // Freeze the field at a constant value across the live instances, up to
+    // InstanceLimit, on a timer, re-enumerating periodically so respawned / new
+    // instances get frozen too and freed ones drop off. Rides findInstances (via
+    // the existing refresh) + setInstanceField (the write-side sibling of the read
+    // this window does).
 
     /// <summary>True when the field's type is writable (freeze bar is enabled).</summary>
     public bool CanFreeze => _freezeTypeInfo.Supported;
@@ -321,7 +339,27 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
         _bulkLease = null;
     }
 
+    // The toggle says that values are being written, so it goes off when the loop
+    // ends although nobody stopped it.
     private async Task FreezeLoopAsync(CancellationToken ct)
+    {
+        string reason = "the write loop ended.";
+        try { await WriteFrozenValueAsync(ct).ConfigureAwait(true); }
+        catch (Exception ex)
+        {
+            reason = $"{ex.GetType().Name}: {ex.Message}";
+            _logger.Write(Constants.LogCategoryView, $"field freeze ended: {reason}");
+        }
+        if (ct.IsCancellationRequested) return;
+        _freezeGen++;
+        _freezeCts?.Dispose();
+        _freezeCts  = null;
+        _freezeLoop = null;
+        RevertFrozen();
+        FreezeStatus = $"Freeze stopped: {reason}";
+    }
+
+    private async Task WriteFrozenValueAsync(CancellationToken ct)
     {
         int tick = 0;
         while (!ct.IsCancellationRequested)
@@ -332,7 +370,7 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
                 await ReEnumerateForFreezeAsync(ct).ConfigureAwait(true);
 
             // Re-parse each tick so the user can edit the target value live.
-            if (SetFieldValueParser.TryParse(_freezeTypeInfo, FreezeValueInput, out JsonElement value, out _))
+            if (SetFieldValueParser.TryParse(_freezeTypeInfo, FreezeValueInput, out JsonElement value, out string? err))
             {
                 int ok = 0, total = Rows.Count;
                 foreach (FieldAcrossInstanceRow row in Rows.ToArray())   // snapshot
@@ -351,7 +389,12 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
                     catch { /* a torn / freed instance — dropped on next re-enum */ }
                 }
                 if (!ct.IsCancellationRequested)
-                    FreezeStatus = $"Frozen {ok}/{total} instance(s) at {FreezeValueInput}.";
+                    FreezeStatus = $"Frozen {ok}/{total}{(LimitReached ? "+ (limit reached)" : string.Empty)} "
+                                 + $"instance(s) at {FreezeValueInput}.";
+            }
+            else if (!ct.IsCancellationRequested)
+            {
+                FreezeStatus = $"Not writing: {err}";
             }
 
             try { await Task.Delay(FreezeWriteIntervalMs, ct).ConfigureAwait(true); }
@@ -367,18 +410,14 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
     {
         try
         {
-            ListFieldValuesResult result = await _backend
-                .ListFieldValuesAcrossInstancesAsync(
-                    TargetAssembly, TargetNamespace, TargetName,
-                    FieldOffset, FieldType, InstanceLimit, ct)
-                .ConfigureAwait(true);
+            ListFieldValuesResult result = await ListInstancesAsync(ct).ConfigureAwait(true);
             if (ct.IsCancellationRequested || !string.IsNullOrEmpty(result.Error) || result.Rows is null)
                 return;
             Rows.Clear();
             foreach (ListFieldValueRow r in result.Rows)
                 Rows.Add(new FieldAcrossInstanceRow(
                     r.Instance ?? string.Empty, r.FieldAddress ?? string.Empty, FormatValue(r)));
-            MatchCount = result.Count;
+            SetMatchCount(result);
             RefilterRows();
         }
         catch (OperationCanceledException) { }

@@ -225,7 +225,9 @@ public sealed class SceneEnumerator
             addresses.Add(hex);
         }
 
-        return EnumerateResult.Success(addresses, arrayResult.Count, usedNote);
+        // Count stops at the limit; Length is what the scene holds.
+        int total = (int)Math.Min(arrayResult.Length, (ulong)int.MaxValue);
+        return EnumerateResult.Success(addresses, total, usedNote);
     }
 
     /// <summary>

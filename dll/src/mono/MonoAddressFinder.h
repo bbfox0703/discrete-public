@@ -71,8 +71,14 @@ struct ClassRangeStats {
     std::uintptr_t maxVtable  = 0;
 };
 
+// Build the set of known classes; once built, add the assemblies loaded since, at
+// most once per Shared::kImageRecheckMs.
 bool BuildClassRangeCache();
 void InvalidateClassRangeCache();
+#if defined(DISCRETE_MONO_RESOLVER_TESTING)
+// The next BuildClassRangeCache looks for new assemblies without waiting.
+void ExpireImageRecheckForTests();
+#endif
 
 // Give back the instance list that ReverseLookupIndex::Build keeps for a run of
 // scans. Call it when the run is over; the next Build() walks the heap again.

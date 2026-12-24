@@ -25,6 +25,75 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1634) — Capped lists say so, assemblies loaded later are recognised, the test scripts pick the right game `[LOW-FINDINGS-2026-12-24]`
+
+Fourth and last batch of the review of the whole repository: the 37 findings that were left, all of low severity. One
+(auto-refresh walks the previous instance) was fixed before.
+
+- **What changes (limits are shown):**
+  - Next Scan lists up to Limit rows, for a group scan too (its panel has the Limit box now), and says how many of how
+    many. It stopped at 500 without a word.
+  - Snapshot and SPC group search test every object and list up to 500 game matches and 500 engine matches, with the real
+    totals. They stopped at 500 before the system filter, so engine objects could push out all the game's own.
+  - Field across instances has a Limit box (default 256, up to 4096). A list that stopped there reads `256+ (limit
+    reached)`, and so does the freeze status.
+  - The Scene tab's "in scene" number is the length of the array, not the capped count.
+- **What changes (values that are written):**
+  - A number that is not finite, or too large for a `Single`, is refused in Write value and in the freeze. The first ended
+    the freeze while its toggle stayed on, the second was written as infinity. The freeze now says why it does not write
+    and goes on with the next valid number. When the loop ends for another reason, the toggle goes off and says so.
+  - An emptied number box is refused. Call method and Write value sent the number that was there before.
+- **What changes (other UI):**
+  - Disconnect and a game exit clear the same things, now also Address Lookup, the bookmarks, the related objects and the
+    Value Search results. A scan that still runs at that moment no longer fills the empty tab.
+  - Run Pivot takes the class from the assembly that was picked. When the class is not there, it takes the one that has it
+    and says so.
+  - "Ignore system assemblies" matches whole names. It hid a game's own `SystemManager` or `MonoPlayer`.
+  - The lookups on the Snapshot tab load A and B first. They called a snapshot that was not loaded "not captured".
+  - Run group on the SPC tab follows the snapshot list, a late class list no longer fills the Browser, the save dialogs
+    of the symbol exports and of `il2cpp.h` filter on the right extension, and a closed snapshot database is not locked
+    any more.
+- **What changes (CE):** a dictionary key that is a struct is an Array of byte up to the value; it was a pointer that
+  could reach into the value. `mono_registerSymbolEx` finds methods with parameters on the installed CE.
+- **What changes (DLL):**
+  - Objects of an assembly that the game loads later are recognised. The class list was built once.
+  - `whatIsAt` finds an object at the start of a region whose neighbour cannot be read.
+  - Group scan: each slot can bring 256 fields into an object. One common value in a big array could hide the match of
+    another slot. A refine reads only the width of the field, and names are kept once, which saves memory in a 32-bit
+    game.
+  - A string scan that is cancelled during the index build stops. It resolved every match the slow way first.
+  - Mono: a snapshot leaves out objects that were collected between the walk and the decode, and `callMethod` does not
+    invoke a method whose compile faulted.
+  - IL2CPP: static enum fields of a snapshot are numbers, and `il2cppGetMetadataTypeFields` finds a type by name on
+    metadata v24.0 / v24.1.
+- **What changes (tools):**
+  - The `Test-*.ps1` scripts use the pipe of one game and refuse to choose between several (`DISCRETE_PID` picks one). They
+    used the old shared name, which could be the wrong game. `Test-SetInstanceField.ps1` can send its request.
+  - `Inject-Dll.ps1` leaves the path in the target when the load thread has not ended.
+  - A README.html that could not be made is noticed: the build falls back to README.md, and `publish` fails.
+  - The smoke tools find this checkout by themselves. `comment_only_diff.py` and `comment_impact.py` exit 2 when git
+    fails, and the first one knows raw, verbatim and Rust strings. Preview versions of Visual Studio are found.
+- **Protocol:** [pipe-protocol.md](pipe-protocol.md) was compared with the handlers command by command and corrected. New
+  keys: `limit_reached` in `listFieldValuesAcrossInstances`; `decodeStats.staleInstances` on Mono; `is_enum` and
+  `is_value_type` in the IL2CPP `statics` rows, where any struct now has `fields`; `ok: false` when `snapshotBegin`
+  refuses for memory. The UI still works with an older DLL.
+- **Review:** two looks at these changes gave 13 and 8 findings. All are fixed. The two that mattered: walks that still
+  ran could write old verdicts into the memo of a new class list, and a scan that ran while the game was left filled the
+  tab that had just been cleared.
+- **Tests:** C# 2084 (was 2005), Rust 128 / 129, C++ 2571 / 2564 (was 2503 / 2496), CE Lua 87 (was 78) + 368, golden
+  1617 + 33, all passed. 47 old behaviours were put back in 27 files, and a test failed for each. `ProxySmoke.csproj` compiles; it
+  was not run. Built with a newer SDK it had rewritten two lock files; [its README](../tools/smoke/README.md) now says
+  where to build it.
+- **Sizes:** `DiscreteUI.exe` 60,505,600 bytes (AOT), sha256 `af5fcb826a1724b7…`; `Discrete-IL2CPP.dll` 2,197,504,
+  `f00d255ffea96360…`; `Discrete-Mono.dll` 1,644,032, `9dac46e3da5a90b7…` (x86 1,482,240, `57989a551766dce9…`);
+  `metadata-cli.exe` 729,600, `c04152d6e5650a70…`.
+- **Antivirus:** Bitdefender quarantined two files with the text of `Inject-Dll.ps1` outside the repository: the saved
+  output of a command that printed it, and the editor's backup copy. The script in the repository is intact.
+- **Not verified:** anything with a running game, and the Limit box on screen. `Inject-Dll.ps1` was read again but not run.
+  No test covers the handlers in `ExportAPI.cpp`, nor that both ways to disconnect clear the tabs.
+- **Open:** [pipe-protocol.md](pipe-protocol.md) and [export-formats.md](export-formats.md) say that the class addresses of
+  `dumpIl2cppSymbols` lie inside `GameAssembly.dll`. The handler does not check it, and it needs a look in a game.
+
 ## 2026-12-24 (build 1633) — The Inspector keeps to the class on screen; searches and structure exports see struct members and inherited fields `[TARGET-AND-FIELDS-2026-12-24]`
 
 Third batch of the review of the whole repository: 16 findings.

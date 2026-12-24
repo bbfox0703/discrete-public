@@ -371,7 +371,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     partial void OnSelectedAssemblyChanged(AssemblyItem? value)
     {
-        // Cascade: clear class list and load fresh.
+        // Cascade: clear class list and load fresh. A load still running would fill
+        // the list for an assembly that is no longer selected.
+        _classesCts?.Cancel();
         Classes.Clear();
         FilteredClasses.Clear();
         SelectedClass = null;
@@ -554,6 +556,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         catch (OperationCanceledException) { /* superseded */ }
         catch (Exception ex)
         {
+            if (ct.IsCancellationRequested) return;   // superseded, or its game was left
             ErrorMessage = ex.Message;
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"getClasses({assembly}) failed: {ex.GetType().Name}: {ex.Message}");

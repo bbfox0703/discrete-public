@@ -1,9 +1,9 @@
 -- Resident job dispatcher for the CE-side live-smoke items (G2 / G5 / G3-P3).
 --
 -- Load it ONCE, by hand, in CE:  Table -> Show Cheat Table Lua Script
--- (Ctrl+Alt+L), paste this single line, Execute:
+-- (Ctrl+Alt+L), paste this single line with your checkout's folder for <repo>, Execute:
 --
---     dofile[[D:\Github\discrete\tools\smoke\ce\dispatcher.lua]]
+--     dofile[[<repo>\tools\smoke\ce\dispatcher.lua]]
 --
 -- After that every CE test is driven from OUTSIDE CE by dropping job<N>.lua
 -- into this folder - no further GUI interaction, no writes into CE's install

@@ -4,6 +4,7 @@
 
 #include "../shared/AddressBounds.h"
 #include "../shared/DynamicKlassMemo.h"
+#include "../shared/LateImages.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
@@ -53,12 +54,13 @@ constexpr std::size_t kNotDynamicCap = (sizeof(void*) == 8) ? (1u << 19) : (1u <
 constexpr std::size_t kDynamicCap    = (sizeof(void*) == 8) ? (1u << 17) : (1u << 14);
 constexpr std::size_t kExtentInfoCap = 262144u;
 
-// Immutable once published: a lookup copies the shared_ptr, never the vectors.
+// The vectors are immutable once published: a lookup copies the shared_ptr, never them.
 struct KlassSets {
     OwnMemory::Vector<std::uintptr_t> classSet;   // sorted TypeDef MonoClass*
     OwnMemory::Vector<std::uintptr_t> imageSet;   // sorted loaded MonoImage*
     std::uintptr_t              minKlass = 0;
     std::uintptr_t              maxKlass = 0;
+    mutable AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
 
     bool ContainsClass(std::uintptr_t p) const {
         return p >= minKlass && p <= maxKlass &&
@@ -80,10 +82,9 @@ struct Cache {
     std::uintptr_t maxVtable = 0;
     OwnMemory::Map<std::uintptr_t, ClassExtentInfo> extentInfo;     // klass → static size info
 
-    std::mutex    buildMu;  // one builder at a time; never taken by lookups
+    std::mutex    buildMu;  // one builder at a time; a lookup never waits for it once `sets` exist
     std::uint64_t buildFailTickMs = 0;
-
-    AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
+    Shared::ImageRecheckTimer imageRecheck;
 };
 Cache& cache() {
     static Cache* p = OwnMemory::NewLeaked<Cache>();
@@ -334,7 +335,7 @@ DynamicKlassKind ClassifyDynamicKlass(std::uintptr_t candidate, const KlassSets&
     // The vtable check already rejects nearly every heap word, so a candidate
     // that gets here is worth a probe wherever it lies.
     const KlassSpan anywhere{0u, UINTPTR_MAX};
-    return cache().dynamic.Classify(candidate, anywhere, ProbeEffort::Exact, validate);
+    return sets.dynamic.Classify(candidate, anywhere, ProbeEffort::Exact, validate);
 }
 
 // Distinguish genuine managed arrays from enums (Mono sets an enum's
@@ -847,9 +848,64 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
     }
 }
 
+namespace {
+
+void SealSets(KlassSets& sets) {
+    for (auto* v : {&sets.classSet, &sets.imageSet}) {
+        std::sort(v->begin(), v->end());
+        v->erase(std::unique(v->begin(), v->end()), v->end());
+        v->shrink_to_fit();
+    }
+    sets.minKlass = sets.classSet.front();
+    sets.maxKlass = sets.classSet.back();
+}
+
+// Publishes `next` (null: the next build enumerates everything again) and drops what
+// was derived from the sets before it. A running scan keeps the sets it holds.
+void ReplaceSets(KlassSetsPtr next) {
+    {
+        std::lock_guard<std::mutex> lk(cache().mu);
+        cache().sets = std::move(next);
+        cache().extentInfo.clear();
+        cache().vtableToKlass.clear();
+        cache().minVtable = 0;
+        cache().maxVtable = 0;
+    }
+    ReleaseReverseIndexCache();
+}
+
+// Adds the classes of assemblies that loaded after the sets were built. The images
+// already known are not walked again, and a list that cannot be read changes nothing.
+void TakeInLateImages() {
+    if (!cache().imageRecheck.Due(::GetTickCount64())) return;
+    std::unique_lock<std::mutex> build(cache().buildMu, std::try_to_lock);
+    if (!build.owns_lock()) return;
+    const KlassSetsPtr old = CurrentSets();
+    if (!old) return;
+    ThreadAttachGuard guard(GetRootDomain());   // one attach for all the walks below
+    if (!guard.Attached()) return;
+
+    auto sets = std::allocate_shared<KlassSets>(OwnMemory::Allocator<KlassSets>());
+    if (!Shared::AppendNewImages(EnumerateAssemblies(), old->imageSet,
+                                 [](auto* image) { return EnumerateClasses(image); },
+                                 sets->imageSet, sets->classSet)) {
+        return;
+    }
+    Log::Write(MagicStrings::LogCategoryWalk,
+               "AddrFinder: " + std::to_string(sets->imageSet.size()) +
+               " more images loaded, with " + std::to_string(sets->classSet.size()) + " classes");
+    sets->imageSet.insert(sets->imageSet.end(), old->imageSet.begin(), old->imageSet.end());
+    sets->classSet.insert(sets->classSet.end(), old->classSet.begin(), old->classSet.end());
+    SealSets(*sets);
+    ReplaceSets(std::move(sets));
+}
+
+}  // namespace
+
 bool BuildClassRangeCache() {
     if (CurrentSets()) {
         KlassOffsets();   // retries a calibration that failed earlier
+        TakeInLateImages();
         return true;
     }
 
@@ -862,55 +918,33 @@ bool BuildClassRangeCache() {
         Log::Write(MagicStrings::LogCategoryWalk,
                    "AddrFinder: BuildClassRangeCache: mono not resolved");
     } else {
-        for (const auto& a : EnumerateAssemblies()) {
-            if (a.image == nullptr) continue;
-            sets->imageSet.push_back(reinterpret_cast<std::uintptr_t>(a.image));
-            for (const auto& c : EnumerateClasses(a.image)) {
-                if (c.klass != nullptr) {
-                    sets->classSet.push_back(reinterpret_cast<std::uintptr_t>(c.klass));
-                }
-            }
-        }
+        cache().imageRecheck.Stamp(::GetTickCount64());
+        const OwnMemory::Vector<std::uintptr_t> none;
+        Shared::AppendNewImages(EnumerateAssemblies(), none,
+                                [](auto* image) { return EnumerateClasses(image); },
+                                sets->imageSet, sets->classSet);
     }
     // An empty walk is not published: it means the runtime was not ready.
     if (sets->classSet.empty()) {
         cache().buildFailTickMs = RetryPolicy::NonZeroTick(::GetTickCount64());
         return false;
     }
-    auto seal = [](OwnMemory::Vector<std::uintptr_t>& v) {
-        std::sort(v.begin(), v.end());
-        v.erase(std::unique(v.begin(), v.end()), v.end());
-        v.shrink_to_fit();
-    };
-    seal(sets->classSet);
-    seal(sets->imageSet);
-    sets->minKlass = sets->classSet.front();
-    sets->maxKlass = sets->classSet.back();
+    SealSets(*sets);
 
     Log::Write(MagicStrings::LogCategoryWalk,
                "AddrFinder: cached " + std::to_string(sets->classSet.size()) +
                " MonoClass* across " + std::to_string(sets->imageSet.size()) +
                " images (root domain, lazy vtable)");
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        cache().sets = std::move(sets);
-    }
+    ReplaceSets(std::move(sets));
     KlassOffsets();
     return true;
 }
 
-void InvalidateClassRangeCache() {
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        cache().sets.reset();
-        cache().extentInfo.clear();
-        cache().vtableToKlass.clear();
-        cache().minVtable = 0;
-        cache().maxVtable = 0;
-    }
-    cache().dynamic.Clear();
-    ReleaseReverseIndexCache();
-}
+void InvalidateClassRangeCache() { ReplaceSets(nullptr); }
+
+#if defined(DISCRETE_MONO_RESOLVER_TESTING)
+void ExpireImageRecheckForTests() { cache().imageRecheck.Expire(); }
+#endif
 
 ClassRangeStats GetClassRangeStats() {
     std::lock_guard<std::mutex> lk(cache().mu);
@@ -1036,20 +1070,14 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         return out;
     }
 
-    // Bulk-read the entire backward range in 4KB chunks: one SafeReadBytes per
+    // Bulk-read the entire backward range page by page: one SafeReadBytes per
     // pointer-sized step would cost a VirtualQuery each. Pages that AV are
     // zero-filled, so the inner loop sees "no candidate" there.
     OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
-    {
-        constexpr std::size_t kPageBytes = 4096;
-        std::size_t off = 0;
-        while (off < bulkBytes) {
-            std::size_t chunk = std::min<std::size_t>(kPageBytes, bulkBytes - off);
-            Memory::SafeReadBytes(reinterpret_cast<void*>(rangeStart + off),
-                                   bulkBuf.data() + off, chunk);
-            off += chunk;
-        }
-    }
+    AddressBounds::ReadRangeByPage(rangeStart, bulkBuf.data(), bulkBytes,
+        [](std::uintptr_t from, void* dst, std::size_t n) {
+            return Memory::SafeReadBytes(reinterpret_cast<const void*>(from), dst, n);
+        });
 
     for (std::size_t i = 0; i < maxSteps; ++i) {
         std::uintptr_t p = start - i * kStride;

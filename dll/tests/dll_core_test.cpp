@@ -17,8 +17,10 @@
 #include "AobPattern.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
+#include "GroupCandidates.h"
 #include "GroupProbeRule.h"
 #include "GroupScanSession.h"
+#include "LateImages.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "ManagedLayout.h"
@@ -2836,6 +2838,9 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
         CHECK(!IsLiveIl2CppInstanceHeader(0, klassA));
         CHECK(!IsLiveIl2CppInstanceHeader(0, 0));
     }
+    CHECK(DecodedTypeName("Game.State", true, "System.Byte") == "System.Byte");
+    CHECK(DecodedTypeName("Game.State", true, "") == "Game.State");
+    CHECK(DecodedTypeName("Game.Stats", false, "System.Int32") == "Game.Stats");
 
     // 3. Idempotent streaming cursor tracking
     {
@@ -3628,6 +3633,187 @@ static void Test_ReuseCache() {
     CHECK(!cache.TryCopy(out, 5000, 1000));
 }
 
+static bool GuardedRead(std::uintptr_t from, void* dst, std::size_t n) {
+    return Discrete::Memory::SafeReadBytes(reinterpret_cast<const void*>(from), dst, n);
+}
+
+// Three pages of address space of which the one in the middle can be read.
+struct LoneReadablePage {
+    static constexpr std::size_t kPage = 4096u;
+    std::uint8_t* base = static_cast<std::uint8_t*>(
+        ::VirtualAlloc(nullptr, 3 * kPage, MEM_RESERVE, PAGE_NOACCESS));
+    std::uint8_t* page = base == nullptr ? nullptr : static_cast<std::uint8_t*>(
+        ::VirtualAlloc(base + kPage, kPage, MEM_COMMIT, PAGE_READWRITE));
+
+    LoneReadablePage() = default;
+    LoneReadablePage(const LoneReadablePage&) = delete;
+    LoneReadablePage& operator=(const LoneReadablePage&) = delete;
+    ~LoneReadablePage() { if (base != nullptr) ::VirtualFree(base, 0, MEM_RELEASE); }
+};
+
+// A range that starts inside an unreadable page still gives what the next page holds.
+static void Test_ReadRangeByPage() {
+    const LoneReadablePage mem;
+    CHECK(mem.page != nullptr);
+    if (mem.page == nullptr) return;
+    std::memset(mem.page, 0xAB, mem.kPage);
+
+    constexpr std::size_t kStart = 0x18u;
+    std::vector<std::uint8_t> got(2 * mem.kPage, 0x11);
+    Discrete::AddressBounds::ReadRangeByPage(reinterpret_cast<std::uintptr_t>(mem.base) + kStart,
+                                             got.data(), got.size(), GuardedRead);
+    std::size_t wrong = 0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        const std::size_t at = kStart + i;
+        const bool readable = at >= mem.kPage && at < 2 * mem.kPage;
+        if (got[i] != (readable ? 0xAB : 0x11)) ++wrong;
+    }
+    CHECK(wrong == 0u);
+}
+
+// The assemblies that load after the class sets were built.
+static void Test_LateImages() {
+    using Discrete::Shared::kImageRecheckMs;
+    Discrete::Shared::ImageRecheckTimer timer;
+    CHECK(timer.Due(1000));
+    CHECK(!timer.Due(1000));                          // one caller per interval
+    CHECK(!timer.Due(1000 + kImageRecheckMs - 1));
+    CHECK(timer.Due(1000 + kImageRecheckMs));
+    timer.Stamp(90000);
+    CHECK(!timer.Due(90000 + kImageRecheckMs - 1));
+    timer.Expire();
+    CHECK(timer.Due(90001));
+
+    struct Image { int id; };
+    struct Assembly { const Image* image; };
+    struct Class { const Image* klass; };             // any address will do for a class
+    using Words = Discrete::OwnMemory::Vector<std::uintptr_t>;
+    static const Image kImages[4] = {{0}, {1}, {2}, {3}};
+    const auto word = [](const Image& i) { return reinterpret_cast<std::uintptr_t>(&i); };
+    const Words known{word(kImages[0]), word(kImages[1])};
+    std::vector<const Image*> walked;
+    const auto classesOf = [&](const Image* image) {
+        walked.push_back(image);
+        return std::vector<Class>{{image}, {nullptr}};
+    };
+
+    Words images, classes;
+    const std::vector<Assembly> same{{&kImages[1]}, {nullptr}, {&kImages[0]}};
+    CHECK(!Discrete::Shared::AppendNewImages(same, known, classesOf, images, classes));
+    CHECK(walked.empty() && images.empty() && classes.empty());
+
+    const std::vector<Assembly> grown{{&kImages[0]}, {&kImages[3]}, {&kImages[1]}, {&kImages[2]}};
+    CHECK(Discrete::Shared::AppendNewImages(grown, known, classesOf, images, classes));
+    CHECK((walked == std::vector<const Image*>{&kImages[3], &kImages[2]}));
+    CHECK((images == Words{word(kImages[3]), word(kImages[2])}));
+    CHECK(classes == images);
+}
+
+// An address the collector gave to an object of another class is not decoded.
+static void Test_MonoInstanceCheck() {
+    alignas(8) std::uintptr_t enemy[2] = {}, bullet[2] = {};    // two classes
+    std::uintptr_t enemyVtable[3]  = {reinterpret_cast<std::uintptr_t>(enemy)};
+    std::uintptr_t bulletVtable[3] = {reinterpret_cast<std::uintptr_t>(bullet)};
+    const auto vtableAt = reinterpret_cast<std::uintptr_t>(enemyVtable);
+    const std::uintptr_t live[2]   = {vtableAt};
+    const std::uintptr_t reused[2] = {reinterpret_cast<std::uintptr_t>(bulletVtable)};
+    const std::uintptr_t freed[2]  = {};
+    const std::uintptr_t noVtable[2] = {reinterpret_cast<std::uintptr_t>(enemy)};
+
+    int vtableReads = 0;
+    const auto read = [&](std::uintptr_t from, void* dst, std::size_t n) {
+        if (from == vtableAt) ++vtableReads;
+        return GuardedRead(from, dst, n);
+    };
+    Discrete::Mono::MonoInstanceCheck check(reinterpret_cast<std::uintptr_t>(enemy));
+    const auto isLive = [&](const std::uintptr_t* object) {
+        return check.IsLive(reinterpret_cast<std::uintptr_t>(object), read);
+    };
+    CHECK(!isLive(freed));
+    CHECK(!isLive(reused));
+    CHECK(isLive(live));
+    CHECK(!isLive(freed) && !isLive(reused) && !isLive(noVtable));
+    CHECK(!check.IsLive(0x10, read));                 // unreadable
+    CHECK(isLive(live));
+    CHECK(vtableReads == 1);
+}
+
+static void Test_GroupCandidates() {
+    using namespace Discrete::GroupScan;
+    using Discrete::Memory::ValueDataType;
+    NamePool names;
+    CHECK(names.Intern("Game") == names.Intern(std::string("Game")));
+    CHECK(names.Intern("Game") != names.Intern("game"));
+    CHECK(names.Size() == 2u);
+    // A 32-bit game has no room for names in every hit.
+    static_assert(std::is_trivially_copyable_v<GroupScanHit>);
+
+    Discrete::OwnMemory::Vector<GroupScanHit> hits;
+    const auto add = [&](std::uintptr_t instance, std::int64_t offset, int slot) {
+        GroupScanHit h;
+        h.instance    = instance;
+        h.addr        = instance + static_cast<std::uintptr_t>(offset);
+        h.fieldOffset = offset;
+        h.asmName     = names.Intern("Assembly-CSharp");
+        h.ns          = names.Intern("Game");
+        h.className   = names.Intern("Bag");
+        h.field       = names.Intern("[" + std::to_string(offset) + "]");
+        h.fieldType   = names.Intern("System.Int32");
+        h.fieldKind   = names.Intern("array-element");
+        h.slotIdx     = slot;
+        hits.push_back(h);
+    };
+    constexpr std::uintptr_t kBag = 0x10000, kTwice = 0x20000, kHalf = 0x30000, kOneField = 0x40000;
+    constexpr std::size_t kLeafCap = 4;               // of one slot in one object
+    for (int i = 9; i >= 0; --i) add(kTwice, 0x20 + 4 * i, 0);
+    // The first value fills an array; the second is there once.
+    for (int i = 0; i < 100; ++i) add(kBag, 0x100 + 4 * i, 0);
+    add(kHalf, 0x20, 0);
+    add(kOneField, 0x20, 0);
+    add(kBag, 0x18, 1);
+    add(kOneField, 0x20, 1);
+    // The same value in both slots: the fields the first slot brought in cost nothing.
+    for (int i = 9; i >= 0; --i) add(kTwice, 0x20 + 4 * i, 1);
+
+    std::size_t cut = 0;
+    const auto cands = BuildGroupCandidates(hits, 2, 100, kLeafCap, &cut);
+    CHECK(cut == 2u);
+    CHECK(cands.size() == 2u);
+    if (cands.size() == 2u) {
+        const Candidate& bag = cands[0];
+        CHECK(bag.instAddr == kBag && bag.asmName == "Assembly-CSharp" && bag.ns == "Game" && bag.className == "Bag");
+        CHECK(bag.leaves.size() == 5u && bag.slotLeaves[0].size() == 4u);
+        CHECK(bag.slotLeaves[1].size() == 1u);
+        const Leaf& rare = bag.leaves.back();
+        CHECK(rare.fieldOffset == 0x18 && rare.field == "[24]" && rare.fieldType == "System.Int32");
+        CHECK(cands[1].instAddr == kTwice && cands[1].leaves.size() == 2u * kLeafCap);
+        CHECK(cands[1].slotLeaves[0].size() == 4u && cands[1].slotLeaves[1].size() == 8u);
+    }
+    const auto capped = BuildGroupCandidates(hits, 2, 1, kLeafCap);
+    CHECK(capped.size() == 1u && capped.front().instAddr == kBag);
+
+    // The cap is each slot's own: a second slot takes nothing from the first.
+    const auto all = BuildGroupCandidates(hits, 2, 100, 100, &cut);
+    CHECK(cut == 0u && all.size() == 2u && all.front().slotLeaves[0].size() == 100u);
+
+    // The last field before a page that cannot be read.
+    const LoneReadablePage mem;
+    CHECK(mem.page != nullptr);
+    if (mem.page == nullptr) return;
+    const std::int32_t seven = 7;
+    std::memcpy(mem.page + mem.kPage - sizeof(seven), &seven, sizeof(seven));
+    Leaf last;
+    last.addr  = reinterpret_cast<std::uintptr_t>(mem.page) + mem.kPage - sizeof(seven);
+    last.width = ValueDataType::Int32;
+    std::uint8_t value[8];
+    std::memset(value, 0xFF, sizeof(value));
+    CHECK(ReadLeafValue(last, value));
+    const std::uint8_t expected[8] = {7};
+    CHECK(std::memcmp(value, expected, sizeof(value)) == 0);
+    last.width = ValueDataType::Int64;
+    CHECK(!ReadLeafValue(last, value));
+}
+
 static void Test_AddDistinct() {
     std::vector<std::string> names;
     for (const char* n : {"Assembly-CSharp", "", "UI", "Assembly-CSharp", "assembly-csharp", "UI"})
@@ -3785,6 +3971,10 @@ int main(int argc, char** argv) {
     Test_RefreshingNameMap();
     Test_ReuseCache();
     Test_AddDistinct();
+    Test_ReadRangeByPage();
+    Test_LateImages();
+    Test_MonoInstanceCheck();
+    Test_GroupCandidates();
     RunIl2CppRuntimeSampleTests(g_checks, g_failures);
     RunPipeServerTests();
     RunMonoCompileTests(g_checks, g_failures);

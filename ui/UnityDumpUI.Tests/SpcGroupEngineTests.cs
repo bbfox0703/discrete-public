@@ -190,4 +190,24 @@ public class SpcGroupEngineTests
             Slots = new[] { Slot(SpcPredicate.Exact(1)) },
         }));
     }
+
+    [Fact]
+    public void Cap_EngineMatchesTakeNoPlaceOfAGameMatch_AndEveryMatchIsCounted()
+    {
+        static SnapshotClassEntry Many(string fqn, int firstAddress, int count)
+            => MakeClass(fqn, Enumerable.Range(firstAddress, count)
+                .Select(i => Inst($"0x{i:X}", IntF("a", 1), IntF("b", 2))).ToArray());
+
+        var snap = MakeEnv("s1", Many("UnityEngine.Thing", 0x100, 5), Many("Game.Stats", 0x200, 3));
+        var r = SpcGroupEngine.Run(new SpcGroupQuery
+        {
+            Snapshots  = new[] { snap },
+            Slots      = new[] { Slot(SpcPredicate.Exact(1)), Slot(SpcPredicate.Exact(2)) },
+            MaxResults = 2,
+        });
+        Assert.Equal((3, 5, 8), (r.GameMatches, r.SystemMatches, r.TotalMatches));
+        Assert.Equal(2, r.Count(c => c.Class == "Stats"));
+        Assert.Equal(2, r.Count(c => c.Class == "Thing"));
+        Assert.Contains("2 of 3 game matches and 2 of 5 system matches", r.TruncationNote);
+    }
 }

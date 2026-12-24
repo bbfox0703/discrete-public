@@ -29,6 +29,7 @@ add_executable(discrete_dll_test
     runtime_core_test.h
     ${CMAKE_SOURCE_DIR}/dll/src/shared/AobPatternRs.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/BackendDetector.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/shared/GroupMatchRs.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/GroupScanSession.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Logger.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/MainThreadDispatcher.cpp
@@ -40,6 +41,7 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoExceptionText.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoGenericGuard.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoMethodCompiler.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoMethodInvoker.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoResolver.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoTypeParser.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPAddressFinder.cpp

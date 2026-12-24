@@ -15,6 +15,7 @@
 #include "ModuleHelper.h"
 #include "ModuleLifecycle.h"
 #include "OwnMemory.h"
+#include "GroupCandidates.h"
 #include "GroupMatch.h"
 #include "ValueRefine.h"
 #include "GroupProbeRule.h"
@@ -37,6 +38,7 @@
 #  include "../mono/MonoMethodInvoker.h"
 #  include "../mono/MonoResolver.h"
 #  include "../mono/MonoThreadAttach.h"
+#  include "../mono/MonoVtableFilter.h"
 #elif defined(DISCRETE_BACKEND_IL2CPP)
 #  include "../il2cpp/IL2CPPAddressFinder.h"
 #  include "../il2cpp/IL2CPPClassReferenceDiagnostic.h"
@@ -1132,9 +1134,22 @@ private:
                     std::uintptr_t fa = reinterpret_cast<std::uintptr_t>(staticBase)
                                         + static_cast<std::uintptr_t>(f.offset);
                     srow["address"] = formatHex_(fa);
-                    json d = decodeField_(f.typeName, fa);
+                    if (f.isEnum)      srow["is_enum"]       = true;
+                    if (f.isValueType) srow["is_value_type"] = true;
+                    json d = decodeField_(Discrete::ExportHelpers::DecodedTypeName(
+                                              f.typeName, f.isEnum, f.underlyingTypeName), fa);
                     for (auto kv = d.begin(); kv != d.end(); ++kv) {
                         srow[kv.key()] = kv.value();
+                    }
+                    if (valueStructFields_ &&
+                        ShouldExpandValueStruct(f.isValueType, f.isEnum,
+                            f.valueTypeClass, f.typeName, srow)) {
+                        json sub = CaptureIl2cppStructFields(decodeField_,
+                            f.valueTypeClass, fa, kStructMaxDepth, structMemberCap_);
+                        if (sub.contains("fields")) {
+                            srow.erase("ptr");
+                            srow["fields"] = std::move(sub["fields"]);
+                        }
                     }
                 }
             }
@@ -1755,27 +1770,9 @@ json EmitCandidateRow(const ValueScan::Candidate& c,
 }
 
 // ============================================================
-// Group scan (multiple-values) shared helpers — backend-agnostic.
-//
-// A single resolved group hit: one (instance, field) that the slot-`slotIdx`
-// scan matched. The backend-specific beginGroupScan produces a flat vector of
-// these (one shared ReverseLookupIndex, ScanForValue per slot); the helpers
-// below group them into per-instance candidates and run the SDR.
+// Group scan (multiple-values) shared helpers — backend-agnostic. The step from
+// raw hits to candidates is in GroupCandidates.h.
 // ============================================================
-struct GroupScanHit {
-    std::uintptr_t        instance    = 0;
-    std::uintptr_t        addr        = 0;
-    std::int64_t          fieldOffset = 0;
-    Memory::ValueDataType width       = Memory::ValueDataType::Int32;  // the field's own width
-    std::string           asmName;
-    std::string           ns;
-    std::string           className;
-    std::string           field;
-    std::string           fieldType;
-    std::string           fieldKind;
-    std::uint8_t          value[8]    = {};
-    int                   slotIdx     = 0;
-};
 
 // Expand a group slot's wire dataType into the concrete widths to scan. A
 // concrete type scans just that width; the aggregate sentinels scan the whole
@@ -1792,71 +1789,6 @@ std::vector<Memory::ValueDataType> GroupSlotScanWidths(const std::string& dtStr)
     Memory::ValueDataType dt{};
     if (ParseValueDataType(dtStr, dt)) return { dt };
     return {};  // unknown dataType
-}
-
-// Group hits by instance, dedup leaves by address (one leaf per field — the SDR
-// distinctness key), build each slot's convergence list, and keep only instances
-// where a System of Distinct Representatives exists across all slots. Result is
-// sorted by instance address for a deterministic view.
-std::vector<Discrete::GroupScan::Candidate> BuildGroupCandidates(
-        const Discrete::OwnMemory::Vector<GroupScanHit>& hits, int nSlots,
-        std::size_t retainCap, std::size_t perInstanceLeafCap) {
-    namespace GS = Discrete::GroupScan;
-    struct Accum {
-        GS::Candidate cand;
-        std::unordered_map<std::uintptr_t, int> leafByAddr;  // addr -> index into cand.leaves
-    };
-    std::unordered_map<std::uintptr_t, Accum> byInst;
-    byInst.reserve(hits.size());
-    for (const auto& h : hits) {
-        Accum& a = byInst[h.instance];
-        if (a.cand.instAddr == 0) {
-            a.cand.instAddr  = h.instance;
-            a.cand.asmName   = h.asmName;
-            a.cand.ns        = h.ns;
-            a.cand.className = h.className;
-            a.cand.slotLeaves.assign(static_cast<std::size_t>(nSlots), {});
-        }
-        int leafIdx;
-        auto it = a.leafByAddr.find(h.addr);
-        if (it == a.leafByAddr.end()) {
-            if (a.cand.leaves.size() >= perInstanceLeafCap) continue;  // bound a single object's leaves
-            GS::Leaf lf;
-            lf.addr        = h.addr;
-            lf.fieldOffset = h.fieldOffset;
-            lf.width       = h.width;
-            lf.field       = h.field;
-            lf.fieldType   = h.fieldType;
-            lf.fieldKind   = h.fieldKind;
-            std::memcpy(lf.prevValue, h.value, 8);
-            leafIdx = static_cast<int>(a.cand.leaves.size());
-            a.cand.leaves.push_back(std::move(lf));
-            a.leafByAddr.emplace(h.addr, leafIdx);
-        } else {
-            leafIdx = it->second;
-        }
-        auto& sl = a.cand.slotLeaves[static_cast<std::size_t>(h.slotIdx)];
-        if (std::find(sl.begin(), sl.end(), leafIdx) == sl.end())
-            sl.push_back(leafIdx);
-    }
-
-    std::vector<GS::Candidate> out;
-    for (auto& kv : byInst) {
-        GS::Candidate& c = kv.second.cand;
-        std::vector<Discrete::GroupMatch::SlotMatches> sm(static_cast<std::size_t>(nSlots));
-        bool ok = true;
-        for (int s = 0; s < nSlots; ++s) {
-            sm[static_cast<std::size_t>(s)].leafIdx = c.slotLeaves[static_cast<std::size_t>(s)];
-            if (sm[static_cast<std::size_t>(s)].leafIdx.empty()) { ok = false; break; }
-        }
-        if (!ok) continue;
-        if (!Discrete::GroupMatch::HasDistinctAssignment(sm, static_cast<int>(c.leaves.size()))) continue;
-        out.push_back(std::move(c));
-    }
-    std::sort(out.begin(), out.end(),
-              [](const GS::Candidate& a, const GS::Candidate& b) { return a.instAddr < b.instAddr; });
-    if (out.size() > retainCap) out.resize(retainCap);
-    return out;
 }
 
 // Serialize one group candidate. Each slot reports its matched-offset set, a
@@ -2131,8 +2063,8 @@ void RegisterCoreHandlers() {
         return j;
     });
     // `scan` re-runs backend detection and returns the same shape as handshake. It
-    // also drops the address-finder class-pointer cache so newly-loaded assemblies
-    // get picked up by the next whatIsAt call.
+    // also drops the address-finder class-pointer cache, so the next whatIsAt call
+    // enumerates every class again.
     PipeServer::RegisterHandler(MagicStrings::CmdScan, [](const json&) -> json {
 #if defined(DISCRETE_BACKEND_MONO)
         Mono::InvalidateClassRangeCache();
@@ -2378,12 +2310,12 @@ void RegisterCoreHandlers() {
             for (std::size_t reader = 0; reader < cands.size(); ++reader) {
                 GroupScan::Candidate& c = cands[reader];
                 const std::size_t nLeaves = c.leaves.size();
-                // Re-read each leaf once (8 bytes; only the low N per slot dt used).
+                // Re-read each leaf once.
                 OwnMemory::Vector<std::array<std::uint8_t, 8>> cur(nLeaves);
                 std::vector<char> readOk(nLeaves, 0);
                 for (std::size_t li = 0; li < nLeaves; ++li) {
                     std::uint8_t buf[8] = {};
-                    if (Memory::SafeReadBytes(reinterpret_cast<void*>(c.leaves[li].addr), buf, 8)) {
+                    if (GroupScan::ReadLeafValue(c.leaves[li], buf)) {
                         std::memcpy(cur[li].data(), buf, 8);
                         readOk[li] = 1;
                     }
@@ -4069,6 +4001,7 @@ void RegisterCoreHandlers() {
             memBefore.privateUsage >= QueryX86PrivateUsageRefuseThreshold()) {
             const double gb = memBefore.privateUsage / (1024.0 * 1024.0 * 1024.0);
             return json{
+                {"ok", false},
                 {"error",
                  "Game process at " + std::to_string(static_cast<int>(gb * 100) / 100.0).substr(0, 4)
                  + " GB private memory — refusing snapshot to avoid OOM crash on this 32-bit Mono target. "
@@ -4355,6 +4288,7 @@ void RegisterCoreHandlers() {
         session->classes.reserve(session->plan.size());
         std::size_t decodedClasses = 0;
         std::size_t decodedInstances = 0;
+        std::size_t staleInstances = 0;
         std::size_t decodedArrays = 0;
         std::size_t skippedOpenGenericArrays = 0;
         std::size_t classInfoCacheHits = 0;
@@ -4639,6 +4573,10 @@ void RegisterCoreHandlers() {
                 // Instance walk with array element capture — uses cached
                 // chainInfo + fieldDescs, no Mono calls inside the loop.
                 Snapshot::ClassPayload instArr = Snapshot::ClassPayload::array();
+                Mono::MonoInstanceCheck instanceCheck(reinterpret_cast<std::uintptr_t>(k));
+                const auto readHeader = [](std::uintptr_t from, void* dst, std::size_t n) {
+                    return Memory::SafeReadBytesSeq(reinterpret_cast<const void*>(from), dst, n);
+                };
                 for (std::uintptr_t instAddr : item.instances) {
                     if (ScanCancel::IsCancelRequested()) break;
                     // Total-instance budget + process-memory watchdog —
@@ -4650,6 +4588,12 @@ void RegisterCoreHandlers() {
                         checkMemBudgetMono();
                     }
                     if (memBudgetHitMono || countBudgetHitMono) break;
+
+                    // The game runs on between the heap walk and this decode.
+                    if (!instanceCheck.IsLive(instAddr, readHeader)) {
+                        ++staleInstances;
+                        continue;
+                    }
 
                     // Value-only entries aligned to schema order (no per-field
                     // name/type/offset/from — the UI re-expands from schema).
@@ -4786,6 +4730,7 @@ void RegisterCoreHandlers() {
         json decodeStats = {
             {"decodedClasses",           decodedClasses},
             {"decodedInstances",         decodedInstances},
+            {"staleInstances",           staleInstances},
             {"decodedArrays",            decodedArrays},
             {"skippedOpenGenericArrays", skippedOpenGenericArrays},
             {"classInfoCacheHits",       classInfoCacheHits},
@@ -4810,6 +4755,7 @@ void RegisterCoreHandlers() {
             " instances=" + std::to_string(totalInst) +
             " decoded=" + std::to_string(decodedClasses) +
             " decodedInst=" + std::to_string(decodedInstances) +
+            " stale=" + std::to_string(staleInstances) +
             " arrays=" + std::to_string(decodedArrays) +
             " elemSets=" + std::to_string(decodedElementSets) +
             (elementBudgetHit ? " elemBudgetHit=1" : "") +
@@ -5528,6 +5474,7 @@ void RegisterCoreHandlers() {
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
+        const bool limitReached = matches.size() >= limit;   // the filter below takes matches out again
         (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, {}, {});
 
         json rows = json::array();
@@ -5552,6 +5499,7 @@ void RegisterCoreHandlers() {
             {"vtable",      formatHex(reinterpret_cast<std::uintptr_t>(vtable))},
             {"count",       rows.size()},
             {"limit",       limit},
+            {"limit_reached", limitReached},
             {"fieldOffset", fieldOffset},
             {"fieldType",   fieldType},
             {"rows",        std::move(rows)},
@@ -5647,6 +5595,7 @@ void RegisterCoreHandlers() {
             Mono::ReverseLookupIndex strIndex;
             bool strIndexOk = candidates.size() >= kRevIndexMinCandidates && strIndex.Build();
             for (const auto& c : candidates) {
+                if (ScanCancel::IsCancelRequested()) break;
                 std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(c.addr);
                 Mono::AddressLookup lookup = strIndexOk
                     ? strIndex.Lookup(addr, maxBackwardScan)
@@ -5923,6 +5872,7 @@ void RegisterCoreHandlers() {
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
         for (const auto& c : candidates) {
+            if (ScanCancel::IsCancelRequested()) break;
             if (rows.size() >= emitLimit) break;
             std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(c.addr);
             Mono::AddressLookup lookup = revIndexOk
@@ -6249,7 +6199,7 @@ void RegisterCoreHandlers() {
             static_cast<std::size_t>(args.value("rawCap", hardCap)), hardCap, hardCap);
         const std::size_t emitLimit = Discrete::ExportHelpers::ClampRpcLimit(
             args.value("limit", std::int64_t{200}), 200u, 50000u);
-        const std::size_t perInstanceLeafCap = 256;
+        const std::size_t perSlotLeafCap = 256;   // of one object
 
         // Raw scan every task (pure SafeReadBytes; no mono_* APIs).
         std::vector<OwnMemory::Vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
@@ -6274,7 +6224,8 @@ void RegisterCoreHandlers() {
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
         // Resolve each raw hit to (instance, field), tag with its slot.
-        OwnMemory::Vector<GroupScanHit> hits;
+        GroupScan::NamePool names;
+        OwnMemory::Vector<GroupScan::GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
@@ -6295,27 +6246,31 @@ void RegisterCoreHandlers() {
                     droppedOtherType++;
                     continue;
                 }
-                GroupScanHit h;
+                GroupScan::GroupScanHit h;
                 h.instance    = lookup.instance;
                 h.addr        = addr;
                 h.fieldOffset = static_cast<std::int64_t>(lookup.fieldOffset);
                 h.width       = leafWidth;
-                h.asmName     = lookup.assembly;
-                h.ns          = lookup.ns;
-                h.className   = lookup.className;
-                h.field       = lookup.field.name;
-                h.fieldType   = lookup.field.typeName;
-                h.fieldKind   = lookup.field.kind;
+                h.asmName     = names.Intern(std::move(lookup.assembly));
+                h.ns          = names.Intern(std::move(lookup.ns));
+                h.className   = names.Intern(std::move(lookup.className));
+                h.field       = names.Intern(std::move(lookup.field.name));
+                h.fieldType   = names.Intern(std::move(lookup.field.typeName));
+                h.fieldKind   = names.Intern(std::move(lookup.field.kind));
                 std::memcpy(h.value, cc.value, vSize);
                 h.slotIdx     = taskSlot;
-                hits.push_back(std::move(h));
+                hits.push_back(h);
             }
+            // The raw lists of all tasks and the hits do not fit a 32-bit game together.
+            OwnMemory::Vector<Memory::ValueScanCandidate>().swap(rawPerTask[t]);
         }
 
         if (ScanCancel::IsCancelRequested())
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
 
-        auto cands = BuildGroupCandidates(hits, static_cast<int>(slotSpecs.size()), retainCap, perInstanceLeafCap);
+        std::size_t objectsCut = 0;
+        auto cands = GroupScan::BuildGroupCandidates(hits, static_cast<int>(slotSpecs.size()), retainCap,
+                                                     perSlotLeafCap, &objectsCut);
         std::size_t totalCands = cands.size();
         std::uint64_t sessionId = GroupScan::SessionManager::Instance().Begin(
             slotSpecs, std::move(cands), PipeServer::CurrentClientId());
@@ -6331,11 +6286,11 @@ void RegisterCoreHandlers() {
         }, PipeServer::CurrentClientId());
 
         {
-            char line[256];
+            char line[320];
             std::snprintf(line, sizeof(line),
-                "beginGroupScan(Mono) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu shown=%zu non=%zu noField=%zu noise=%zu otherType=%zu idx=%d bytes=%zu",
+                "beginGroupScan(Mono) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu objectsCut=%zu shown=%zu non=%zu noField=%zu noise=%zu otherType=%zu idx=%d bytes=%zu",
                 static_cast<unsigned long long>(sessionId), slotSpecs.size(), totalRaw,
-                hits.size(), totalCands, shown, droppedNonManaged, droppedNoField, droppedNoise,
+                hits.size(), totalCands, objectsCut, shown, droppedNonManaged, droppedNoField, droppedNoise,
                 droppedOtherType, revIndexOk ? 1 : 0, scannedBytesTotal);
             Discrete::Log::Write(MagicStrings::LogCategoryScan, line);
         }
@@ -8165,6 +8120,7 @@ void RegisterCoreHandlers() {
             memBeforeIl.privateUsage >= QueryX86PrivateUsageRefuseThreshold()) {
             const double gb = memBeforeIl.privateUsage / (1024.0 * 1024.0 * 1024.0);
             return json{
+                {"ok", false},
                 {"error",
                  "Game process at " + std::to_string(static_cast<int>(gb * 100) / 100.0).substr(0, 4)
                  + " GB private memory — refusing snapshot to avoid OOM crash on this 32-bit IL2CPP target. "
@@ -8680,9 +8636,13 @@ void RegisterCoreHandlers() {
         auto match = IL2CPP::Metadata::FindTypeDefinition(mp, id);
         const auto& td = match.type;
         if (!td) {
-            return json{{"error", match.ambiguous
-                ? "more than one type is called " + ns + "." + name + ": pass 'assembly'"
-                : "type not found in metadata: " + ns + "." + name}};
+            if (match.ambiguous) {
+                // Without an image table an assembly name separates nothing.
+                return json{{"error", "more than one type is called " + ns + "." + name +
+                    (mp.ImageCount() > 0 ? ": pass 'assembly'"
+                                         : ", and this metadata version does not say which assembly each is in")}};
+            }
+            return json{{"error", "type not found in metadata: " + ns + "." + name}};
         }
 
         const std::int32_t metadataVersion = mp.version();
@@ -8977,7 +8937,9 @@ void RegisterCoreHandlers() {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
         // Apply the same default post-scan header validation as findInstances
-        // so listing field values across instances matches the instance list.
+        // so listing field values across instances matches the instance list. It takes
+        // matches out again, so whether the scan stopped early is read before it.
+        const bool limitReached = matches.size() >= limit;
         (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, {}, {});
 
         json rows = json::array();
@@ -9001,6 +8963,7 @@ void RegisterCoreHandlers() {
             {"class_ptr",   formatHex(reinterpret_cast<std::uintptr_t>(k))},
             {"count",       rows.size()},
             {"limit",       limit},
+            {"limit_reached", limitReached},
             {"fieldOffset", fieldOffset},
             {"fieldType",   fieldType},
             {"rows",        std::move(rows)},
@@ -9080,6 +9043,7 @@ void RegisterCoreHandlers() {
             std::size_t droppedNonManaged = 0;
             std::string matchedDisplay = DecodeMatchedNeedleToUtf8(sreq.needle, enc);
             for (const auto& c : candidates) {
+                if (ScanCancel::IsCancelRequested()) break;
                 std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(c.addr);
                 IL2CPP::AddressLookup lookup = strIndexOk
                     ? strIndex.Lookup(addr, maxBackwardScan)
@@ -9329,6 +9293,7 @@ void RegisterCoreHandlers() {
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0, arrayResolved = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
         for (const auto& c : candidates) {
+            if (ScanCancel::IsCancelRequested()) break;
             if (rows.size() >= emitLimit) break;
             std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(c.addr);
             IL2CPP::AddressLookup lookup = revIndexOk
@@ -9661,7 +9626,7 @@ void RegisterCoreHandlers() {
             static_cast<std::size_t>(args.value("rawCap", hardCap)), hardCap, hardCap);
         const std::size_t emitLimit = Discrete::ExportHelpers::ClampRpcLimit(
             args.value("limit", std::int64_t{200}), 200u, 50000u);
-        const std::size_t perInstanceLeafCap = 256;
+        const std::size_t perSlotLeafCap = 256;   // of one object
 
         // Raw scan every task (pure SafeReadBytes; no runtime APIs).
         std::vector<OwnMemory::Vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
@@ -9686,7 +9651,8 @@ void RegisterCoreHandlers() {
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
         // Resolve each raw hit to (instance, field), tag with its slot.
-        OwnMemory::Vector<GroupScanHit> hits;
+        GroupScan::NamePool names;
+        OwnMemory::Vector<GroupScan::GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
@@ -9709,27 +9675,31 @@ void RegisterCoreHandlers() {
                     droppedOtherType++;
                     continue;
                 }
-                GroupScanHit h;
+                GroupScan::GroupScanHit h;
                 h.instance    = lookup.instance;
                 h.addr        = addr;
                 h.fieldOffset = static_cast<std::int64_t>(lookup.fieldOffset);
                 h.width       = leafWidth;
-                h.asmName     = lookup.assembly;
-                h.ns          = lookup.ns;
-                h.className   = lookup.className;
-                h.field       = lookup.field.name;
-                h.fieldType   = lookup.field.typeName;
-                h.fieldKind   = lookup.field.kind;
+                h.asmName     = names.Intern(std::move(lookup.assembly));
+                h.ns          = names.Intern(std::move(lookup.ns));
+                h.className   = names.Intern(std::move(lookup.className));
+                h.field       = names.Intern(std::move(lookup.field.name));
+                h.fieldType   = names.Intern(std::move(lookup.field.typeName));
+                h.fieldKind   = names.Intern(std::move(lookup.field.kind));
                 std::memcpy(h.value, cc.value, vSize);
                 h.slotIdx     = taskSlot;
-                hits.push_back(std::move(h));
+                hits.push_back(h);
             }
+            // The raw lists of all tasks and the hits do not fit a 32-bit game together.
+            OwnMemory::Vector<Memory::ValueScanCandidate>().swap(rawPerTask[t]);
         }
 
         if (ScanCancel::IsCancelRequested())
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
 
-        auto cands = BuildGroupCandidates(hits, static_cast<int>(slotSpecs.size()), retainCap, perInstanceLeafCap);
+        std::size_t objectsCut = 0;
+        auto cands = GroupScan::BuildGroupCandidates(hits, static_cast<int>(slotSpecs.size()), retainCap,
+                                                     perSlotLeafCap, &objectsCut);
         std::size_t totalCands = cands.size();
         std::uint64_t sessionId = GroupScan::SessionManager::Instance().Begin(
             slotSpecs, std::move(cands), PipeServer::CurrentClientId());
@@ -9745,11 +9715,11 @@ void RegisterCoreHandlers() {
         }, PipeServer::CurrentClientId());
 
         {
-            char line[256];
+            char line[320];
             std::snprintf(line, sizeof(line),
-                "beginGroupScan(IL2CPP) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu shown=%zu non=%zu noField=%zu noise=%zu otherType=%zu idx=%d bytes=%zu",
+                "beginGroupScan(IL2CPP) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu objectsCut=%zu shown=%zu non=%zu noField=%zu noise=%zu otherType=%zu idx=%d bytes=%zu",
                 static_cast<unsigned long long>(sessionId), slotSpecs.size(), totalRaw,
-                hits.size(), totalCands, shown, droppedNonManaged, droppedNoField, droppedNoise,
+                hits.size(), totalCands, objectsCut, shown, droppedNonManaged, droppedNoField, droppedNoise,
                 droppedOtherType, revIndexOk ? 1 : 0, scannedBytesTotal);
             Discrete::Log::Write(MagicStrings::LogCategoryScan, line);
         }

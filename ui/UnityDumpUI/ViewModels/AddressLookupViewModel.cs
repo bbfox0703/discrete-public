@@ -189,13 +189,15 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             WhatIsAtResult r = await _backend
                 .WhatIsAtAsync(AddressInput.Trim(), scan, ct)
                 .ConfigureAwait(true);
+            // The answer can arrive after the tab was cleared.
+            ct.ThrowIfCancellationRequested();
             Result = r;
             if (!r.Found && string.IsNullOrEmpty(r.Reason))
                 ErrorMessage = "No managed instance located in the scanned window.";
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException || ct.IsCancellationRequested)
         {
-            // superseded — ignore
+            // superseded or cleared — ignore, a pipe closed under it included
         }
         catch (Exception ex)
         {
@@ -214,6 +216,7 @@ public sealed partial class AddressLookupViewModel : ObservableObject
     [RelayCommand]
     private void Clear()
     {
+        _lookupCts?.Cancel();
         AddressInput = string.Empty;
         Result       = null;
         ErrorMessage = null;

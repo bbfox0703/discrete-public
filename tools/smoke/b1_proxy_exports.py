@@ -1,6 +1,21 @@
 """Static probes: CE elevation manifest, proxy DLL identity, winmm export/import diff."""
 import os, struct, sys
 
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def dist(*parts):
+    return os.path.join(REPO, 'dist', *parts)
+
+
+def need(path):
+    """The path itself, or exit 2: without the file there is nothing to test, and that is not a test result."""
+    if not os.path.isfile(path):
+        print('missing file: %s (build it first, or pass its path if the script takes one)' % path, file=sys.stderr)
+        raise SystemExit(2)
+    return path
+
+
 def read(path):
     with open(path, 'rb') as f:
         return f.read()
@@ -109,8 +124,10 @@ def product(path):
 
 
 if __name__ == '__main__':
-    REPO = r'D:\Github\discrete'
     CE = r'C:\Program Files\Cheat Engine'
+    # An absent proxy would compare as one that exports nothing, and every game would read as MISSING.
+    for parts in (('winmm.dll',), ('version.dll',), ('x86', 'winmm.dll'), ('x86', 'version.dll')):
+        need(dist(*parts))
 
     print('== CE elevation manifest ==')
     for exe in ('cheatengine-x86_64.exe', 'Cheat Engine.exe', 'cheatengine-i386.exe'):

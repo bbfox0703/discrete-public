@@ -4,6 +4,7 @@
 
 #include "../shared/AddressBounds.h"
 #include "../shared/DynamicKlassMemo.h"
+#include "../shared/LateImages.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
@@ -79,13 +80,14 @@ bool IsHeaderAt(std::uintptr_t addr, InsideKlassFn&& insideKlass, IsKlassFn&& is
                                                   PointsIntoLoadedFile);
 }
 
-// Immutable once published: a lookup copies the shared_ptr, never the vectors.
+// The vectors are immutable once published: a lookup copies the shared_ptr, never them.
 struct KlassSets {
     OwnMemory::Vector<std::uintptr_t> classSet;   // sorted TypeDef Il2CppClass*
     OwnMemory::Vector<std::uintptr_t> imageSet;   // sorted loaded Il2CppImage*
     std::uintptr_t              minKlass = 0;
     std::uintptr_t              maxKlass = 0;
     KlassSpan                   span;
+    mutable AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
 
     bool ContainsClass(std::uintptr_t p) const {
         return p >= minKlass && p <= maxKlass &&
@@ -107,10 +109,9 @@ struct Cache {
     KlassSetsPtr sets;     // null until built
     OwnMemory::Map<std::uintptr_t, ClassExtentInfo> extentInfo;  // klass → static size info
 
-    std::mutex    buildMu;  // one builder at a time; never taken by lookups
+    std::mutex    buildMu;  // one builder at a time; a lookup never waits for it once `sets` exist
     std::uint64_t buildFailTickMs = 0;
-
-    AddressBounds::DynamicKlassMemo dynamic{kDynamicCap, kNotDynamicCap};
+    Shared::ImageRecheckTimer imageRecheck;
 };
 Cache& cache() {
     static Cache* p = OwnMemory::NewLeaked<Cache>();
@@ -359,7 +360,7 @@ DynamicKlassKind ClassifyDynamicKlass(std::uintptr_t candidate, const KlassSets&
     const KlassFieldOffsets* offsets = KlassOffsets();
     if (offsets == nullptr || sets.imageSet.empty()) return DynamicKlassKind::NotAKlass;
 
-    return cache().dynamic.Classify(candidate, sets.span, effort,
+    return sets.dynamic.Classify(candidate, sets.span, effort,
         [&sets, offsets](std::uintptr_t k) { return ValidateDynamicKlass(k, sets, *offsets); });
 }
 
@@ -472,11 +473,6 @@ bool IsHeaderForLookup(std::uintptr_t addr, std::uintptr_t klass, const KlassSet
                    (sets.ContainsClass(w) ||
                     ClassifyDynamicKlass(w, sets, ProbeEffort::Batch) != DynamicKlassKind::NotAKlass);
         });
-}
-
-bool ContainsClass(std::uintptr_t p) {
-    const KlassSetsPtr sets = CurrentSets();
-    return sets && sets->ContainsClass(p);
 }
 
 // Strip ".dll" suffix from image name so it round-trips against the
@@ -998,9 +994,13 @@ bool RememberNotArray(std::uintptr_t k) {
     }
     return true;
 }
+void ForgetNotArray(std::uintptr_t k) {
+    auto& m = arrayMemos();
+    std::lock_guard<std::mutex> lk(m.notArrayMu);
+    m.notArrayKlass.erase(k);
+}
 
-// Discard the array-klass memos (called from InvalidateClassRangeCache so a
-// `scan` RPC that loads new assemblies doesn't keep stale verdicts).
+// Discard the array-klass memos: a verdict depends on which classes are known.
 void ResetArrayKlassMemos() {
     auto& m = arrayMemos();
     { std::lock_guard<std::mutex> lk(m.arrayKlassMu); m.arrayKlassSet.clear(); }
@@ -1032,10 +1032,12 @@ bool LooksLikeValueTypeElementArray(std::uintptr_t candidate, Il2CppClass*& elem
     // now amortized by the negative memo across the whole scan).
     std::uintptr_t elemPtr = 0;
     bool isArray = false;
+    const KlassSetsPtr sets = CurrentSets();
+    if (!sets) return false;
     if (Memory::SafeReadBytes(reinterpret_cast<const void*>(candidate + O),
                               &elemPtr, sizeof(elemPtr)) &&
         elemPtr != 0 && elemPtr != candidate &&            // non-array (self)
-        ContainsClass(elemPtr)) {                          // element must be a real class
+        sets->ContainsClass(elemPtr)) {                    // element must be a real class
         Il2CppClass* elem = reinterpret_cast<Il2CppClass*>(elemPtr);
         const auto& r = GetResolver();
         if (r.class_is_valuetype != nullptr &&
@@ -1045,7 +1047,12 @@ bool LooksLikeValueTypeElementArray(std::uintptr_t candidate, Il2CppClass*& elem
             isArray = true;
         }
     }
-    if (!isArray) RememberNotArray(candidate);             // don't re-probe this value
+    if (!isArray) {
+        RememberNotArray(candidate);                       // don't re-probe this value
+        // New sets are published before the memos are reset, so a verdict that came
+        // in after the reset is one from the sets before.
+        if (CurrentSets() != sets) ForgetNotArray(candidate);
+    }
     return isArray;
 }
 
@@ -1111,11 +1118,63 @@ void ResolveArrayElementSafe(std::uintptr_t addr, std::uintptr_t p,
     }
 }
 
+void SealSets(KlassSets& sets) {
+    for (auto* v : {&sets.classSet, &sets.imageSet}) {
+        std::sort(v->begin(), v->end());
+        v->erase(std::unique(v->begin(), v->end()), v->end());
+        v->shrink_to_fit();
+    }
+    sets.minKlass = sets.classSet.front();
+    sets.maxKlass = sets.classSet.back();
+    sets.span     = KlassSpan::Around(sets.minKlass, sets.maxKlass, kKlassSpanSlack);
+}
+
+// Publishes `next` (null: the next build enumerates everything again) and drops what
+// was derived from the sets before it. A running scan keeps the sets it holds.
+void ReplaceSets(KlassSetsPtr next) {
+    {
+        std::lock_guard<std::mutex> lk(cache().mu);
+        cache().sets = std::move(next);
+        cache().extentInfo.clear();
+    }
+    ReleaseReverseIndexCache();
+    // The klass struct offsets stay: they do not depend on which assemblies are
+    // loaded.
+    ResetArrayKlassMemos();
+}
+
+// Adds the classes of assemblies that loaded after the sets were built. The images
+// already known are not walked again, and a list that cannot be read changes nothing.
+void TakeInLateImages() {
+    if (!cache().imageRecheck.Due(::GetTickCount64())) return;
+    std::unique_lock<std::mutex> build(cache().buildMu, std::try_to_lock);
+    if (!build.owns_lock()) return;
+    const KlassSetsPtr old = CurrentSets();
+    if (!old) return;
+    ThreadAttachGuard guard(GetDomain());   // one attach for all the walks below
+    if (!guard.Attached()) return;
+
+    auto sets = std::allocate_shared<KlassSets>(OwnMemory::Allocator<KlassSets>());
+    if (!Shared::AppendNewImages(EnumerateAssemblies(), old->imageSet,
+                                 [](auto* image) { return EnumerateClasses(image); },
+                                 sets->imageSet, sets->classSet)) {
+        return;
+    }
+    Log::Write(MagicStrings::LogCategoryWalk,
+               "AddrFinder: " + std::to_string(sets->imageSet.size()) +
+               " more images loaded, with " + std::to_string(sets->classSet.size()) + " classes");
+    sets->imageSet.insert(sets->imageSet.end(), old->imageSet.begin(), old->imageSet.end());
+    sets->classSet.insert(sets->classSet.end(), old->classSet.begin(), old->classSet.end());
+    SealSets(*sets);
+    ReplaceSets(std::move(sets));
+}
+
 }  // namespace
 
 bool BuildClassRangeCache() {
-    if (const KlassSetsPtr sets = CurrentSets()) {
+    if (CurrentSets()) {
         KlassOffsets();   // retries a calibration that failed earlier
+        TakeInLateImages();
         return true;
     }
 
@@ -1128,58 +1187,30 @@ bool BuildClassRangeCache() {
         Log::Write(MagicStrings::LogCategoryWalk,
                    "AddrFinder: BuildClassRangeCache: il2cpp not resolved");
     } else {
-        for (const auto& a : EnumerateAssemblies()) {
-            if (a.image == nullptr) continue;
-            sets->imageSet.push_back(reinterpret_cast<std::uintptr_t>(a.image));
-            for (const auto& c : EnumerateClasses(a.image)) {
-                if (c.klass != nullptr) {
-                    sets->classSet.push_back(reinterpret_cast<std::uintptr_t>(c.klass));
-                }
-            }
-        }
+        cache().imageRecheck.Stamp(::GetTickCount64());
+        const OwnMemory::Vector<std::uintptr_t> none;
+        Shared::AppendNewImages(EnumerateAssemblies(), none,
+                                [](auto* image) { return EnumerateClasses(image); },
+                                sets->imageSet, sets->classSet);
     }
     // An empty walk is not published: it means the runtime was not ready.
     if (sets->classSet.empty()) {
         cache().buildFailTickMs = RetryPolicy::NonZeroTick(::GetTickCount64());
         return false;
     }
-    auto seal = [](OwnMemory::Vector<std::uintptr_t>& v) {
-        std::sort(v.begin(), v.end());
-        v.erase(std::unique(v.begin(), v.end()), v.end());
-        v.shrink_to_fit();
-    };
-    seal(sets->classSet);
-    seal(sets->imageSet);
-    sets->minKlass = sets->classSet.front();
-    sets->maxKlass = sets->classSet.back();
-    sets->span     = KlassSpan::Around(sets->minKlass, sets->maxKlass, kKlassSpanSlack);
+    SealSets(*sets);
 
     Log::Write(MagicStrings::LogCategoryWalk,
                "AddrFinder: cached " + std::to_string(sets->classSet.size()) +
                " Il2CppClass* pointers across " + std::to_string(sets->imageSet.size()) +
                " images, range [" +
                std::to_string(sets->minKlass) + ", " + std::to_string(sets->maxKlass) + "]");
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        cache().sets = std::move(sets);
-    }
+    ReplaceSets(std::move(sets));
     KlassOffsets();
     return true;
 }
 
-void InvalidateClassRangeCache() {
-    {
-        std::lock_guard<std::mutex> lk(cache().mu);
-        cache().sets.reset();
-        cache().extentInfo.clear();
-    }
-    cache().dynamic.Clear();
-    ReleaseReverseIndexCache();
-    // Drop the array-klass verdicts too — a new assembly load can change which
-    // pointers are classSet members. The klass struct offsets stay: they do not
-    // depend on which assemblies are loaded.
-    ResetArrayKlassMemos();
-}
+void InvalidateClassRangeCache() { ReplaceSets(nullptr); }
 
 ClassRangeStats GetClassRangeStats() {
     ClassRangeStats s;
@@ -1197,7 +1228,7 @@ std::function<bool(std::uintptr_t)> MetadataHitFilter(Il2CppClass* target) {
     if (!sets) return {};
     auto known = std::allocate_shared<SweepSet>(OwnMemory::Allocator<SweepSet>());
     known->klasses = sets->classSet;
-    for (const auto& [klass, kind] : cache().dynamic.Klasses()) known->klasses.push_back(klass);
+    for (const auto& [klass, kind] : sets->dynamic.Klasses()) known->klasses.push_back(klass);
     known->klasses.push_back(reinterpret_cast<std::uintptr_t>(target));
     known->Seal();
     return [known](std::uintptr_t addr) { return !known->IsHeader(addr); };
@@ -1402,19 +1433,13 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
         return out;
     }
 
-    // Bulk-read the entire backward range in 4KB chunks: one SafeReadBytes per
+    // Bulk-read the entire backward range page by page: one SafeReadBytes per
     // 8-byte step would cost a VirtualQuery syscall each.
     OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
-    {
-        constexpr std::size_t kPageBytes = 4096;
-        std::size_t off = 0;
-        while (off < bulkBytes) {
-            std::size_t chunk = std::min<std::size_t>(kPageBytes, bulkBytes - off);
-            Memory::SafeReadBytes(reinterpret_cast<void*>(rangeStart + off),
-                                   bulkBuf.data() + off, chunk);
-            off += chunk;
-        }
-    }
+    AddressBounds::ReadRangeByPage(rangeStart, bulkBuf.data(), bulkBytes,
+        [](std::uintptr_t from, void* dst, std::size_t n) {
+            return Memory::SafeReadBytes(reinterpret_cast<const void*>(from), dst, n);
+        });
 
     const KlassSetsPtr sets = CurrentSets();
     if (!sets) { out.reason = "class_range_cache_unavailable"; return out; }
@@ -1503,16 +1528,10 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
     if (!guard.Attached()) { out.reason = "il2cpp_thread_attach_failed"; return out; }
 
     OwnMemory::Vector<std::uint8_t> bulkBuf(bulkBytes, 0);
-    {
-        constexpr std::size_t kPageBytes = 4096;
-        std::size_t off = 0;
-        while (off < bulkBytes) {
-            std::size_t chunk = std::min<std::size_t>(kPageBytes, bulkBytes - off);
-            Memory::SafeReadBytes(reinterpret_cast<void*>(rangeStart + off),
-                                   bulkBuf.data() + off, chunk);
-            off += chunk;
-        }
-    }
+    AddressBounds::ReadRangeByPage(rangeStart, bulkBuf.data(), bulkBytes,
+        [](std::uintptr_t from, void* dst, std::size_t n) {
+            return Memory::SafeReadBytes(reinterpret_cast<const void*>(from), dst, n);
+        });
 
     const KlassSetsPtr sets = CurrentSets();
     if (!sets) { out.reason = "class_range_cache_unavailable"; return out; }
@@ -1741,7 +1760,7 @@ bool SeedDynamicKlasses(const KlassSets& sets, const std::vector<SweepChunk>& ch
         for (std::uintptr_t klass : v) {
             const DynamicKlassKind kind = ValidateDynamicKlass(klass, sets, *offsets);
             if (kind == DynamicKlassKind::NotAKlass) continue;
-            if (cache().dynamic.Insert(klass, kind)) ++added;
+            if (sets.dynamic.Insert(klass, kind)) ++added;
             else room = false;
         }
     }
@@ -1774,7 +1793,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
     if (dynamicScope != nullptr) {
         if (!SeedDynamicKlasses(*sets, chunks)) out.dynamicTruncated = true;
         const KlassFieldOffsets* offsets = KlassOffsets();
-        auto known = cache().dynamic.Klasses();
+        auto known = sets->dynamic.Klasses();
         std::sort(known.begin(), known.end());   // a cap keeps a stable subset
         for (const auto& [klass, kind] : known) {
             if (kind != DynamicKlassKind::Instance || offsets == nullptr) continue;
@@ -1929,7 +1948,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     SeedDynamicKlasses(*sets, chunks);
     SweepSet set;
     set.klasses = sets->classSet;
-    for (const auto& [klass, kind] : cache().dynamic.Klasses()) set.klasses.push_back(klass);
+    for (const auto& [klass, kind] : sets->dynamic.Klasses()) set.klasses.push_back(klass);
     set.Seal();
 
     const unsigned int nthreads = SweepThreads(chunks.size());

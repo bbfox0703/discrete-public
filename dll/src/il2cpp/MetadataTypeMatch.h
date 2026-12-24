@@ -21,7 +21,7 @@ namespace Discrete::IL2CPP::Metadata {
 
 struct TypeIdentity {
     std::string              image;             // with or without ".dll"; empty = not known
-    bool                     imageRequired = false;   // an image the metadata lacks is a miss
+    bool                     imageRequired = false;   // an image that a present image table lacks is a miss
     std::uint32_t            token = 0;         // 0 = not known
     std::string              ns;                // of the outermost type
     std::vector<std::string> chain;             // outermost first; the type itself is the last
@@ -98,7 +98,7 @@ auto FindTypeDefinition(const P& mp, const TypeIdentity& id) {
             to   = std::min(to, start + count);
         }
     }
-    if (!inImage && id.imageRequired) return out;
+    if (!inImage && id.imageRequired && mp.ImageCount() > 0) return out;
 
     const auto at = [&](std::int64_t i) { return mp.GetTypeDefinition(static_cast<std::int32_t>(i)); };
 

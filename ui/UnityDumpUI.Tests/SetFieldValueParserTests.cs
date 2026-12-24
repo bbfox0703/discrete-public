@@ -52,6 +52,27 @@ public class SetFieldValueParserTests
         Assert.False(Parse("System.Single", "notanumber", out _, out _));
     }
 
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("-Infinity")]
+    [InlineData("1e999")]
+    public void Float_NotFinite_FailsWithAnError(string input)
+    {
+        Assert.False(Parse("System.Double", input, out _, out string? err));
+        Assert.Contains("finite", err);
+        Assert.False(Parse("System.Single", input, out _, out _));
+    }
+
+    [Fact]
+    public void Float_TooLargeForASingle_FailsForThatFieldOnly()
+    {
+        Assert.False(Parse("System.Single", "1e39", out _, out string? err));
+        Assert.Contains("finite", err);
+        Assert.True(Parse("System.Double", "1e39", out _, out _));
+        Assert.True(Parse("System.Single", "-3.4e38", out _, out _));
+    }
+
     [Fact]
     public void UnsupportedType_Fails()
     {

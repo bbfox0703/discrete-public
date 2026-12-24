@@ -602,11 +602,11 @@ void Test_BR4_BR7_DynamicKlassMemo() {
 
     // A klass created after its address was judged empty is found by the seed.
     CHECK(!memo.Insert(0x160000u, DynamicKlassKind::Instance));   // positive cap reached
-    memo.Clear();
-    CHECK(batch(0x160000u) == DynamicKlassKind::NotAKlass);
-    CHECK(memo.Insert(0x160000u, DynamicKlassKind::Instance));
-    CHECK(batch(0x160000u) == DynamicKlassKind::Instance);
-    CHECK(memo.Klasses().size() == 1u);
+    DynamicKlassMemo roomy(3u, 4u);
+    CHECK(roomy.Classify(0x160000u, span, ProbeEffort::Batch, validate) == DynamicKlassKind::NotAKlass);
+    CHECK(roomy.Insert(0x160000u, DynamicKlassKind::Instance));
+    CHECK(roomy.Classify(0x160000u, span, ProbeEffort::Batch, validate) == DynamicKlassKind::Instance);
+    CHECK(roomy.Klasses().size() == 1u);
 
     CHECK(ComposeClosedGenericName("Outer/Pool`1", "Game.Outer.Pool<Game.Bullet>") ==
           "Outer/Pool`1<Game.Bullet>");
@@ -1002,6 +1002,8 @@ void Test_MetadataTypeIdentity() {
     CHECK(at("A", 0x02000006u, "Game", "Foe/State") == 5);
     CHECK(at("A", 0x02000004u, "Game", "Hero/State") == -2);
     CHECK(at("A", 0x02000004u, "", "State", false) == -1);
+    CHECK(at("A", 0u, "Game", "Foe/State", true, true) == 5);      // no image table to look "A" up in
+    CHECK(at("A", 0u, "Game", "Hero/State", true, true) == -2);
     CHECK(at("A", 0u, "", "") == -1);
     // Ranges from a damaged table stay inside the rows.
     p.images = {{"A", 5, 0xFFFFFFFFu}, {"B", -3, 4}};

@@ -8,8 +8,8 @@
         1. Validate the PID exists (and the user passed -Backend or -Auto)
         2. Auto-detect backend from loaded modules if -Auto is set (default)
         3. Call .\tools\Inject-Dll.ps1 with the chosen backend
-        4. Connect to \\.\pipe\DiscreteBfx
-        5. Send: ping, handshake, scan
+        4. Connect to \\.\pipe\DiscreteBfx_<pid> (an older DLL: \\.\pipe\DiscreteBfx)
+        5. Send: ping, handshake, scan; stop if another process answers
         6. Pretty-print each response
 
     If you launch with no arguments, prints help.
@@ -99,11 +99,19 @@ if (-not $SkipInject) {
 # --- Connect pipe ------------------------------------------------------------
 Write-Host ''
 Write-Host '==[ Pipe handshake ]==' -ForegroundColor Green
-$client = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'DiscreteBfx', 'InOut')
+$client = New-Object System.IO.Pipes.NamedPipeClientStream('.', "DiscreteBfx_$ProcessId", 'InOut')
 try {
     $client.Connect($PipeTimeoutMs)
 } catch {
-    throw "Pipe connect timed out after $PipeTimeoutMs ms. Is the DLL loaded? Check %LOCALAPPDATA%\discrete\Logs\$ProcessId\init\current.log"
+    # An older DLL serves the shared name alone. That name can lead to another game,
+    # so the handshake below has to prove which process answers.
+    $client.Dispose()
+    $client = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'DiscreteBfx', 'InOut')
+    try {
+        $client.Connect(500)
+    } catch {
+        throw "Pipe connect timed out after $PipeTimeoutMs ms. Is the DLL loaded? Check %LOCALAPPDATA%\discrete\Logs\$ProcessId\init\current.log"
+    }
 }
 
 $writer = New-Object System.IO.StreamWriter($client)
@@ -125,6 +133,12 @@ function Invoke-Cmd {
 try {
     [void] (Invoke-Cmd -Id 1 -Cmd 'ping')
     $hs = Invoke-Cmd -Id 2 -Cmd 'handshake'
+    # An older DLL sends no pid: its game module has to do.
+    $wanted   = if ($hs.result.pid) { "$ProcessId" } else { "$($proc.ProcessName).exe" }
+    $answered = if ($hs.result.pid) { "$($hs.result.pid)" } else { "$($hs.result.game_module)" }
+    if ($answered -ne $wanted) {
+        throw "The pipe leads to another process ($answered, wanted $wanted). The DLL in PID $ProcessId serves no pipe."
+    }
     [void] (Invoke-Cmd -Id 3 -Cmd 'scan')
 } finally {
     $client.Close()

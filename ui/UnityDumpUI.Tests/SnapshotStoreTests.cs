@@ -493,6 +493,33 @@ public class SnapshotStoreTests : IDisposable
         Assert.Contains("newer than this build supports", ex.Message);
     }
 
+    [Fact]
+    public async Task DisposeAsync_LetsGoOfTheDatabaseFile()
+    {
+        var path = TempDb();
+        await using (var store = await SnapshotStore.OpenAsync(path, "b1", "G.exe", ct: Ct))
+        {
+            await store.SaveSnapshotAsync(MakeRequest("x"), Ct);
+        }
+
+        File.Delete(path);
+
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task OpenAsync_OfAFileThatIsNoDatabase_LetsGoOfIt()
+    {
+        var path = TempDb();
+        await File.WriteAllTextAsync(path, new string('x', 8192), Ct);
+
+        await Assert.ThrowsAnyAsync<Microsoft.Data.Sqlite.SqliteException>(
+            () => SnapshotStore.OpenAsync(path, "b1", "G.exe", ct: Ct));
+        File.Delete(path);
+
+        Assert.False(File.Exists(path));
+    }
+
     // ─── Prune + Vacuum ────────────────────────────────────────────────
 
     [Fact]

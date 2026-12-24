@@ -275,13 +275,25 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// Runs the same teardown the explicit <see cref="DisconnectAsync"/>
     /// command does, but tagged with a "(game exited)" status string so the
     /// user can tell apart "I clicked Disconnect" from "the game went away".
-    /// Connect / Pick & inject re-enable automatically because their
-    /// CanExecute keys on <see cref="IsConnected"/>.
     /// </summary>
     private void HandleInvoluntaryDisconnect(string reason)
     {
         if (!IsConnected) return; // already torn down by an explicit click
 
+        TearDownConnection($"Disconnected ({reason})");
+        // ConnectionStatus already carries the disconnect reason; suppress
+        // the redundant red banner so the user only sees one row of state.
+        ErrorMessage = null;
+    }
+
+    /// <summary>
+    /// Leaves the connected game: a fresh pipe pair, and nothing shown that belongs to
+    /// that process. Connect / Pick &amp; inject re-enable automatically because their
+    /// CanExecute keys on <see cref="IsConnected"/>. <see cref="ErrorMessage"/> is the
+    /// caller's.
+    /// </summary>
+    private void TearDownConnection(string status)
+    {
         // Swap in a fresh PipeClient. Same-process re-Connect to a
         // re-launched game has been observed to keep hitting "Pipe is
         // broken." for tens of seconds even though the new game's DLL
@@ -294,9 +306,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
         IsConnected      = false;
         SupportsStableMethodSymbols = false;
-        ConnectionStatus = $"Disconnected ({reason})";
+        ConnectionStatus = status;
         Engine = Backend2 = DllVariant = GameModule = UnityVersion = GameProcess = null;
-        Inspector.GameKey = null;   // clear the connected game's bookmarks
         MetadataVersion = null;
         AssembliesCount = 0;
         Build           = 0;
@@ -304,10 +315,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         MetadataWarning = null;
         DispatcherBannerVisible = false;
         DispatcherBannerMessage = string.Empty;
-        // ConnectionStatus already carries the disconnect reason; suppress
-        // the redundant red banner so the user only sees one row of state.
-        ErrorMessage = null;
+        RunInBackgroundUnavailable = false;
 
+        // Stale data is misleading — wipe the browser too.
         Browser.Assemblies.Clear();
         Browser.FilteredAssemblies.Clear();
         Browser.Classes.Clear();
@@ -322,15 +332,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         // banner. Wipe it — the connection-bar status is the authoritative
         // disconnect indicator.
         Browser.ErrorMessage     = null;
-
-        Inspector.ClearCommand.Execute(null);
-        Inspector.ErrorMessage = null;
-
-        // Drop the address-lookup state too. Result block (if
-        // any) refers to a class pointer that the freshly-relaunched game
-        // will have at a different address, so leaving it visible would
-        // be misleading.
-        AddressLookup.ClearCommand.Execute(null);
     }
 
     public IProcessEnumerator ProcessEnumerator => _processes;
@@ -1131,17 +1132,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         _pipe.Disconnected     += OnPipeDisconnected;
         _bulkPipe.Disconnected += OnPipeDisconnected;
         _backend.ReplacePipe(_pipe, _bulkPipe);
-        ResetPerGameTabs();
+        ResetPerGameTabs(Inspector, AddressLookup, Scene, Teleport, ValueSearch);
         _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
             "PipeClients recreated for next Connect");
     }
 
     /// <summary>The view models live as long as the window, so the next game would
     /// otherwise start with this one's addresses and flags.</summary>
-    private void ResetPerGameTabs()
+    internal static void ResetPerGameTabs(LiveInspectionViewModel inspector, AddressLookupViewModel addressLookup,
+                                          SceneExplorerViewModel scene, TeleportViewModel teleport,
+                                          ValueSearchViewModel valueSearch)
     {
-        Scene.ResetForNewConnection();
-        Teleport.ResetForNewConnection();
+        inspector.GameKey = null;   // the bookmarks are kept per game
+        inspector.ClearCommand.Execute(null);
+        addressLookup.ClearCommand.Execute(null);
+        scene.ResetForNewConnection();
+        teleport.ResetForNewConnection();
+        valueSearch.ResetForNewConnection();
     }
 
     /// <summary>
@@ -1207,39 +1214,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         finally
         {
-            IsConnected      = false;
-            SupportsStableMethodSymbols = false;
-            ConnectionStatus = "Disconnected";
-            Engine = Backend2 = DllVariant = GameModule = UnityVersion = GameProcess = null;
-            MetadataVersion = null;
-            AssembliesCount = 0;
-            Build           = 0;
-            Protocol        = 0;
-            MetadataWarning = null;
-            DispatcherBannerVisible = false;
-            DispatcherBannerMessage = string.Empty;
-            RunInBackgroundUnavailable = false;
-
-            // Stale data is misleading — wipe the browser too.
-            Browser.Assemblies.Clear();
-            Browser.FilteredAssemblies.Clear();
-            Browser.Classes.Clear();
-            Browser.FilteredClasses.Clear();
-            Browser.Fields.Clear();
-            Browser.Methods.Clear();
-            Browser.SelectedAssembly = null;
-            Browser.SelectedClass    = null;
-            Browser.ParentChain      = string.Empty;
-            Browser.ErrorMessage     = null;
-
-            // Drop inspector state too.
-            Inspector.ClearCommand.Execute(null);
-            Inspector.ErrorMessage = null;
-
-            // Same fresh-PipeClient policy as HandleInvoluntaryDisconnect:
-            // never re-use a PipeClient instance across Connect cycles in
-            // this UI process.
-            ReplacePipeForFreshConnect();
+            TearDownConnection("Disconnected");
         }
     }
 

@@ -48,8 +48,8 @@
       <TextBlock Text="{Binding ErrorMessage}" Foreground="#FFD32F2F" TextWrapping="Wrap" />
     </Border>
 
-    <!-- Class-wide Freeze: hold this field at a value across EVERY live
-         instance, re-enumerating so respawns get frozen too. Only shown for
+    <!-- Class-wide Freeze: hold this field at a value across the listed live
+         instances, re-enumerating so respawns get frozen too. Only shown for
          writable scalar types. -->
     <Border DockPanel.Dock="Top" IsVisible="{Binding CanFreeze}"
             BorderBrush="#4066AAFF" BorderThickness="1" CornerRadius="4"
@@ -61,7 +61,7 @@
                  PlaceholderText="value" />
         <ToggleSwitch OffContent="Off" OnContent="Frozen"
                       IsChecked="{Binding IsFrozen, Mode=TwoWay}"
-                      ToolTip.Tip="Continuously write this value to the field on every live instance (respawn-safe)." />
+                      ToolTip.Tip="Continuously write this value to the field on every live instance, up to Limit (respawn-safe)." />
         <TextBlock Text="{Binding FreezeStatus}" VerticalAlignment="Center"
                    Opacity="0.75" TextWrapping="Wrap" />
       </StackPanel>
@@ -78,7 +78,7 @@
     <!-- Case-insensitive substring filter on the Value
          column. Lives directly above the grid so it visually owns the
          column it filters. Empty box = show every row. -->
-    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*" Margin="0,0,0,4">
+    <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,0,0,4">
       <TextBlock Grid.Column="0"
                  Text="{StaticResource FieldAcross.ValueFilterLabel}"
                  VerticalAlignment="Center" Opacity="0.7" Margin="0,0,8,0" />
@@ -86,6 +86,15 @@
                Text="{Binding ValueFilter, Mode=TwoWay}"
                PlaceholderText="{StaticResource FieldAcross.ValueFilterWatermark}"
                FontFamily="Consolas,Cascadia Mono,monospace" />
+      <TextBlock Grid.Column="2" Text="Limit"
+                 VerticalAlignment="Center" Opacity="0.7" Margin="12,0,8,0" />
+      <!-- A narrower NumericUpDown hides its number behind the spinner. -->
+      <NumericUpDown Grid.Column="3"
+                     Value="{Binding InstanceLimit, Mode=TwoWay}"
+                     Minimum="1" Maximum="4096"
+                     Increment="256" FormatString="0"
+                     MinWidth="120" Width="140"
+                     ToolTip.Tip="How many instances to list and to freeze, up to 4096. Press Refresh to list again; a running freeze uses it at its next scan. Each frozen instance is one more write per round." />
     </Grid>
 
     <!-- Rows grid. Three columns: instance address, field address, decoded

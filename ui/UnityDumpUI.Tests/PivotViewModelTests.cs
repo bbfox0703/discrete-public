@@ -940,4 +940,64 @@ public class PivotViewModelTests : IDisposable
         Assert.Contains("_amount", pivot.KnownElementFieldNames);
     }
 
+
+    // ─── The same FQN in two assemblies ────────────────────────────────
+
+    [Theory]
+    [InlineData("",             "Assembly-CSharp", "100")]
+    [InlineData(" PluginAsm ",  "PluginAsm",       "7")]
+    public async Task Run_PivotsTheClassOfThePickedAssembly(string filter, string assembly, string hp)
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("snap1", "b1", "s1", "2026-05-29T10:00:00Z",
+            MakeClass("Player", "Assembly-CSharp",
+                MakeInstance("0x1", ("id", "System.Int32", 1), ("hp", "System.Int32", 100))),
+            MakeClass("Player", "PluginAsm",
+                MakeInstance("0x2", ("id", "System.Int32", 1), ("hp", "System.Int32", 7)))));
+        pivot.ClassFqn        = "Player ";
+        pivot.AssemblyFilter  = filter;
+        pivot.KeyFieldsText   = "id";
+        pivot.ValueFieldsText = "hp";
+
+        await pivot.RunAsync();
+
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal(hp, Assert.Single(pivot.Results).TrajectoryDisplay);
+        Assert.Contains($"[{assembly}]", pivot.StatusMessage);
+    }
+
+    [Fact]
+    public async Task ClassNotInThePickedAssembly_IsTakenFromTheOneThatHasIt_AndSaidSo()
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("snap1", "b1", "s1", "2026-05-29T10:00:00Z",
+            MakeClass("Player", "Assembly-CSharp",
+                MakeInstance("0x1", ("id", "System.Int32", 1), ("hp", "System.Int32", 100)))));
+        pivot.ClassFqn        = "Player";
+        pivot.AssemblyFilter  = "PluginAsm";
+        pivot.KeyFieldsText   = "id";
+        pivot.ValueFieldsText = "hp";
+
+        await pivot.RunAsync();
+
+        const string Note = "The class is not in 'PluginAsm' (Assembly box); used the one in 'Assembly-CSharp'.";
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal("100", Assert.Single(pivot.Results).TrajectoryDisplay);
+        Assert.EndsWith(Note, pivot.StatusMessage);
+
+        await pivot.ScoreFieldsAsync();
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.EndsWith(Note, pivot.FieldScoreStatus);
+    }
+
+    [Fact]
+    public void ClassHandoff_WithoutAnAssembly_DropsTheOldFilter()
+    {
+        var (_, pivot) = BuildVms();
+        pivot.ReceiveClassHandoff("PluginAsm", "Player");
+        Assert.Equal("PluginAsm", pivot.AssemblyFilter);
+        pivot.ReceiveClassHandoff(null, "Game.Stat");
+        Assert.Equal(string.Empty, pivot.AssemblyFilter);
+        Assert.Equal("Game.Stat", pivot.ClassFqn);
+    }
 }

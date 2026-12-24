@@ -16,7 +16,7 @@ disagree.
 | --- | --- | --- |
 | [`ping`](#ping-both) | Both | Liveness check |
 | [`handshake`](#handshake-both) | Both | Backend, runtime, protocol version, build and process identity |
-| [`scan`](#scan-both) | Both | Re-run backend detection and drop the cached class ranges |
+| [`scan`](#scan-both) | Both | handshake reply; also drops the cached class ranges |
 | [`getDispatcherStats`](#getdispatcherstats-both) | Both | Main-thread dispatcher state |
 | [`setKeepForeground`](#setkeepforeground--getkeepforeground-both) | Both | Turn the keep-foreground (run in background) hook on or off |
 | [`getKeepForeground`](#setkeepforeground--getkeepforeground-both) | Both | Keep-foreground hook state |
@@ -32,8 +32,8 @@ disagree.
 | [`getFieldInfo`](#getfieldinfo-both) | Both | One field of a class |
 | [`getMethodInfo`](#getmethodinfo-both) | Both | Every overload of a named method |
 | [`getStaticFieldData`](#getstaticfielddata-both) | Both | Address of a static field's storage |
-| [`getMetadataStats`](#getmetadatastats-both) | Both | Name character-set statistics (obfuscation check) |
-| [`dumpClassInfo`](#dumpclassinfo-both) | Both | getClassInfo for every user-assembly class in one call |
+| [`getMetadataStats`](#getmetadatastats-both) | Both | Type-name length statistics (stripped-name check) |
+| [`dumpClassInfo`](#dumpclassinfo-both) | Both | getClassInfo for every class of the given assemblies in one call |
 | [`monoCompileMethod`](#monocompilemethod-mono) | Mono | JIT-compile a method, return its native entry |
 | [`monoGetVTable`](#monogetvtable-mono) | Mono | A class's MonoVTable in the root domain |
 | [`findInstances`](#findinstances-both) | Both | Live instances of a class |
@@ -172,7 +172,13 @@ inspect handler-level failures alongside envelope errors:
 ```
 
 When you get `result.error`, the rest of the result object may carry partial
-context (e.g. `step`, `address`, `trace` for `resolvePointer`).
+context (e.g. `step`, `address`, `trace` for `resolvePointer`). Test for `error`
+itself: most failures carry no `ok` key.
+
+**Cancelled scan:** a command that [`cancelScan`](#cancelscan) or a disconnect stopped
+answers `{ "ok": false, "cancelled": true, "error": "cancelled" }` and no partial
+result. `walkInstances` is the exception: it returns what it has, with
+`"stop": "cancelled"`.
 
 **Runtime fault:** when a memory fault unwound out of a Mono / IL2CPP call that
 may have held a runtime lock, every command that could enter the runtime again is
@@ -204,7 +210,8 @@ the DLL parses strictly via `ExportHelpers::ParseAddressStrict`:
 * **non-negative JSON integer** — `140711840456894` (negative integers and floating-point numbers are rejected)
 * values exceeding `UINTPTR_MAX` (e.g. `> 0xFFFFFFFF` on 32-bit x86 Mono targets) are rejected rather than silently truncated
 
-Returned addresses are always uppercase hex strings (`"0x..."`).
+Returned addresses are strings of `0x` and 16 uppercase hex digits, padded with
+zeros, on x86 too (`"0x00007FF6CAFEBABE"`). Samples below shorten them.
 
 ### Class specs
 
@@ -216,7 +223,19 @@ Many commands resolve a runtime class by `assembly` + `namespace` + `name`:
 
 `namespace` is the empty string for top-level types. `assembly` is the
 short name (no `.dll` suffix), e.g. `"UnityEngine.CoreModule"` or
-`"mscorlib"`.
+`"mscorlib"`. When that assembly does not hold the class, the other loaded
+assemblies are searched for it; the reply does not say so.
+
+A command whose arguments are a *class spec* also takes the class from an object,
+which a name cannot always do (a generic instantiation, two classes of one name):
+
+| Arg | Backend | Effect |
+| --- | --- | --- |
+| `klass_from_header_addr` | Both | address of a live object; its own class is used and the names are not needed. IL2CPP answers an `error` when the address does not lead to a class. Mono then falls back to `assembly` / `namespace` / `name` |
+| `class_ptr` | IL2CPP | an `Il2CppClass*`, as `findInstances` returns it |
+
+A `name` with type arguments (``Pool`1<Game.Bullet>``) that is not found by name is
+taken from the object at `address`, in a command that has that argument.
 
 ### Backend tagging
 
@@ -257,15 +276,26 @@ Identifies the runtime, the DLL build, and the backend it's compiled for.
   "backend": "IL2CPP",            // detected from the host process
   "dll_variant": "IL2CPP",        // which DLL variant is loaded
   "game_module": "Game.exe",
-  "unity_version": "2021.3.39f1",
-  "metadata_version": 29,
+  "unity_version": "2021.3.39f1", // null when it could not be read
+  "metadata_version": 29,         // null on Mono, and when it could not be read
   "assemblies_count": 57,
   "build": 1579,
   "protocol": 1,
-  "stable_module_relative_methods": true,
-  "commands": ["beginGroupScan", "beginValueScan", "..."]
+  "game_build_id": "7f3a2b1c89e44d10",  // changes when the game's files do
+  "game_pointer_size": 8,         // 4 in an x86 game
+  "game_working_set": 1932735283, // bytes
+  "game_private_usage": 2068054016,
+  "stable_module_relative_methods": true,   // false on Mono: methods are JIT-compiled
+  "commands": ["beginGroupScan", "beginValueScan", "..."],
+  "main_thread": {                // see getDispatcherStats
+    "initialized": true, "hook_installed": true, "main_thread_id": 12340,
+    "tick_count": 4820, "last_tick_age_ms": 8, "queue_depth": 0, "is_healthy": true
+  }
+  // after a runtime fault also: "runtime_faulted": true, "runtime_fault_reason": "..."
 }
 ```
+
+It also installs the main-thread hook when that is not done yet.
 
 `commands` lists every sorted RPC command name registered on the active DLL
 variant so clients can probe optional capabilities without switching on the
@@ -273,8 +303,11 @@ variant so clients can probe optional capabilities without switching on the
 
 ### `scan` *(Both)*
 
-Same shape as `handshake`. Re-runs backend detection and invalidates cached
-class ranges — useful after a domain reload (Mono) or assembly load.
+Same shape as `handshake`. Also drops the cached class ranges that the value scans
+and [`whatIsAt`](#whatisat) use, so the next one rebuilds them. An assembly that loads
+later needs no `scan`: a lookup or a scan reads the list of loaded assemblies again, at
+most once every 5 seconds, and adds the classes of the new ones. A successful backend
+detection is kept for as long as the game's files are the same.
 
 ### `getDispatcherStats` *(Both)*
 
@@ -334,7 +367,7 @@ Read raw bytes from the host process.
 ```
 
 Soft errors: `result.error == "memory not readable"` (region uncommitted /
-PAGE_NOACCESS / past PAGE_GUARD).
+PAGE_NOACCESS / past PAGE_GUARD), with the `address` and `size` asked for.
 
 ### `writeMemory` *(Both)*
 
@@ -343,14 +376,14 @@ Write raw bytes. Caller is responsible for not corrupting the runtime.
 | Arg | Type | Notes |
 | --- | --- | --- |
 | `address` | address | required |
-| `hex` | string | required; spaces / commas / newlines stripped before parse; even nibble count |
+| `hex` | string | required; spaces / commas / newlines stripped before parse; even nibble count; `[1, 1048576]` bytes |
 
 ```jsonc
 // result:
 { "address": "0x...", "written": 4 }
 ```
 
-Soft errors: `result.error == "memory not writable"`.
+Soft errors: `result.error == "memory not writable"`, with `address` and `size`.
 
 ### `resolvePointer` *(Both)*
 
@@ -404,8 +437,11 @@ the verb) plus two convenience reads.
 // delete
 { "cmd": "registerSymbol",
   "args": { "name": "world_root", "action": "delete" } }
-// → { "name": "world_root", "deleted": true }
+// → { "name": "world_root", "deleted": true }   // false: there was no such name
 ```
+
+`"get"` and `lookupSymbol` answer an unknown name with
+`{ "error": "symbol not found", "name": "..." }`.
 
 ### `lookupSymbol`
 
@@ -441,8 +477,9 @@ The map is in-memory; it does not survive DLL unload.
 | `assembly` | string | required |
 
 ```jsonc
-// IL2CPP result entry: { "namespace": "...", "name": "..." }
-// Mono result entry  : { "namespace": "...", "name": "...", "token": <uint> }
+// → { "assembly": "Assembly-CSharp", "count": 1503, "classes": [ <entry>, ... ] }
+// IL2CPP entry: { "namespace": "...", "name": "..." }
+// Mono entry  : { "namespace": "...", "name": "...", "token": <uint> }
 ```
 
 ### `getClassInfo` *(Both)*
@@ -452,7 +489,7 @@ Args: class spec.
 ```jsonc
 {
   "namespace": "UnityEngine", "name": "Transform",
-  "parent": { "namespace": "UnityEngine", "name": "Component" },
+  "parent": { "namespace": "UnityEngine", "name": "Component" },   // null when there is none
   "fields":  [{ "name": "m_CachedPtr", "type": "System.IntPtr",
                 "offset": 16, "flags": 0, "static": false }, ...],
   "methods": [{ "name": "GetChild", "token": <uint>, "flags": <uint>,
@@ -484,12 +521,15 @@ A nested one is `Outer/Inner`; inside a generic class it is the definition's,
 
 ### `getFieldInfo` *(Both)*
 
-Args: class spec + `"field": "<name>"`. Same per-field shape as `getClassInfo`.
+Args: class spec + `"field": "<name>"`. Returns the field's `name`, `type`,
+`offset`, `flags` and `static`; the type facts (`is_enum`, `value_size`, ...) are in
+`getClassInfo` only.
 
 ### `getMethodInfo` *(Both)*
 
 Args: class spec + `"method": "<name>"`. Returns `{ "matches": [...] }` since
-overloads share a name. Same per-method shape as `getClassInfo`.
+overloads share a name. Same per-method shape as `getClassInfo`: `address` on IL2CPP
+only.
 
 ### `getStaticFieldData` *(Both)*
 
@@ -511,20 +551,29 @@ an open generic, which never gets any), `thread_static`, `literal`, `not_static`
 
 ### `getMetadataStats` *(Both)*
 
-Summarizes type-name / namespace character-set statistics across all loaded
-assemblies (Mono) or `global-metadata.dat` type definitions (IL2CPP) to help
-the UI detect obfuscated / non-ASCII builds and unsupported metadata tables.
-Takes no arguments.
+Counts how long the type names are, across all loaded assemblies (Mono) or the type
+definitions of `global-metadata.dat` (IL2CPP), to help the UI detect a build whose
+names were shortened by an obfuscator, and unsupported metadata tables. Takes no
+arguments.
 
 ```jsonc
 // → {
-//   "total": 12480, "ascii": 12450, "non_ascii": 30, "obfuscated_pct": 0.24,
-//   "scope": "metadata_all" | "all_assemblies",
+//   "total_classes": 12480, "with_namespace": 11020,
+//   "compiler_generated": 1630,   // name starts with '<'; left out of everything below
+//   "single_char_names": 4, "short_names_2": 21, "numeric_lead": 0,
+//   "avg_name_length": 17.3, "min_name_length": 1, "max_name_length": 96,
+//   "strip_ratio": 0.0023,        // (single_char_names + short_names_2)
+//                                 //   / (total_classes - compiler_generated)
+//   "verdict": "clean",           // "partial_strip" above 0.10, "heavy_strip" above 0.30
+//   "scope": "metadata_all",      // IL2CPP; "all_assemblies" on Mono
 //   "assemblies_scanned": 57,     // Mono only
 //   "tablesDegraded": false,      // IL2CPP only (true if v38+ stride validation failed)
-//   "typeTablesSupported": true   // false for strings-only IL2CPP metadata versions
+//   "typeTablesSupported": true   // false for strings-only IL2CPP metadata versions; always true on Mono
 // }
 ```
+
+Without a class to count, `avg_name_length`, `min_name_length`, `strip_ratio` and
+`verdict` are absent.
 
 ### `dumpClassInfo` *(Both)*
 
@@ -534,19 +583,22 @@ pipe RPC (used by batch SDK header / symbol exporters).
 | Arg | Type | Notes |
 | --- | --- | --- |
 | `assemblies` | string[] | required; short assembly names (e.g. `["Assembly-CSharp"]`). A name listed twice counts once |
-| `limit` | uint | optional; max classes returned (0 / omitted = unlimited) |
+| `limit` | uint | optional; max classes returned (0 / omitted = no limit but the safety cap of 1,000,000 rows) |
 
 ```jsonc
 // → {
 //   "rows": [
 //     { "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Player",
 //       "parent": { "namespace": "UnityEngine", "name": "MonoBehaviour" },
-//       "fields": [...], "methods": [...], "value_size": 12, "layout_open": true, "error": null }
+//       "fields": [...], "methods": [...] },     // as in getClassInfo, with
+//                                               // "value_size" / "layout_open" where they apply
+//     { "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Broken",
+//       "error": "ReadClassInfo failed" }       // a class that could not be read: no parent / fields / methods
 //   ],
 //   "count": 1503,
 //   "scanned": 1503,
 //   "truncated": false,
-//   "missing_assemblies": []   // omitted when empty
+//   "missing_assemblies": ["Foo.Bar"]   // omitted when empty
 // }
 ```
 
@@ -586,9 +638,9 @@ has no vtable and no instances; the call returns an `error` that says so.
 
 Heap-scans every committed RW page for the class header pointer. In IL2CPP
 that's the `Il2CppClass*` (the first qword of every object); in Mono it's the
-`MonoVTable*`. Aligned to 8 bytes. On Mono, a class whose type parameters are not
-filled in (`List<T>` itself, not `List<int>`) has no vtable and no instances; the
-call returns an `error` that says so.
+`MonoVTable*`. Module images and thread stacks are skipped. On Mono, a class whose
+type parameters are not filled in (`List<T>` itself, not `List<int>`) has no vtable and
+no instances; the call returns an `error` that says so.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
@@ -597,9 +649,11 @@ call returns an `error` that says so.
 | `validate` | bool | optional, **default true**. Re-read the candidate's first qword; keep only if it still equals the class header (`MonoVTable*` / `Il2CppClass*`). Drops transient stack/register-spill slots. |
 | `aliveOnly` | bool | optional, default false. For `UnityEngine.Object`-derived classes: require `m_CachedPtr` (at `+cachedPtrOffset`) `!= 0`. Drops destroyed Unity shells. |
 | `cachedPtrOffset` | uint | optional, default = object header size (`0x10` on x64, `0x8` on x86). The `m_CachedPtr` offset used by `aliveOnly`. |
-| `sane` | bool | optional, default false. Read this class's **managed reference fields** (non-static, non-value-type — from class metadata) and require each to be null OR point to readable committed memory. Drops stale/freed/torn slots that hold garbage (e.g. `0x8800D300C75AB77B`) in a reference field. Generic, no per-class config. Response reports `filter.sane_dropped` + `filter.sane_ref_fields` (0 ⇒ metadata unavailable, sane skipped). Value types and `IntPtr` (native pointers like `m_CachedPtr`) are NOT checked. |
+| `sane` | bool | optional, default false. Read this class's **managed reference fields** (non-static, non-value-type — from class metadata) and require each to be null OR point to readable committed memory, and each `System.Boolean` field to hold 0 or 1. Drops stale/freed/torn slots that hold garbage (e.g. `0x8800D300C75AB77B`) in a reference field. Generic, no per-class config. Response reports `filter.sane_dropped`, `filter.sane_ref_fields` and `filter.sane_bool_fields` (both counts 0 ⇒ nothing to check, sane skipped). Other value types and `IntPtr` (native pointers like `m_CachedPtr`) are NOT checked. |
 | `fieldFilter` | array | optional. AND-combined predicates `{offset,type,op,value}` evaluated per candidate (see below). The **generic targeting engine** — the caller supplies the per-class predicate; nothing is class- or game-specific. |
-| `liveOnly` | bool | optional, default false. **Mono only.** Enumerate via `mono_gc_walk_heap` (live objects only) instead of the raw scan. ⚠️ **`mono_gc_walk_heap` is a no-op stub on Unity's bdwgc/Boehm builds** (verified on Core Keeper: 0 objects) — the functional bdwgc path is the unity-liveness API (deferred). When the walk yields nothing, `liveOnly` falls back to the raw scan and sets `filter.live_walk_unsupported`; `filter.live_walk` reports whether the walk actually drove the result. |
+| `skipMapped` | bool | optional, default true. Leave out `MEM_MAPPED` regions (file mappings, which can hold class-pointer values). |
+| `excludeArena` | bool | optional, default true. **IL2CPP only.** Drop a word that holds the class pointer without starting an object; it does not count toward `limit` (see below). |
+| `liveOnly` | bool | optional, default false. **Mono only** (IL2CPP answers `filter.live_walk: false` and `filter.live_walk_unavailable: true` and scans as usual). Enumerate via `mono_gc_walk_heap` (live objects only) instead of the raw scan. ⚠️ **`mono_gc_walk_heap` is a no-op stub on Unity's bdwgc/Boehm builds** (verified on Core Keeper: 0 objects) — the functional bdwgc path is the unity-liveness API (deferred). When the walk yields nothing, `liveOnly` falls back to the raw scan and sets `filter.live_walk_unsupported`; `filter.live_walk` reports whether the walk actually drove the result, and `filter.live_walk_unavailable` that the runtime does not offer it. |
 
 **`fieldFilter` predicate** — each entry: `{ "offset": <uint>, "type": <managed type>, "op": <op>, "value": <operand> }`
 - `type`: numeric (`System.Int32`/`UInt32`/`Int64`/`UInt64`/`Int16`/`UInt16`/`Byte`/`SByte`/`Single`/`Double`/`Boolean`/`Char`), pointer (`ptr`/`System.IntPtr`/`System.UIntPtr`/`ref`/`object`), or `string`/`System.String`.
@@ -611,20 +665,25 @@ call returns an `error` that says so.
 // IL2CPP result:
 {
   "class_ptr": "0x...",         // Il2CppClass* — and also the searched-for first-qword pointer
-  "count": 100, "limit": 256,
+  "count": 98, "limit": 256,    // count: after filtering, same as filter.kept
   "matches": ["0x...", "0x...", ...],
   "filter": { "applied": true, "raw_count": 100, "validate_dropped": 2,
-              "alive_dropped": 0, "field_dropped": 0, "kept": 98 }
+              "alive_dropped": 0, "field_dropped": 0, "kept": 98 },
+  "scan_stats": { "regions_total": 2210, "regions_scanned": 1804, "regions_skip_image": 310,
+                  "regions_skip_mapped": 12, "regions_skip_stack": 84,
+                  "bytes_scanned": 1932735283, "thread_stacks": 84,
+                  "excluded_matches": 7 }   // dropped by excludeArena; IL2CPP only
 }
 // Mono result:
 {
-  "class_ptr": "0x...",         // MonoClass* — class identity (added 2026-05-08 for cross-backend uniformity)
+  "class_ptr": "0x...",         // MonoClass* — class identity
   "vtable": "0x...",            // MonoVTable* — the first-qword pointer the heap scan matched on
-  "count": 100, "limit": 256,
+  "count": 19, "limit": 256,
   "matches": ["0x...", "0x...", ...],
   "filter": { "applied": true, "raw_count": 100, "validate_dropped": 0,
-              "alive_dropped": 5, "field_dropped": 76, "kept": 1,
-              "live_walk": false }   // live_walk=true when mono_gc_walk_heap was used
+              "alive_dropped": 5, "field_dropped": 76, "kept": 19,
+              "live_walk": false },  // live_walk=true when mono_gc_walk_heap was used
+  "scan_stats": { ... }          // as above, without excluded_matches
 }
 ```
 
@@ -635,7 +694,7 @@ call returns an `error` that says so.
 > 3b. *Stale / freed / torn slots* (valid header, but reference fields hold garbage) → `sane` (reference-field pointer validation). Generic, both backends.
 > 4. *Live but semantically-uninteresting siblings* (pooled / template / prefab instances of the same class — e.g. Core Keeper's ~80 PlayerControllers) → **only `fieldFilter`** can separate these, because they are genuinely live, valid objects. Liveness/arena filters do not remove them.
 
-**Both backends now return `class_ptr`** so cross-backend consumers can
+**Both backends return `class_ptr`** so cross-backend consumers can
 read one canonical field. **Mono's heap scan target is `vtable`** (the
 MonoObject header's first qword is MonoVTable*, not MonoClass*) — if a
 client validates instances by comparing `*(addr) == header`, use
@@ -668,14 +727,16 @@ decode every managed instance field. Static and literal fields are skipped.
 | Arg | Type | Notes |
 | --- | --- | --- |
 | `address` | address | required; instance start (first qword is the class header) |
-| `assembly`, `namespace`, `name` | class spec | required |
+| `assembly`, `namespace`, `name` | class spec | required, unless the class is taken [from an object](#class-specs) (`klass_from_header_addr`, usually the same value as `address`) |
+| `dictLimit` | uint | optional, default 256, capped at 4096; pairs returned per `Dictionary<K,V>` |
 
 ```jsonc
 // → {
 //   "address": "0x...", "namespace": "...", "name": "...",
-//   "depth": 4,                 // chain length (self + ancestors), capped at 16
+//   "depth": 4,                 // chain length (self + ancestors)
 //   "count": 12,                // total fields decoded, capped at 4096
-//   "fields": [
+//   "pointer_size": 8,          // 4 in an x86 game
+//   "fields": [                 // by offset
 //     { "name": "x", "type": "System.Single", "offset": 16,
 //       "from": "Vec3", "address": "0x...",
 //       "value": 1.5 },
@@ -685,12 +746,22 @@ decode every managed instance field. Static and literal fields are skipped.
 //     { "name": "owner", "type": "Player", "offset": 40,
 //       "from": "Item", "address": "0x...",
 //       "ptr": "0x..." },                        // unknown reference type
+//     { "name": "spawn", "type": "UnityEngine.Vector2", "offset": 48,
+//       "from": "Item", "address": "0x...", "is_value_type": true, "value_size": 8,
+//       "fields": [ { "name": "x", "type": "System.Single", "offset": 0, "value": 1.0 },
+//                   { "name": "y", "type": "System.Single", "offset": 4, "value": 2.0 } ] },
 //     ...
 //   ]
 // }
 ```
 
-Per-field decoding rules:
+An entry also carries the type facts of [`getClassInfo`](#getclassinfo-both)
+(`is_enum`, `is_value_type`, `underlying_type`, `value_size`, `enum_class`) where they
+apply. A chain of 16 classes or more is an `error`: the address does not lead to a
+managed object. When the class is a value type, `address` is the start of the struct's
+data and the offsets leave out the object header.
+
+Per-field decoding rules (an enum is decoded as its underlying type):
 
 | `type` | Output keys |
 | --- | --- |
@@ -701,14 +772,49 @@ Per-field decoding rules:
 | `System.Int64` / `System.UInt64` | `value` (int) |
 | `System.Single` / `System.Double` | `value` (number) |
 | `System.IntPtr` / `System.UIntPtr` | `ptr` (hex string) |
-| `System.String` | `ptr` + (`string` + `string_length`) on success, or `string_error` |
-| anything else | `ptr` (8-byte qword as hex) |
+| `System.String` | `ptr` + (`string` + `string_length`) on success, `string: null` for a null reference, or `string_error`: `header unreadable`, `implausible length`, `chars unreadable`, or `not text (pointer is not a real string)` (the second and the last with `string_length`) |
+| `UnityEngine.` `Vector2` / `Vector3` / `Vector4` / `Quaternion` / `Color` / `Color32` / `Vector2Int` / `Vector3Int` / `Rect` | `fields`, one entry per component |
+| any other struct | `fields`, one entry per member (at most 64, nested structs four levels deep), or `ptr` + `struct_error` when its layout cannot be read |
+| `System.Collections.Generic.Dictionary` | `dict: true` + `fields`, one entry per pair, see below; `ptr` when it is null, `ptr` + `dict_error` when it cannot be read |
+| anything else | `ptr` (pointer-sized value as hex) |
 
 If the address is unreadable, the decoded entry carries `"error":
 "unreadable"` instead of a value.
 
-The string layout (`length` at `+0x10`, UTF-16 chars at `+0x14`) is identical
-between Mono-bdwgc and IL2CPP, so the same decoder serves both backends.
+A nested entry has `name`, `type`, `offset` (from the start of the struct) and the keys
+of its own type; a struct member may also have `is_enum` / `is_value_type`.
+
+A dictionary field:
+
+```jsonc
+// { "name": "stock", "type": "System.Collections.Generic.Dictionary`2<...>", "offset": 56,
+//   "from": "Shop", "address": "0x...",
+//   "dict": true,
+//   "dict_count": 2,                // pairs returned
+//   "dict_truncated": true,         // only when dictLimit cut the list
+//   "dict_entries_offset": 24,      // of the entries array reference in the dictionary object
+//   "dict_data_offset": 32,         // of the first entry in the entries array
+//   "dict_stride": 24,              // bytes per entry
+//   "dict_capacity": 7,             // entry slots; absent when it could not be read
+//   "dict_count_offset": 32,        // of the used-slot count in the dictionary object
+//   "dict_free_count_offset": 44,   // of the free-slot count; absent when there is no such field
+//   "fields": [
+//     { "name": "[Sword]", "type": "System.Int32",   // the value's type
+//       "index": 0,                                  // entry slot
+//       "address": "0x...", "offset": 16,            // of the value; offset is inside the entry
+//       "dict_key": "Sword", "key_type": "System.String", "key_offset": 8,
+//       "value": 3 },                                // decoded like any field, type facts included
+//     ...
+//   ] }
+```
+
+A dictionary that never held a pair, or was cleared, has `dict_count: 0`, no pairs, layout
+values of 0 and no `dict_capacity` or count offsets. One emptied by removing its pairs has
+`dict_count: 0` with its real layout. Free slots are left out, so `index` can have gaps.
+
+The string layout (x64: `length` at `+0x10`, UTF-16 chars at `+0x14`; x86: `+0x08` and
+`+0x0C`) is identical between Mono-bdwgc and IL2CPP, so the same decoder serves both
+backends.
 
 ### `walkInstances` *(Both)*
 
@@ -758,13 +864,13 @@ proper GC-root marshaling, deferred to v2.
 | Arg | Type | Notes |
 | --- | --- | --- |
 | `address` | address | required; instance start (first qword is the class header) |
-| `fieldOffset` | int | required; cumulative bytes from `address` to the field storage (0 if `address` already points at the field). Must be in `[0, 16_777_216]`. |
-| `type` | string | required; one of `bool` / `int8` / `uint8` / `int16` / `uint16` / `int32` / `uint32` / `int64` / `uint64` / `float` / `double` / `char` / `address`. CLR names (`System.Int32`, `System.Boolean`, …) also accepted. |
+| `fieldOffset` | int | cumulative bytes from `address` to the field storage; omitted means 0 (`address` already points at the field). Must be in `[0, 16_777_216]`. |
+| `type` | string | required; one of `bool` / `int8` / `uint8` / `int16` / `uint16` / `int32` / `uint32` / `int64` / `uint64` / `float` / `double` / `char` / `address`. CLR names (`System.Int32`, `System.Boolean`, …), the C# keywords (`int`, `ushort`, …) and `intptr` / `uintptr` / `ptr` also accepted. |
 | `value` | typed | required; JSON number for numeric types, `true`/`false` (or 0/1) for `bool`, `0x...` hex string for `address`, single-char string or numeric code point for `char`. Integer types also accept a decimal / `0x` string, and refuse a fractional or out-of-range value instead of truncating it. |
 
 ```jsonc
 // → {
-//   "ok":           true,                 // false when memory not writable / value out of range
+//   "ok":           true,
 //   "address":      "0x...",              // echoed instance address
 //   "fieldOffset":  32,                   // echoed
 //   "fieldAddress": "0x...",              // computed instance + offset
@@ -774,8 +880,8 @@ proper GC-root marshaling, deferred to v2.
 ```
 
 Soft errors (memory unwritable, value out of range for type, unsupported
-type tag) land in the result envelope as `error: "..."` with `ok: false`
-and (for unwritable memory) the echoed `address` / `fieldOffset` /
+type tag) land in the result envelope as `error: "..."` without an `ok` key,
+and (for unwritable memory) with the echoed `address` / `fieldOffset` /
 `fieldAddress` / `type` / `size` fields so the caller can show the rejected
 write verbatim. For an unsupported type tag the result also carries a `hint`
 pointing at the deferred-to-v2 reference-type story.
@@ -812,8 +918,9 @@ instance has its `gold` set to 9999?".
 | --- | --- | --- |
 | `assembly`, `namespace`, `name` | class spec | required |
 | `fieldOffset` | int | required; **cumulative** byte offset from instance base (the UI walks the Inspector node's parent chain and sums offsets across value-struct ancestors) |
-| `fieldType` | string | optional managed CLR type, e.g. `"System.Int32"`; selects the decoder. Unknown / unsupplied → raw 8-byte qword `ptr`. |
+| `fieldType` | string | optional managed CLR type, e.g. `"System.Int32"`; selects the decoder. Unknown / unsupplied (`System.Object`) → pointer-sized raw `ptr`. |
 | `limit` | uint | optional, default 256, capped at 4096 |
+| `skipMapped`, `excludeArena`, `validate`, `aliveOnly`, `cachedPtrOffset`, `fieldFilter` | | optional; choose the instances as in [`findInstances`](#findinstances-both) |
 
 ```jsonc
 // IL2CPP result:
@@ -821,20 +928,23 @@ instance has its `gold` set to 9999?".
   "class_ptr":   "0x0000000123456789",
   "count":       2,
   "limit":       256,
+  "limit_reached": false,       // the scan stopped at `limit`, before the filter took matches out
   "fieldOffset": 32,
   "fieldType":   "System.Int32",
   "rows": [
     { "instance": "0x...", "fieldAddress": "0x...", "value": 5 },
     { "instance": "0x...", "fieldAddress": "0x...", "value": 42 }
-  ]
+  ],
+  "scan_stats": { "regions_scanned": 1804, "regions_skip_mapped": 12,
+                  "bytes_scanned": 1932735283, "excluded_matches": 7 }
 }
-// Mono result is identical except an additional "vtable" field is emitted
-// at the top level (same Mono-only quirk as findInstances).
+// Mono result has "vtable" at the top level (as findInstances does) and no "scan_stats".
 ```
 
 Per-row decoding uses the same per-type rules as `walkInstance` —
 primitives → `value`, `System.String` → `ptr` + `string` + `string_length`
-(or `string_error`), everything else → raw 8-byte qword `ptr`. Unreadable
+(or `string_error`), the listed `UnityEngine` structs → `fields`, everything else
+(other structs and dictionaries included) → pointer-sized raw `ptr`. Unreadable
 field memory for an instance lands on `row.error = "unreadable"` so the
 caller can render a placeholder for that row without losing the other
 matches.
@@ -867,14 +977,16 @@ with several-hundred classes.
 | --- | --- | --- |
 | `assembly` | string | required unless `assemblies` is given; same name string `getClasses` accepts (e.g. `"Assembly-CSharp"`, `"UnityEngine.CoreModule"`). |
 | `assemblies` | string[] | optional; searches several, in this order. A name listed twice counts once. |
-| `pattern`  | string | required; non-empty ASCII case-insensitive substring (`'A'`-`'Z'` fold to `'a'`-`'z'`; non-ASCII bytes compare as-is). |
+| `pattern`  | string | required unless `staticOnly` is true; ASCII case-insensitive substring (`'A'`-`'Z'` fold to `'a'`-`'z'`; non-ASCII bytes compare as-is). |
+| `staticOnly` | bool | optional, default false; static members only. An empty `pattern` then lists them all. |
 | `kinds`    | string[] | optional; subset of `["field", "method"]`. Default = both. At least one must be present; passing `[]` errors. |
-| `limit`    | int    | optional; cap on returned rows. Default 200, hard cap 5000. |
+| `limit`    | int    | optional; cap on returned rows **per assembly**. Default 200, hard cap 5000. A search of several assemblies returns at most 25,000 rows in all, or `limit` × 5 × their number when that is less. |
 
 ```jsonc
 // → {
 //   "matches": [
 //     {
+//       "assembly":  "Assembly-CSharp",
 //       "namespace": "Game",
 //       "class":     "Player",
 //       "name":      "MaxHP",
@@ -884,6 +996,7 @@ with several-hundred classes.
 //       "static":    false
 //     },
 //     {
+//       "assembly":  "Assembly-CSharp",
 //       "namespace": "",
 //       "class":     "PlayerStats",
 //       "name":      "get_MaxHP",
@@ -894,9 +1007,13 @@ with several-hundred classes.
 //     }
 //   ],
 //   "scanned_classes": 153,            // distinct classes walked
-//   "truncated":       false           // true when capped by `limit`
+//   "truncated":       false,          // true when capped, see the caveats
+//   "missing_assemblies":   ["Foo"],   // several assemblies only: names not loaded; omitted when empty
+//   "truncated_assemblies": ["Bar"]    // several assemblies only: names that reached `limit`; omitted when empty
 // }
 ```
+
+A search of one assembly that is not loaded is an `error`.
 
 **Backend differences (small)**:
 
@@ -918,15 +1035,16 @@ with several-hundred classes.
   `"set"` will match every setter in the assembly; narrow with
   prefix (`"set_MaxHP"`) or use the kind filter when the result set
   bloats.
-- `truncated: true` means at least one matching row was *not* emitted
-  — the user should narrow the pattern or raise the `limit`. The
-  truncated set is order-of-iteration (whichever class the scan
+- `truncated: true` means that the search stopped at a cap, so matching rows may be
+  missing — the user should narrow the pattern or raise the `limit`. For one
+  assembly the cap is `limit`. For several it is the total; an assembly that only
+  reached its own `limit` is named in `truncated_assemblies`, and `truncated` stays
+  false. The truncated set is order-of-iteration (whichever class the scan
   reached first), not "best matches first".
 - `ReadClassInfo` walks declared members only — inherited fields /
-  methods from parent classes don't surface here. Use `getClassInfo`
-  with `include_inherited` for that path.
-- The `format` of `address` matches `findMethodInstances` —
-  `0x` prefix + uppercase hex, never zero-padded — so the UI can
+  methods from parent classes don't surface here. Follow `parent` from
+  `getClassInfo`, or use `walkInstance`, which decodes inherited fields too.
+- The format of `address` matches `findMethodInstances`, so the UI can
   hand it to `CreateAAScript` / `whatIsAt` verbatim.
 
 ### `findFieldReferences` *(Both — backend-symmetric wire shape)*
@@ -1103,12 +1221,14 @@ when compiled to one instruction, which `kind: "read"` then does not list.
 | `address`    | always `null` | enclosing method's AOT entry |
 | `hitAddress` | absent | exact IP of the matching insn |
 | `ilOffset`   | byte offset of the IL op | absent (native scan, no IL boundary) |
-| `confidence` | `"exact"` | `"exact"` (static) / `"heuristic"` (instance) |
+| `confidence` | `"exact"` | `"exact"` / `"chain-exact"` (static), `"heuristic"` (instance) |
 
 | Field on header | Mono | IL2CPP |
 |---|---|---|
 | `token`         | target field's metadata token | absent |
 | `staticAddress` | absent | static fields only (absent for instance fields) |
+
+Either backend may add a `note` (string) beside `references`, as described above.
 
 **Caveats**:
 
@@ -1121,13 +1241,11 @@ when compiled to one instruction, which `kind: "read"` then does not list.
   that path keeps recall. False positives are possible (offset collisions
   with other objects touched in the same method) — prefer the Mono backend
   when exactness matters. Static fields work on both backends.
-- IL2CPP **opcode coverage** is `0x8B` (MOV load) / `0x8D` (LEA) / `0x89`
-  (MOV store) at both 6-byte (no REX) and 7-byte (REX prefix) forms.
-  `MOV r/m, imm32` (0xC7) and SIMD `movss` / `movsd` (0xF3/0xF2 0x0F 0x10)
-  are NOT matched in v1 — most static-field reads in AOT Unity IL2CPP
-  are scalar MOV / LEA so this catches the vast majority. Float static
-  reads via `movss` would miss; rare enough that adding coverage is
-  v2.
+- IL2CPP **opcode coverage** of the direct scan (`"exact"` rows) is `0x8B` (MOV
+  load) / `0x8D` (LEA) / `0x89` (MOV store) at both 6-byte (no REX) and 7-byte
+  (REX prefix) forms; `MOV r/m, imm32` and SIMD `movss` / `movsd` are not
+  matched there. The scan through the class (`"chain-exact"` rows) has no such
+  limit.
 - Mono **generic methods** are scanned once at the open-generic level.
   Instantiated versions share the same IL body, so a token match in
   the open generic counts for every instantiation — same semantics as
@@ -1154,7 +1272,8 @@ primitive elements decode inline using the same per-type table as
 | `elementNamespace` | string | empty string for top-level types |
 | `elementName` | string | element class simple name |
 
-Header layout (identical between Mono-bdwgc and IL2CPP, x64):
+Header layout (identical between Mono-bdwgc and IL2CPP, x64; on x86 each slot is
+4 bytes, so `max_length` is at `+0x0C` and the elements start at `+0x10`):
 
 ```
 +0x00 vtable*       +0x10 bounds*        (NULL for SZARRAY)
@@ -1163,18 +1282,18 @@ Header layout (identical between Mono-bdwgc and IL2CPP, x64):
 ```
 
 `List<T>` handling stays client-side: the caller `readMemory`s the
-`List._items` pointer at `+0x10` of the List object first, then `walkArray`s
+`List._items` pointer at `+0x10` (x86: `+0x08`) of the List object first, then `walkArray`s
 that pointer.
 
 ```jsonc
 // → {
 //   "address":      "0x...",        // echoed
-//   "data_address": "0x...",        // start of vector (header + 0x20)
+//   "data_address": "0x...",        // start of vector (header + 0x20 on x64)
 //   "length":       42,             // total length read from header
 //   "limit":        256,
 //   "element_type": "MainGame.CARRYITEM",
-//   "element_size": 8,              // sizeof(T) for value, 8 for ref
-//   "is_pointer":   true,           // each slot is an 8-byte qword
+//   "element_size": 8,              // sizeof(T) for value, the pointer size for ref
+//   "is_pointer":   true,           // each slot is a reference
 //   "element_layout": "runtime",    // what the stride rests on, see below
 //   "count":        42,             // how many were emitted (≤ length, ≤ limit)
 //   "elements": [
@@ -1210,7 +1329,7 @@ pointer carries its raw bytes in `hex`, cut at 4096 bytes with
 For primitive arrays the per-element shape carries `value` (or `string` /
 `error` etc., same shape as `walkInstance.fields[]`). Soft errors land in the
 top-level `error` (e.g. `"header unreadable"`, `"implausible length — not a
-managed array?"` when the qword at `+0x18` exceeds 16 Mi).
+managed array?"` when `max_length` exceeds 16 Mi).
 
 ---
 
@@ -1291,7 +1410,8 @@ Dump the string-literal pool.
 //      "strings": ["...", "...", null, ...] }
 ```
 
-`null` entries mean a string failed bounds validation (extremely rare).
+`null` entries mean a string failed bounds validation (extremely rare). An `offset`
+at or past `count` answers an empty `strings` and no `returned`.
 
 ### `il2cppGetMetadataRegistration` *(IL2CPP)*
 
@@ -1320,17 +1440,23 @@ for investigating lazy-initialized or compiler-generated static classes.
 | `assembly` | string | required |
 | `ns` | string | optional, default `""` |
 | `class` | string | required |
+| `fieldName` | string | optional; also look for slots holding this field's `FieldInfo*` |
 | `heapScan` | bool | optional, default `true` |
-| `heapLimit` | uint | optional, default `64` per pointer |
+| `heapLimit` | uint | optional, default `64` per pointer, capped at `1024` |
 
 ```jsonc
 // → {
 //   "ok": true, "classFqn": "...",
 //   "classPtr": "0x...", "staticFieldsPtr": "0x...", "staticFieldsOffsetInClass": 184,
-//   "module": { "base": "0x...", "size": 47968256, "sections": [...] },
-//   "classStructDump": "...",
-//   "moduleClassPtrSlots": [...], "moduleStaticFieldsSlots": [...],
-//   "heapClassPtrSlots": [...], "heapStaticFieldsSlots": [...],
+//   "targetFieldName": "...", "targetFieldInfoPtr": "0x...", "targetFieldOffset": 0,   // of fieldName
+//   "module": { "base": "0x...", "size": 47968256, "sections": [
+//     { "name": ".data", "va": "0x...", "size": 1048576, "isExecutable": false, "isWritable": true }, ... ] },
+//   "classStructHex": "...",               // first bytes of the class structure
+//   "moduleClassPtrSlots": [...], "moduleStaticFieldsSlots": [...], "moduleFieldInfoSlots": [...],
+//   "heapClassPtrSlots": [...], "heapStaticFieldsSlots": [...], "heapFieldInfoSlots": [...],
+//   // a slot: { "address": "0x...", "section": "...", "contextHex": "...", "contextSlotOffset": 16 },
+//   // and where the region is known "regionBase", "regionSize", "regionProtect", "regionType"
+//   "navigationCandidates": [ { "methodPointer": "0x...", "slotAddress": "0x..." }, ... ],
 //   "stats": { "moduleBytesScanned": ..., "heapRegionsScanned": ..., "heapBytesScanned": ...,
 //              "heapRegionsSkipped": ..., "heapCapHit": false }
 // }
@@ -1343,17 +1469,18 @@ Diagnostic probe that dumps sample IL2CPP lazy-init metadata slots
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `limit` | uint | optional, default `32` |
-| `bytesBefore` | uint | optional, default `16` |
-| `bytesAfter` | uint | optional, default `48` |
+| `limit` | uint | optional, default `32`, capped at `1024` |
+| `bytesBefore` | uint | optional, default `16`, capped at `128` |
+| `bytesAfter` | uint | optional, default `48`, capped at `256` |
 | `onlyNonZero` | bool | optional, default `false` |
 
 ```jsonc
 // → {
-//   "ok": true, "totalSlots": 4120, "returned": 32,
+//   "ok": true, "totalSlots": 4120, "nonZeroSlots": 3980, "pointerLikeSlots": 2100,
+//   "returned": 32,
 //   "slots": [
 //     { "slotAddress": "0x...", "leaIP": "0x...", "callIP": "0x...",
-//       "token": { "raw": "0x...", "kind": 1, "kindName": "TypeInfo", "index": 1234 },
+//       "token": { "raw": "0x...", "kind": 1, "kindName": "TypeInfo", "index": 1234 },   // null when the slot held none
 //       "callTarget": "0x...", "currentValue": "0x...",
 //       "valueLocation": "null" | "in-module" | "heap" | "non-pointer-like",
 //       "contextHex": "...", "contextSlotOffset": 16 }
@@ -1383,44 +1510,73 @@ accepts.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `dataType` | string | required; `int8`/`int16`/`int32`/`int64`/`uint8`/`uint16`/`uint32`/`uint64`/`float`/`double`/`string` |
+| `dataType` | string | optional, default `int32`; `int8`/`int16`/`int32`/`int64`/`uint8`/`uint16`/`uint32`/`uint64`/`float`/`double`/`string` |
 | `scanType` | string | `exact` (default) or `range` (for numeric types); `matchMode` (`contains` default / `exact`) and `encoding` (`utf16` default / `utf8` / `ascii`) for `string` |
 | `value` | number / string | required; exact value or range lower bound (integer types also accept decimal strings for full 64-bit precision) |
 | `valueTo` | number / string | required when `scanType == "range"` (inclusive upper bound) |
 | `tolerance` | number | optional float/double epsilon (default `0.0001`) |
-| `classScope` | bool | optional, default `false`; when `true`, requires `assembly`, `namespace`, `name` |
+| `classScope` | bool | optional, default `false`; when `true`, requires a class spec and looks only at the instance fields that class itself declares with exactly the `dataType`'s type. A `string` scan is always global |
 | `assembly`, `namespace`, `name` | class spec | required when `classScope == true` |
 | `alignment` | uint | optional byte alignment (`0` = `sizeof(dataType)`, `1` = unaligned) |
 | `limit` | uint | optional, default `50000` (`5000` for `string`), clamped to `50000` |
-| `maxBackwardScan` | uint | optional, default `16384`, capped at `16384` |
+| `maxBackwardScan` | uint | optional, default `16384`, capped at `16384`; `0` means `4096` |
 | `parallel` | bool | optional, default `true` |
 
 ```jsonc
 // → {
 //   "ok": true, "mode": "global" | "class-scoped",
+//   "dataType": "int32", "scanType": "exact",   // as asked
 //   "count": 12, "scannedBytes": 268435456, "droppedNonManaged": 4102, "truncated": false,
 //   "candidates": [
 //     { "addr": "0x...", "instAddr": "0x...", "asm": "Assembly-CSharp",
-//       "ns": "Game", "class": "Player", "field": "hp",
-//       "fieldOffset": 32, "fieldKind": "leaf", "currentValue": 100 }
+//       "ns": "Game", "class": "Player", "field": "hp", "fieldType": "System.Int32",
+//       "fieldOffset": 32, "fieldKind": "leaf", "currentValue": 100 },
+//     // a hit in an object but in none of its fields has no "field" / "fieldType":
+//     { ..., "fieldOffset": 60, "fieldKind": "near", "currentValue": 100,
+//       "nearestField": { "name": "hp", "typeName": "System.Int32", "delta": 28 } }
 //   ]
 // }
 ```
+
+`fieldKind` is one of [`whatIsAt`](#whatisat)'s, `near` when only `nearestField` is
+known, or `interior` when neither is. The other keys depend on the scan:
+
+| Scan | Keys |
+| --- | --- |
+| global, numeric | `readFailureBytes`, `droppedNoise` (hits in compiler-generated classes), `droppedDiversity` (hits past the third in one instance; both are left out of `candidates`), `scan_stats` `{ regions_total, regions_scanned, regions_skip_image, regions_skip_stack, thread_stacks }` |
+| `string` | `readFailureBytes`, `encoding` and `matchMode` instead of `scanType`; each row has `matchedLength` (bytes), and `nearestField` has no `typeName` |
+| class-scoped | `instancesScanned`, `fieldsConsidered` |
+
+`truncated` means that `limit` was reached (a `string` scan counts the hits outside
+managed objects too) or, in a global numeric scan, that the memory scan stopped at
+50,000 raw hits. A class-scoped scan reads at most 4,096 instances, or four times
+`limit` when that is less, and does not report that bound.
 
 ### `beginValueScan` / `refineValueScan` / `endValueScan`
 
 Stateful CE-style First Scan / Next Scan workflow.
 
-- **`beginValueScan`** accepts the same scan arguments as `scanFieldValue`
-  plus optional `retainCap` / `rawCap` / `limit` (clamped to `50000`), stores
-  surviving candidates server-side, and returns `sessionId` (decimal uint64
-  string), `totalCandidates`, `count`, `truncated`, and the first page of
-  `candidates`.
+- **`beginValueScan`** is always a global numeric scan. It takes `scanFieldValue`'s
+  `dataType` (not `string`), `scanType`, `value`, `valueTo`, `tolerance`, `alignment`,
+  `maxBackwardScan` and `parallel`, plus the optional
+  - `limit`: candidates in this reply; default and max `50000`
+  - `retainCap`: candidates kept in the session; default `200000`, max `1000000`
+    (x86: both `50000`)
+  - `rawCap`: raw hits the memory scan collects; default and max `1000000` (x86: `50000`)
+  - `reuseIndexMs`: default `0`; how long the instance index of this scan may be used
+    again by a next `beginValueScan`. An object created meanwhile may be missed
+
+  It stores the surviving candidates server-side and returns
+  `{ ok, sessionId, mode: "global", dataType, scanType, count, totalCandidates, retainCap, droppedNonManaged, droppedNoise, droppedDiversity, rawTruncated, retainTruncated, displayTruncated, truncated, scannedBytes, readFailureBytes, candidates }`.
+  `sessionId` is a decimal uint64 string and `truncated` is true when any of the three
+  before it is. A candidate has the keys of a `scanFieldValue` row; its `nearestField`
+  is `{ name, delta }`.
 - **`refineValueScan`** takes `{ sessionId, scanType, value?, valueTo?, tolerance?, limit? }`
   where `scanType` is one of `exact` / `range` / `newValue` / `changed` /
-  `unchanged` / `increased` / `decreased` (`limit` default `5000`, clamped to
+  `unchanged` (default) / `increased` / `decreased` (`limit` default `5000`, clamped to
   `50000`), prunes the session in place, and returns
   `{ ok, sessionId, scanType, dataType, count, totalCandidates, removed, truncated, candidates }`.
+  `dataType` is the CLR name here (`System.Int32`).
 - **`endValueScan`** takes `{ sessionId }` and releases the session, returning
   `{ ok, sessionId, dropped }`.
 
@@ -1449,13 +1605,23 @@ of Distinct Representatives so each slot maps to a distinct field on the same
 managed instance).
 
 - **`beginGroupScan`**: `{ slots: [{ dataType, scanType ("exact"|"range"), value, valueTo?, tolerance?, alignment? }], parallel?, retainCap?, rawCap?, limit? (default 200, max 50000), maxBackwardScan? }`
-  → `{ ok, sessionId, mode: "group", count, totalCandidates, rawTruncated, truncated, candidates: [{ instAddr, asm, ns, class, slots: [...] }] }`.
+  → `{ ok, sessionId, mode: "group", slotCount, count, totalCandidates, retainCap, rawTotal, rawTruncated, truncated, scannedBytes, candidates: [{ instAddr, asm, ns, class, slots: [...] }] }`.
+  `retainCap` and `rawCap` (here per slot and width) have the defaults and limits of
+  `beginValueScan`. `truncated` is true when `rawCap` or `retainCap` was reached or more
+  candidates exist than are shown.
+  A candidate's `slots` has one entry per slot:
+  `{ slotIdx, matchedOffsets: [...], locked, addr, fieldOffset, currentValue, field?, fieldType?, fieldKind? }`.
+  `matchedOffsets` lists every field that still matches the slot and `locked` is true when
+  one is left; the other keys describe the field assigned to it.
   `rawTruncated` means a slot had more raw matches than `rawCap`: an instance may
   be missing, and no refine brings it back. `truncated` includes it.
   A field counts for a slot when the scan read the whole field the way it is
   stored: not the low half of an `Int32` read as an `Int16`, not an integer or a
   pointer whose bits read as a tiny float, nor a `UInt32` 4294967295 read as -1.
   Where an explicit layout overlaps members, one of them is enough.
+  Each slot brings at most 256 matching fields into an object. A field that another slot
+  already matched does not count. `truncated` does not report this bound; the DLL's log
+  line gives the number of objects that had more (`objectsCut`).
   A slot's `dataType` is a concrete numeric type or an aggregate: `aggregateNoByte`
   (every width except the 1-byte ones) or `aggregateAll` (every width). An
   aggregate slot scans each width its `value` (and `valueTo`) fits exactly and
@@ -1464,6 +1630,8 @@ managed instance).
   fails.
 - **`refineGroupScan`**: `{ sessionId, slots: [{ scanType, value?, valueTo?, tolerance? }], limit? (default 200, max 50000) }`
   → `{ ok, sessionId, count, totalCandidates, removed, truncated, candidates }`.
+  `slots` has as many entries as the session, in the same order; `scanType` is one of
+  `refineValueScan`'s (default `unchanged`).
 - **`queryGroupCandidates`**: `{ sessionId, offset? (non-negative int, default 0), limit? (default 200, max 50000) }`
   → `{ ok, sessionId, offset, count, totalCandidates, truncated, candidates }`.
 - **`endGroupScan`**: `{ sessionId }` → `{ ok, sessionId, dropped }`.
@@ -1484,7 +1652,8 @@ chain and match the queried byte offset against each declared field's
 ### `whatIsAt`
 
 Strategy A backward scan. Builds the class-pointer cache implicitly on first
-call; subsequent calls reuse the cache.
+call; subsequent calls reuse the cache and add the assemblies loaded since, looking for
+them at most once every 5 seconds.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
@@ -1638,11 +1807,14 @@ patches) and `decoderBailed: true`; a cut-off last instruction does not set it. 
 | --- | --- | --- |
 | `address` | hex string / int | required — the method's native entry point |
 | `length` | uint | optional, default 32, capped at 128 |
+| `stopAtTerminal` | bool | optional, default `true`: end the pattern at the first `ret` or unconditional `jmp`, since the bytes behind a short method are not its own. `false` returns exactly `length` bytes |
 
 ```jsonc
 // → {
 //   "address":      "0x7FF6A7773740",
-//   "length":       32,
+//   "length":       32,                              // bytes in the pattern
+//   "requestedLength":   32,
+//   "stoppedAtTerminal": false,                      // true: `length` is where the method ended
 //   "pattern":      "F3 0F 11 09 F3 0F 11 51 04 ... 48 89 5C 24 ?? E8 ?? ?? ?? ??",
 //   "bytes":        "F30F1109F30F11510...",          // raw hex, no wildcards
 //   "moduleName":   "GameAssembly.dll",              // "" if address isn't in any loaded module
@@ -1657,7 +1829,9 @@ patches) and `decoderBailed: true`; a cut-off last instruction does not set it. 
 //     "absAddr":      0                              // absolute-address operands wildcarded (32-bit)
 //   },
 //   "decoderBailed": false,
-//   "bailedAt":      0                               // present only when decoderBailed == true
+//   "bailedAt":      0,                              // present only when decoderBailed == true
+//   "uniquenessWarning": "..."                       // present only when the pattern has under 32 bytes
+//                                                    // or under 24 literal ones: check its hit count
 // }
 ```
 
@@ -1692,7 +1866,9 @@ rules, GC-root caveats: [lua-invoke.md](https://github.com/bbfox0703/discrete-pu
 | `args[].value` | JSON, per `type` | see [lua-invoke.md](https://github.com/bbfox0703/discrete-public/blob/main/docs/lua-invoke.md); a `char` is a one-character string or an integer 0-65535, anything else is an error; `float` / `double` take a JSON number or one of the strings `"NaN"` / `"Infinity"` / `"-Infinity"`, and a missing or any other value answers `args[i].value not a number` |
 | `args[].bytes` | hex string / byte array | **value-struct only** (Vector3/Quaternion/…): the struct's raw little-endian image, in place of `value` |
 | `main_thread` | bool | optional — run on the Unity main thread (required for engine methods that touch the scene graph, e.g. `Transform.set_position`) |
-| `returnStruct` | bool | optional — decode a value-type-by-value return into `returnStructBytes` (hex) + `returnStructSize`; pass `returnStructSize` as a byte-count fallback |
+| `main_thread_timeout_ms` | int | optional — how long to wait for the main thread, default 5000, clamped to 1–60000 |
+| `returnStruct` | bool | optional — decode a value-type-by-value return into `returnStructBytes` (hex) + `returnStructSize` |
+| `returnStructSize` | uint | optional — byte count to use when the runtime does not give the struct's size |
 
 ```jsonc
 // → success
@@ -1706,7 +1882,8 @@ rules, GC-root caveats: [lua-invoke.md](https://github.com/bbfox0703/discrete-pu
 //     "address":     "0x7FF6A7773740",
 //     "signature":   "(System.Int32)",
 //     "humanSuffix": "int"
-//   }
+//   },
+//   "dispatch": { "main_thread": false, "path": "worker_direct" }   // where it ran
 // }
 //
 // → managed exception caught
@@ -1716,12 +1893,21 @@ rules, GC-root caveats: [lua-invoke.md](https://github.com/bbfox0703/discrete-pu
 //   "returnValue": null,
 //   "exception":   "System.FormatException: Input string was not in a correct format.",
 //   "elapsedMs":   3,
-//   "method":      { "...": "..." }
+//   "method":      { "...": "..." }, "dispatch": { "...": "..." }
 // }
 //
-// → resolution failure
-// { "error": "method_not_found" }     // or "ambiguous_method", "method_is_abstract",
-//                                     // "open_generic_method", ...
+// → the method could not be resolved or invoked
+// { "ok": false, "error": "method_not_found" }     // or "ambiguous_method", "method_is_abstract",
+//                                                  // "open_generic_method", ...
+// Mono: when compiling the method faulted the runtime, the method is not invoked and "error"
+// is the fault text ("SEH fault 0x... inside ..."). Later calls answer as after any runtime fault.
+//
+// → main_thread: true, and the call did not run or did not finish in time
+// { "ok": false, "error": "...",
+//   "dispatch": { "main_thread": true, "path": "...", "timed_out": true, "rejected": false } }
+//
+// → bad argument or unknown class: "error" alone, without "ok"
+// { "error": "class not found: Game.Player" }
 ```
 
 Argument kinds must match the formal parameter type; anything else answers
@@ -1760,13 +1946,14 @@ integer encodings are those of [`getEnumValues`](#getenumvalues-both)).
 | Arg | Type | Notes |
 | --- | --- | --- |
 | `namespace`, `name` | strings | `name` required; a nested type is `Outer/Inner` with the namespace of the outermost type |
-| `assembly` | string | optional image name, with or without `.dll`. Without it a name that more than one image declares is an error |
+| `assembly` | string | optional image name, with or without `.dll`. Without it a name that more than one image declares is an error. Metadata v24.0 / v24.1 does not say which assembly a type is in, so there `assembly` is not checked: a name that one type has is returned whatever `assembly` says, and a name that several types have is an error |
 
 ```jsonc
 // → {
 //   "namespace": "Some.Ns", "name": "Type", "type_index": <int>,
 //   "flags": <uint>, "token": <uint>,
 //   "field_start": <int>, "field_count": <int>,
+//   "registration_found": true,           // false: no type table, so defaults have no "type_tag" / "value"
 //   "fields": [
 //     { "name": "...", "index": <int>, "type_index": <int>, "token": <uint>,
 //       "default": {                        // only if FieldDefault exists
@@ -1879,14 +2066,14 @@ reports is captured except the system / engine ones.
 | `includeSystemAssemblies` | bool | default `false`; keep system / engine assemblies in the default scope |
 | `instanceCap` | uint | instances per class; default `100`, max `8192` |
 | `arrayCap` | uint | elements per array; default `50`, max `4096` |
-| `instanceDecodeBudget` | uint | decoded instances in total; default `50000`, `0` = unlimited. Low-population classes are decoded first; a class reached after the budget is listed with `truncated: "instance_budget"` and no instances |
+| `instanceDecodeBudget` | uint | decoded instances in total; default `50000`, max `2000000`, `0` = unlimited. Low-population classes are decoded first; a class reached after the budget is listed with `truncated: "instance_budget"` and no instances |
 | `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. A class reached after it is listed with `truncated: "memory_budget"` |
 | `valueStructFields` | bool | default `true`; expand inline struct fields into `fields` |
 | `structMemberCap` | uint | members per expanded struct; default `32`, max `256` |
-| `captureStaticValues` | bool | default `false`; IL2CPP only. Mono never reads static values here |
-| `arrayElementFields` | bool | default `false`; capture the fields of reference-type array elements one level deep |
+| `captureStaticValues` | bool | default `false`; IL2CPP only. Mono never reads static values here. The reply does not echo it |
+| `arrayElementFields` | bool | default `false`; capture the fields of reference-type array elements one level deep. In an x86 game it needs `arrayElementTargets` and is ignored without |
 | `elementFieldCap` | uint | fields per such element; default `16`, max `64` |
-| `elementCaptureBudget` | uint | such elements in total; default `20000` |
+| `elementCaptureBudget` | uint | such elements in total; default `20000`, max `2000000` |
 | `arrayElementTargets` | string array | limit element capture to `"FQN"` / `"FQN.field"` entries |
 | `genericInstances` | bool | default `true`; rows for generic instantiations (`Pool<Bullet>`, ...) of the images in scope |
 | `parallel` | bool | default `true`; `false` forces a single scan thread |
@@ -1902,13 +2089,19 @@ Response:
   "gameSessionId":  "5e8c1...",          // per-inject GUID
   "totalClasses":   3647,
   "totalInstances": 119370,
-  "plan":           [ { "assembly": "...", "classes": 152 }, ... ],
-  "scanStats":      { ... },
+  "plan":           [ { "assembly": "...", "classCount": 152, "instanceCount": 4210 }, ... ],
+  "scanStats":      { "regionsTotal": 2210, "regionsScanned": 1804, "regionsSkipImage": 310,
+                      "regionsSkipStack": 84, "bytesScanned": 1932735283,
+                      "vtablesResolved": 3647 },   // vtablesResolved: Mono only
   "decodeStats":    { ... },              // Mono only here, see snapshotChunk
   "truncatedByMemory": false,            // Mono only here, see snapshotChunk
-  "truncatedByCount":  false,
+  "truncatedByCount":  false,            // Mono only here, see snapshotChunk
   "instanceCap":    100,                  // the caps in effect
   "arrayCap":       50,
+  "arrayElementFields": false,
+  "elementFieldCap":    16,
+  "valueStructFields":  true,
+  "structMemberCap":    32,
   "excludedSystemAssemblies": 14,
   "includeSystemAssemblies":  false,
   "genericInstances":        true,
@@ -1925,7 +2118,8 @@ Response:
 On x86 targets whose `PrivateUsage` reaches **75% of the process virtual
 address space** (`GlobalMemoryStatusEx().ullTotalVirtual`, i.e. 1.5 GB for
 2 GB non-LAA games and 3.0 GB for 4 GB WOW64 LAA games), the server **refuses**
-the snapshot with `{ "ok": false, "error": "Game process at X.X GB ..." }` to
+the snapshot with `{ "ok": false, "error": "Game process at X.X GB ...",
+"gamePointerSize": 4, "gameWorkingSet": ..., "gamePrivateUsage": ... }` to
 prevent an OOM crash. Hard caps are `instanceCap <= 8192`, `arrayCap <= 4096`,
 `elementFieldCap <= 64`, `structMemberCap <= 256`. Snapshot sessions are scoped
 to the creating pipe connection (`ownerClientId`), drop on that client's
@@ -1950,16 +2144,17 @@ them, and reports `genericClassesTruncated: true`.
 ```json
 {
   "snapshotId": "3",
-  "cursor":     0,    // client-tracked; resumes from server's nextCursor
+  "cursor":     0,    // the previous reply's nextCursor; omitted or negative = 0
   "limit":      32    // max class entries this chunk (capped at 200)
 }
 ```
 
 Response is the next page of classes. IL2CPP decodes it during this call and
-keeps nothing, so the game-side peak is about one chunk; a class whose instances
-moved since `snapshotBegin` drops them and counts them in
-`decodeStats.staleInstances`. Mono decoded everything in `snapshotBegin` and only
-slices.
+keeps nothing, so the game-side peak is about one chunk. Mono decoded everything in
+`snapshotBegin` and only slices. On both, an address that no longer holds an object of
+the class when its turn to be decoded comes is left out and counted in
+`decodeStats.staleInstances`. The server keeps no position: the client passes `cursor`.
+An unknown `snapshotId` answers `{ "error": "session_not_found", "snapshotId": "3" }`.
 
 ```json
 {
@@ -1978,11 +2173,33 @@ slices.
 }
 ```
 
+An array value:
+
+```jsonc
+{ "ptr": "0x...",
+  "arrayElements": {
+    "length": 40, "count": 40,             // in the array / captured (at most arrayCap)
+    "element_type": "Game.Item", "element_size": 8, "is_pointer": true,
+    "elements": [ { "index": 0, "ptr": "0x...", "fields": [ ... ] }, ... ]
+    // "fields" of a reference-type element only with arrayElementFields;
+    // "element_class_error" instead when its class is unknown or not one of the captured classes
+  } }
+```
+
+A `statics` row has `name`, `type`, `offset` (-1 for a static with no offset, such as a
+`[ThreadStatic]` field) and either `error` or a value:
+
+| Backend | Row |
+| --- | --- |
+| Mono | always `error: "static_value_skipped_mono"` |
+| IL2CPP | `error: "thread_static"` or `"literal"` for a field without storage of its own, `"static_value_not_captured"` without `captureStaticValues`, `"static_unresolved"` while the class has no static storage; else `address` and the value, decoded like a `walkInstance` field, except that a dictionary stays a raw `ptr`. An enum is decoded as its underlying type and has `is_enum: true`; a value type has `is_value_type: true`. A struct has `fields`, with at most `structMemberCap` members; one other than the listed `UnityEngine` ones stays a raw `ptr` with `valueStructFields: false` or when its layout cannot be read |
+
 The UI loops until `done=true`. Field names, types and offsets are sent once per
 class in `schema`; each instance carries only the values, in the same order, in
 `v`. A value may be a scalar (`value`), `ptr`, `string`, inline struct `fields`,
-`arrayElements` or `arrayError`. `offset` is -1 for a static with no offset (a
-`[ThreadStatic]` field). A class that the budget cut has `truncated` and neither
+`arrayElements` or `arrayError` (with `arrayErrorLength` when the length was read).
+A `schema` entry has `is_enum` and `is_value_type` when they are true; an enum's value
+is decoded as its underlying type. A class that the budget cut has `truncated` and neither
 `schema` nor `instances`; one that could not be read has `error`.
 
 On IL2CPP the last chunk (`done=true`) also carries what is only known once the
@@ -1990,10 +2207,23 @@ decode has run: `decodeStats`, `truncatedByMemory`, `truncatedByCount`,
 `gameWorkingSet`, `gamePrivateUsage` and `gamePointerSize`. They replace the
 `snapshotBegin` values.
 
+`decodeStats` has the same keys on both backends:
+
+```jsonc
+{ "decodedClasses": 3647, "decodedInstances": 50000, "staleInstances": 12,
+  "decodedArrays": 8120, "skippedOpenGenericArrays": 3,
+  "decodedElementSets": 0, "elementBudgetHit": false,      // arrayElementFields
+  "classInfoCacheHits": 9012, "classInfoCacheMisses": 3710,
+  "truncatedByMemory": false, "truncatedByCount": true,
+  "instanceDecodeBudget": 50000, "memBudgetBytes": 6363021312,
+  "peakPrivateUsage": 2415919104 }
+```
+
 ### `snapshotEnd`
 
-```json
+```jsonc
 { "snapshotId": "3" }
+// → { "ok": true, "snapshotId": "3", "dropped": true }   // false: there was no such session
 ```
 
 Releases the server-side session (the plan, and on Mono the decoded payloads).

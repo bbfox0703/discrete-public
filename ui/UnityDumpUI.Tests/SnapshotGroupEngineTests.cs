@@ -235,4 +235,36 @@ public class SnapshotGroupEngineTests
             Snapshots = new[] { s, s, s }, Slots = new[] { Exact(1), Exact(2) },
         }));
     }
+
+    // ─── The cap ───────────────────────────────────────────────────────
+
+    private static SnapshotClassEntry Many(string fqn, int firstAddress, int count)
+        => MakeClass(fqn, Enumerable.Range(firstAddress, count)
+            .Select(i => Inst($"0x{i:X}", IntF("a", 1), IntF("b", 2))).ToArray());
+
+    [Fact]
+    public void Cap_EngineMatchesTakeNoPlaceOfAGameMatch_AndEveryMatchIsCounted()
+    {
+        var snap = MakeEnv("s1", Many("UnityEngine.Thing", 0x100, 5), Many("Game.Stats", 0x200, 3));
+        var r = SnapshotGroupEngine.Run(new SnapshotGroupQuery
+        {
+            Snapshots = new[] { snap }, Slots = new[] { Exact(1), Exact(2) }, MaxResults = 2,
+        });
+        Assert.Equal((3, 5, 8), (r.GameMatches, r.SystemMatches, r.TotalMatches));
+        Assert.Equal(2, r.Count(c => c.Class == "Stats"));
+        Assert.Equal(2, r.Count(c => c.Class == "Thing"));
+        Assert.Contains("2 of 3 game matches and 2 of 5 system matches", r.TruncationNote);
+    }
+
+    [Fact]
+    public void Cap_NotReached_SaysNothing()
+    {
+        var snap = MakeEnv("s1", Many("UnityEngine.Thing", 0x100, 2), Many("Game.Stats", 0x200, 2));
+        var r = SnapshotGroupEngine.Run(new SnapshotGroupQuery
+        {
+            Snapshots = new[] { snap }, Slots = new[] { Exact(1), Exact(2) }, MaxResults = 2,
+        });
+        Assert.Equal(4, r.Count);
+        Assert.Equal(string.Empty, r.TruncationNote);
+    }
 }

@@ -96,7 +96,9 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
 4. **AOT-safety**:新 result/candidate 型別全進 `ProtocolJsonContext`(無反射);model 用
    `[ObservableProperty]`;無 `[JsonPropertyName]`(snake_case 在 `BackendAdapter` 套)。
    matcher 維持 pure/static。
-5. **數值路徑**:snapshot/SPC 無 hex→byte decoder → C# `Leaf.Num` 由
+5. **結果上限**:Snapshot / SPC group 每個物件都會測,但最多列出 500 個遊戲物件加 500 個引擎 / framework
+   物件,狀態列給總數。live group scan 每個 slot 最多帶 256 個欄位進一個物件。
+6. **數值路徑**:snapshot/SPC 無 hex→byte decoder → C# `Leaf.Num` 由
    `ValueDisplay` 解析(非 byte);live DLL 路徑用 bytes(它擁有記憶體)。
 
 ## 6. 檔案地圖

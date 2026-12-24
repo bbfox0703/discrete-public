@@ -47,6 +47,26 @@ public class MethodCallArgumentTests : IDisposable
         Assert.DoesNotContain("argAddress", script);
     }
 
+    [Fact]
+    public async Task Call_WithAnEmptiedNumberBox_IsRefused_NotSentWithTheOldNumber()
+    {
+        var vm = new MethodCallViewModel(
+            new BackendAdapter(new PipeClient(pipeName: "tests-never-connect")),
+            new FileLogger(Path.Combine(_tempDir, "logs")),
+            "Assembly-CSharp", "Game", "Hero", "AddGold", "(System.Int32)", "(System.Int32)",
+            new[] { "System.Int32" }, new[] { "amount" }, "System.Void", isStatic: true);
+        MethodCallParamRow row = Assert.Single(vm.Params);
+        row.NumericValue = 100;
+        Assert.Equal("100", row.ValueText);
+
+        row.NumericValue = null;
+        await vm.CallCommand.ExecuteAsync(null);
+
+        Assert.Equal(string.Empty, row.ValueText);
+        Assert.Equal("Argument parse failed.", vm.StatusMessage);
+        Assert.Contains("amount", vm.ResultError);
+    }
+
     [Theory]
     [InlineData(1.5, "1.5")]
     [InlineData(double.NaN, "\"NaN\"")]

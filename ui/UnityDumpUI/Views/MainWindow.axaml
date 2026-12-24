@@ -2464,7 +2464,7 @@
                        filter. Both re-derive the grid view from the unfiltered
                        scan results client-side (no re-scan). On a WrapPanel
                        they just wrap. -->
-                  <CheckBox Content="Ignore system assemblies (Unity*/System*/…)"
+                  <CheckBox Content="Ignore system assemblies (UnityEngine, System, …)"
                             IsChecked="{Binding ValueSearch.IgnoreSystemAssemblies, Mode=TwoWay}"
                             VerticalAlignment="Center"/>
                   <TextBox Width="240" VerticalAlignment="Center"
@@ -2534,10 +2534,17 @@
                   <TextBlock Text="(session active)" VerticalAlignment="Center" Foreground="LimeGreen"
                              IsVisible="{Binding ValueSearch.HasGroupSession}"/>
                   <Border Width="1" Background="#40808080" Margin="6,2"/>
-                  <CheckBox Content="Ignore system assemblies (Unity*/System*/…)"
+                  <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="Limit:" VerticalAlignment="Center" Opacity="0.7"/>
+                    <NumericUpDown Value="{Binding ValueSearch.Limit, Mode=TwoWay}"
+                                   Minimum="10" Maximum="50000" Increment="50"
+                                   ClipValueToMinMax="True" MinWidth="92"
+                                   ToolTip.Tip="Most instances that First Scan and Next Scan list. More are kept for refining than are shown. The same setting as Limit of the single-value search."/>
+                  </StackPanel>
+                  <CheckBox Content="Ignore system assemblies (UnityEngine, System, …)"
                             IsChecked="{Binding ValueSearch.IgnoreSystemAssembliesGroup, Mode=TwoWay}"
                             VerticalAlignment="Center"
-                            ToolTip.Tip="Conservative opt-in (ON by default): hide group candidates in engine / framework assemblies (Unity*, System*, Cinemachine*, TMPro, …) so the grid shows game-code objects. Re-derives the view without re-scanning."/>
+                            ToolTip.Tip="Conservative opt-in (ON by default): hide group candidates in engine / framework assemblies (UnityEngine, System, Cinemachine, TMPro, …) so the grid shows game-code objects. Re-derives the view without re-scanning."/>
                 </WrapPanel>
 
                 <ItemsControl ItemsSource="{Binding ValueSearch.GroupInputs}">
