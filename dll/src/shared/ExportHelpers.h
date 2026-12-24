@@ -479,6 +479,21 @@ inline bool ParseFieldWriteUInt64(const nlohmann::json& v, std::uint64_t& out) n
     return ParseStrictJsonUInt64(v, out);
 }
 
+// A double as the float nearest to it. False for a finite value beyond the float
+// range, which would otherwise become an infinity the caller did not write.
+inline bool NarrowToFloat(double d, float& out) noexcept {
+    constexpr double kMax   = (std::numeric_limits<float>::max)();
+    constexpr double kLimit = 340282356779733661637539395458142568448.0;  // rounds to infinity from here on
+    if (std::isfinite(d) && std::fabs(d) > kMax) {
+        if (std::fabs(d) >= kLimit) return false;
+        out = std::copysign(static_cast<float>(kMax), d < 0 ? -1.0f : 1.0f);
+        return true;
+    }
+    if (std::isinf(d)) out = std::copysign(std::numeric_limits<float>::infinity(), d < 0 ? -1.0f : 1.0f);
+    else               out = static_cast<float>(d);
+    return true;
+}
+
 // Three-way compare of an integer against a double without rounding the integer.
 inline int CompareIntToDouble(std::int64_t v, double w) noexcept {
     if (w >= 9223372036854775808.0) return -1;
@@ -558,6 +573,95 @@ inline bool ParseCallFloatArg(const nlohmann::json& arg, double& out) {
     else if (s == "-Infinity") out = -std::numeric_limits<double>::infinity();
     else return false;
     return true;
+}
+
+// What is wrong with the `value` of a callMethod `float` (`single`) or `double`
+// argument, or nullptr with the number in `out`.
+inline const char* CallFloatArgError(const nlohmann::json& arg, bool single, double& out) {
+    double d = 0.0;
+    if (!ParseCallFloatArg(arg, d)) return "not a number";
+    float narrowed = 0.0f;
+    if (single && !NarrowToFloat(d, narrowed)) return "out of range for float";
+    out = d;
+    return nullptr;
+}
+
+// `value` of a callMethod integer argument, as its two's complement bits: the
+// marshaler cuts them to the formal parameter's width. A missing or fractional
+// value is refused for the reason ParseCallFloatArg gives.
+inline bool ParseCallIntArg(const nlohmann::json& arg, std::uint64_t& bits) noexcept {
+    const auto it = arg.find("value");
+    if (it == arg.end()) return false;
+    std::int64_t i = 0;
+    if (ParseFieldWriteInt64(*it, i)) { bits = static_cast<std::uint64_t>(i); return true; }
+    return ParseFieldWriteUInt64(*it, bits);
+}
+
+// `value` of a callMethod bool argument: a JSON boolean, or an integer for zero /
+// not zero. Anything else, "false" included, is refused.
+inline bool ParseCallBoolArg(const nlohmann::json& arg, bool& out) {
+    const auto it = arg.find("value");
+    if (it == arg.end()) return false;
+    if (it->is_boolean())        { out = it->get<bool>(); return true; }
+    if (it->is_number_unsigned()) { out = it->get<std::uint64_t>() != 0; return true; }
+    if (it->is_number_integer())  { out = it->get<std::int64_t>() != 0; return true; }
+    return false;
+}
+
+// The text of a managed string, with what speaks against it being text at all: a
+// real one has no embedded NUL, C0 control or lone surrogate (written as U+FFFD).
+struct Utf16Text {
+    std::string utf8;
+    std::size_t nulCount  = 0;
+    std::size_t ctrlCount = 0;
+    std::size_t replCount = 0;
+};
+
+inline Utf16Text DecodeUtf16(const std::uint16_t* chars, std::size_t count) {
+    Utf16Text out;
+    out.utf8.reserve(count);
+    auto push = [&out](std::uint32_t byte) { out.utf8.push_back(static_cast<char>(byte)); };
+    for (std::size_t i = 0; i < count; ++i) {
+        std::uint32_t cp = chars[i];
+        if (cp == 0) ++out.nulCount;
+        else if (cp < 0x20u && cp != 0x09u && cp != 0x0Au && cp != 0x0Du) ++out.ctrlCount;
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < count &&
+            chars[i + 1] >= 0xDC00u && chars[i + 1] <= 0xDFFFu) {
+            cp = 0x10000u + ((cp - 0xD800u) << 10) + (chars[i + 1] - 0xDC00u);
+            ++i;
+        } else if (cp >= 0xD800u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+            ++out.replCount;
+        }
+        if (cp < 0x80u) {
+            push(cp);
+        } else if (cp < 0x800u) {
+            push(0xC0u | (cp >> 6));
+            push(0x80u | (cp & 0x3Fu));
+        } else if (cp < 0x10000u) {
+            push(0xE0u | (cp >> 12));
+            push(0x80u | ((cp >> 6) & 0x3Fu));
+            push(0x80u | (cp & 0x3Fu));
+        } else {
+            push(0xF0u | (cp >> 18));
+            push(0x80u | ((cp >> 12) & 0x3Fu));
+            push(0x80u | ((cp >> 6) & 0x3Fu));
+            push(0x80u | (cp & 0x3Fu));
+        }
+    }
+    return out;
+}
+
+// A findInstances `fieldFilter` predicate on a managed string. `text` is its UTF-8
+// form, as JSON carries the operand; `decoded` is false for a null or unreadable one.
+inline bool EvalStringFieldPredicate(std::string_view op, bool decoded,
+                                     std::string_view text, std::string_view want) noexcept {
+    if (op == "nonempty" || op == "nonnull") return !text.empty();
+    if (op == "empty"    || op == "null")    return text.empty();
+    if (op == "==")       return text == want;
+    if (op == "!=")       return text != want;
+    if (op == "contains") return text.find(want) != std::string_view::npos;
+    return decoded;  // unknown op -> presence test
 }
 
 // Exact snapshot array-element layout resolution: no guessed pointer stride for

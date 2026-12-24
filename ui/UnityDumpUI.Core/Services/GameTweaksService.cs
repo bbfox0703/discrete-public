@@ -91,8 +91,7 @@ public sealed class GameTweaksService
             "Physics", "get_gravity", NoArgs, wantStruct: true, structSize: Vector3Bytes,
             sigMatch: null, assemblies: EngineAssemblies.Physics, ct).ConfigureAwait(false);
         if (!r.Ok || !string.IsNullOrEmpty(r.Error)) return null;
-        float[] g = CallArgFactory.DecodeStructFloats(r.ReturnStructBytes, 3);
-        return (g[0], g[1], g[2]);
+        return CallArgFactory.DecodeVector3(r);
     }
 
     // --- internals -------------------------------------------------------------

@@ -447,6 +447,7 @@ public sealed partial class SceneNode : ObservableObject
                 $"SceneNode.LoadChildrenAsync({Address}) failed: {ex.GetType().Name}: {ex.Message}");
             Children.Clear();
             Children.Add(CreateDummy($"<load failed: {ex.Message}>"));
+            _childrenLoaded = false;   // opening the node again asks again
         }
     }
 }

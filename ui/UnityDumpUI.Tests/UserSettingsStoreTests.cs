@@ -303,6 +303,53 @@ public class UserSettingsStoreTests : IDisposable
         Assert.Contains("delete the file", content, StringComparison.OrdinalIgnoreCase);
     }
 
+    // ─── A file another program holds ──────────────────────────────────
+
+    [Fact]
+    public async Task LoadAsync_ReadsAFileAnotherProgramHasOpenForWriting()
+    {
+        var path = SettingsPath();
+        await File.WriteAllTextAsync(path, """{ "auto_save_snapshots": true }""", Ct);
+        using var other = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+        Assert.True((await new UserSettingsStore(path).LoadAsync(Ct)).AutoSaveSnapshots);
+    }
+
+    [Fact]
+    public async Task LoadAsync_WaitsOutAShortLock()
+    {
+        var path = SettingsPath();
+        await File.WriteAllTextAsync(path, """{ "auto_save_snapshots": true }""", Ct);
+        var other = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        Task<UserSettings> load = new UserSettingsStore(path).LoadAsync(Ct);
+        await Task.Delay(50, Ct);
+        await other.DisposeAsync();
+        Assert.True((await load).AutoSaveSnapshots);
+    }
+
+    [Fact]
+    public async Task SaveAsync_KeepsASettingsFileThatCouldNotBeLoaded()
+    {
+        const string mine = """{ "auto_save_snapshots": true, "snapshot_db_directory": "D:\\mine" }""";
+        var path = SettingsPath();
+        await File.WriteAllTextAsync(path, mine, Ct);
+        var store = new UserSettingsStore(path);
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.False((await store.LoadAsync(Ct)).AutoSaveSnapshots);   // defaults
+            Exception? refused = await Record.ExceptionAsync(() => store.SaveAsync(new UserSettings(), Ct));
+            Assert.True(refused is IOException or UnauthorizedAccessException, refused?.ToString());
+        }
+        Assert.Equal(mine, await File.ReadAllTextAsync(path, Ct));
+
+        await store.SaveAsync(new UserSettings { AutoPruneThresholdBytes = 7 }, Ct);
+        Assert.Equal(7, (await store.LoadAsync(Ct)).AutoPruneThresholdBytes);
+        Assert.Equal(mine, await File.ReadAllTextAsync(path + ".bak", Ct));
+
+        // The copy is of the unread file: later saves leave it alone.
+        await store.SaveAsync(new UserSettings { AutoPruneThresholdBytes = 8 }, Ct);
+        Assert.Equal(mine, await File.ReadAllTextAsync(path + ".bak", Ct));
+    }
+
     // ─── Concurrency ───────────────────────────────────────────────────
 
     [Fact]

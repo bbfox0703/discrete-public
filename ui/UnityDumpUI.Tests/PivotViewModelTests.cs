@@ -259,6 +259,30 @@ public class PivotViewModelTests : IDisposable
         Assert.Empty(pivot.Results);
     }
 
+    // ─── Find by value ─────────────────────────────────────────────────
+
+    // "1,5" is one and a half in half the world, and never fifteen.
+    [Theory]
+    [InlineData("1,5", "0", "Delta")]
+    [InlineData("(750)", "0", "Delta")]
+    [InlineData("750", "0,5", "tolerance")]
+    [InlineData("750", "abc", "tolerance")]
+    [InlineData("750", "-1", "tolerance")]
+    [InlineData("750", "NaN", "tolerance")]
+    public async Task FindByValue_ANumberItCannotRead_IsReported(string delta, string tolerance, string named)
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z"));
+        snap.Snapshots.Add(MakeEnv("B", "b1", "s1", "2026-05-29T11:00:00Z"));
+        pivot.LocatorDeltaMode  = true;
+        pivot.LocatorSnapAIndex = 0;
+        pivot.LocatorSnapBIndex = 1;
+        pivot.LocatorDelta      = delta;
+        pivot.LocatorTolerance  = tolerance;
+        await pivot.FindByValueAsync();
+        Assert.Contains(named, pivot.ErrorMessage);
+    }
+
     // ─── Banner copy ───────────────────────────────────────────────────
 
     [Fact]

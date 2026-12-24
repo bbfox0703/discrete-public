@@ -22,6 +22,9 @@ internal sealed class CommandPipe : IAsyncDisposable
 
     public BackendAdapter Adapter { get; }
 
+    /// <summary>For <see cref="BackendAdapter.ReplacePipe"/> on another harness's adapter.</summary>
+    public PipeClient Client => _client;
+
     /// <summary>The requests so far: the command and its args.</summary>
     public ConcurrentQueue<(string Cmd, JsonElement Args)> Seen { get; } = new();
 

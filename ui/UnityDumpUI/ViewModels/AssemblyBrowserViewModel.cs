@@ -105,7 +105,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// <summary>Base address used by CE XML root entry. User can paste an
     /// instance address from <c>findInstances</c>; defaults to a placeholder
     /// the user can find/replace in CE.</summary>
-    [ObservableProperty] private string _ceXmlBaseAddress = "INSTANCE_ADDRESS";
+    [ObservableProperty] private string _ceXmlBaseAddress = DefaultBaseAddress;
+    private const string DefaultBaseAddress = "INSTANCE_ADDRESS";
     /// <summary>When set, CE XML descriptions carry the full
     /// <c>"name : Type [= value]"</c> form. Off by default → bare field name
     /// only, for a terser CE address list. Honoured by the class export here
@@ -253,7 +254,12 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     partial void OnRecordColorsChanged(bool value)         => ExportOptionsChanged?.Invoke();
     partial void OnRecordColorEvenChanged(string value)    => ExportOptionsChanged?.Invoke();
     partial void OnRecordColorOddChanged(string value)     => ExportOptionsChanged?.Invoke();
-    partial void OnCeXmlBaseAddressChanged(string value)   => ExportOptionsChanged?.Invoke();
+    partial void OnCeXmlBaseAddressChanged(string value)
+    {
+        if (_mirroring) return;
+        _ownBaseAddress = value;
+        ExportOptionsChanged?.Invoke();
+    }
     partial void OnEnforceMinStringLengthChanged(bool value) => ExportOptionsChanged?.Invoke();
     partial void OnMinStringLengthChanged(int value)         => ExportOptionsChanged?.Invoke();
     partial void OnFillEmptyArraySlotsChanged(bool value)    => ExportOptionsChanged?.Invoke();
@@ -326,7 +332,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         s.ExportRecordColors         = RecordColors;
         s.ExportRecordColorEven      = (RecordColorEven ?? string.Empty).Trim();
         s.ExportRecordColorOdd       = string.IsNullOrWhiteSpace(RecordColorOdd)  ? null : RecordColorOdd;
-        s.ExportCeXmlBaseAddress     = CeXmlBaseAddress;
+        s.ExportCeXmlBaseAddress     = _ownBaseAddress;
         s.ExportEnforceMinStringLength = EnforceMinStringLength;
         s.ExportMinStringLength        = MinStringLength;
         s.ExportFillEmptyArraySlots    = FillEmptyArraySlots;
@@ -785,6 +791,22 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanCopyField))]
     private Task SendCeFieldAsync() => ExportCeFieldsAsync(toCe: true);
 
+    /// <summary>The base address the user chose. The one of an inspected instance stands in
+    /// for it as long as its game runs, and is neither saved nor kept for the next game.</summary>
+    private string _ownBaseAddress = DefaultBaseAddress;
+    private bool   _mirroring;
+
+    /// <summary>Roots the next export at the instance the Inspector shows.</summary>
+    public void MirrorBaseAddress(string address)
+    {
+        _mirroring = true;
+        try { CeXmlBaseAddress = address; }
+        finally { _mirroring = false; }
+    }
+
+    /// <summary>Drop what belongs to the game that was left.</summary>
+    public void ResetForNewConnection() => MirrorBaseAddress(_ownBaseAddress);
+
     /// <summary>"Send to CE" for a CE XML table; null = the command is not there.</summary>
     public CeXmlSender? CeSender { get; set; }
 
@@ -826,7 +848,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 if (match is not null)
                 {
                     entries.Add(match);
-                    if (!declaringSet)
+                    if (!declaringSet && !match.Static)
                     {
                         declaring = info;
                         declaringSet = true;
@@ -836,6 +858,16 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
             }
         }
         if (entries.Count == 0) return;
+        // A static field is not in the object that the table is rooted at.
+        List<string> statics = entries.Where(f => f.Static).Select(f => f.Name).ToList();
+        entries.RemoveAll(f => f.Static);
+        string leftOut = statics.Count == 0 ? string.Empty
+            : $"; static, not in the instance: {string.Join(", ", statics)}";
+        if (entries.Count == 0)
+        {
+            CopyCeXmlProgress = "nothing to export" + leftOut;
+            return;
+        }
         var layout = new List<FieldEntry>();
         foreach (GetClassInfoResult info in _currentChain)
             if (info.Fields is not null) layout.AddRange(info.Fields);
@@ -844,12 +876,13 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         string nameSummary = entries.Count == 1
             ? entries[0].Name
             : $"{entries.Count} fields ({entries[0].Name}, …)";
-        await ExportCeFieldsAsync(toCe, CeXmlBaseAddress, entries, declaring, assembly, layout, nameSummary)
+        await ExportCeFieldsAsync(toCe, CeXmlBaseAddress, entries, declaring, assembly, layout, nameSummary, leftOut)
             .ConfigureAwait(true);
     }
 
     private async Task ExportCeFieldsAsync(bool toCe, string baseAddress, List<FieldEntry> entries,
-        GetClassInfoResult declaring, string assembly, List<FieldEntry> layout, string nameSummary, bool anyway = false)
+        GetClassInfoResult declaring, string assembly, List<FieldEntry> layout, string nameSummary,
+        string leftOut, bool anyway = false)
     {
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
@@ -860,7 +893,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         try
         {
             if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
-                    () => ExportCeFieldsAsync(toCe, baseAddress, entries, declaring, assembly, layout, nameSummary, anyway: true),
+                    () => ExportCeFieldsAsync(toCe, baseAddress, entries, declaring, assembly, layout, nameSummary, leftOut, anyway: true),
                     () => IsExporting, ct).ConfigureAwait(true))
             {
                 if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
@@ -877,7 +910,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
             {
                 CopyCeXmlProgress = "sending to CE…";
                 string outcome = await CeSender!.SendAsync(xml, nameSummary, CopyToClipboardAsync, ct).ConfigureAwait(true);
-                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome);
+                if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome) + leftOut;
                 _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                     $"send CE field {nameSummary} ({xml.Length} bytes): {CeSender.Status}");
                 return;
@@ -890,7 +923,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 CopyCeXmlProgress = "copy failed";
                 return;
             }
-            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines") + leftOut;
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"copy CE field {nameSummary} clipboard ({xml.Length} bytes, drilldown={DrilldownDepth} arr={ArrayLimit})");
         }

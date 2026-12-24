@@ -10,7 +10,8 @@
 //     settings.json stays intact.
 //   * Load failures (file missing, malformed JSON, IO error) ALL fall
 //     back to fresh defaults + log warning — settings corruption must
-//     never block app startup.
+//     never block app startup. A file that was there but not loaded is
+//     copied to ".bak" before the first save replaces it.
 //   * The class is async-only at the public surface so it composes with
 //     the existing async UI plumbing. Internal IO uses async APIs to
 //     avoid blocking the UI thread on slow disks.
@@ -28,6 +29,13 @@ public sealed class UserSettingsStore
     private readonly string      _settingsPath;
     private readonly FileLogger? _logger;
     private readonly SemaphoreSlim _ioLock = new(1, 1);
+
+    // A virus scanner or a sync client holds the file for a moment.
+    private const int OpenAttempts = 6;
+    private const int OpenRetryMs  = 100;
+
+    /// <summary>The file on disk holds settings that the running values do not come from.</summary>
+    private bool _unloadedFile;
 
     public const string LogCategory = "snapshot";
 
@@ -65,6 +73,7 @@ public sealed class UserSettingsStore
         await _ioLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            _unloadedFile = false;
             if (!File.Exists(_settingsPath))
             {
                 Log($"Settings file not found at {_settingsPath}; using defaults.");
@@ -73,9 +82,7 @@ public sealed class UserSettingsStore
 
             try
             {
-                await using var fs = new FileStream(
-                    _settingsPath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                    bufferSize: 4096, useAsync: true);
+                await using FileStream fs = await OpenForReadAsync(ct).ConfigureAwait(false);
                 var parsed = await JsonSerializer.DeserializeAsync(
                     fs, UserSettingsJsonContext.Default.UserSettings, ct).ConfigureAwait(false);
                 if (parsed is null)
@@ -88,17 +95,20 @@ public sealed class UserSettingsStore
             }
             catch (JsonException jx)
             {
+                _unloadedFile = true;
                 Log($"Settings file at {_settingsPath} is corrupt ({jx.Message}); using defaults. " +
                     $"To recover, delete the file — a fresh one will be written on next Save.");
                 return new UserSettings();
             }
             catch (IOException io)
             {
+                _unloadedFile = true;
                 Log($"Settings file at {_settingsPath} unreadable ({io.Message}); using defaults.");
                 return new UserSettings();
             }
             catch (UnauthorizedAccessException ux)
             {
+                _unloadedFile = true;
                 Log($"Settings file at {_settingsPath} permission-denied ({ux.Message}); using defaults.");
                 return new UserSettings();
             }
@@ -106,6 +116,22 @@ public sealed class UserSettingsStore
         finally
         {
             _ioLock.Release();
+        }
+    }
+
+    private async Task<FileStream> OpenForReadAsync(CancellationToken ct)
+    {
+        for (int attempt = 1; ; ++attempt)
+        {
+            try
+            {
+                return new FileStream(_settingsPath, FileMode.Open, FileAccess.Read,
+                                      FileShare.ReadWrite | FileShare.Delete, bufferSize: 4096, useAsync: true);
+            }
+            catch (IOException ex) when (attempt < OpenAttempts && ex is not FileNotFoundException)
+            {
+                await Task.Delay(OpenRetryMs, ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -123,6 +149,12 @@ public sealed class UserSettingsStore
             string? dir = Path.GetDirectoryName(_settingsPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
+            if (_unloadedFile && File.Exists(_settingsPath))
+            {
+                File.Copy(_settingsPath, _settingsPath + ".bak", overwrite: true);
+                Log($"The settings file that could not be loaded is kept as {_settingsPath}.bak.");
+            }
+
             string tmpPath = _settingsPath + ".tmp";
             await using (var fs = new FileStream(
                 tmpPath, FileMode.Create, FileAccess.Write, FileShare.None,
@@ -136,6 +168,7 @@ public sealed class UserSettingsStore
             // File.Move with overwrite is atomic on NTFS for same-volume
             // moves (which .tmp adjacent to target always is).
             File.Move(tmpPath, _settingsPath, overwrite: true);
+            _unloadedFile = false;
             Log($"Settings saved to {_settingsPath}.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

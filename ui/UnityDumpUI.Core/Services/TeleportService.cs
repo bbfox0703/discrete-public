@@ -227,7 +227,8 @@ public sealed class TeleportService
             wantStruct: true, structSize: Vector3Bytes, sigMatch: null, ct).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(pos.Error)) return new TeleportPose { Ok = false, Error = pos.Error };
         if (!pos.Ok)                          return new TeleportPose { Ok = false, Error = pos.Exception ?? "get_position failed" };
-        float[] p = CallArgFactory.DecodeStructFloats(pos.ReturnStructBytes, 3);
+        if (CallArgFactory.DecodeVector3(pos) is not { } p)
+            return new TeleportPose { Ok = false, Error = NoVector("get_position") };
 
         // Rotation is best-effort: a failed eulerAngles read still yields a
         // usable position-only pose.
@@ -236,17 +237,16 @@ public sealed class TeleportService
         CallMethodResult rot = await CallEngineAsync(
             "Transform", "get_eulerAngles", transformAddress, NoArgs,
             wantStruct: true, structSize: Vector3Bytes, sigMatch: null, ct).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(rot.Error) && rot.Ok)
+        if (string.IsNullOrEmpty(rot.Error) && rot.Ok && CallArgFactory.DecodeVector3(rot) is { } e)
         {
-            float[] e = CallArgFactory.DecodeStructFloats(rot.ReturnStructBytes, 3);
-            ex = e[0]; ey = e[1]; ez = e[2];
+            ex = e.X; ey = e.Y; ez = e.Z;
             hasRot = true;
         }
 
         return new TeleportPose
         {
             Ok = true,
-            X = p[0], Y = p[1], Z = p[2],
+            X = p.X, Y = p.Y, Z = p.Z,
             HasRotation = hasRot, EulerX = ex, EulerY = ey, EulerZ = ez,
         };
     }
@@ -286,17 +286,18 @@ public sealed class TeleportService
         // Disable is best-effort: if set_enabled can't be resolved (stripped on
         // some IL2CPP builds), we STILL write — a plain set_position may be
         // overridden by the live controller, but silently doing nothing is worse,
-        // and the log records what happened. Only when the disable actually took
-        // do we re-enable afterwards.
-        CallMethodResult disable = await SetCharacterControllerEnabledAsync(cc, false, ct).ConfigureAwait(false);
-        bool disabled = disable.Ok && string.IsNullOrEmpty(disable.Error);
-        if (!disabled)
-            Log($"teleport: CharacterController disable failed ({disable.Error ?? disable.Exception ?? "?"}) "
-                + "— writing position anyway (may be overridden by the live controller).");
-
+        // and the log records what happened. It is re-enabled afterwards unless the
+        // game answered that the disable failed.
+        ct.ThrowIfCancellationRequested();   // nothing was sent yet, so nothing is to be restored
+        bool disabled = true;                // until the game says it is not
         (bool ok, string? error) result;
         try
         {
+            CallMethodResult disable = await SetCharacterControllerEnabledAsync(cc, false, ct).ConfigureAwait(false);
+            disabled = disable.Ok && string.IsNullOrEmpty(disable.Error);
+            if (!disabled)
+                Log($"teleport: CharacterController disable failed ({disable.Error ?? disable.Exception ?? "?"}) "
+                    + "— writing position anyway (may be overridden by the live controller).");
             result = await SetPoseRawAsync(transformAddress, x, y, z, euler, ct).ConfigureAwait(false);
         }
         catch
@@ -324,6 +325,8 @@ public sealed class TeleportService
         if (reEnableWarn is not null) return (false, reEnableWarn);
         return result;
     }
+
+    private static string NoVector(string method) => $"{method} returned no Vector3";
 
     // The raw transform write (position + optional Euler), driver-agnostic.
     private async Task<(bool ok, string? error)> SetPoseRawAsync(
@@ -375,17 +378,17 @@ public sealed class TeleportService
             wantStruct: true, structSize: Vector3Bytes, sigMatch: null, ct).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(pos.Error)) return (false, pos.Error);
         if (!pos.Ok)                          return (false, pos.Exception ?? "get_position failed");
-        float[] p = CallArgFactory.DecodeStructFloats(pos.ReturnStructBytes, 3);
+        if (CallArgFactory.DecodeVector3(pos) is not { } p) return (false, NoVector("get_position"));
 
         CallMethodResult fwd = await CallEngineAsync(
             "Transform", "get_forward", transformAddress, NoArgs,
             wantStruct: true, structSize: Vector3Bytes, sigMatch: null, ct).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(fwd.Error)) return (false, fwd.Error);
         if (!fwd.Ok)                          return (false, fwd.Exception ?? "get_forward failed");
-        float[] f = CallArgFactory.DecodeStructFloats(fwd.ReturnStructBytes, 3);
+        if (CallArgFactory.DecodeVector3(fwd) is not { } f) return (false, NoVector("get_forward"));
 
         var (dx, dy, dz) = TeleportMath.Directional(
-            p[0], p[1], p[2], f[0], f[1], f[2], distance, horizontal);
+            p.X, p.Y, p.Z, f.X, f.Y, f.Z, distance, horizontal);
         return await WritePoseAsync(transformAddress, dx, dy, dz, euler: null, driver, ct).ConfigureAwait(false);
     }
 

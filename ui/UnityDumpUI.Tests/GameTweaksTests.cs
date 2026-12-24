@@ -140,6 +140,14 @@ public class GameTweaksTests : IDisposable
     }
 
     [Fact]
+    public async Task GetGravity_WithoutItsBytes_IsNotKnown_NotZero()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(new[] { VoidOk }, ct);
+        Assert.Null(await new GameTweaksService(fp.Adapter).GetGravityAsync(ct));
+    }
+
+    [Fact]
     public async Task GetTimeScale_ParsesNumericReturn()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;

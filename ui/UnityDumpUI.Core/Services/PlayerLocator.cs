@@ -201,6 +201,9 @@ public sealed class MovementSample
     public IReadOnlyList<string> Notes { get; init; } = Array.Empty<string>();
 
     internal PlayerLocator? Owner { get; init; }
+
+    /// <summary>The connection the addresses in <see cref="Tracks"/> belong to.</summary>
+    internal int ConnectionId { get; init; }
 }
 
 /// <summary>One raw signal hit before merge / enrichment.</summary>
@@ -459,9 +462,9 @@ public static class PlayerClassNameFilter
 }
 
 /// <summary>
-/// The wave A auto-detect runner. Construct per run or reuse — the only cached
-/// state is the resolved engine assembly (CoreModule vs monolithic), which is
-/// stable for a process lifetime.
+/// The auto-detect runner. Construct per run or reuse: a run starts from the
+/// connection it finds. The resolved engine assembly (CoreModule vs monolithic) is
+/// kept, being stable for a process lifetime.
 /// </summary>
 public sealed class PlayerLocator
 {
@@ -519,6 +522,15 @@ public sealed class PlayerLocator
 
     private string? _resolvedEngineAssembly;
     private bool    _drainTimeout;
+    private int     _connection;
+
+    /// <summary>Another connection: the addresses held so far are of the game before it.</summary>
+    private bool ConnectionChanged => _backend.ConnectionId != _connection;
+
+    /// <summary>No further call of this run is worth sending.</summary>
+    private bool Stopped => _drainTimeout || ConnectionChanged;
+
+    private string StopReason => ConnectionChanged ? ConnectionChangedHint : DrainTimeoutHint;
 
     public PlayerLocator(BackendAdapter backend, FileLogger? logger = null,
                          int mainThreadTimeoutMs = 8000)
@@ -533,6 +545,7 @@ public sealed class PlayerLocator
     {
         PlayerLocateOptions opt = options ?? new PlayerLocateOptions();
         _drainTimeout = false;
+        _connection   = _backend.ConnectionId;
 
         var hits  = new List<PlayerSignalHit>();
         var notes = new List<string>();
@@ -552,7 +565,7 @@ public sealed class PlayerLocator
         {
             ct.ThrowIfCancellationRequested();
             PlayerCandidate c = await EnrichAsync(m, camPos, ct).ConfigureAwait(false);
-            if (_drainTimeout) return Abort();
+            if (Stopped) return Abort();
             final.Add(c);
         }
 
@@ -567,6 +580,7 @@ public sealed class PlayerLocator
         Log($"PlayerLocator: {hits.Count} raw hits -> {merged.Count} unique -> {ranked.Count} ranked "
             + $"(top confidence {topConf}). " + string.Join(" | ", notes));
 
+        if (Stopped) return Abort();
         return new PlayerLocateResult
         {
             Ok = true,
@@ -599,27 +613,27 @@ public sealed class PlayerLocator
         if (opt.EnableCameraChain)
         {
             (camTransform, camPos) = await CameraAnchorAsync(hits, notes, opt, ct).ConfigureAwait(false);
-            if (_drainTimeout) return (camTransform, camPos, true);
+            if (Stopped) return (camTransform, camPos, true);
         }
         if (opt.EnableTagLookup)
         {
             await TagLookupAsync(hits, notes, ct).ConfigureAwait(false);
-            if (_drainTimeout) return (camTransform, camPos, true);
+            if (Stopped) return (camTransform, camPos, true);
         }
         if (opt.EnableCharacterController)
         {
             await CharacterControllerAsync(hits, notes, ct).ConfigureAwait(false);
-            if (_drainTimeout) return (camTransform, camPos, true);
+            if (Stopped) return (camTransform, camPos, true);
         }
         if (opt.EnableWellKnownNames)
         {
             await WellKnownNamesAsync(hits, notes, ct).ConfigureAwait(false);
-            if (_drainTimeout) return (camTransform, camPos, true);
+            if (Stopped) return (camTransform, camPos, true);
         }
         if (opt.EnableUserClassScan)
         {
             await UserClassScanAsync(hits, notes, opt, ct).ConfigureAwait(false);
-            if (_drainTimeout) return (camTransform, camPos, true);
+            if (Stopped) return (camTransform, camPos, true);
         }
         return (camTransform, camPos, false);
     }
@@ -640,12 +654,13 @@ public sealed class PlayerLocator
     {
         MovementDetectOptions opt = options ?? new MovementDetectOptions();
         _drainTimeout = false;
+        _connection   = _backend.ConnectionId;
 
         var seedHits = new List<PlayerSignalHit>();
         var notes    = new List<string>();
         (string? camTransform, _, bool aborted) =
             await GatherSignalsAsync(opt.Signals, seedHits, notes, ct).ConfigureAwait(false);
-        if (aborted) return new MovementSample { Ok = false, Error = DrainTimeoutHint };
+        if (aborted) return new MovementSample { Ok = false, Error = StopReason };
 
         // Pool = every transform we can name from the signals, keyed by address.
         var poolMeta = new Dictionary<string, PlayerSignalHit>(StringComparer.OrdinalIgnoreCase);
@@ -658,7 +673,7 @@ public sealed class PlayerLocator
         {
             (IReadOnlyList<string> transforms, sceneTotal, truncated) =
                 await EnumerateSceneTransformsAsync(opt.MaxSweepTransforms, ct).ConfigureAwait(false);
-            if (_drainTimeout) return new MovementSample { Ok = false, Error = DrainTimeoutHint };
+            if (Stopped) return new MovementSample { Ok = false, Error = StopReason };
             foreach (string t in transforms)
                 poolMeta.TryAdd(t, null!);   // sweep entries have no signal metadata
             notes.Add($"sweep: {transforms.Count} of {sceneTotal} scene transforms"
@@ -671,7 +686,7 @@ public sealed class PlayerLocator
         {
             ct.ThrowIfCancellationRequested();
             (double, double, double)? p = await ReadTransformPositionAsync(kv.Key, ct).ConfigureAwait(false);
-            if (_drainTimeout) return new MovementSample { Ok = false, Error = DrainTimeoutHint };
+            if (Stopped) return new MovementSample { Ok = false, Error = StopReason };
             if (p is not { } start) continue;
             PlayerSignalHit? meta = kv.Value;
             tracks.Add(new MovementTrack
@@ -691,6 +706,7 @@ public sealed class PlayerLocator
             + $"(sweep {(opt.SweepAllTransforms ? sceneTotal.ToString(CultureInfo.InvariantCulture) : "off")}). "
             + string.Join(" | ", notes));
 
+        if (Stopped) return new MovementSample { Ok = false, Error = StopReason };
         return new MovementSample
         {
             Ok = true,
@@ -699,6 +715,7 @@ public sealed class PlayerLocator
             Truncated = truncated,
             Notes = notes,
             Owner = this,
+            ConnectionId = _connection,
         };
     }
 
@@ -717,6 +734,8 @@ public sealed class PlayerLocator
 
         MovementDetectOptions opt = options ?? new MovementDetectOptions();
         _drainTimeout = false;
+        _connection   = sample.ConnectionId;
+        if (Stopped) return Abort();
 
         var movers = new List<(MovementTrack Track, double Dist, (double, double, double) End)>();
         foreach (MovementTrack track in sample.Tracks)
@@ -724,7 +743,7 @@ public sealed class PlayerLocator
             ct.ThrowIfCancellationRequested();
             if (track.IsCamera) continue;   // camera moves on view rotation
             (double, double, double)? p = await ReadTransformPositionAsync(track.TransformAddress, ct).ConfigureAwait(false);
-            if (_drainTimeout) return Abort();
+            if (Stopped) return Abort();
             if (p is not { } end) continue;
             double dx = end.Item1 - track.Start.X;
             double dy = end.Item2 - track.Start.Y;
@@ -748,7 +767,7 @@ public sealed class PlayerLocator
             ct.ThrowIfCancellationRequested();
             (string? go, string name) = await ResolveNameAsync(
                 mv.Track.GameObjectAddress, mv.Track.TransformAddress, ct).ConfigureAwait(false);
-            if (_drainTimeout) return Abort();
+            if (Stopped) return Abort();
 
             // A mover named like a camera rig is still suspicious (a follow-cam
             // that tracks the player moves too) — demote but keep it visible.
@@ -783,7 +802,7 @@ public sealed class PlayerLocator
         {
             List<PlayerCandidate> roots =
                 await ResolveMovementRootsAsync(candidates, opt, ct).ConfigureAwait(false);
-            if (_drainTimeout) return Abort();
+            if (Stopped) return Abort();
             if (roots.Count > 0)
             {
                 var rootAddrs = new HashSet<string>(
@@ -835,7 +854,7 @@ public sealed class PlayerLocator
             ct.ThrowIfCancellationRequested();
             (List<string> addrs, bool ok) = await WalkParentChainAsync(m.TransformAddress, parentCache, opt, ct)
                 .ConfigureAwait(false);
-            if (_drainTimeout) return empty;
+            if (Stopped) return empty;
             // A walk that hit a get_parent ERROR (not a genuine 0x0 root) is
             // incomplete — its terminal node is a false root that would seed a
             // bogus cluster, so drop it from clustering.
@@ -907,7 +926,7 @@ public sealed class PlayerLocator
         foreach (string addr in shared)
         {
             (string? go, string name) = await ResolveNameAsync(null, addr, ct).ConfigureAwait(false);
-            if (_drainTimeout) return empty;
+            if (Stopped) return empty;
             rungs.Add((addr, go, name));
         }
 
@@ -975,9 +994,9 @@ public sealed class PlayerLocator
         if (opt.PromoteControllerRoot && roots.Count >= 2 && charIdx >= 0)
         {
             string? ccType = await ResolveControllerTypeAsync(ct).ConfigureAwait(false);
-            if (ccType is not null && !_drainTimeout
+            if (ccType is not null && !Stopped
                 && await HasCharacterControllerAsync(roots[1].TransformAddress, ccType, ct).ConfigureAwait(false)
-                && !_drainTimeout)
+                && !Stopped)
             {
                 PlayerCandidate model  = roots[0];
                 PlayerCandidate parent = roots[1];
@@ -1020,7 +1039,7 @@ public sealed class PlayerLocator
                 signatureMatch: "(System.String)",
                 mainThread: true, mainThreadTimeoutMs: _mainThreadTimeoutMs, ct: ct).ConfigureAwait(false);
             NoteDrainTimeout(r);
-            if (_drainTimeout) return null;   // don't latch on a transient failure
+            if (Stopped) return null;   // don't latch on a transient failure
             string? addr = SuccessAddress(r);
             if (addr is not null) { _controllerTypeAddress = addr; _controllerTypeResolved = true; return addr; }
         }
@@ -1148,7 +1167,7 @@ public sealed class PlayerLocator
         for (int d = 0; d < opt.MaxRootWalkDepth; d++)
         {
             (string? parent, bool ok) = await GetParentCachedAsync(cache, cur, ct).ConfigureAwait(false);
-            if (_drainTimeout || !ok) return (chain, false);
+            if (Stopped || !ok) return (chain, false);
             if (parent is null || !seen.Add(parent)) break;   // genuine root, or cycle guard
             chain.Add(parent);
             cur = parent;
@@ -1193,7 +1212,7 @@ public sealed class PlayerLocator
                 mainThread: true, mainThreadTimeoutMs: _mainThreadTimeoutMs,
                 ct: ct).ConfigureAwait(false);
             NoteDrainTimeout(r);
-            if (_drainTimeout) return (Array.Empty<string>(), 0, false);
+            if (Stopped) return (Array.Empty<string>(), 0, false);
             typeAddr = SuccessAddress(r);
             if (typeAddr is not null) break;
         }
@@ -1218,7 +1237,7 @@ public sealed class PlayerLocator
             CallMethodResult r = await CallEngineAsync(
                 "Object", attempt.Method, instanceHex: null, attempt.Args, attempt.Signature,
                 wantStruct: false, ct).ConfigureAwait(false);
-            if (_drainTimeout) return (Array.Empty<string>(), 0, false);
+            if (Stopped) return (Array.Empty<string>(), 0, false);
             arrayAddress = SuccessAddress(r);
             if (arrayAddress is not null) break;
         }
@@ -1270,9 +1289,7 @@ public sealed class PlayerLocator
         // one-sided glitch across the two movement passes can't fabricate a
         // displacement equal to the object's distance from origin. Vector3 = 12
         // bytes = 24 hex chars.
-        if (!HasVector3Payload(pos)) return null;
-        float[] p = CallArgFactory.DecodeStructFloats(pos.ReturnStructBytes, 3);
-        return (p[0], p[1], p[2]);
+        return CallArgFactory.DecodeVector3(pos);
     }
 
     private async Task<(string? go, string name)> ResolveNameAsync(
@@ -1286,7 +1303,7 @@ public sealed class PlayerLocator
                 wantStruct: false, ct).ConfigureAwait(false);
             go = SuccessAddress(r);
         }
-        if (go is null || _drainTimeout) return (go, string.Empty);
+        if (go is null || Stopped) return (go, string.Empty);
 
         CallMethodResult nr = await CallEngineAsync(
             "Object", "get_name", go, NoArgs, "()",
@@ -1329,10 +1346,9 @@ public sealed class PlayerLocator
         CallMethodResult pos = await CallEngineAsync(
             "Transform", "get_position", camTransform, NoArgs, sigMatch: null,
             wantStruct: true, ct).ConfigureAwait(false);
-        if (pos.Ok && HasVector3Payload(pos))
+        if (pos.Ok && CallArgFactory.DecodeVector3(pos) is { } p)
         {
-            float[] p = CallArgFactory.DecodeStructFloats(pos.ReturnStructBytes, 3);
-            camPos = (p[0], p[1], p[2]);
+            camPos = (p.X, p.Y, p.Z);
         }
 
         // Parent chain: FPS + many TPS rigs parent the camera under the player
@@ -1393,7 +1409,7 @@ public sealed class PlayerLocator
                 mainThread: true, mainThreadTimeoutMs: _mainThreadTimeoutMs,
                 ct: ct).ConfigureAwait(false);
             NoteDrainTimeout(r);
-            if (_drainTimeout) return;
+            if (Stopped) return;
             typeAddr = SuccessAddress(r);
             if (typeAddr is not null) break;
         }
@@ -1425,7 +1441,7 @@ public sealed class PlayerLocator
             CallMethodResult r = await CallEngineAsync(
                 "Object", attempt.Method, instanceHex: null, attempt.Args, attempt.Signature,
                 wantStruct: false, ct).ConfigureAwait(false);
-            if (_drainTimeout) return;
+            if (Stopped) return;
             arrayAddress = SuccessAddress(r);
             if (arrayAddress is not null) break;
         }
@@ -1445,7 +1461,7 @@ public sealed class PlayerLocator
             CallMethodResult tr = await CallEngineAsync(
                 "Component", "get_transform", cc, NoArgs, "()",
                 wantStruct: false, ct).ConfigureAwait(false);
-            if (_drainTimeout) return;
+            if (Stopped) return;
             string? transform = SuccessAddress(tr);
             if (transform is null) continue;
             hits.Add(new PlayerSignalHit(transform, "CharacterController",
@@ -1466,7 +1482,7 @@ public sealed class PlayerLocator
                 "GameObject", "Find", instanceHex: null,
                 new[] { CallArgFactory.String(name) }, "(System.String)",
                 wantStruct: false, ct).ConfigureAwait(false);
-            if (_drainTimeout) return;
+            if (Stopped) return;
             if (!r.Ok && IsMethodNotFound(r.Error))
             {
                 notes.Add("names: GameObject.Find unavailable");
@@ -1476,7 +1492,7 @@ public sealed class PlayerLocator
             if (go is null) continue;
 
             string? transform = await ResolveGameObjectTransformAsync(go, ct).ConfigureAwait(false);
-            if (_drainTimeout) return;
+            if (Stopped) return;
             if (transform is null) continue;
             int score = string.Equals(name, "Player", StringComparison.Ordinal)
                 ? PlayerLocatorRanking.ScoreExactPlayerName
@@ -1568,7 +1584,7 @@ public sealed class PlayerLocator
                 CallMethodResult tr = await CallEngineAsync(
                     "Component", "get_transform", instance, NoArgs, "()",
                     wantStruct: false, ct).ConfigureAwait(false);
-                if (_drainTimeout) return;
+                if (Stopped) return;
                 string? transform = SuccessAddress(tr);
                 if (transform is null)
                 {
@@ -1671,7 +1687,7 @@ public sealed class PlayerLocator
         }
 
         string name = string.Empty;
-        if (go is not null && !_drainTimeout)
+        if (go is not null && !Stopped)
         {
             CallMethodResult r = await CallEngineAsync(
                 "Object", "get_name", go, NoArgs, "()",
@@ -1685,18 +1701,17 @@ public sealed class PlayerLocator
 
         (double X, double Y, double Z)? position = null;
         double? distance = null;
-        if (!_drainTimeout)
+        if (!Stopped)
         {
             CallMethodResult pos = await CallEngineAsync(
                 "Transform", "get_position", m.TransformAddress, NoArgs, sigMatch: null,
                 wantStruct: true, ct).ConfigureAwait(false);
-            if (pos.Ok && HasVector3Payload(pos))
+            if (pos.Ok && CallArgFactory.DecodeVector3(pos) is { } p)
             {
-                float[] p = CallArgFactory.DecodeStructFloats(pos.ReturnStructBytes, 3);
-                position = (p[0], p[1], p[2]);
+                position = (p.X, p.Y, p.Z);
                 if (camPos is { } c)
                 {
-                    double dx = p[0] - c.X, dy = p[1] - c.Y, dz = p[2] - c.Z;
+                    double dx = p.X - c.X, dy = p.Y - c.Y, dz = p.Z - c.Z;
                     distance = Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
                 }
             }
@@ -1800,8 +1815,11 @@ public sealed class PlayerLocator
         + "runInBackground\" on the connection bar, or keep the game window focused, "
         + "then retry.";
 
+    public const string ConnectionChangedHint =
+        "The connection to the game changed during the search — start it again.";
+
     private PlayerLocateResult Abort() =>
-        new() { Ok = false, Error = DrainTimeoutHint };
+        new() { Ok = false, Error = StopReason };
 
     private async Task<string?> ResolveGameObjectTransformAsync(string gameObject, CancellationToken ct)
     {
@@ -1820,6 +1838,7 @@ public sealed class PlayerLocator
         IReadOnlyList<CallArgRequest> args, string? sigMatch, bool wantStruct,
         CancellationToken ct)
     {
+        if (ConnectionChanged) return new CallMethodResult { Ok = false, Error = ConnectionChangedHint };
         if (_resolvedEngineAssembly is string resolved)
         {
             CallMethodResult single = await _backend.CallMethodAsync(
@@ -1897,12 +1916,6 @@ public sealed class PlayerLocator
         if (string.IsNullOrEmpty(hex)) return null;
         return IsNullAddress(hex) ? null : hex;
     }
-
-    // A Vector3 returnStruct is 12 bytes = 24 hex chars. A success that came
-    // back without (or with a short) struct payload would decode to all-zeros
-    // and masquerade as world-origin — reject it.
-    private static bool HasVector3Payload(CallMethodResult r) =>
-        !string.IsNullOrEmpty(r.ReturnStructBytes) && r.ReturnStructBytes.Length >= 24;
 
     private static bool IsNullAddress(string hex)
     {

@@ -4,6 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityDumpUI.Core.Services;
@@ -45,6 +47,82 @@ public class MethodCallArgumentTests : IDisposable
         string script = Assert.Single(bridge.Scripts).Script;
         Assert.Contains(expected, script);
         Assert.DoesNotContain("argAddress", script);
+    }
+
+    // An enum the dialog could not list is typed as its number; an address is not that short.
+    [Theory]
+    [InlineData("2", "argInt32(2)")]
+    [InlineData("-1", "argInt32(-1)")]
+    [InlineData("1048576", "argInt32(1048576)")]
+    [InlineData("0x2000", "argAddress('0x2000')")]
+    [InlineData("16F8CEA0BE0", "argAddress(")]
+    [InlineData("1234567890123", "argAddress(")]
+    public async Task AnUnlistedEnum_TakesItsNumber(string typed, string expected)
+    {
+        var bridge = new FakeAobMakerBridge();
+        var vm = new MethodCallViewModel(
+            new BackendAdapter(new PipeClient(pipeName: "tests-never-connect")),
+            new FileLogger(Path.Combine(_tempDir, "logs")),
+            "Assembly-CSharp", "Game", "Hero", "Equip", "(Game.Slot<int>.Kind)", "(Game.Slot<int>.Kind)",
+            new[] { "Game.Slot<int>.Kind" }, new[] { "kind" }, "System.Void", isStatic: true)
+        {
+            AobMaker = bridge,
+        };
+        vm.Params[0].ValueText = typed;
+
+        await vm.SendToCeTableCommand.ExecuteAsync(null);
+
+        Assert.Contains(expected, Assert.Single(bridge.Scripts).Script);
+    }
+
+    // For a reference or a pointer a 0 is null, and a short number an x86 address.
+    [Theory]
+    [InlineData("Game.Item[]", "0")]
+    [InlineData("System.Byte*", "0")]
+    [InlineData("System.Object", "0")]
+    [InlineData("Game.Item", "0")]
+    [InlineData("Game.Item", "2345678")]
+    public Task ATypeThatIsNoEnum_TakesAnAddress(string type, string typed) => UiThread.Run(async () =>
+    {
+        await using CommandPipe game = await CommandPipe.StartAsync((_, args) => Task.FromResult(
+            args.TryGetProperty("name", out var name) && name.GetString() == "Item"
+                ? "{\"error\":\"class is not an enum\",\"parent\":\"System.Object\"}"
+                : "{\"error\":\"class not found\"}"));
+        var bridge = new FakeAobMakerBridge();
+        var vm = new MethodCallViewModel(
+            game.Adapter, new FileLogger(Path.Combine(_tempDir, "logs")),
+            "Assembly-CSharp", "Game", "Hero", "Equip", $"({type})", $"({type})",
+            new[] { type }, new[] { "item" }, "System.Void", isStatic: true)
+        {
+            AobMaker = bridge,
+        };
+        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+        vm.Params[0].ValueText = typed;
+
+        await vm.CallCommand.ExecuteAsync(null);
+        await vm.SendToCeTableCommand.ExecuteAsync(null);
+
+        JsonElement sent = game.Seen.Single(s => s.Cmd == "callMethod").Args.GetProperty("args")[0];
+        Assert.Equal("address", sent.GetProperty("type").GetString());
+        Assert.Contains($"argAddress('{typed}')", Assert.Single(bridge.Scripts).Script);
+    });
+
+    [Fact]
+    public async Task ANestedEnum_IsLookedUpInsideItsClass()
+    {
+        await using CommandPipe game = await CommandPipe.StartAsync((_, _) => Task.FromResult(
+            "{\"underlying_type\":\"System.Byte\",\"count\":1,\"values\":[{\"name\":\"Axe\",\"value\":2}]}"));
+        var vm = new MethodCallViewModel(
+            game.Adapter, new FileLogger(Path.Combine(_tempDir, "logs")),
+            "Assembly-CSharp", "Game", "Hero", "Equip", "(Game.Hero+Weapon)", "(Game.Hero+Weapon)",
+            new[] { "Game.Hero+Weapon" }, new[] { "weapon" }, "System.Void", isStatic: true);
+
+        await vm.InitializeAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(game.Seen.TryPeek(out var asked));
+        Assert.Equal("Game", asked.Args.GetProperty("namespace").GetString());
+        Assert.Equal("Hero/Weapon", asked.Args.GetProperty("name").GetString());
+        Assert.Equal(MethodCallEditorKind.Enum, vm.Params[0].EditorKind);
     }
 
     [Fact]

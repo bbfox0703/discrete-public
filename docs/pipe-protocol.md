@@ -658,7 +658,7 @@ no instances; the call returns an `error` that says so.
 **`fieldFilter` predicate** — each entry: `{ "offset": <uint>, "type": <managed type>, "op": <op>, "value": <operand> }`
 - `type`: numeric (`System.Int32`/`UInt32`/`Int64`/`UInt64`/`Int16`/`UInt16`/`Byte`/`SByte`/`Single`/`Double`/`Boolean`/`Char`), pointer (`ptr`/`System.IntPtr`/`System.UIntPtr`/`ref`/`object`), or `string`/`System.String`.
 - `op`: numeric → `==`,`!=`,`<`,`<=`,`>`,`>=`,`nonzero`(default),`zero`; pointer → `nonnull`(default),`null`,`==`,`!=`; string → `nonempty`,`empty`,`==`,`!=`,`contains`.
-- `value`: numeric/bool for numeric ops (integers compare exactly, so a 64-bit operand may also be a decimal / `0x` string); hex string or number for pointer `==`/`!=`; string for string ops. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`. A malformed predicate keeps the candidate.
+- `value`: numeric/bool for numeric ops (integers compare exactly, so a 64-bit operand may also be a decimal / `0x` string); hex string or number for pointer `==`/`!=`; string for string ops, compared as Unicode text. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`. A malformed predicate keeps the candidate.
 - Example — isolate Core Keeper's local player: `"fieldFilter":[{"offset":1532,"type":"System.Int32","op":"==","value":1}]` (`playerIndex==1`, offset `0x5FC`). The same engine works for any game by supplying a different predicate.
 
 ```jsonc
@@ -866,7 +866,7 @@ proper GC-root marshaling, deferred to v2.
 | `address` | address | required; instance start (first qword is the class header) |
 | `fieldOffset` | int | cumulative bytes from `address` to the field storage; omitted means 0 (`address` already points at the field). Must be in `[0, 16_777_216]`. |
 | `type` | string | required; one of `bool` / `int8` / `uint8` / `int16` / `uint16` / `int32` / `uint32` / `int64` / `uint64` / `float` / `double` / `char` / `address`. CLR names (`System.Int32`, `System.Boolean`, …), the C# keywords (`int`, `ushort`, …) and `intptr` / `uintptr` / `ptr` also accepted. |
-| `value` | typed | required; JSON number for numeric types, `true`/`false` (or 0/1) for `bool`, `0x...` hex string for `address`, single-char string or numeric code point for `char`. Integer types also accept a decimal / `0x` string, and refuse a fractional or out-of-range value instead of truncating it. |
+| `value` | typed | required; JSON number for numeric types, `true`/`false` (or 0/1) for `bool`, `0x...` hex string for `address`, single-char string or numeric code point for `char`. Integer types also accept a decimal / `0x` string, and refuse a fractional or out-of-range value instead of truncating it; `float` refuses a finite number beyond its range. |
 
 ```jsonc
 // → {
@@ -1863,7 +1863,7 @@ rules, GC-root caveats: [lua-invoke.md](https://github.com/bbfox0703/discrete-pu
 | `signatureMatch` | string | optional — substring filter against the rendered signature, same semantics as `findMethodInstances` |
 | `instance` | hex string / int | managed object pointer for instance dispatch; null/omit for static methods (silently ignored if the resolved overload is static) |
 | `args` | array of `{type, value}` | one entry per formal parameter; `type` is one of `bool`/`byte`/`sbyte`/`int16`/`uint16`/`int32`/`uint32`/`int64`/`uint64`/`float`/`double`/`char`/`string`/`address`/`null`/`value-struct` |
-| `args[].value` | JSON, per `type` | see [lua-invoke.md](https://github.com/bbfox0703/discrete-public/blob/main/docs/lua-invoke.md); a `char` is a one-character string or an integer 0-65535, anything else is an error; `float` / `double` take a JSON number or one of the strings `"NaN"` / `"Infinity"` / `"-Infinity"`, and a missing or any other value answers `args[i].value not a number` |
+| `args[].value` | JSON, per `type` | see [lua-invoke.md](https://github.com/bbfox0703/discrete-public/blob/main/docs/lua-invoke.md); a missing `value` is an error for every `type` but `null` and `value-struct`; the integer types take an integer or a decimal / `0x` string, cut to the parameter's width, and answer `args[i].value not an integer` to anything else, a fraction included; `bool` takes `true` / `false` or an integer; a `char` is a one-character string or an integer 0-65535, anything else is an error; `float` / `double` take a JSON number or one of the strings `"NaN"` / `"Infinity"` / `"-Infinity"`, and a missing or any other value answers `args[i].value not a number`, a finite number beyond the range of a `float` `args[i].value out of range for float` |
 | `args[].bytes` | hex string / byte array | **value-struct only** (Vector3/Quaternion/…): the struct's raw little-endian image, in place of `value` |
 | `main_thread` | bool | optional — run on the Unity main thread (required for engine methods that touch the scene graph, e.g. `Transform.set_position`) |
 | `main_thread_timeout_ms` | int | optional — how long to wait for the main thread, default 5000, clamped to 1–60000 |

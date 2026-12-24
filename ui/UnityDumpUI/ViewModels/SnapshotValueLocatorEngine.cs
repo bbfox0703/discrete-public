@@ -144,6 +144,17 @@ public static class SnapshotValueLocatorEngine
         public HashSet<int>  Snaps = new();
     }
 
+    /// <summary>Every comma splits off three digits. The parser takes one anywhere, and
+    /// would read "7,5" as 75.</summary>
+    private static bool HasThousandsOnly(string text)
+    {
+        string whole = text.Trim().TrimStart('+', '-');
+        int end = whole.IndexOfAny(new[] { '.', 'e', 'E' });
+        string[] groups = (end < 0 ? whole : whole[..end]).Split(',');
+        return (end < 0 || !whole[end..].Contains(','))
+            && (groups.Length == 1 || (groups[0].Length is > 0 and <= 3 && groups.Skip(1).All(g => g.Length == 3)));
+    }
+
     private static ValueLocatorResult RunExact(ValueLocatorQuery query)
     {
         if (string.IsNullOrEmpty(query.ExactValue))
@@ -151,8 +162,10 @@ public static class SnapshotValueLocatorEngine
 
         string?  asm    = string.IsNullOrWhiteSpace(query.AssemblyFilter) ? null : query.AssemblyFilter;
         // Without parentheses: "(1,2)" is a struct's rendering, not -12.
-        bool     hasTgt = double.TryParse(query.ExactValue, NumberStyles.Float | NumberStyles.AllowThousands,
-                                          CultureInfo.InvariantCulture, out double tgtNum);
+        double   tgtNum = 0;
+        bool     hasTgt = HasThousandsOnly(query.ExactValue)
+            && double.TryParse(query.ExactValue, NumberStyles.Float | NumberStyles.AllowThousands,
+                               CultureInfo.InvariantCulture, out tgtNum);
         // From 2^53 on a double no longer tells two neighbouring integers apart; the text does.
         bool     byValue = hasTgt && Math.Abs(tgtNum) < 9007199254740992.0;
         double?  tol    = query.NumericTolerance;

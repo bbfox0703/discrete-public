@@ -25,6 +25,48 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1636) — A bad argument or a game change is reported instead of giving a wrong result `[CALL-ARGS-AND-GAME-CHANGE-2026-12-24]`
+
+The open item of build 1635 and the suspected bugs that the coverage measurement had listed. The Lua and C# fixes got a
+test that failed first; the DLL's value checks moved into `ExportHelpers.h`, where `dll_core_test` covers them.
+
+- **What changes (calls and writes):**
+  - `callMethod` refuses a missing, `null` or fractional value for an integer, and a text for a bool. It sent 0 or cut the
+    fraction. It and `setInstanceField` refuse a finite number that a float cannot hold; the game got infinity.
+  - CE Lua: `unityGetPosition` returns three values, so `unityTeleportTo(a, unityGetPosition(b))` works. The `arg*`
+    builders raise on `nil` and on a fraction. `argBool(0)` and `argBool("false")` are false.
+  - A `string` in `fieldFilter` compares as Unicode. Every character outside ASCII was a `?`, so a Chinese or Japanese
+    text never matched, and two different ones were equal.
+  - Call method finds the names of a nested enum. For an enum that cannot be listed, a short number is sent as the number,
+    not as an address. A reference, an array or a pointer still takes an address, and 0 is null.
+- **What changes (after a game change):**
+  - The export base address goes back to the one the user typed. The address of the inspected instance is no longer saved
+    or used for the next game. The Symbol Finder is emptied and its running search ends.
+  - Auto-detect and Detect by movement stop when the connection changes. They sent addresses of the old game to the new.
+- **What changes (results that were wrong or missing without a word):**
+  - Copied CE fields leave out static fields and name them; their address was the instance plus the static offset.
+  - Symbol and `il2cpp.h` export report the DLL's error and the missing assemblies, not only the row cap.
+  - Teleport and gravity report a position reply without bytes. It was read as (0, 0, 0). A CharacterController is
+    switched on again when the call that switches it off breaks off.
+  - A bookmark keeps its object when that object is behind the instance limit, and two classes of one name in two
+    namespaces are two bookmarks.
+  - Go to a found value opens the struct down to the member. A `List<T>` shows its count, not its capacity. A Scene node
+    that failed to load says why and loads again when it is opened again.
+  - Find by value refuses `7,5` (it was read as 75), and a tolerance or Delta that is not a number.
+  - The Stat Finder stops at once on Cancel or when the game is gone.
+- **What changes (settings):** the settings file is read while another program has it open, with a few retries. A file that
+  could not be loaded is copied to `settings.json.bak` before the first save. It was replaced with the defaults.
+- **Independent review:** five findings, all fixed before this build: a 0 typed for a class parameter was sent as an
+  integer; a `float` argument of `callMethod` could still become infinity; `argString(nil)` sent the text `nil`; one
+  refused child call hid all children in Show related; a bookmark could open a destroyed object.
+- **Tests:** C# 2156 (was 2099), Rust 128 / 129, C++ 2608 / 2601, CE Lua 87 + 475 (was 378), all passed.
+- **Sizes:** `DiscreteUI.exe` 60,553,216 bytes (AOT), sha256 `4142c0639518aacb…`; `Discrete-IL2CPP.dll` 2,203,648, `c9999e1d01dff88f…`;
+  `Discrete-Mono.dll` 1,650,688, `5c1a1a7f4022f0f3…` (x86 1,484,288, `335b3d3e0be9c776…`); `metadata-cli.exe` 729,600,
+  `3e512a05658c45d6…`.
+- **Not verified:** a running game, and the windows themselves.
+- **Limits:** an unlisted enum that is not an `Int32` underneath is still refused by the game's side
+  (`arg_type_mismatch`). A type inside a constructed generic is not looked up, so its row stays a text box.
+
 ## 2026-12-24 (build 1635) — Teleport, speed, gravity and player detection work on games with one UnityEngine.dll `[ONE-ENGINE-DLL-2026-12-24]`
 
 Found while the coverage of the tests was measured.

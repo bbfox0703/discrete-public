@@ -79,6 +79,36 @@ public class RelatedObjectsTests
     }
 
     [Fact]
+    public async Task GetRelated_WhenAChildCallIsRefused_ListsTheOthersAndSaysSo()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var responses = new[]
+        {
+            SR("0x00000000DEAD01"),  // Type.GetType
+            SR("Root"),              // get_name(instance)
+            SR("0x00000000000000B0"),// get_transform
+            SR(Null),                // get_parent -> none
+            SR("0x00000000000000B0"),// children: get_transform
+            Num(2),                  // childCount 2
+            SR("0x00000000000000C0"),// GetChild(0)
+            SR("0x00000000000000D0"),// get_gameObject
+            SR("Weapon"),            // get_name
+            """{ "ok": false, "error": "main-thread queue drain timeout" }""",
+        };
+        var fp = await TeleportFakePipe.StartAsync(responses, ct);
+        try
+        {
+            RelatedObjectsResult r = await NewScene(fp.Adapter)
+                .GetRelatedObjectsAsync("0x00000000000000A0", "GameObject", ct).ConfigureAwait(true);
+
+            Assert.Null(r.Error);
+            Assert.Equal(new[] { "Root", "Weapon" }, System.Linq.Enumerable.Select(r.Objects, o => o.Label));
+            Assert.Contains("main-thread queue drain timeout", r.Note);
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
+    [Fact]
     public async Task GetRelated_GameObjectInstance_SkipsGetGameObject()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;

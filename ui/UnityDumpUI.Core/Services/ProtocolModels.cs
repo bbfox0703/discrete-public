@@ -238,8 +238,19 @@ public sealed class FindInstancesResult
     [JsonPropertyName("count")]     public int           Count    { get; set; }
     [JsonPropertyName("limit")]     public int           Limit    { get; set; }
     [JsonPropertyName("matches")]   public List<string>  Matches   { get; set; } = new();
+    [JsonPropertyName("filter")]    public InstanceFilterStats? Filter { get; set; }
     [JsonPropertyName("cancelled")] public bool          Cancelled { get; set; }
     [JsonPropertyName("error")]     public string?       Error     { get; set; }
+
+    /// <summary>The scan stopped at its limit, so an instance missing here can still be alive.
+    /// The limit applies before the filters.</summary>
+    [JsonIgnore]
+    public bool ReachedLimit => Limit > 0 && System.Math.Max(Filter?.RawCount ?? 0, Matches.Count) >= Limit;
+}
+
+public sealed class InstanceFilterStats
+{
+    [JsonPropertyName("raw_count")] public int RawCount { get; set; }
 }
 
 /// <summary>
