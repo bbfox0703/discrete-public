@@ -1057,7 +1057,7 @@ public static partial class CeXmlExporter
         InstanceFieldClassifier.TryParseCollectionType(f.Type ?? string.Empty,
                                                        out string elementType, out _);
         if (string.IsNullOrEmpty(elementType)) elementType = "System.Object";
-        (string ns, string name)? elemSpec = SplitElementClass(f.Type);
+        (string ns, string name)? elemSpec = SplitElementClass(elementType);
         bool elemIsFrameworkRef = IsEngineInternalType(elementType)
                                   || IsFrameworkReferenceType(elementType);
         // Feature 2 gates for THIS array. fillArray = the user opted in and depth
@@ -1153,10 +1153,9 @@ public static partial class CeXmlExporter
 
         WalkArrayResult? walk = await WalkAsync(elementSize: null).ConfigureAwait(false);
 
-        // Classify what the type map calls a pointer. walkArray resolves the element
-        // class in the owning assembly only; for a class it did not find there (an
-        // engine / BCL enum or struct, a game struct from another assembly) it falls
-        // back to pointer slots, so walk again with the real inline stride.
+        // Classify what the type map calls a pointer. A walkArray that could not read the
+        // element class falls back to pointer slots, so walk again with the real inline
+        // stride.
         TemplateExportHelpers.TypeClass elemClass = default;
         var elemLayout = new TemplateExportHelpers.InlineLayout(0, 1);
         bool slotsAddressable = true;
@@ -1218,7 +1217,7 @@ public static partial class CeXmlExporter
             ? desc
             : walk is null
                 ? $"{desc}  (walk failed)"
-                : $"{desc}  [{walk.Length} of {(walk.ElementClassName ?? elementType)}, showing {walk.Count}"
+                : $"{desc}  [{walk.Length} of {(walk.ElementClassName is { } cn && !cn.Contains('`') ? cn : elementType)}, showing {walk.Count}"
                   + (padTo > walk.Count ? $", padded to {padTo}]" : "]");
 
         // Outer group: deref the field pointer (List object or array object).

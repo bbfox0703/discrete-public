@@ -6,16 +6,18 @@
 //
 // Areas covered (examples):
 //   * NormalizeFieldOffset ([ThreadStatic] SIZE_MAX / uint32 max / negative / normal)
-//   * ResolveArrayElementLayout (reference-type stride never overwritten by class_value_size)
+//   * PlanArraySlots (stride, pointer slots and decode type of an array's elements)
 //   * DecodeIl2CppFieldDefaultByTag & ClrTypeNameToIl2CppTag (v24/v27 raw LE + v29+ compressed I4/U4)
 //   * ScanForValue / ScanForString non-noexcept + RunWorkerPool spawn-failure & worker-exception safety
 //     + live ScanForValue / ScanForString over VirtualAlloc RW pages
+//   * CanBeIl2CppObjectHeader, the group-scan leaf rule, ScanForPointer's reject and skipDenormals
 //   * MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
 
 #include "AddressBounds.h"
 #include "AobPattern.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
+#include "GroupProbeRule.h"
 #include "GroupScanSession.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
@@ -55,6 +57,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -145,79 +148,250 @@ void Test_FieldShape() {
     CHECK(PlausibleValueSize((1 << 20) + 1) == 0);
 }
 
-void Test_CH2_ResolveArrayElementLayout() {
-    using Discrete::ExportHelpers::ResolveArrayElementLayout;
+void Test_Il2CppObjectHeaderRule() {
+    constexpr std::uintptr_t kAddr = 0x10000;
+    constexpr std::uint64_t  kKlass = 0x30000, kInImage = 0x7FF600001000ull;
+    auto can = [&](std::uintptr_t addr, std::uint64_t monitor) {
+        return Discrete::AddressBounds::CanBeIl2CppObjectHeader(
+            addr, monitor, [](std::uintptr_t a) { return a == 0x50000; },
+            [&](std::uintptr_t w) { return w == kKlass; },
+            [&](std::uintptr_t w) { return w == static_cast<std::uintptr_t>(kInImage); });
+    };
+    CHECK(can(kAddr, 0));                          // no monitor
+    CHECK(can(kAddr, 0x1A2B3C4D50ull));            // a monitor in private memory
+    CHECK(can(kAddr, 5));                          // lock state packed into the word
+    CHECK(!can(kAddr + 8, 0));                     // between two granules
+    CHECK(!can(0x50000, 0));                       // inside a class struct
+    CHECK(!can(kAddr, kKlass));                    // two classes in a row: a table
+    CHECK(!can(kAddr, 0x0400012300000018ull));     // a field's offset and token
+    if constexpr (sizeof(void*) == 8) CHECK(!can(kAddr, kInImage));
+}
 
-    // Reference-type class (e.g. UserClass[]) where runtime class_value_size
-    // returns instance_size - header (0x30): stride MUST be pointerSize, not 0x30.
-    {
-        auto x64 = ResolveArrayElementLayout(
-            /*knownPrimitiveSize=*/0, /*elemClassResolved=*/true,
-            /*elemIsValueType=*/false, /*classValueSize=*/0x30,
-            /*hasCallerElementSize=*/false, /*callerElementSize=*/0,
-            /*pointerSize=*/8);
-        CHECK(x64.isPointer == true);
-        CHECK(x64.elemSize == 8);
+void Test_GroupProbeRule() {
+    using namespace Discrete::GroupScan;
+    using DT = Discrete::Memory::ValueDataType;
+    DT leaf = DT::Double;
+    const std::uint8_t seven[8] = {7};
+    const std::uint8_t ones[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    CHECK(ProbeReadsScalar(DT::Int32, seven, "System.Int32", leaf) && leaf == DT::Int32);
+    CHECK(ProbeReadsScalar(DT::Int32, seven, "System.UInt32", leaf) && leaf == DT::UInt32);
+    CHECK(ProbeReadsScalar(DT::UInt8, seven, "System.Boolean", leaf) && leaf == DT::UInt8);
+    CHECK(ProbeReadsScalar(DT::Float, seven, "System.Single", leaf) && leaf == DT::Float);
+    CHECK(!ProbeReadsScalar(DT::Int16, seven, "System.Int32", leaf));    // the low half
+    CHECK(!ProbeReadsScalar(DT::Float, seven, "System.Int32", leaf));    // the bits of an integer
+    CHECK(!ProbeReadsScalar(DT::Int64, seven, "System.Double", leaf));
+    CHECK(!ProbeReadsScalar(DT::Int64, seven, "System.IntPtr", leaf));
+    CHECK(!ProbeReadsScalar(DT::Int32, seven, "", leaf));
 
-        auto x86 = ResolveArrayElementLayout(
-            0, true, false, 0x30, false, 0, 4);
-        CHECK(x86.isPointer == true);
-        CHECK(x86.elemSize == 4);
+    // -1 is not the 4294967295 an unsigned field holds, nor 36864 the -28672 of a signed one.
+    const std::uint8_t high[8] = {0x00, 0x90};
+    CHECK(ProbeReadsScalar(DT::Int32, ones, "System.Int32", leaf));
+    CHECK(!ProbeReadsScalar(DT::Int32, ones, "System.UInt32", leaf));
+    CHECK(!ProbeReadsScalar(DT::Int16, ones, "System.Char", leaf));
+    CHECK(ProbeReadsScalar(DT::UInt16, high, "System.UInt16", leaf));
+    CHECK(!ProbeReadsScalar(DT::UInt16, high, "System.Int16", leaf));
+    CHECK(ProbeReadsScalar(DT::Float, ones, "System.Single", leaf));
 
-        // Even if caller supplied a bogus elementSize hint, resolved ref type wins.
-        auto refWithHint = ResolveArrayElementLayout(
-            0, true, false, 0x48, true, 64, 8);
-        CHECK(refWithHint.isPointer == true);
-        CHECK(refWithHint.elemSize == 8);
+    // Overlapping members: one that fits is enough.
+    CHECK(ProbeReadsAnyScalar(DT::Float, seven, {"System.Int32", "System.Single"}, leaf) && leaf == DT::Float);
+    CHECK(!ProbeReadsAnyScalar(DT::Int64, seven, {"System.Int32", "System.Single"}, leaf));
+    CHECK(!ProbeReadsAnyScalar(DT::Int32, seven, {}, leaf));
+
+    using Discrete::Memory::ValueScanType;
+    auto req = [](DT t, auto lo, auto hi, ValueScanType type) {
+        Discrete::Memory::ValueScanRequest r{};
+        r.dataType = t;
+        r.scanType = type;
+        std::memcpy(r.lo, &lo, sizeof(lo));
+        std::memcpy(r.hi, &hi, sizeof(hi));
+        return r;
+    };
+    const auto exact = ValueScanType::Exact, range = ValueScanType::Range;
+    CHECK(SameProbe(req(DT::Int32, 7, 0, exact), req(DT::UInt32, 7u, 9u, exact)));
+    CHECK(!SameProbe(req(DT::Int32, 7, 0, exact), req(DT::Int32, 8, 0, exact)));
+    CHECK(!SameProbe(req(DT::Int32, 7, 0, exact), req(DT::Int64, 7ll, 0ll, exact)));
+    CHECK(!SameProbe(req(DT::Int32, 0, 0, exact), req(DT::Float, 0.0f, 0.0f, exact)));
+    CHECK(SameProbe(req(DT::Int32, 1, 9, range), req(DT::UInt32, 1u, 9u, range)));
+    CHECK(!SameProbe(req(DT::Int32, 1, 9, range), req(DT::UInt32, 1u, 8u, range)));
+    CHECK(!SameProbe(req(DT::Int32, 1, 9, range), req(DT::Int32, 1, 9, exact)));
+}
+
+void Test_ScanRejectAndDenormals() {
+    using namespace Discrete::Memory;
+    auto* page = static_cast<std::uint8_t*>(
+        ::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    CHECK(page != nullptr);
+    if (page == nullptr) return;
+    const auto at = reinterpret_cast<std::uintptr_t>(page);
+    auto onPage = [&](std::uintptr_t a) { return a >= at && a < at + 4096; };
+
+    // Refused hits leave the whole limit to the one that counts, which lies behind them.
+    const auto sentinel = static_cast<std::uintptr_t>(sizeof(void*) == 8 ? 0x1F3D5B7982A4C6E0ull : 0x1F3D5B78u);
+    for (int i = 0; i < 100; ++i) std::memcpy(page + i * sizeof(void*), &sentinel, sizeof(sentinel));
+    const std::uintptr_t wanted = at + 99 * sizeof(void*);
+    ScanStats stats;
+    const auto hits = ScanForPointer(sentinel, 4, &stats,
+                                     [&](std::uintptr_t a) { return a != wanted; }, true);
+    CHECK(hits.size() == 1 && reinterpret_cast<std::uintptr_t>(hits[0]) == wanted);
+    CHECK(stats.excludedMatches >= 99);
+
+    std::memset(page, 0x7F, 4096);
+    const std::uint32_t smallInt = 0x00012345;   // a denormal when read as a float
+    const float zero = 0.0f, near0 = 0.25f;
+    std::memcpy(page + 64, &smallInt, 4);
+    std::memcpy(page + 128, &zero, 4);
+    std::memcpy(page + 192, &near0, 4);
+    ValueScanRequest req{};
+    req.dataType  = ValueDataType::Float;
+    req.scanType  = ValueScanType::Exact;
+    req.tolerance = 0.5;
+    req.limit     = std::size_t{1} << 26;
+    SetScanValueLo(req, 0.0f);
+    for (const bool skip : {false, true}) {
+        req.skipDenormals = skip;
+        std::set<std::uintptr_t> found;
+        for (const auto& h : ScanForValue(req, nullptr)) {
+            const auto a = reinterpret_cast<std::uintptr_t>(h.addr);
+            if (onPage(a)) found.insert(a - at);
+        }
+        CHECK(found == (skip ? std::set<std::uintptr_t>{128, 192} : std::set<std::uintptr_t>{64, 128, 192}));
+    }
+    ::VirtualFree(page, 0, MEM_RELEASE);
+}
+
+// A page that goes away while a scan runs costs that page and nothing around it.
+void Test_ScanGoesOnPastALostPage() {
+    using namespace Discrete::Memory;
+    constexpr std::size_t kPage = 4096, kSize = 64 * kPage;
+    auto* mem = static_cast<std::uint8_t*>(
+        ::VirtualAlloc(nullptr, kSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    CHECK(mem != nullptr);
+    if (mem == nullptr) return;
+    // One wanted word before the lost page, one right behind it, one windows later.
+    std::uint8_t* const lost = mem + 20 * kPage;
+    const std::size_t wanted[] = {0, 20 * kPage - 8, 21 * kPage, 60 * kPage + 8};
+    const auto word = static_cast<std::uintptr_t>(sizeof(void*) == 8 ? 0x2E4C6A8193B5D7F0ull : 0x2E4C6A80u);
+    for (const std::size_t at : wanted) std::memcpy(mem + at, &word, sizeof(word));
+
+    const auto found = [&](const auto& hits, auto addressOf) {
+        std::set<std::size_t> out;
+        for (const auto& h : hits) {
+            const auto* a = static_cast<const std::uint8_t*>(addressOf(h));
+            if (a >= mem && a < mem + kSize) out.insert(static_cast<std::size_t>(a - mem));
+        }
+        return out;
+    };
+    const std::set<std::size_t> all(std::begin(wanted), std::end(wanted));
+
+    DWORD old = 0;
+    ScanStats stats;
+    const auto pointers = ScanForPointer(word, 1000, &stats, [&](std::uintptr_t a) {
+        if (a == reinterpret_cast<std::uintptr_t>(mem)) ::VirtualProtect(lost, kPage, PAGE_NOACCESS, &old);
+        return false;
+    });
+    CHECK(old == PAGE_READWRITE);
+    CHECK(found(pointers, [](const void* p) { return p; }) == all);
+    CHECK(stats.readFailureBytes >= kPage);
+    ::VirtualProtect(lost, kPage, PAGE_READWRITE, &old);
+
+    // The other two scanners have no callback to do it from: another thread takes the
+    // page away and gives it back all the time.
+    std::atomic<bool> stop{false};
+    std::thread flip([&] {
+        DWORD was = 0;
+        while (!stop) {
+            ::VirtualProtect(lost, kPage, PAGE_NOACCESS, &was);
+            ::VirtualProtect(lost, kPage, PAGE_READWRITE, &was);
+        }
+    });
+    ValueScanRequest value{};
+    value.dataType = sizeof(void*) == 8 ? ValueDataType::UInt64 : ValueDataType::UInt32;
+    SetScanValueLo(value, word);
+    StringScanRequest text{};
+    text.encoding = StringEncoding::Ascii;
+    text.needle.resize(sizeof(word));
+    std::memcpy(text.needle.data(), &word, sizeof(word));
+    // A value hit keeps the value, so later scans find those copies too, more each time: the
+    // limit has to leave room for them, the text scans go first and the value scans are few.
+    value.limit = text.limit = std::size_t{1} << 20;
+    int missedValues = 0, missedTexts = 0;
+    std::size_t mostValues = 0, mostTexts = 0;
+    for (int i = 0; i < 40; ++i) {
+        const auto hits = ScanForString(text);
+        mostTexts = std::max(mostTexts, hits.size());
+        missedTexts += found(hits, [](const auto& c) { return c.addr; }) != all;
+    }
+    for (int i = 0; i < 12; ++i) {
+        const auto hits = ScanForValue(value);
+        mostValues = std::max(mostValues, hits.size());
+        missedValues += found(hits, [](const auto& c) { return c.addr; }) != all;
+    }
+    stop = true;
+    flip.join();
+    CHECK(missedValues == 0);
+    CHECK(missedTexts == 0);
+    if (missedValues + missedTexts != 0) {
+        std::printf("  lost page: incomplete %d value scans (up to %zu hits), %d text scans (up to %zu)\n",
+                    missedValues, mostValues, missedTexts, mostTexts);
+    }
+    ::VirtualFree(mem, 0, MEM_RELEASE);
+}
+
+void Test_CH2_PlanArraySlots() {
+    using Discrete::ExportHelpers::ArrayElementClass;
+    using Discrete::ExportHelpers::PlanArraySlots;
+    auto cls = [](const char* ns, const char* name, bool vt, std::size_t size,
+                  const char* underlying = "") {
+        ArrayElementClass e;
+        e.ns = ns; e.name = name; e.isValueType = vt; e.valueSize = size;
+        e.isEnum = *underlying != '\0'; e.underlyingTypeName = underlying;
+        return e;
+    };
+
+    // A reference is a pointer slot whatever stride or struct name the caller gives.
+    const auto user = cls("Game", "UserClass", false, 0);
+    for (std::size_t ptr : {std::size_t{8}, std::size_t{4}}) {
+        for (const char* type : {"", "Game.UserClass", "UnityEngine.Vector3"}) {
+            const auto p = PlanArraySlots(type, &user, "runtime", 64, ptr);
+            CHECK(p.isPointer && p.elemSize == ptr && p.decodeType.empty());
+            CHECK(std::string(p.source) == "runtime");
+        }
     }
 
-    // Value-type struct (e.g. UnityEngine.Vector3[], 12 bytes) sits inline.
-    {
-        auto vec3 = ResolveArrayElementLayout(
-            0, true, true, 12, false, 0, 8);
-        CHECK(vec3.isPointer == false);
-        CHECK(vec3.elemSize == 12);
-    }
+    // An enum is read as its own integer type, at that type's width.
+    const auto tiny = cls("UnityEngine", "Tiny", true, 1, "System.Byte");
+    auto e = PlanArraySlots("UnityEngine.Tiny", &tiny, "runtime", 0, 8);
+    CHECK(!e.isPointer && e.elemSize == 1 && e.decodeType == "System.Byte");
+    const auto unsized = cls("Game", "Kind", true, 0, "System.Int16");
+    CHECK(PlanArraySlots("", &unsized, "class", 0, 8).elemSize == 2);
 
-    // Enum (value type, 4 bytes) sits inline.
-    {
-        auto e = ResolveArrayElementLayout(
-            0, true, true, 4, false, 0, 8);
-        CHECK(e.isPointer == false);
-        CHECK(e.elemSize == 4);
-    }
+    // Structs: a known one decodes, any other is raw bytes at its real stride, one
+    // wider than the per-element dump included.
+    const auto vec = cls("UnityEngine", "Vector3", true, 12);
+    e = PlanArraySlots("", &vec, "runtime", 0, 8);
+    CHECK(!e.isPointer && e.elemSize == 12 && e.decodeType == "UnityEngine.Vector3");
+    const auto wide = cls("Game", "Wide", true, 5000);
+    e = PlanArraySlots("Game.Wide", &wide, "runtime", 8, 8);
+    CHECK(!e.isPointer && e.elemSize == 5000 && e.decodeType.empty());
 
-    // Primitive (System.Int32) resolved or unresolved keeps width 4, non-pointer.
-    {
-        auto primResolved = ResolveArrayElementLayout(4, true, true, 4, false, 0, 8);
-        CHECK(primResolved.isPointer == false);
-        CHECK(primResolved.elemSize == 4);
+    // A primitive the caller names reads the slots when it has their width.
+    const auto i32 = cls("System", "Int32", true, 4);
+    CHECK(PlanArraySlots("System.Single", &i32, "runtime", 0, 8).decodeType == "System.Single");
+    CHECK(PlanArraySlots("System.Int64", &i32, "runtime", 0, 8).decodeType == "System.Int32");
+    CHECK(PlanArraySlots("System.IntPtr", &user, "runtime", 0, 8).decodeType == "System.IntPtr");
 
-        auto primUnresolved = ResolveArrayElementLayout(4, false, false, 0, false, 0, 8);
-        CHECK(primUnresolved.isPointer == false);
-        CHECK(primUnresolved.elemSize == 4);
-    }
-
-    // Unresolved class with no hint defaults to pointer slot of current arch width.
-    {
-        auto fallback = ResolveArrayElementLayout(0, false, false, 0, false, 0);
-        CHECK(fallback.isPointer == true);
-        CHECK(fallback.elemSize == Discrete::ManagedLayout::kPointerSize);
-    }
-
-    // Unresolved struct with explicit caller elementSize uses caller hint inline.
-    {
-        auto hinted = ResolveArrayElementLayout(0, false, false, 0, true, 24, 8);
-        CHECK(hinted.isPointer == false);
-        CHECK(hinted.elemSize == 24);
-    }
-
-    // Unresolved with caller elementSize=0 safely falls back to pointer slot.
-    {
-        auto zeroHint = ResolveArrayElementLayout(0, false, false, 0, true, 0, 4);
-        CHECK(zeroHint.isPointer == true);
-        CHECK(zeroHint.elemSize == 4);
-    }
+    // No class: the name, then the stride, then pointer slots marked as a guess.
+    e = PlanArraySlots("System.Int32", nullptr, "", 24, 8);
+    CHECK(!e.isPointer && e.elemSize == 4 && std::string(e.source) == "name");
+    e = PlanArraySlots("UnityEngine.Vector3", nullptr, "", 0, 8);
+    CHECK(!e.isPointer && e.elemSize == 12 && std::string(e.source) == "name");
+    e = PlanArraySlots("Game.Foreign", nullptr, "", 24, 8);
+    CHECK(!e.isPointer && e.elemSize == 24 && e.decodeType.empty() && std::string(e.source) == "caller");
+    e = PlanArraySlots("Game.Foreign", nullptr, "", 0, 4);
+    CHECK(e.isPointer && e.elemSize == 4 && std::string(e.source) == "assumed");
+    // A value type of unknown size is not a pointer slot the runtime vouched for.
+    const auto opaque = cls("Game", "Opaque", true, 0);
+    CHECK(std::string(PlanArraySlots("Game.Opaque", &opaque, "runtime", 0, 8).source) == "assumed");
 }
 
 // ============================================================================
@@ -447,10 +621,6 @@ void Test_RpcNumericOperands() {
     // String scan limit: above the cap clamps to the cap, not to the default.
     CHECK(ClampRpcLimit(60000, 5000, 50000) == 50000);
     CHECK(ClampRpcLimit(0, 5000, 50000) == 5000);
-
-    // A struct wider than the per-element hex dump keeps its real stride.
-    const auto wide = ResolveArrayElementLayout(0, true, true, 5000, false, 0);
-    CHECK(wide.elemSize == 5000 && !wide.isPointer);
 }
 
 // ============================================================================
@@ -1351,21 +1521,23 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
         std::vector<std::vector<std::size_t>> perThread(kThreads);
         std::vector<std::size_t> qScanned(kThreads, 0);
         std::atomic<std::size_t> next{0};
+        std::atomic<bool> firstHasItems{false};
         unsigned int spawnCount = 0;
 
         RunIndexedWorkerPool(
             kThreads,
             [&](unsigned int tid) {
                 std::size_t localCount = 0;
+                // Slot 0 holds items of its own before the fallback drains into it too.
+                while (tid != 0 && !firstHasItems) std::this_thread::yield();
                 for (;;) {
                     const std::size_t idx = next.fetch_add(1, std::memory_order_relaxed);
                     if (idx >= kItems) break;
                     perThread[tid].push_back(idx);
                     ++localCount;
-                    // Give earlier threads a tiny window so slot 0 collects some
-                    // items before fallback also drains into slot 0.
                     if (localCount == 10 && tid == 0) break;
                 }
+                firstHasItems = true;
                 qScanned[tid] += localCount;
             },
             [&](auto&& fn) -> std::thread {
@@ -1469,14 +1641,14 @@ void Test_BM10_AL15_CM1_IndexedPoolThreadCapAndCancel() {
                 Discrete::ScanCancel::Scope scope;
                 Discrete::ScanCancel::CurrentToken().RequestCancel();
                 CHECK(Discrete::ScanCancel::IsCancelRequested());
-                auto cancelledMatches = ScanForPointer(sentinel, 16, nullptr, 0, 0, true);
+                auto cancelledMatches = ScanForPointer(sentinel, 16, nullptr, {}, true);
                 CHECK(cancelledMatches.empty());
             }
             // Scope exit atomically clears cancel bit; subsequent uncancelled scan finds it.
             CHECK(!Discrete::ScanCancel::IsCancelRequested());
             {
                 Discrete::ScanCancel::Scope scope;
-                auto liveMatches = ScanForPointer(sentinel, 16, nullptr, 0, 0, true);
+                auto liveMatches = ScanForPointer(sentinel, 16, nullptr, {}, true);
                 bool foundOurSlot = false;
                 for (const void* p : liveMatches) {
                     if (p == static_cast<const void*>(slot)) { foundOurSlot = true; break; }
@@ -3457,7 +3629,11 @@ int main(int argc, char** argv) {
 
     Test_CH1_NormalizeFieldOffset();
     Test_FieldShape();
-    Test_CH2_ResolveArrayElementLayout();
+    Test_CH2_PlanArraySlots();
+    Test_Il2CppObjectHeaderRule();
+    Test_GroupProbeRule();
+    Test_ScanRejectAndDenormals();
+    Test_ScanGoesOnPastALostPage();
     Test_CH3_Il2CppFieldDefaultDecoder();
     Test_RpcNumericOperands();
     Test_AH2_ScannerExceptionSafety();

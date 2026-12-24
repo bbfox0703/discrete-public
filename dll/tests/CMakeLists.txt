@@ -34,10 +34,15 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/shared/MainThreadDispatcher.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/Memory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ModuleHelper.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoAddressFinder.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoClassWalker.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoDomain.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoExceptionText.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoGenericGuard.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoMethodCompiler.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoResolver.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoTypeParser.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPAddressFinder.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPClassPointerScanner.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPClassWalker.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPDomain.cpp

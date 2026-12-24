@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityDumpUI.Core.Services;
@@ -322,5 +323,46 @@ public class ExportCancellationAndBrowserChainTests : IDisposable
         Assert.True(vm.CopyCeXmlCommand.CanExecute(null));
         Assert.True(vm.ExportCsxCommand.CanExecute(null));
         Assert.True(vm.ExportSdkHeaderCommand.CanExecute(null));
+    }
+
+    // ---- An inherited method row belongs to the class that declares it ----
+
+    [Fact]
+    public async Task InheritedMethodRow_NamesItsDeclaringClass()
+    {
+        var fp = await TeleportFakePipe.StartAsync(new[]
+        {
+            """
+            { "namespace": "Game", "name": "Derived", "parent": { "namespace": "Game.Core", "name": "Outer/Base" },
+              "methods": [ { "name": "Update", "token": 100663297 } ] }
+            """,
+            """
+            { "namespace": "Game.Core", "name": "Outer/Base",
+              "methods": [ { "name": "Update", "token": 100663298 } ] }
+            """,
+        }, TestContext.Current.CancellationToken);
+        try
+        {
+            var vm = new AssemblyBrowserViewModel(fp.Adapter, new FileLogger(Path.Combine(_tempDir, "logs")));
+            vm.ShowInherited    = true;
+            await vm.LoadClassDetailAsync("Assembly-CSharp", "Game", "Derived").ConfigureAwait(true);
+
+            Assert.Equal(new[] { ("Game.Core", "Outer/Base"), ("Game", "Derived") },
+                         vm.Methods.Select(m => (m.DeclaringNamespace, m.DeclaringName)));
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
+    [Fact]
+    public void MethodRow_FindIn_NeverTakesAnotherMethod()
+    {
+        static MethodRow Row(uint token) => new("Update", token, 0, false, null, "Game.Base", "Game", "Base");
+        var one  = new MethodOverloadEntry { Name = "Update", Token = 1 };
+        var two  = new MethodOverloadEntry { Name = "Update", Token = 2 };
+        Assert.Same(two, Row(2).FindIn(new[] { one, two }));
+        Assert.Null(Row(2).FindIn(new[] { one }));           // a single overload, of another class
+        Assert.Same(one, Row(0).FindIn(new[] { one }));      // no token to compare
+        Assert.Null(Row(0).FindIn(new[] { one, two }));
+        Assert.Null(Row(1).FindIn(Array.Empty<MethodOverloadEntry>()));
     }
 }

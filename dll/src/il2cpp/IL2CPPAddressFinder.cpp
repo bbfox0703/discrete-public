@@ -56,6 +56,28 @@ constexpr std::size_t kExtentInfoCap  = 262144u;
 constexpr std::uintptr_t kKlassSpanSlack = 256u * 1024u * 1024u;
 constexpr std::uintptr_t kKlassHeaderBytes = 512u;  // also the calibration scan limit
 
+bool InsideKlassStruct(const OwnMemory::Vector<std::uintptr_t>& sortedKlasses, std::uintptr_t addr) {
+    const auto it = std::upper_bound(sortedKlasses.begin(), sortedKlasses.end(), addr);
+    return it != sortedKlasses.begin() && addr - *std::prev(it) < kKlassHeaderBytes;
+}
+
+bool PointsIntoLoadedFile(std::uintptr_t p) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    return ::VirtualQuery(reinterpret_cast<const void*>(p), &mbi, sizeof(mbi)) != 0 &&
+           mbi.State == MEM_COMMIT && (mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED);
+}
+
+// Whether the class pointer at `addr` can start an object; see
+// AddressBounds::CanBeIl2CppObjectHeader.
+template <typename InsideKlassFn, typename IsKlassFn>
+bool IsHeaderAt(std::uintptr_t addr, InsideKlassFn&& insideKlass, IsKlassFn&& isKlass) {
+    std::uint64_t monitor = 0;
+    return Memory::SafeReadBytesSeq(reinterpret_cast<const void*>(addr + ManagedLayout::kPointerSize),
+                                    &monitor, ManagedLayout::kPointerSize) &&
+           AddressBounds::CanBeIl2CppObjectHeader(addr, monitor, insideKlass, isKlass,
+                                                  PointsIntoLoadedFile);
+}
+
 // Immutable once published: a lookup copies the shared_ptr, never the vectors.
 struct KlassSets {
     OwnMemory::Vector<std::uintptr_t> classSet;   // sorted TypeDef Il2CppClass*
@@ -67,6 +89,9 @@ struct KlassSets {
     bool ContainsClass(std::uintptr_t p) const {
         return p >= minKlass && p <= maxKlass &&
                std::binary_search(classSet.begin(), classSet.end(), p);
+    }
+    bool InsideClass(std::uintptr_t addr) const {
+        return InsideKlassStruct(classSet, addr);
     }
     bool ContainsImage(std::uintptr_t p) const {
         return std::binary_search(imageSet.begin(), imageSet.end(), p);
@@ -427,7 +452,26 @@ struct SweepSet {
         lo = klasses.empty() ? 0 : klasses.front();
         hi = klasses.empty() ? 0 : klasses.back();
     }
+    bool Contains(std::uintptr_t p) const {
+        return p >= lo && p <= hi && std::binary_search(klasses.begin(), klasses.end(), p);
+    }
+    bool IsHeader(std::uintptr_t addr) const {
+        return IsHeaderAt(addr, [this](std::uintptr_t a) { return InsideKlassStruct(klasses, a); },
+                          [this](std::uintptr_t w) { return Contains(w); });
+    }
 };
+
+// The backward scans' form of the same rule: they know the TypeDef classes, and
+// tell a dynamic one by its struct.
+bool IsHeaderForLookup(std::uintptr_t addr, std::uintptr_t klass, const KlassSets& sets) {
+    return IsHeaderAt(addr,
+        [&](std::uintptr_t a) { return a - klass < kKlassHeaderBytes || sets.InsideClass(a); },
+        [&](std::uintptr_t w) {
+            return (w & 7u) == 0u &&
+                   (sets.ContainsClass(w) ||
+                    ClassifyDynamicKlass(w, sets, ProbeEffort::Batch) != DynamicKlassKind::NotAKlass);
+        });
+}
 
 bool ContainsClass(std::uintptr_t p) {
     const KlassSetsPtr sets = CurrentSets();
@@ -610,6 +654,40 @@ OwnMemory::Vector<ResolvedField> EnumerateInstanceFields(Il2CppClass* klass) {
     return out;
 }
 
+void AddScalarsIn(Il2CppClass* valueClass, std::ptrdiff_t interior, int depthLeft,
+                  std::vector<std::string>& out);
+
+// Adds the CLR name of each primitive that starts `interior` bytes into the field.
+void AddScalarsOf(const ResolvedField& rf, std::ptrdiff_t interior, std::vector<std::string>& out,
+                  int depthLeft = 4) {
+    if (rf.isEnum || TypeNameIsPrimitive(rf.typeName)) {
+        const std::string& name = rf.isEnum ? rf.underlyingTypeName : rf.typeName;
+        if (interior == 0 && !name.empty()) out.push_back(name);
+    } else if (rf.isValueType) {
+        AddScalarsIn(rf.valueTypeClass, interior, depthLeft, out);
+    }
+}
+
+// The same inside an unboxed value of class `valueClass`; an enum or a primitive
+// answers through its one instance field. An explicit layout may put several members
+// at one place (`Color32` is an int over four bytes), and each of them counts.
+// Caller holds a ThreadAttachGuard.
+void AddScalarsIn(Il2CppClass* valueClass, std::ptrdiff_t interior, int depthLeft,
+                  std::vector<std::string>& out) {
+    if (valueClass == nullptr || interior < 0 || depthLeft <= 0) return;
+    const auto members = EnumerateInstanceFields(valueClass);
+    for (const auto& m : members) {
+        const std::ptrdiff_t rel = static_cast<std::ptrdiff_t>(m.offset) -
+                                   static_cast<std::ptrdiff_t>(ManagedLayout::kObjectHeader);
+        const auto size = static_cast<std::ptrdiff_t>(m.size);
+        if (rel < 0 || size <= 0 || interior < rel) continue;
+        // A `fixed` buffer declares its first element and is as long as all of them.
+        const bool repeats = members.size() == 1 && m.name == "FixedElementField";
+        if (!repeats && interior >= rel + size) continue;
+        AddScalarsOf(m, (interior - rel) % size, out, depthLeft - 1);
+    }
+}
+
 // Pick the kind classifier for a matched field at the queried offset.
 std::string ClassifyKind(const ResolvedField& rf, std::ptrdiff_t fieldOffset) {
     bool exact = (fieldOffset == static_cast<std::ptrdiff_t>(rf.offset));
@@ -736,6 +814,12 @@ void ResolveFieldAt(Il2CppClass* klass, std::ptrdiff_t fieldOffset,
 
     if (exact != nullptr) {
         outField = MakeFieldHit(*exact, fieldOffset, /*exact=*/true);
+        for (const auto& rf : fields) {
+            const std::ptrdiff_t into = fieldOffset - static_cast<std::ptrdiff_t>(rf.offset);
+            if (into >= 0 && into < static_cast<std::ptrdiff_t>(rf.size)) {
+                AddScalarsOf(rf, into, outField.scalarTypes);
+            }
+        }
     } else if (nearest != nullptr) {
         outNearest      = MakeFieldHit(*nearest, fieldOffset, /*exact=*/false);
         outNearestDelta = fieldOffset - static_cast<std::ptrdiff_t>(nearest->offset);
@@ -1017,6 +1101,7 @@ void ResolveArrayElementSafe(std::uintptr_t addr, std::uintptr_t p,
     out.field.kind        = (interior == 0) ? "array-element" : "array-interior";
     out.field.interiorOffset = static_cast<std::ptrdiff_t>(interior);
     out.field.typeName    = elemName;
+    AddScalarsIn(elemClass, out.field.interiorOffset, 4, out.field.scalarTypes);
     if (interior > 0) {
         NameValueStructMember(elemClass, static_cast<std::ptrdiff_t>(interior),
                               "[" + std::to_string(idx) + "].",
@@ -1103,6 +1188,17 @@ ClassRangeStats GetClassRangeStats() {
         s.maxKlass   = sets->maxKlass;
     }
     return s;
+}
+
+std::function<bool(std::uintptr_t)> MetadataHitFilter(Il2CppClass* target) {
+    const KlassSetsPtr sets = BuildClassRangeCache() ? CurrentSets() : nullptr;
+    if (!sets) return {};
+    auto known = std::allocate_shared<SweepSet>(OwnMemory::Allocator<SweepSet>());
+    known->klasses = sets->classSet;
+    for (const auto& [klass, kind] : cache().dynamic.Klasses()) known->klasses.push_back(klass);
+    known->klasses.push_back(reinterpret_cast<std::uintptr_t>(target));
+    known->Seal();
+    return [known](std::uintptr_t addr) { return !known->IsHeader(addr); };
 }
 
 // Field/identity resolution for a confirmed managed instance — base pointer
@@ -1207,6 +1303,9 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
                     const char* enm = SehClassNameProbe(r.class_get_name, elemClass);
                     if (enm != nullptr) out.field.typeName = enm;
                 }
+                if (elemIsValueType) {
+                    AddScalarsIn(elemClass, out.field.interiorOffset, 4, out.field.scalarTypes);
+                }
                 char meta[64];
                 std::snprintf(meta, sizeof(meta), "len=%zu idx=%zu",
                               static_cast<std::size_t>(arrayLength), elemIdx);
@@ -1221,6 +1320,35 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
         ResolveFieldAt(k, out.fieldOffset, out.field, out.nearestField,
                        out.nearestFieldDelta);
     }
+}
+
+bool DescribeElementClass(Il2CppClass* klass, ExportHelpers::ArrayElementClass& out) {
+    ThreadAttachGuard guard(GetDomain());
+    if (!guard.Attached() || !ProbeKlassValid(klass)) return false;
+    const auto& r = GetResolver();
+    if (r.class_is_valuetype == nullptr) return false;
+    out = {};
+    out.name = ClassLeafName(klass);
+    out.ns          = ClassNamespace(klass);
+    out.isValueType = ClassIsValueType(klass);
+    if (!out.isValueType) return true;
+    if (r.class_value_size != nullptr) {
+        out.valueSize = ExportHelpers::PlausibleValueSize(SehValueSizeProbe(r.class_value_size, klass));
+    }
+    const auto members = EnumerateInstanceFields(klass);
+    if (members.size() == 1 && members.front().name == "value__") {
+        out.isEnum             = true;
+        out.underlyingTypeName = members.front().typeName;
+    }
+    return true;
+}
+
+bool DescribeArrayElement(std::uintptr_t arrayObj, ExportHelpers::ArrayElementClass& out) {
+    ThreadAttachGuard guard(GetDomain());
+    if (!guard.Attached()) return false;
+    Il2CppClass* klass = ClassOfObject(arrayObj);
+    Il2CppClass* elem  = nullptr;
+    return ProbeKlassValid(klass) && IsIl2CppArrayClass(klass, elem) && DescribeElementClass(elem, out);
 }
 
 AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
@@ -1306,6 +1434,7 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
                 DynamicKlassKind::NotAKlass) {
             continue;
         }
+        if (!IsHeaderForLookup(p, klassCandidate, *sets)) continue;
 
         // Range hit + alignment OK. Final filter: make sure the class object
         // still looks alive. il2cpp_class_get_name dereferences a chain of
@@ -1399,6 +1528,7 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
         if (sets->ContainsClass(klassCandidate) ||
             ClassifyDynamicKlass(klassCandidate, *sets, ProbeEffort::Batch) !=
                 DynamicKlassKind::NotAKlass) {
+            if (!IsHeaderForLookup(p, klassCandidate, *sets)) continue;
             // Known metadata or validated dynamic (generic/array) class —
             // identical to WhatIsAt, including object-extent bounds check.
             Il2CppClass* k = reinterpret_cast<Il2CppClass*>(klassCandidate);
@@ -1423,6 +1553,7 @@ AddressLookup WhatIsAtAcceptingArrays(std::uintptr_t addr, std::size_t maxBackwa
         std::uintptr_t arrLen = 0;
         std::memcpy(&arrLen, bulkBuf.data() + lenIdx, sizeof(arrLen));
         if (arrLen == 0 || arrLen > kMaxPlausibleArrayLen) continue;
+        if (!IsHeaderForLookup(p, klassCandidate, *sets)) continue;
 
         Il2CppClass* elem = nullptr;
         if (!LooksLikeValueTypeElementArray(klassCandidate, elem)) continue;
@@ -1568,16 +1699,14 @@ bool SweepInParallel(const std::vector<SweepChunk>& chunks, unsigned int nthread
     return complete.load(std::memory_order_relaxed);
 }
 
-// Calls `onHit(instanceAddr, klass)` for every word that is a member of `set` and
-// sits at an 8-aligned address (real Il2CppObjects always do), except the
-// self-pointers (element_class, castClass) inside the klass struct itself.
+// Calls `onHit(instanceAddr, klass)` for every member of `set` that can start an
+// object.
 template <typename OnHit>
 std::size_t SweepForKlasses(const SweepChunk& c, const SweepSet& set, OnHit&& onHit) {
     return SweepChunkWords(c.base, c.size, [&](std::uintptr_t addr, std::uintptr_t word) {
-        if (word < set.lo || word > set.hi || (word & 7u) != 0u || (addr & 7u) != 0u) return;
-        if (addr - word < kKlassHeaderBytes) return;   // wraps when addr < word
-        if (!std::binary_search(set.klasses.begin(), set.klasses.end(), word)) return;
-        onHit(addr, word);
+        if (word < set.lo || word > set.hi ||
+            (addr & (AddressBounds::kIl2CppObjectAlignment - 1u)) != 0u) return;
+        if (set.Contains(word) && set.IsHeader(addr)) onHit(addr, word);
     });
 }
 

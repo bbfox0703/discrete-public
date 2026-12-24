@@ -626,7 +626,7 @@ call returns an `error` that says so.
 > **Reducing false positives — which lever?** Three fake profiles, three tools:
 > 1. *Transient stack/register slots* → `validate` (on by default).
 > 2. *Destroyed Unity shells* → `aliveOnly` (m_CachedPtr); or Mono `liveOnly`.
-> 3. *Dead/uncollected objects + runtime bookkeeping* → Mono `liveOnly` (`mono_gc_walk_heap`); IL2CPP `excludeArena` (default on).
+> 3. *Dead/uncollected objects + runtime bookkeeping* → Mono `liveOnly` (`mono_gc_walk_heap`); IL2CPP `excludeArena` (default on): drops a word that holds the class pointer without starting an object (a metadata table, a class struct), judged by the word itself and the one behind it, and never counts it toward `limit`.
 > 3b. *Stale / freed / torn slots* (valid header, but reference fields hold garbage) → `sane` (reference-field pointer validation). Generic, both backends.
 > 4. *Live but semantically-uninteresting siblings* (pooled / template / prefab instances of the same class — e.g. Core Keeper's ~80 PlayerControllers) → **only `fieldFilter`** can separate these, because they are genuinely live, valid objects. Liveness/arena filters do not remove them.
 
@@ -1141,10 +1141,10 @@ primitive elements decode inline using the same per-type table as
 | Arg | Type | Notes |
 | --- | --- | --- |
 | `address` | address | required; start of the `MonoArray` / `Il2CppArray` header |
-| `elementType` | string | optional managed-type name, e.g. `"System.Int32"`, `"MainGame.CARRYITEM"`. Required for primitive decoding. |
+| `elementType` | string | optional managed-type name, e.g. `"System.Int32"`, `"MainGame.CARRYITEM"`. Default: the name of the array's own element class. A primitive as wide as the elements decides how they are decoded (`"System.IntPtr"` over a `long[]`). |
 | `limit` | uint | optional, default 256, capped at 4096 |
-| `elementSize` | uint | optional stride for struct arrays the decoder can't introspect; above 1 MiB is an error |
-| `elementAssembly` | string | optional element-class spec; when supplied the active backend resolves the class via `class_from_name` and fills `element_size` / `is_pointer` / `element_class_*` from `class_value_size` + `class_is_valuetype`. Lets the caller skip width hints for struct arrays. |
+| `elementSize` | uint | optional stride, for an array whose element class cannot be read; above 1 MiB is an error |
+| `elementAssembly` | string | optional element-class spec, used when the array's own header does not name its element class; the class is looked up in this assembly. A generic definition (a name with a backtick) is ignored: it has no layout |
 | `elementNamespace` | string | empty string for top-level types |
 | `elementName` | string | element class simple name |
 
@@ -1169,19 +1169,33 @@ that pointer.
 //   "element_type": "MainGame.CARRYITEM",
 //   "element_size": 8,              // sizeof(T) for value, 8 for ref
 //   "is_pointer":   true,           // each slot is an 8-byte qword
+//   "element_layout": "runtime",    // what the stride rests on, see below
 //   "count":        42,             // how many were emitted (≤ length, ≤ limit)
 //   "elements": [
 //     { "index": 0, "address": "0x...", "ptr": "0x..." },
 //     { "index": 1, "address": "0x...", "ptr": "0x..." },
 //     ...
 //   ],
-//   // present only when elementAssembly + elementName were supplied AND
-//   // the runtime had class_value_size / class_is_valuetype bound:
+//   // present only when the element class is known (element_layout
+//   // "runtime" or "class"). A generic class shows its definition's name:
 //   "element_class_namespace": "MainGame",
 //   "element_class_name":      "CARRYITEM",
 //   "element_is_value_type":   false
+//   // present only when the elements are an enum's; they carry `value`:
+//   // "element_is_enum":         true,
+//   // "element_underlying_type": "System.Byte"
 // }
 ```
+
+`element_layout` names the source of the stride and of `is_pointer`:
+
+| Value | Source |
+| --- | --- |
+| `runtime` | the element class the array object itself names |
+| `class` | the class `elementAssembly` / `elementNamespace` / `elementName` lead to |
+| `name` | the known size of `elementType` |
+| `caller` | `elementSize` |
+| `assumed` | nothing: pointer slots, which is wrong for an array of structs |
 
 The stride is never clamped. An element with neither a decodable type nor a
 pointer carries its raw bytes in `hex`, cut at 4096 bytes with
@@ -1429,7 +1443,13 @@ of Distinct Representatives so each slot maps to a distinct field on the same
 managed instance).
 
 - **`beginGroupScan`**: `{ slots: [{ dataType, scanType ("exact"|"range"), value, valueTo?, tolerance?, alignment? }], parallel?, retainCap?, rawCap?, limit? (default 200, max 50000), maxBackwardScan? }`
-  → `{ ok, sessionId, mode: "group", count, totalCandidates, truncated, candidates: [{ instAddr, asm, ns, class, slots: [...] }] }`.
+  → `{ ok, sessionId, mode: "group", count, totalCandidates, rawTruncated, truncated, candidates: [{ instAddr, asm, ns, class, slots: [...] }] }`.
+  `rawTruncated` means a slot had more raw matches than `rawCap`: an instance may
+  be missing, and no refine brings it back. `truncated` includes it.
+  A field counts for a slot when the scan read the whole field the way it is
+  stored: not the low half of an `Int32` read as an `Int16`, not an integer or a
+  pointer whose bits read as a tiny float, nor a `UInt32` 4294967295 read as -1.
+  Where an explicit layout overlaps members, one of them is enough.
   A slot's `dataType` is a concrete numeric type or an aggregate: `aggregateNoByte`
   (every width except the 1-byte ones) or `aggregateAll` (every width). An
   aggregate slot scans each width its `value` (and `valueTo`) fits exactly and

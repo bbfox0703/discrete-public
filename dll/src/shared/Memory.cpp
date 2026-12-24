@@ -218,29 +218,47 @@ inline std::size_t AlignedWindowStep(std::size_t stride) noexcept {
     return (stride >= kScanWindowBytes) ? stride : ((kScanWindowBytes / stride) * stride);
 }
 
-// Scans one chunk for an aligned pointer match. Returns false on a memory fault
-// (the rest of the chunk is skipped).
-// A match whose address lands in [excludeLow, excludeHigh) (when the range is
-// non-empty) is dropped without counting toward `limit`; such hits are tallied
-// into `excludedMatches` so callers can report how much arena residue was
-// filtered.
-bool ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
+// Copies `size` bytes at `addr` into `window` and calls `scan(start, length)` for the
+// part that can be read: all of it, or each stretch between the pages that went away
+// since the regions were listed (a game's GC gives pages back while it runs). A stretch
+// starts at a multiple of `stride`, so positions stay on the grid of the chunk.
+// Returns the bytes that could not be read.
+template <typename ScanFn>
+std::size_t ScanReadable(const std::uint8_t* addr, std::uint8_t* window, std::size_t size,
+                         std::size_t stride, ScanFn&& scan) {
+    if (ReadSeh(addr, window, size)) {
+        scan(std::size_t{0}, size);
+        return 0;
+    }
+    constexpr std::size_t kPage = 4096;
+    std::size_t failed = 0, start = 0;
+    for (std::size_t at = 0; at < size;) {
+        const std::size_t inPage = reinterpret_cast<std::uintptr_t>(addr + at) % kPage;
+        const std::size_t n      = std::min(kPage - inPage, size - at);
+        if (!ReadSeh(addr + at, window + at, n)) {
+            if (at > start) scan(start, at - start);
+            failed += n;
+            start = (at + n + stride - 1) / stride * stride;
+        }
+        at += n;
+    }
+    if (size > start) scan(start, size - start);
+    return failed;
+}
+
+// Scans one chunk for an aligned pointer match. Returns the bytes it could not read.
+// A match `reject` refuses (when set) is dropped without counting toward `limit`
+// and tallied into `excludedMatches`.
+std::size_t ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
                           std::uintptr_t target,
                           std::vector<const void*>& matches,
                           std::size_t limit,
-                          std::uintptr_t excludeLow, std::uintptr_t excludeHigh,
+                          const std::function<bool(std::uintptr_t)>& reject,
                           std::size_t& excludedMatches) {
-    const bool hasExclude = excludeHigh > excludeLow;
-    std::uintptr_t arr[kScanWindowBytes / sizeof(std::uintptr_t)];
+    std::uintptr_t window[kScanWindowBytes / sizeof(std::uintptr_t)];
+    std::size_t failed = 0;
 
-    for (std::size_t off = 0; off < size; off += kScanWindowBytes) {
-        if (matches.size() >= limit) return true;
-        const std::size_t winBytes = std::min<std::size_t>(kScanWindowBytes, size - off);
-        if (!ReadSeh(base + off, arr, winBytes)) {
-            return false;
-        }
-        const std::size_t count = winBytes / sizeof(std::uintptr_t);
-        const std::uint8_t* origBase = base + off;
+    const auto scan = [&](const std::uintptr_t* arr, const std::uint8_t* origBase, std::size_t count) {
         std::size_t i = 0;
 #if defined(_M_X64)
         // AVX2 4-qword (32-byte) compare. _mm256_cmpeq_epi64 is exact equality, so
@@ -260,11 +278,11 @@ bool ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
                     _BitScanForward(&lane, static_cast<unsigned long>(mask));
                     auto addr = reinterpret_cast<std::uintptr_t>(
                         origBase + (i + lane) * sizeof(std::uintptr_t));
-                    if (hasExclude && addr >= excludeLow && addr < excludeHigh) {
+                    if (reject && reject(addr)) {
                         ++excludedMatches;
                     } else {
                         matches.push_back(reinterpret_cast<const void*>(addr));
-                        if (matches.size() >= limit) return true;
+                        if (matches.size() >= limit) return;
                     }
                     mask &= mask - 1;   // clear lowest set bit
                 }
@@ -274,16 +292,26 @@ bool ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
         for (; i < count; ++i) {
             if (arr[i] == target) {
                 auto addr = reinterpret_cast<std::uintptr_t>(origBase + i * sizeof(std::uintptr_t));
-                if (hasExclude && addr >= excludeLow && addr < excludeHigh) {
+                if (reject && reject(addr)) {
                     ++excludedMatches;
                     continue;
                 }
                 matches.push_back(reinterpret_cast<const void*>(addr));
-                if (matches.size() >= limit) return true;
+                if (matches.size() >= limit) return;
             }
         }
+    };
+
+    for (std::size_t off = 0; off < size && matches.size() < limit; off += kScanWindowBytes) {
+        failed += ScanReadable(
+            base + off, reinterpret_cast<std::uint8_t*>(window),
+            std::min<std::size_t>(kScanWindowBytes, size - off), sizeof(std::uintptr_t),
+            [&](std::size_t start, std::size_t length) {
+                scan(window + start / sizeof(std::uintptr_t), base + off + start,
+                     length / sizeof(std::uintptr_t));
+            });
     }
-    return true;
+    return failed;
 }
 }  // namespace
 
@@ -431,8 +459,8 @@ bool RangesOverlap(const std::uint8_t* aLow, const std::uint8_t* aHigh,
 //
 // No per-chunk IsReadable/VirtualQuery: the region list already excludes
 // PAGE_GUARD/PAGE_NOACCESS, and every window is read through the SEH leaf, so
-// a rare AC-stripped page only loses the rest of its chunk (counted into
-// readFailureBytes) and no chunk pays a VirtualQuery syscall.
+// a page freed or AC-stripped since the listing costs that page alone (counted
+// into readFailureBytes) and no chunk pays a VirtualQuery syscall.
 // ===================================================================
 
 // One unit of scan work. Owns the positions starting in [base, base+ownLen);
@@ -477,13 +505,13 @@ std::vector<ScanWorkItem> BuildScanChunks(
 
 // Generic parallel driver. `chunkScan(base, scanSize, localOut, cap)` runs the
 // caller's inner loop for one chunk, appending matches to `localOut` (capped at
-// `cap`), returning false if the chunk AV'd. Results come back in
+// `cap`), returning the bytes it could not read. Results come back in
 // address-ascending order, truncated to `limit`. Throws when a worker failed.
 template <typename ResultT, typename ChunkScanFn>
 std::vector<ResultT> RunParallelScan(
     const std::vector<ScanWorkItem>& chunks,
     std::size_t                      limit,
-    std::atomic<std::size_t>*        readFailureBytes,
+    std::atomic<std::size_t>&        readFailureBytes,
     ChunkScanFn                      chunkScan) {
     std::vector<ResultT> out;
     if (chunks.empty() || limit == 0) return out;
@@ -503,9 +531,8 @@ std::vector<ResultT> RunParallelScan(
             std::size_t idx = nextChunk.fetch_add(1, std::memory_order_relaxed);
             if (idx >= chunks.size()) break;
             auto& local = perChunk[idx];
-            bool ok = chunkScan(chunks[idx].base, chunks[idx].scanSize, local, limit);
-            if (!ok && readFailureBytes)
-                readFailureBytes->fetch_add(chunks[idx].scanSize, std::memory_order_relaxed);
+            const std::size_t failed = chunkScan(chunks[idx].base, chunks[idx].scanSize, local, limit);
+            if (failed != 0) readFailureBytes.fetch_add(failed, std::memory_order_relaxed);
             if (!local.empty())
                 totalMatches.fetch_add(local.size(), std::memory_order_relaxed);
         }
@@ -599,7 +626,7 @@ unsigned int EffectiveScanThreads() noexcept {
 }
 
 std::vector<const void*> ScanForPointer(std::uintptr_t target, std::size_t limit, ScanStats* stats,
-                                        std::uintptr_t excludeLow, std::uintptr_t excludeHigh,
+                                        const std::function<bool(std::uintptr_t)>& reject,
                                         bool skipMapped) {
     if (target == 0 || limit == 0) return {};
 
@@ -620,19 +647,22 @@ std::vector<const void*> ScanForPointer(std::uintptr_t target, std::size_t limit
     // Object headers are 8-byte aligned; scan at qword stride.
     auto chunks = BuildScanChunks(acc.regions, sizeof(std::uintptr_t), sizeof(std::uintptr_t));
 
-    std::atomic<std::size_t> excludedMatches{0};
+    std::atomic<std::size_t> excludedMatches{0}, readFailureBytes{0};
     auto matches = RunParallelScan<const void*>(
-        chunks, limit, /*readFailureBytes=*/nullptr,
-        [target, excludeLow, excludeHigh, &excludedMatches](
+        chunks, limit, readFailureBytes,
+        [target, &reject, &excludedMatches](
             const std::uint8_t* base, std::size_t scanSize,
-            std::vector<const void*>& local, std::size_t cap) -> bool {
+            std::vector<const void*>& local, std::size_t cap) -> std::size_t {
             std::size_t exc = 0;   // per-call (per-thread) — no shared-state race
-            bool ok = ScanPointerChunkSafe(base, scanSize, target, local, cap,
-                                           excludeLow, excludeHigh, exc);
+            const std::size_t failed = ScanPointerChunkSafe(base, scanSize, target, local, cap,
+                                                            reject, exc);
             if (exc) excludedMatches.fetch_add(exc, std::memory_order_relaxed);
-            return ok;
+            return failed;
         });
-    if (stats) stats->excludedMatches = excludedMatches.load();
+    if (stats) {
+        stats->excludedMatches  = excludedMatches.load();
+        stats->readFailureBytes = readFailureBytes.load();
+    }
     return matches;
 }
 
@@ -707,6 +737,7 @@ void ScanChunk(const std::uint8_t* buf,
         if constexpr (IsFloat) {
             if constexpr (IsRange) hit = MatchRangeFloat<T>(p, req.lo, req.hi);
             else                   hit = MatchExactFloat<T>(p, req.lo, req.tolerance);
+            if (hit && req.skipDenormals) hit = std::fpclassify(LoadPayload<T>(p)) != FP_SUBNORMAL;
         } else {
             if constexpr (IsRange) hit = MatchRangeInt<T>(p, req.lo, req.hi);
             else                   hit = MatchExactInt<T>(p, req.lo);
@@ -776,31 +807,32 @@ void DispatchScanChunk(const std::uint8_t* buf,
 
 // Scans one chunk in stride-aligned windows, each reading `typeSize - 1` bytes
 // past the positions it owns, so a straddling value belongs to exactly one
-// window. Returns false on a memory fault.
-bool ScanValueChunkSafe(const std::uint8_t* base,
+// window. Returns the bytes it could not read.
+std::size_t ScanValueChunkSafe(const std::uint8_t* base,
                         std::size_t          size,
                         const ValueScanRequest& req,
                         std::vector<ValueScanCandidate>& matches,
                         std::size_t          limit) {
     const std::size_t typeSize = ValueDataTypeSize(req.dataType);
-    if (typeSize == 0u || size < typeSize) return true;
+    if (typeSize == 0u || size < typeSize) return 0;
     const std::size_t stride  = req.alignment ? req.alignment : typeSize;
     const std::size_t step    = AlignedWindowStep(stride);
     // A step wider than the window owns its first position and no other.
     const std::size_t maxCopy = std::min(step, kScanWindowBytes) + typeSize - 1u;
     std::uint8_t scratch[kScanWindowBytes + kMaxWindowOverlap];
+    std::size_t failed = 0;
 
     for (std::size_t off = 0; off < size; off += step) {
-        if (matches.size() >= limit) return true;
+        if (matches.size() >= limit) break;
         const std::size_t rem = size - off;
         if (rem < typeSize) break;
-        const std::size_t copyLen = std::min<std::size_t>(rem, maxCopy);
-        if (!ReadSeh(base + off, scratch, copyLen)) {
-            return false;
-        }
-        DispatchScanChunk(scratch, base + off, copyLen, req, matches, limit);
+        failed += ScanReadable(base + off, scratch, std::min<std::size_t>(rem, maxCopy), stride,
+                               [&](std::size_t start, std::size_t length) {
+            if (matches.size() >= limit) return;
+            DispatchScanChunk(scratch + start, base + off + start, length, req, matches, limit);
+        });
     }
-    return true;
+    return failed;
 }
 
 }  // namespace
@@ -828,9 +860,9 @@ std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
 
     std::atomic<std::size_t> readFailureBytes{0};
     auto matches = RunParallelScan<ValueScanCandidate>(
-        chunks, req.limit, &readFailureBytes,
+        chunks, req.limit, readFailureBytes,
         [&req](const std::uint8_t* base, std::size_t scanSize,
-               std::vector<ValueScanCandidate>& local, std::size_t cap) -> bool {
+               std::vector<ValueScanCandidate>& local, std::size_t cap) -> std::size_t {
             return ScanValueChunkSafe(base, scanSize, req, local, cap);
         });
     if (stats) stats->readFailureBytes = readFailureBytes.load();
@@ -925,34 +957,29 @@ bool EqualsLiveMemory(const std::uint8_t* addr, const std::uint8_t* expected,
 
 // Scans one chunk for the needle in stride-aligned windows, each reading far
 // enough past the positions it owns to hold the whole needle (or its probe, see
-// kMaxWindowOverlap). Returns false on a memory fault.
-bool ScanStringChunkSafe(const std::uint8_t* base, std::size_t size,
+// kMaxWindowOverlap). Returns the bytes it could not read.
+std::size_t ScanStringChunkSafe(const std::uint8_t* base, std::size_t size,
                          const std::uint8_t* needle, std::size_t needleSize,
                          std::size_t stride,
                          std::vector<StringScanCandidate>& matches,
                          std::size_t limit) {
-    if (needleSize == 0u || size < needleSize) return true;
+    if (needleSize == 0u || size < needleSize) return 0;
     const std::size_t step      = AlignedWindowStep(stride);
     const std::size_t probeSize = std::min(needleSize, kMaxWindowOverlap);
     // A step wider than the window owns its first position and no other.
     const std::size_t maxCopy   = std::min(step, kScanWindowBytes) + probeSize - 1u;
     std::uint8_t scratch[kScanWindowBytes + kMaxWindowOverlap];
     std::vector<StringScanCandidate> probeHits;
+    std::size_t failed = 0;
 
-    for (std::size_t off = 0; off < size; off += step) {
-        if (matches.size() >= limit) return true;
-        const std::size_t rem = size - off;
-        if (rem < needleSize) break;
-        const std::size_t copyLen = std::min<std::size_t>(rem, maxCopy);
-        if (!ReadSeh(base + off, scratch, copyLen)) {
-            return false;
-        }
+    const auto scan = [&](const std::uint8_t* window, const std::uint8_t* origBase, std::size_t length) {
+        if (matches.size() >= limit) return;
         if (probeSize == needleSize) {
-            ScanStringWindow(scratch, base + off, copyLen, needle, needleSize, stride, matches, limit);
-            continue;
+            ScanStringWindow(window, origBase, length, needle, needleSize, stride, matches, limit);
+            return;
         }
         probeHits.clear();
-        ScanStringWindow(scratch, base + off, copyLen, needle, probeSize, stride, probeHits,
+        ScanStringWindow(window, origBase, length, needle, probeSize, stride, probeHits,
                          static_cast<std::size_t>(-1));
         for (StringScanCandidate hit : probeHits) {
             const auto* at = static_cast<const std::uint8_t*>(hit.addr);
@@ -960,10 +987,19 @@ bool ScanStringChunkSafe(const std::uint8_t* base, std::size_t size,
             if (!EqualsLiveMemory(at + probeSize, needle + probeSize, needleSize - probeSize)) continue;
             hit.length = needleSize;
             matches.push_back(hit);
-            if (matches.size() >= limit) return true;
+            if (matches.size() >= limit) return;
         }
+    };
+
+    for (std::size_t off = 0; off < size && matches.size() < limit; off += step) {
+        const std::size_t rem = size - off;
+        if (rem < needleSize) break;
+        failed += ScanReadable(base + off, scratch, std::min<std::size_t>(rem, maxCopy), stride,
+                               [&](std::size_t start, std::size_t length) {
+            scan(scratch + start, base + off + start, length);
+        });
     }
-    return true;
+    return failed;
 }
 
 }  // namespace
@@ -1009,10 +1045,10 @@ std::vector<StringScanCandidate> ScanForString(const StringScanRequest& req,
     const std::size_t   needleSize = req.needle.size();
     std::atomic<std::size_t> readFailureBytes{0};
     auto matches = RunParallelScan<StringScanCandidate>(
-        chunks, req.limit, &readFailureBytes,
+        chunks, req.limit, readFailureBytes,
         [needle, needleSize, stride](
             const std::uint8_t* base, std::size_t scanSize,
-            std::vector<StringScanCandidate>& local, std::size_t cap) -> bool {
+            std::vector<StringScanCandidate>& local, std::size_t cap) -> std::size_t {
             return ScanStringChunkSafe(base, scanSize, needle, needleSize, stride, local, cap);
         });
     if (stats) stats->readFailureBytes = readFailureBytes.load();

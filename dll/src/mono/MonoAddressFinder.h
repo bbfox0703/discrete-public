@@ -8,6 +8,7 @@
 #pragma once
 
 #include "MonoTypes.h"
+#include "../shared/ExportHelpers.h"
 #include "../shared/OwnMemory.h"
 
 #include <cstddef>
@@ -35,6 +36,9 @@ struct FieldHit {
     std::string   declaredIn;
     std::string   kind;
     std::ptrdiff_t interiorOffset = 0;
+    // CLR names of the primitives that start at the queried address, looking through
+    // structs, enums and array elements. Several where an explicit layout overlaps them.
+    std::vector<std::string> scalarTypes;
 };
 
 struct AddressLookup {
@@ -72,6 +76,13 @@ void InvalidateClassRangeCache();
 ClassRangeStats GetClassRangeStats();
 
 AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan);
+
+// Layout of the elements an array of `klass` holds. False when the class cannot be
+// read. Not for a generic definition, which has no layout to ask for.
+bool DescribeElementClass(MonoClass* klass, ExportHelpers::ArrayElementClass& out);
+// The element class of the live array object at `arrayObj`, from its own header.
+// False when that is no array.
+bool DescribeArrayElement(std::uintptr_t arrayObj, ExportHelpers::ArrayElementClass& out);
 
 // Identity + field/array resolution, given a confirmed managed instance
 // (`instance` base, its MonoVTable* `vtablePtr`, and the resolved MonoClass*

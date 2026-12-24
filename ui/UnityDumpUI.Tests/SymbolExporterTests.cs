@@ -86,7 +86,7 @@ public class SymbolExporterTests
     // ---- x64dbg .dd64 -----------------------------------------------------
 
     [Fact]
-    public void RenderX64dbgDatabase_EmitsModuleRelativeHexWithoutPrefix()
+    public void RenderX64dbgDatabase_EmitsModuleRelativeHexWithPrefix()
     {
         const ulong baseAddr = 0x00007FF6_00000000ul;
         var rows = new List<SymbolDumpRow>
@@ -108,9 +108,9 @@ public class SymbolExporterTests
 
         var label = labels[0];
         Assert.Equal("GameAssembly.dll", label.GetProperty("module").GetString());
-        // 0x00007FF600001234 - 0x00007FF600000000 = 0x1234. x64dbg expects
-        // hex *without* the "0x" prefix and uppercase.
-        Assert.Equal("1234", label.GetProperty("address").GetString());
+        // 0x00007FF600001234 - 0x00007FF600000000 = 0x1234. x64dbg parses
+        // with "0x%llX": without the prefix every address reads as 0.
+        Assert.Equal("0x1234", label.GetProperty("address").GetString());
         Assert.Equal("Game_Player__Update_noargs", label.GetProperty("text").GetString());
         Assert.True(label.GetProperty("manual").GetBoolean());
     }
@@ -134,6 +134,7 @@ public class SymbolExporterTests
         Assert.Equal(1, comments.GetArrayLength());
         Assert.Equal("Assembly-CSharp:Game.Combat.Damageable",
             comments[0].GetProperty("text").GetString());
+        Assert.Equal("0xFFFF0001", comments[0].GetProperty("address").GetString());
     }
 
     [Fact]
@@ -149,8 +150,8 @@ public class SymbolExporterTests
         };
         string json = SymbolExporter.RenderX64dbgDatabase(rows, "GameAssembly.dll", 0ul);
         using var doc = JsonDocument.Parse(json);
-        // moduleBase = 0 → emit absolute hex (still without "0x").
-        Assert.Equal("7FF600005000",
+        // moduleBase = 0 → emit absolute hex.
+        Assert.Equal("0x7FF600005000",
             doc.RootElement.GetProperty("labels")[0].GetProperty("address").GetString());
     }
 
@@ -171,16 +172,15 @@ public class SymbolExporterTests
         };
         string text = SymbolExporter.RenderGhidraSymbols(rows);
 
-        // Header comments are emitted but every symbol line must be one of
-        //   "<label> <addr> <f|l>"
-        var bodyLines = text
-            .Split('\n', System.StringSplitOptions.RemoveEmptyEntries)
-            .Where(l => !l.StartsWith("//"))
-            .Select(l => l.Trim())
-            .ToArray();
-
-        Assert.Contains("Class_Game_Player 0x00007FF6CAFEBABE l", bodyLines);
-        Assert.Contains("Game_Player__Move_Vector3 0x00007FF6DEADBEEF f", bodyLines);
+        // ImportSymbolsScript.py reads the second word of every line as an address,
+        // so any line that is no symbol stops the import.
+        Assert.Equal(
+            new[]
+            {
+                "Class_Game_Player 0x00007FF6CAFEBABE l",
+                "Game_Player__Move_Vector3 0x00007FF6DEADBEEF f",
+            },
+            text.TrimEnd().Split('\n').Select(l => l.TrimEnd('\r')));
     }
 
     // ---- IDA .idc ---------------------------------------------------------

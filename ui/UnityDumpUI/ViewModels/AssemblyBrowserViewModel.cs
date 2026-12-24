@@ -564,7 +564,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
     }
 
-    private async Task LoadClassDetailAsync(string assembly, string @namespace, string name)
+    internal async Task LoadClassDetailAsync(string assembly, string @namespace, string name)
     {
         CancellationTokenSource? prev = _detailCts;
         var myCts = new CancellationTokenSource();
@@ -633,7 +633,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                     foreach (MethodEntry m in methods)
                     {
                         Methods.Add(new MethodRow(
-                            m.Name, m.Token, m.Flags, m.Static, m.Address, from));
+                            m.Name, m.Token, m.Flags, m.Static, m.Address, from,
+                            info.Namespace, info.Name));
                     }
                 }
             }
@@ -1213,8 +1214,11 @@ public sealed class FieldRow
 
 public sealed class MethodRow
 {
-    public MethodRow(string name, uint token, uint flags, bool isStatic, string? address, string declaredIn)
+    public MethodRow(string name, uint token, uint flags, bool isStatic, string? address, string declaredIn,
+                     string? declaringNamespace = null, string? declaringName = null)
     {
+        DeclaringNamespace = declaringNamespace ?? string.Empty;
+        DeclaringName      = declaringName ?? string.Empty;
         Name = name;
         Token = token;
         Flags = flags;
@@ -1237,9 +1241,19 @@ public sealed class MethodRow
     public bool    IsStatic           { get; }
     public string? Address            { get; }
     public string  DeclaredIn         { get; }
+    /// <summary>The class that declares the method, a base class for an inherited row. A method
+    /// lookup sees one class's own methods, so it has to name this one.</summary>
+    public string  DeclaringNamespace { get; }
+    public string  DeclaringName      { get; }
     public string  FriendlyName       { get; }
     public string  FriendlyDeclaredIn { get; }
     public string? OriginHint         { get; }
     public string  Tooltip            =>
         OriginHint is null ? Name : $"{Name}\n({OriginHint})";
+
+    /// <summary>This row among the overloads a lookup returned: the one with its token, or the
+    /// only one when the row has no token to compare.</summary>
+    public MethodOverloadEntry? FindIn(IReadOnlyList<MethodOverloadEntry> overloads)
+        => Token != 0 ? overloads.FirstOrDefault(m => m.Token == Token)
+           : overloads.Count == 1 ? overloads[0] : null;
 }

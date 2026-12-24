@@ -2,12 +2,11 @@
 //
 // Scan strategy: walk init-data sections, look for runs of 8-byte
 // aligned pointer-shaped values where every entry dereferences to a
-// struct whose first field is a pointer to a string ending in ".dll".
-// That's the unique signature of the `codeGenModules` array of
-// `Il2CppCodeGenModule*` — moduleName is always the first field of
-// each codeGenModule, and Unity's IL2CPP toolchain always names the
-// modules after the source assembly file (`Assembly-CSharp.dll`,
-// `mscorlib.dll`, etc.).
+// struct whose first field is a pointer to a module name. A name that
+// ends in ".dll" starts a run; the toolchain also emits modules that
+// are no assembly file (`__Generated`), so the others need only be text.
+// Code registration stores the entry count in front of its pointer to
+// the array, and where that pointer is found it decides the length.
 //
 // Once the array is located, we read each module's first three
 // fields (moduleName, methodPointerCount, methodPointers) — those
@@ -31,7 +30,6 @@ constexpr std::uint32_t kScn_CntInit  = 0x00000040u;
 constexpr std::uint32_t kScn_CntBss   = 0x00000080u;
 
 constexpr std::uint64_t kMaxMethodCount = 1ull << 24;   // 16M methods is generous
-constexpr std::size_t   kMinModuleNameLen = 5;          // shortest plausible "X.dll" is 5 chars
 
 bool ReadAt(const std::uint8_t* bytes, std::size_t size,
             std::uint64_t offset, void* dst, std::size_t n) noexcept {
@@ -56,13 +54,8 @@ std::string ReadCString(const std::uint8_t* bytes, std::size_t size,
         if (fileOffset + i >= size) return {};
         char c = static_cast<char>(bytes[fileOffset + i]);
         if (c == '\0') return out;
-        // Plausibility: module names are ASCII alnum + ".-_".
-        if (!((c >= 'A' && c <= 'Z') ||
-              (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') ||
-              c == '.' || c == '-' || c == '_' || c == '+')) {
-            return {};   // non-printable / bad char → not a module name
-        }
+        // An assembly name may hold spaces and any UTF-8 text, never a control character.
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) return {};
         out.push_back(c);
     }
     // Hit maxLen without seeing NUL → reject.
@@ -71,12 +64,14 @@ std::string ReadCString(const std::uint8_t* bytes, std::size_t size,
 
 // Validate that `ptr` (a candidate Il2CppCodeGenModule* VA) points to
 // a struct shaped like {ptr moduleName, i64 methodCount, ptr methodPtrs}
-// where moduleName resolves to a ".dll" string. Returns the parsed
-// Module on success, std::nullopt on any structural rejection.
+// where moduleName resolves to text, with `requireDll` to text ending in
+// ".dll". Returns the parsed Module on success, std::nullopt on any
+// structural rejection.
 std::optional<Module> ProbeCodeGenModule(
     const std::uint8_t* bytes, std::size_t size,
     const PE::Image& img,
-    std::uint64_t modulePtrVa) noexcept {
+    std::uint64_t modulePtrVa,
+    bool requireDll) noexcept {
 
     if (modulePtrVa == 0 || (modulePtrVa & 7ull) != 0) return std::nullopt;
     auto modFileOff = VaToFileOffset(img, modulePtrVa);
@@ -92,17 +87,11 @@ std::optional<Module> ProbeCodeGenModule(
     if (!ReadAt(bytes, size, *modFileOff + 0x10, &methodPtrsVa,  8)) return std::nullopt;
     const std::uint64_t methodCount = methodCount32;
 
-    // moduleName must point to a ".dll" string in some readable section.
     auto nameFileOff = VaToFileOffset(img, moduleNameVa);
     if (!nameFileOff) return std::nullopt;
     std::string name = ReadCString(bytes, size, *nameFileOff);
-    if (name.size() < kMinModuleNameLen) return std::nullopt;
-    // Ends with ".dll" — case-sensitive on disk (Unity emits lowercase).
-    static constexpr const char* kSuffix = ".dll";
-    if (name.size() < 4 ||
-        name.compare(name.size() - 4, 4, kSuffix) != 0) {
-        return std::nullopt;
-    }
+    if (name.empty()) return std::nullopt;
+    if (requireDll && (name.size() < 5 || !name.ends_with(".dll"))) return std::nullopt;
 
     // methodCount sanity. v0.2: allow methodCount == 0 — real assemblies
     // (e.g. interface-only DLLs, attribute-only DLLs, some Unity bridge
@@ -110,12 +99,13 @@ std::optional<Module> ProbeCodeGenModule(
     // those was terminating the codeGenModules run early.
     if (methodCount >= kMaxMethodCount) return std::nullopt;
 
-    // methodPointers VA must translate cleanly. v0.2: when methodCount
-    // is 0, methodPtrsVa is allowed to be null (no array to point at).
+    // methodPointers must lie in the image. A module whose methods all lack a
+    // body has its table in the zero-filled end of .data, which the file does not
+    // hold. With methodCount 0 it may be null (no array to point at).
     if (methodCount > 0) {
         if (methodPtrsVa == 0 || (methodPtrsVa & 7ull) != 0) return std::nullopt;
-        auto methodPtrsFileOff = VaToFileOffset(img, methodPtrsVa);
-        if (!methodPtrsFileOff) return std::nullopt;
+        if (methodPtrsVa < img.imageBase ||
+            img.FindSectionByRva(methodPtrsVa - img.imageBase) == nullptr) return std::nullopt;
     } else if (methodPtrsVa != 0 && (methodPtrsVa & 7ull) != 0) {
         // methodCount==0 but a non-null mis-aligned ptr ⇒ not a real module.
         return std::nullopt;
@@ -129,6 +119,43 @@ std::optional<Module> ProbeCodeGenModule(
     m.methodPointersRva = (methodPtrsVa >= img.imageBase) ? (methodPtrsVa - img.imageBase) : 0;
     m.methodCount       = methodCount;
     return m;
+}
+
+// The entry count code registration stores 8 bytes in front of its pointer to the
+// array, when every slot it covers is null or a module. Replaces the modules and
+// slots of `found`, whose own end is only where the slots stopped looking right.
+void ApplyRegisteredCount(const std::uint8_t* bytes, std::size_t size, const PE::Image& img,
+                          const std::vector<const PE::Section*>& sections,
+                          std::size_t minModules, std::size_t maxModules, Found& found) {
+    const auto arrayOff = img.RvaToFileOffset(found.arrayRva);
+    if (!arrayOff) return;
+    std::size_t best = 0;
+    for (const PE::Section* sec : sections) {
+        const std::uint64_t end = std::min<std::uint64_t>(sec->fileOffset + sec->rawSize, size);
+        for (std::uint64_t off = sec->fileOffset + 8; off + 8 <= end; off += 8) {
+            std::uint64_t ptr = 0;
+            std::uint32_t count = 0;
+            if (!ReadAt(bytes, size, off, &ptr, 8) || ptr != found.arrayVa) continue;
+            if (!ReadAt(bytes, size, off - 8, &count, 4)) continue;
+            if (count < minModules || count > maxModules || count <= best) continue;
+
+            std::vector<Module> modules;
+            bool plausible = true;
+            for (std::size_t i = 0; i < count && plausible; ++i) {
+                std::uint64_t slot = 0;
+                plausible = ReadAt(bytes, size, *arrayOff + i * 8, &slot, 8);
+                if (!plausible || slot == 0) continue;
+                auto m = ProbeCodeGenModule(bytes, size, img, slot, /*requireDll=*/false);
+                plausible = m.has_value();
+                if (m) modules.push_back(std::move(*m));
+            }
+            if (!plausible || modules.size() < minModules) continue;
+            best = count;
+            found.modules     = std::move(modules);
+            found.moduleCount = found.modules.size();
+            found.arraySlots  = count;
+        }
+    }
 }
 
 }  // namespace
@@ -171,8 +198,6 @@ std::optional<Found> FindOffline(const std::uint8_t* bytes,
     //   4. If the run reached >= minModules and <= maxModules, accept.
 
     Found best;
-    std::size_t bestStartIdx = 0;
-    (void)bestStartIdx;
 
     for (const PE::Section* sec : dataSections) {
         if (sec->rawSize < 16) continue;
@@ -188,7 +213,7 @@ std::optional<Found> FindOffline(const std::uint8_t* bytes,
                 continue;
             }
 
-            auto firstModule = ProbeCodeGenModule(bytes, size, img, firstPtr);
+            auto firstModule = ProbeCodeGenModule(bytes, size, img, firstPtr, /*requireDll=*/true);
             if (!firstModule) {
                 off += 8;
                 continue;
@@ -206,6 +231,16 @@ std::optional<Found> FindOffline(const std::uint8_t* bytes,
             // into a BSS region.
             std::vector<Module> run;
             std::vector<std::size_t> nullIndices;  // run-positions where we inserted a sentinel
+            // Modules without the suffix may also sort in front of the first with it.
+            std::uint64_t runStart = off;
+            while (runStart >= startFileOff + 8 && run.size() + 1 < maxModules) {
+                std::uint64_t prevPtr = 0;
+                if (!ReadAt(bytes, size, runStart - 8, &prevPtr, 8)) break;
+                auto m = ProbeCodeGenModule(bytes, size, img, prevPtr, /*requireDll=*/false);
+                if (!m) break;
+                run.insert(run.begin(), std::move(*m));
+                runStart -= 8;
+            }
             run.push_back(*firstModule);
             std::uint64_t cursor = off + 8;
             std::size_t   consecutiveNulls = 0;
@@ -222,7 +257,7 @@ std::optional<Found> FindOffline(const std::uint8_t* bytes,
                     continue;
                 }
                 if ((nextPtr & 7ull) != 0) break;  // mis-aligned ⇒ end of array
-                auto m = ProbeCodeGenModule(bytes, size, img, nextPtr);
+                auto m = ProbeCodeGenModule(bytes, size, img, nextPtr, /*requireDll=*/false);
                 if (!m) break;
                 run.push_back(*m);
                 consecutiveNulls = 0;
@@ -247,7 +282,7 @@ std::optional<Found> FindOffline(const std::uint8_t* bytes,
             // a section than the real codeGenModules array.
             if (run.size() > best.modules.size()) {
                 best.arrayRva = 0;
-                if (auto rva = img.FileOffsetToRva(off); rva) best.arrayRva = *rva;
+                if (auto rva = img.FileOffsetToRva(runStart); rva) best.arrayRva = *rva;
                 best.arrayVa     = img.imageBase + best.arrayRva;
                 best.moduleCount = run.size();
                 best.arraySlots  = totalSlots;
@@ -266,6 +301,7 @@ std::optional<Found> FindOffline(const std::uint8_t* bytes,
         }
         return std::nullopt;
     }
+    ApplyRegisteredCount(bytes, size, img, dataSections, minModules, maxModules, best);
     return best;
 }
 

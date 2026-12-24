@@ -23,10 +23,12 @@ public class CeXmlExporterLiveSlotTests
     private sealed class FakeLive : ILiveExportSource
     {
         public WalkInstanceResult Root { get; init; } = new();
+        public string? Memory { get; init; }
         /// <summary>walkArray reply for a given elementSize argument.</summary>
         public Func<int?, WalkArrayResult> Array { get; init; } = _ => new WalkArrayResult { Error = "no array" };
         public Dictionary<string, GetClassInfoResult> Classes { get; } = new();
         public List<int?> ElementSizes { get; } = new();
+        public List<string?> ElementNames { get; } = new();
 
         public FakeLive Add(string ns, string name, string parent, params FieldEntry[] fields)
         {
@@ -41,11 +43,14 @@ public class CeXmlExporterLiveSlotTests
         public Task<GetClassInfoResult?> GetClassInfoAsync(string a, string ns, string n, CancellationToken ct = default)
             => Task.FromResult(Classes.TryGetValue($"{ns}.{n}", out GetClassInfoResult? c) ? c : null);
         public Task<ReadMemoryResult> ReadMemoryAsync(string address, int size, CancellationToken ct = default)
-            => Task.FromResult(new ReadMemoryResult { Error = "unmapped" });
+            => Task.FromResult(Memory is null
+                ? new ReadMemoryResult { Error = "unmapped" }
+                : new ReadMemoryResult { Hex = Memory[..Math.Min(Memory.Length, size * 2)] });
         public Task<WalkArrayResult> WalkArrayAsync(string a, string? et, int? l, int? elementSize,
             string? ea, string? en, string? em, CancellationToken ct = default)
         {
             ElementSizes.Add(elementSize);
+            ElementNames.Add(em);
             return Task.FromResult(Array(elementSize));
         }
         public Task<WalkInstanceResult> WalkInstanceAsync(string a, string asm, string? ns, string n, CancellationToken ct = default)
@@ -124,6 +129,27 @@ public class CeXmlExporterLiveSlotTests
     }
 
     [Theory]
+    [InlineData("Game.Tile[][]", null)]
+    [InlineData("Game.Tile[,][]", null)]
+    [InlineData("System.Collections.Generic.List<Game.Tile>[]", null)]
+    [InlineData("System.Collections.Generic.List<Game.Tile[]>", null)]
+    [InlineData("Game.Tile[]", "Tile")]
+    [InlineData("System.Collections.Generic.List<Game.Tile>", "Tile")]
+    public async Task ElementClass_IsTheClassOfASlot_NotOneFurtherIn(string type, string? expected)
+    {
+        FakeLive live = new FakeLive
+        {
+            Root = RootOf(8, ArrayField(type)),
+            Array = _ => Slots(8, isPointer: true, dataOff: 0x20),
+            // List<T>: _items at +0x10, _size at +0x18.
+            Memory = "0000500000000000" + "02000000" + "00000000",
+        }.Add("Game", "Tile", "ValueType", F("a", "System.Int32", 0x10));
+        await Render(live);
+        Assert.NotEmpty(live.ElementNames);
+        Assert.All(live.ElementNames, n => Assert.Equal(expected, n));
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(3)]
     public async Task EnumArray_UsesTheUnderlyingType_AtAnyDepth(int depth)
@@ -156,8 +182,7 @@ public class CeXmlExporterLiveSlotTests
     [Fact]
     public async Task ElementClassTheWalkCouldNotResolve_IsWalkedAgainWithItsInlineSize()
     {
-        // walkArray looks in the owning assembly only, so an engine enum comes back
-        // as pointer slots.
+        // An element class the DLL could not read comes back as assumed pointer slots.
         FakeLive live = new FakeLive
         {
             Root = RootOf(8, ArrayField("UnityEngine.KeyCode[]")),

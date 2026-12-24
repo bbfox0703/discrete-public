@@ -577,6 +577,40 @@ std::vector<ResolvedField> EnumerateInstanceFields(MonoClass* klass) {
     return out;
 }
 
+void AddScalarsIn(MonoClass* valueClass, std::ptrdiff_t interior, int depthLeft,
+                  std::vector<std::string>& out);
+
+// Adds the CLR name of each primitive that starts `interior` bytes into the field.
+void AddScalarsOf(const ResolvedField& rf, std::ptrdiff_t interior, std::vector<std::string>& out,
+                  int depthLeft = 4) {
+    if (rf.isEnum || TypeNameIsPrimitive(rf.typeName)) {
+        const std::string& name = rf.isEnum ? rf.underlyingTypeName : rf.typeName;
+        if (interior == 0 && !name.empty()) out.push_back(name);
+    } else if (rf.isValueType) {
+        AddScalarsIn(rf.valueTypeClass, interior, depthLeft, out);
+    }
+}
+
+// The same inside an unboxed value of class `valueClass`; an enum or a primitive
+// answers through its one instance field. An explicit layout may put several members
+// at one place (`Color32` is an int over four bytes), and each of them counts.
+// Caller holds a ThreadAttachGuard.
+void AddScalarsIn(MonoClass* valueClass, std::ptrdiff_t interior, int depthLeft,
+                  std::vector<std::string>& out) {
+    if (valueClass == nullptr || interior < 0 || depthLeft <= 0) return;
+    const auto members = EnumerateInstanceFields(valueClass);
+    for (const auto& m : members) {
+        const std::ptrdiff_t rel = static_cast<std::ptrdiff_t>(m.offset) -
+                                   static_cast<std::ptrdiff_t>(ManagedLayout::kObjectHeader);
+        const auto size = static_cast<std::ptrdiff_t>(m.size);
+        if (rel < 0 || size <= 0 || interior < rel) continue;
+        // A `fixed` buffer declares its first element and is as long as all of them.
+        const bool repeats = members.size() == 1 && m.name == "FixedElementField";
+        if (!repeats && interior >= rel + size) continue;
+        AddScalarsOf(m, (interior - rel) % size, out, depthLeft - 1);
+    }
+}
+
 std::string ClassifyKind(const ResolvedField& rf, std::ptrdiff_t fieldOffset) {
     bool exact = (fieldOffset == static_cast<std::ptrdiff_t>(rf.offset));
     if (!exact) return "interior";
@@ -683,6 +717,12 @@ void ResolveFieldAt(MonoClass* klass, std::ptrdiff_t fieldOffset,
 
     if (exact != nullptr) {
         outField = MakeFieldHit(*exact, fieldOffset, /*exact=*/true);
+        for (const auto& rf : fields) {
+            const std::ptrdiff_t into = fieldOffset - static_cast<std::ptrdiff_t>(rf.offset);
+            if (into >= 0 && into < static_cast<std::ptrdiff_t>(rf.size)) {
+                AddScalarsOf(rf, into, outField.scalarTypes);
+            }
+        }
     } else if (nearest != nullptr) {
         outNearest      = MakeFieldHit(*nearest, fieldOffset, /*exact=*/false);
         outNearestDelta = fieldOffset - static_cast<std::ptrdiff_t>(nearest->offset);
@@ -786,6 +826,9 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
                 if (r.class_get_name != nullptr) {
                     const char* enm = SehClassNameProbe(r.class_get_name, elemClass);
                     if (enm != nullptr) out.field.typeName = enm;
+                }
+                if (elemIsValueType) {
+                    AddScalarsIn(elemClass, out.field.interiorOffset, 4, out.field.scalarTypes);
                 }
                 char meta[64];
                 std::snprintf(meta, sizeof(meta), "len=%zu idx=%zu",
@@ -914,6 +957,35 @@ VtableVerdict InspectVTable(std::uintptr_t vtCandidate,
     }
     v.klass = klassMaybe;
     return v;
+}
+
+bool DescribeElementClass(MonoClass* klass, ExportHelpers::ArrayElementClass& out) {
+    ThreadAttachGuard guard(GetRootDomain());
+    if (!guard.Attached() || !ProbeKlassValid(klass)) return false;
+    const auto& r = GetResolver();
+    if (r.class_is_valuetype == nullptr) return false;
+    out = {};
+    out.name = ClassLeafName(klass);
+    out.ns          = ClassNamespace(klass);
+    out.isValueType = ClassIsValueType(klass);
+    if (!out.isValueType) return true;
+    if (r.class_value_size != nullptr) {
+        out.valueSize = ExportHelpers::PlausibleValueSize(SehValueSizeProbe(r.class_value_size, klass));
+    }
+    const auto members = EnumerateInstanceFields(klass);
+    if (members.size() == 1 && members.front().name == "value__") {
+        out.isEnum             = true;
+        out.underlyingTypeName = members.front().typeName;
+    }
+    return true;
+}
+
+bool DescribeArrayElement(std::uintptr_t arrayObj, ExportHelpers::ArrayElementClass& out) {
+    ThreadAttachGuard guard(GetRootDomain());
+    if (!guard.Attached()) return false;
+    MonoClass* klass = ClassOfObject(arrayObj);
+    MonoClass* elem  = nullptr;
+    return ProbeKlassValid(klass) && IsMonoArrayClass(klass, elem) && DescribeElementClass(elem, out);
 }
 
 AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {

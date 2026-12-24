@@ -470,11 +470,18 @@ Cross-corpus verification (build #501):
 
 The strong-signal heuristic: scan for runs of 8-byte-aligned
 pointers where every entry dereferences to a struct whose **first
-field is a pointer to a string ending in `.dll`**. That's the
-unique signature of the codeGenModules array — Unity's IL2CPP
-toolchain always names modules after their source assembly file,
-and the moduleName slot has been the first struct field
-unchanged from v24.2 through v39.
+field is a pointer to a module name**. A name that ends in `.dll`
+starts a run; the later entries need only have a printable name,
+because the toolchain also emits modules that are no assembly file
+(`__Generated`, which sorts between the upper-case and the
+lower-case names, so a run that stops there loses `mscorlib.dll`).
+The moduleName slot has been the first struct field unchanged from
+v24.2 through v39.
+
+The code registration keeps the number of entries in front of its
+pointer to the array. When that pointer is found and every slot it
+covers is null or a module, that number is the array's length;
+otherwise the run ends where the slots stop looking like modules.
 
 Foundation for Phase D-5 (`symbols` subcommand) — once we know
 each module's `methodPointers[]` base + count, the remaining
@@ -543,10 +550,12 @@ Cross-corpus verification (v0.2, build #511):
 | Songs of Silence (v39) | **158 / 253** | **103,340 / 120,966** | **85.43%** |
 
 v0.1 → v0.2 improvements: image coverage 35-65% → 62-98%; method
-count up 37-69% per game. Remaining unmatched images (e.g. 95 on
-Songs of Silence) are metadata-only references — assemblies whose
-code lives outside this `GameAssembly.dll` (system libraries
-referenced via reflection only, etc.). The codeGenModules scanner
+count up 37-69% per game. The unmatched images in this table were
+taken for metadata-only references. The scan had stopped early: at
+`__Generated`, or at a module whose methods all lack a body, whose
+pointer table lies in the zero-filled end of `.data`. An image that has
+no module is named on stderr, and its methods count in `methods_total`
+without being resolved. The codeGenModules scanner
 now allows null entries within the run (v0.2.1) and accepts
 modules with `methodCount==0` (interface-only / attribute-only
 DLLs that were rejected as not-a-module in v0.1).
@@ -586,13 +595,9 @@ bit-for-bit).
 - **~5-15% of methods report null pointers** — these are abstract /
   generic-only / inlined methods that legitimately have no AOT
   body. The live path skips them too.
-- **Some assemblies unmatched per game** — fixed bulk of this in
-  v0.2.1 (35-65% miss → 2-37% miss; coverage 62-98%). Remaining
-  unmatched are metadata-only references — assemblies whose code
-  lives outside this `GameAssembly.dll` (cross-DLL system
-  references, reflection-only loads). The live `Tools → Export
-  Symbols` path reaches everything by enumerating from the runtime
-  side.
+- **An image without a codeGenModule** is named on stderr. The live
+  `Tools → Export Symbols` path does not need the array: it
+  enumerates from the runtime side.
 
 #### `resolve` — show what a `<spec>` maps to
 

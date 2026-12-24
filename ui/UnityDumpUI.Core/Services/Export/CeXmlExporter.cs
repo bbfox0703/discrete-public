@@ -245,14 +245,14 @@ public static partial class CeXmlExporter
         return true;
     }
 
-    private static (string ns, string name)? SplitElementClass(string? type)
+    /// <summary>The class of the slots of an array or <c>List&lt;T&gt;</c> whose element type is
+    /// <paramref name="elementType"/>. Null when a slot holds another array or list: it is a pointer
+    /// to that object, and the class further in would give it a wrong stride and wrong fields.</summary>
+    private static (string ns, string name)? SplitElementClass(string? elementType)
     {
-        if (string.IsNullOrEmpty(type)) return null;
-        string t = type;
-        while (t.EndsWith("[]", StringComparison.Ordinal))
-            t = t.Substring(0, t.Length - 2);
-        if (TryStripListGeneric(t, out string inner))
-            t = inner;
+        if (string.IsNullOrEmpty(elementType)) return null;
+        string t = elementType;
+        if (t.EndsWith(']') || TryStripListGeneric(t, out _)) return null;
         if (t.StartsWith("System.", StringComparison.Ordinal)) return null; // primitives — let DLL table handle
         if (t.IndexOf('.') < 0) return (string.Empty, t);
         int dot = t.LastIndexOf('.');

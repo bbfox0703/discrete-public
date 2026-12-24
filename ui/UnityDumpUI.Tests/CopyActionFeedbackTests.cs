@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityDumpUI.Core.Services;
@@ -59,6 +60,22 @@ public class CopyActionFeedbackTests : IDisposable
         WalkedFieldNode live = Slot("0x0000000000003000");
         Assert.Equal(WalkedFieldKind.ArraySlotPointer, live.Kind);
         Assert.True(live.CanExpand);
+    }
+
+    [Fact]
+    public void EnumSlot_IsALeafWithItsValue()
+    {
+        using var three = JsonDocument.Parse("3");
+        WalkedFieldNode Element(bool isEnum) => WalkedFieldNode.FromArrayElement(
+            new WalkedArrayElement { Index = 0, Address = "0x0000000000002000", Value = three.RootElement.Clone() },
+            "Game.Rarity", isPointerArray: false, indent: 1, actions: new WalkedFieldActions(),
+            elementSize: 1, isEnum: isEnum, underlyingType: isEnum ? "System.Byte" : null);
+
+        WalkedFieldNode slot = Element(isEnum: true);
+        Assert.Equal(WalkedFieldKind.ArraySlotLeaf, slot.Kind);
+        Assert.False(slot.CanExpand);
+        Assert.Contains("3", slot.DisplayValue);
+        Assert.True(Element(isEnum: false).CanExpand);   // a struct opens
     }
 
     [Fact]

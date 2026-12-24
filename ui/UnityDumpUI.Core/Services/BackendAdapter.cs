@@ -105,6 +105,53 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         }
     }
 
+    /// <summary><see cref="Send"/> for a request whose reply names a session the DLL keeps. A cancel
+    /// that lands behind the reply hides that name from the caller, so the session ends here.</summary>
+    private async Task<RpcEnvelope<TResult>> SendOpeningSession<TResult>(
+        string cmd,
+        Dictionary<string, JsonElement>? args,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<RpcEnvelope<TResult>> envelopeType,
+        Func<TResult, string?> sessionOf,
+        Func<string, Task> end,
+        CancellationToken ct)
+        where TResult : class
+    {
+        try
+        {
+            return await Send(cmd, args, envelopeType, ct).ConfigureAwait(false);
+        }
+        catch (CancelledAfterReplyException ex)
+        {
+            if (ex.Reply is RpcEnvelope<TResult> { Result: { } result }
+                && sessionOf(result) is { Length: > 0 } id)
+            {
+                try { await end(id).ConfigureAwait(false); }
+                catch (Exception) { /* best-effort: the DLL drops an idle session */ }
+            }
+            throw;
+        }
+    }
+
+    /// <summary>Sends a command that changes a session the caller keeps. The DLL applies it
+    /// whether or not the caller still waits, so a cancel that comes while the answer is on the
+    /// way does not hide the answer.</summary>
+    private async Task<RpcEnvelope<TResult>> SendSessionStep<TResult>(
+        string cmd,
+        Dictionary<string, JsonElement>? args,
+        System.Text.Json.Serialization.Metadata.JsonTypeInfo<RpcEnvelope<TResult>> envelopeType,
+        CancellationToken ct)
+        where TResult : class
+    {
+        try
+        {
+            return await Send(cmd, args, envelopeType, ct).ConfigureAwait(false);
+        }
+        catch (CancelledAfterReplyException ex) when (ex.Reply is RpcEnvelope<TResult>)
+        {
+            return (RpcEnvelope<TResult>)ex.Reply;
+        }
+    }
+
     /// <summary>The longest <see cref="CancelScanAsync"/> waits for the answer on a
     /// connection of its own.</summary>
     internal TimeSpan CancelReadTimeout { get; init; } = TimeSpan.FromSeconds(3);
@@ -1171,9 +1218,10 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         if (retainCap.HasValue) args["retainCap"] = Int(retainCap.Value);
         if (reuseIndexMs.HasValue) args["reuseIndexMs"] = Int(reuseIndexMs.Value);
 
-        var env = await Send(
+        var env = await SendOpeningSession(
             PipeCommands.BeginValueScan, args,
-            ProtocolJsonContext.Default.RpcEnvelopeBeginValueScanResult, ct).ConfigureAwait(false);
+            ProtocolJsonContext.Default.RpcEnvelopeBeginValueScanResult,
+            r => r.SessionId, id => EndValueScanAsync(id, CancellationToken.None), ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         return env.Result ?? throw new PipeProtocolException("beginValueScan returned no result");
     }
@@ -1264,18 +1312,19 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     public async Task<RefineValueScanResult> RefineValueScanAsync(
         string sessionId, string scanType,
         JsonElement? value = null, JsonElement? valueTo = null, int? limit = null,
-        CancellationToken ct = default)
+        double? tolerance = null, CancellationToken ct = default)
     {
         var args = new Dictionary<string, JsonElement>
         {
             ["sessionId"] = Str(sessionId),
             ["scanType"]  = Str(scanType),
         };
-        if (value.HasValue)   args["value"]   = value.Value;
-        if (valueTo.HasValue) args["valueTo"] = valueTo.Value;
-        if (limit.HasValue)   args["limit"]   = Int(limit.Value);
+        if (value.HasValue)     args["value"]     = value.Value;
+        if (valueTo.HasValue)   args["valueTo"]   = valueTo.Value;
+        if (limit.HasValue)     args["limit"]     = Int(limit.Value);
+        if (tolerance.HasValue) args["tolerance"] = Dbl(tolerance.Value);
 
-        var env = await Send(
+        var env = await SendSessionStep(
             PipeCommands.RefineValueScan, args,
             ProtocolJsonContext.Default.RpcEnvelopeRefineValueScanResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
@@ -1289,12 +1338,12 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
     public Task<RefineValueScanResult> RefineValueScanAsync(
         string sessionId, string scanType,
         double? value, double? valueTo = null, int? limit = null,
-        CancellationToken ct = default)
+        double? tolerance = null, CancellationToken ct = default)
         => RefineValueScanAsync(
             sessionId, scanType,
             value.HasValue ? Dbl(value.Value) : null,
             valueTo.HasValue ? Dbl(valueTo.Value) : null,
-            limit, ct);
+            limit, tolerance, ct);
 
     /// <summary>`endValueScan` — release the session's candidate buffer.</summary>
     public async Task<EndValueScanResult> EndValueScanAsync(
@@ -1333,9 +1382,10 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         if (rawCap.HasValue)    args["rawCap"]    = Int(rawCap.Value);
         if (parallel.HasValue)  args["parallel"]  = Bool(parallel.Value);
 
-        var env = await Send(
+        var env = await SendOpeningSession(
             PipeCommands.BeginGroupScan, args,
-            ProtocolJsonContext.Default.RpcEnvelopeBeginGroupScanResult, ct).ConfigureAwait(false);
+            ProtocolJsonContext.Default.RpcEnvelopeBeginGroupScanResult,
+            r => r.SessionId, id => EndGroupScanAsync(id, CancellationToken.None), ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         return env.Result ?? throw new PipeProtocolException("beginGroupScan returned no result");
     }
@@ -1357,7 +1407,7 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         };
         if (limit.HasValue) args["limit"] = Int(limit.Value);
 
-        var env = await Send(
+        var env = await SendSessionStep(
             PipeCommands.RefineGroupScan, args,
             ProtocolJsonContext.Default.RpcEnvelopeRefineGroupScanResult, ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
