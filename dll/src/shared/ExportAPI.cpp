@@ -3624,6 +3624,13 @@ void RegisterCoreHandlers() {
     };
 
 #if defined(DISCRETE_BACKEND_MONO)
+    // The `excludeArena` argument, as in the IL2CPP branch: here the words that hold
+    // the vtable without starting an object are slots of the runtime's own tables.
+    auto runtimeTableFilter = [](const json& args, Mono::MonoClass* k) {
+        return args.value("excludeArena", true) ? Mono::RuntimeTableFilter(k)
+                                                : std::function<bool(std::uintptr_t)>{};
+    };
+
     // Every Mono-loaded assembly.
     PipeServer::RegisterHandler(MagicStrings::CmdGetAssemblies, [](const json&) -> json {
         if (!Mono::IsResolved()) {
@@ -3913,7 +3920,7 @@ void RegisterCoreHandlers() {
     // End: drops the session. 5-min idle auto-expiry covers crashes.
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotBegin,
-        [formatHex, decodeField, walkArrayElementsInline](const json& args) -> json {
+        [formatHex, decodeField, walkArrayElementsInline, runtimeTableFilter](const json& args) -> json {
         ReleaseReuseIndexOf(PipeServer::CurrentClientId());
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
 
@@ -4103,7 +4110,7 @@ void RegisterCoreHandlers() {
                         // identical to the wide walk's.
                         auto m = Memory::ScanForPointer(
                             reinterpret_cast<std::uintptr_t>(vt), instanceCap, nullptr,
-                            /*reject=*/{}, /*skipMapped=*/true);
+                            runtimeTableFilter(args, d.klass), /*skipMapped=*/true);
                         if (ScanCancel::IsCancelRequested()) break;
                         if (!m.empty()) {
                             auto& vec = bulk.byClass[d.klass];
@@ -5232,7 +5239,7 @@ void RegisterCoreHandlers() {
     // Each MonoObject's first qword is its MonoVTable*. We resolve the class's
     // VTable for the root domain and scan committed RW pages for that pointer.
     PipeServer::RegisterHandler(MagicStrings::CmdFindInstances,
-        [resolveClassFromArgs, formatHex, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, filterMatches, runtimeTableFilter](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         std::string err;
         Mono::MonoClass* k = resolveClassFromArgs(args, err);
@@ -5300,7 +5307,7 @@ void RegisterCoreHandlers() {
         const bool skipMapped = args.value("skipMapped", true);
         if (!usedLiveWalk) {
             matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(vtable),
-                                             limit, &stats, {}, skipMapped);
+                                             limit, &stats, runtimeTableFilter(args, k), skipMapped);
         }
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
@@ -5352,11 +5359,11 @@ void RegisterCoreHandlers() {
             char line[256];
             std::snprintf(line, sizeof(line),
                 "findInstances(Mono) class=%p vtable=%p matches=%zu "
-                "regions total=%zu scanned=%zu skipImage=%zu skipMapped=%zu skipStack=%zu bytes=%zu stacks=%zu",
+                "regions total=%zu scanned=%zu skipImage=%zu skipMapped=%zu skipStack=%zu bytes=%zu stacks=%zu excluded=%zu",
                 static_cast<const void*>(k), static_cast<const void*>(vtable),
                 matches.size(), stats.regionsTotal, stats.regionsScanned,
                 stats.regionsSkipImage, stats.regionsSkipMapped, stats.regionsSkipStack,
-                stats.bytesScanned, stats.threadStacks);
+                stats.bytesScanned, stats.threadStacks, stats.excludedMatches);
             Discrete::Log::Write(MagicStrings::LogCategoryScan, line);
         }
         return json{
@@ -5380,6 +5387,7 @@ void RegisterCoreHandlers() {
                 {"regions_skip_stack",  stats.regionsSkipStack},
                 {"bytes_scanned",       stats.bytesScanned},
                 {"thread_stacks",       stats.threadStacks},
+                {"excluded_matches",    stats.excludedMatches},
             }},
         };
     });
@@ -5392,7 +5400,7 @@ void RegisterCoreHandlers() {
     // strings as `ptr` + `string`, references as `ptr`, unreadable rows as `error:
     // unreadable`.
     PipeServer::RegisterHandler(MagicStrings::CmdListFieldValuesAcrossInstances,
-        [resolveClassFromArgs, formatHex, decodeField, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, decodeField, filterMatches, runtimeTableFilter](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         std::string err;
         Mono::MonoClass* k = resolveClassFromArgs(args, err);
@@ -5430,7 +5438,7 @@ void RegisterCoreHandlers() {
         const bool skipMapped = args.value("skipMapped", true);
         ScanCancel::Scope scanCancelScope;
         auto matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(vtable),
-                                              limit, nullptr, {}, skipMapped);
+                                              limit, nullptr, runtimeTableFilter(args, k), skipMapped);
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
@@ -5481,7 +5489,7 @@ void RegisterCoreHandlers() {
     //     field, and emits matches inline. Orders of magnitude faster
     //     because we never touch non-managed memory.
     PipeServer::RegisterHandler(MagicStrings::CmdScanFieldValue,
-        [resolveClassFromArgs, formatHex, decodeField, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, decodeField, filterMatches, runtimeTableFilter](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         // Value Search "Parallel" toggle (default on) — see beginValueScan. cap=1
         // forces single-thread scanning; Mono worker threads only read memory.
@@ -5554,6 +5562,7 @@ void RegisterCoreHandlers() {
             // when candidates are plentiful.
             Mono::ReverseLookupIndex strIndex;
             bool strIndexOk = candidates.size() >= kRevIndexMinCandidates && strIndex.Build();
+            Memory::RegionListScope regionList;   // the loop below reads around every hit
             for (const auto& c : candidates) {
                 if (ScanCancel::IsCancelRequested()) break;
                 std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(c.addr);
@@ -5673,7 +5682,7 @@ void RegisterCoreHandlers() {
             const std::size_t instanceLimit = std::min<std::size_t>(req.limit * 4, 4096);
             // The same instance set as findInstances / listFieldValuesAcrossInstances.
             auto matches = Memory::ScanForPointer(
-                reinterpret_cast<std::uintptr_t>(vtable), instanceLimit, nullptr, {},
+                reinterpret_cast<std::uintptr_t>(vtable), instanceLimit, nullptr, runtimeTableFilter(args, k),
                 args.value("skipMapped", true));
             if (ScanCancel::IsCancelRequested())
                 return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
@@ -5831,6 +5840,7 @@ void RegisterCoreHandlers() {
         json rows = json::array();
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
+        Memory::RegionListScope regionList;   // the loop below reads around every hit
         for (const auto& c : candidates) {
             if (ScanCancel::IsCancelRequested()) break;
             if (rows.size() >= emitLimit) break;
@@ -6000,6 +6010,7 @@ void RegisterCoreHandlers() {
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
         const std::size_t vSize = Memory::ValueDataTypeSize(dt);
+        Memory::RegionListScope regionList;   // the loop below reads around every hit
         for (const auto& c : rawCandidates) {
             if (sessionCands.size() >= retainCap) break;
             if (ScanCancel::IsCancelRequested()) break;   // UI cancelled / disconnected
@@ -6187,6 +6198,7 @@ void RegisterCoreHandlers() {
         GroupScan::NamePool names;
         OwnMemory::Vector<GroupScan::GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
+        Memory::RegionListScope regionList;   // the loop below reads around every hit
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
             const Memory::ValueDataType taskWidth = tasks[t].width;
@@ -9004,6 +9016,7 @@ void RegisterCoreHandlers() {
             json rows = json::array();
             std::size_t droppedNonManaged = 0;
             std::string matchedDisplay = DecodeMatchedNeedleToUtf8(sreq.needle, enc);
+            Memory::RegionListScope regionList;   // the loop below reads around every hit
             for (const auto& c : candidates) {
                 if (ScanCancel::IsCancelRequested()) break;
                 std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(c.addr);
@@ -9254,6 +9267,7 @@ void RegisterCoreHandlers() {
         json rows = json::array();
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0, arrayResolved = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
+        Memory::RegionListScope regionList;   // the loop below reads around every hit
         for (const auto& c : candidates) {
             if (ScanCancel::IsCancelRequested()) break;
             if (rows.size() >= emitLimit) break;
@@ -9427,6 +9441,7 @@ void RegisterCoreHandlers() {
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0, arrayResolved = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
         const std::size_t vSize = Memory::ValueDataTypeSize(dt);
+        Memory::RegionListScope regionList;   // the loop below reads around every hit
         for (const auto& c : rawCandidates) {
             if (sessionCands.size() >= retainCap) break;
             if (ScanCancel::IsCancelRequested()) break;   // UI cancelled / disconnected
@@ -9616,6 +9631,7 @@ void RegisterCoreHandlers() {
         GroupScan::NamePool names;
         OwnMemory::Vector<GroupScan::GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
+        Memory::RegionListScope regionList;   // the loop below reads around every hit
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
             const Memory::ValueDataType taskWidth = tasks[t].width;

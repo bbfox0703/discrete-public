@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <memory>
 #include <thread>
 #include <utility>
 
@@ -66,6 +67,36 @@ bool RegionHasProtect(const void* addr, std::size_t size, DWORD requiredAny, DWO
     return true;
 }
 
+// The committed regions of the process, merged where they touch.
+struct RegionList {
+    struct Range { std::uintptr_t lo, hi; };   // [lo, hi)
+    std::vector<Range> readable;
+    std::vector<Range> files;
+
+    static bool Covers(const std::vector<Range>& ranges, std::uintptr_t p, std::size_t size) noexcept {
+        if (ranges.empty() || p >= ranges.back().hi) return false;
+        auto it = std::upper_bound(ranges.begin(), ranges.end(), p,
+                                   [](std::uintptr_t v, const Range& r) { return v < r.lo; });
+        if (it == ranges.begin()) return false;
+        --it;
+        return p < it->hi && it->hi - p >= size;
+    }
+    static void Add(std::vector<Range>& ranges, std::uintptr_t lo, std::uintptr_t hi) {
+        if (!ranges.empty() && ranges.back().hi == lo) ranges.back().hi = hi;
+        else ranges.push_back({lo, hi});
+    }
+};
+thread_local const RegionList* tl_regions = nullptr;
+
+bool ListedReadable(const void* addr, std::size_t size) noexcept {
+    return tl_regions != nullptr &&
+           RegionList::Covers(tl_regions->readable, reinterpret_cast<std::uintptr_t>(addr), size);
+}
+
+constexpr DWORD kReadableProtect =
+    PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+    PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+
 #pragma warning(push)
 #pragma warning(disable: 4509)  // SEH used in function with object that has destructor — none here.
 
@@ -95,10 +126,8 @@ bool WriteSeh(void* addr, const void* src, std::size_t size) noexcept {
 
 bool IsReadable(const void* addr, std::size_t size) noexcept {
     if (!addr || size == 0) return false;
-    constexpr DWORD kReadable =
-        PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-        PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    return RegionHasProtect(addr, size, kReadable, PAGE_NOACCESS);
+    if (ListedReadable(addr, size)) return true;
+    return RegionHasProtect(addr, size, kReadableProtect, PAGE_NOACCESS);
 }
 
 bool IsWritable(const void* addr, std::size_t size) noexcept {
@@ -128,16 +157,14 @@ bool IsReadableSeq(const void* addr, std::size_t size) noexcept {
     if (tl_rdBase && p >= tl_rdBase && p < tl_rdEnd &&
         static_cast<std::size_t>(tl_rdEnd - p) >= size)
         return true;   // cache hit — no syscall
+    if (ListedReadable(addr, size)) return true;
 
-    constexpr DWORD kReadable =
-        PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-        PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     MEMORY_BASIC_INFORMATION mbi{};
     if (::VirtualQuery(p, &mbi, sizeof(mbi)) == 0) return false;
     if (mbi.State != MEM_COMMIT) return false;
     if (mbi.Protect & PAGE_GUARD) return false;
     if (mbi.Protect & PAGE_NOACCESS) return false;
-    if ((mbi.Protect & kReadable) == 0) return false;
+    if ((mbi.Protect & kReadableProtect) == 0) return false;
 
     const std::uint8_t* rBase = static_cast<const std::uint8_t*>(mbi.BaseAddress);
     const std::uint8_t* rEnd  = rBase + mbi.RegionSize;
@@ -147,7 +174,7 @@ bool IsReadableSeq(const void* addr, std::size_t size) noexcept {
     }
     // Read straddles a region boundary (rare) — fall back to the multi-region
     // walk and don't cache.
-    return RegionHasProtect(addr, size, kReadable, PAGE_NOACCESS);
+    return RegionHasProtect(addr, size, kReadableProtect, PAGE_NOACCESS);
 }
 }  // namespace
 
@@ -195,6 +222,38 @@ std::vector<CommittedRegion> EnumerateCommittedRegions() {
         p = regionEnd;
     }
     return out;
+}
+
+RegionListScope::RegionListScope() {
+    if (tl_regions != nullptr) return;
+    auto list = std::make_unique<RegionList>();
+    for (const CommittedRegion& r : EnumerateCommittedRegions()) {
+        if ((r.protect & kReadableProtect) == 0) continue;
+        const auto lo = reinterpret_cast<std::uintptr_t>(r.base);
+        RegionList::Add(list->readable, lo, lo + r.size);
+        if (r.type != MEM_PRIVATE) RegionList::Add(list->files, lo, lo + r.size);
+    }
+    tl_regions = list.release();
+    owner_ = true;
+}
+
+RegionListScope::~RegionListScope() {
+    if (!owner_) return;
+    delete tl_regions;
+    tl_regions = nullptr;
+}
+
+bool MayBeReadable(std::uintptr_t addr, std::size_t size) noexcept {
+    return tl_regions == nullptr || RegionList::Covers(tl_regions->readable, addr, size);
+}
+
+bool PointsIntoLoadedFile(std::uintptr_t addr) noexcept {
+    if (ListedReadable(reinterpret_cast<const void*>(addr), 1)) {
+        return RegionList::Covers(tl_regions->files, addr, 1);
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    return ::VirtualQuery(reinterpret_cast<const void*>(addr), &mbi, sizeof(mbi)) != 0 &&
+           mbi.State == MEM_COMMIT && (mbi.Type == MEM_IMAGE || mbi.Type == MEM_MAPPED);
 }
 
 namespace {

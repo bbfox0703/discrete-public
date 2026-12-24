@@ -25,6 +25,43 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1640) — Snapshots hold objects only, and scans of a large game end in seconds `[OBJECT-HEADERS-2026-12-24]`
+
+Three findings of the live smoke of builds 1621-1636.
+
+- **What changes (Mono):** snapshots, `findInstances`, the class-scoped scans and address lookup no longer take a slot of
+  the runtime's own tables for an object. `excludeArena: false` turns the filter off, as on IL2CPP, and
+  `scan_stats.excluded_matches` counts what it dropped.
+- **What changes (IL2CPP):** a snapshot refuses a metadata word when the word behind it is any known class. It knew the
+  ordinary classes and the generic ones in scope, but not the others, so it listed "instances" that address lookup refused.
+- **What changes (speed):** group scan, value search and string search resolve their hits much faster, and so do the Mono
+  heap walks. A group scan without a number type on Farthest Frontier did not end in 10 minutes.
+- **Why (Mono):** a vtable pointer is also in the domain's list of vtables, in the `MonoClassRuntimeInfo` of every class, and
+  in constants of compiled code. Only an alignment of 8 was asked for; bdwgc aligns objects to two pointers.
+- **Why (speed):** every guarded read asked `VirtualQuery` first, and that call walks the pages of the region it lands in:
+  3.8 ms for each hit without an object in a 6.7 GB game. The Mono walks followed every word that looked like a pointer and
+  took an access violation for most. Both now use a list of regions taken once (`Memory::RegionListScope`).
+- **Measured in running games:**
+
+  | | Before | After |
+  |---|---|---|
+  | Resolving 6,000 hits (Farthest Frontier, IL2CPP) | 22.7 s | 0.07 s |
+  | Group scan without a number type, no cap (same) | not done in 10 min | 36 s |
+  | Snapshot, Farthest Frontier Mono (2.2 GB) | 130 s | 8 s |
+  | Snapshot rows that address lookup refuses, IL2CPP | 66 of 500 (SaGa Frontier 2) | 0 of 700 (Farthest Frontier) |
+  | Hits for classes without instances (`Math`, `Console`...), Silksong | 32 | 0 |
+
+  Snapshot and `findInstances` counts agree for 409 of 409 classes in Silksong and 390 of 390 in Farthest Frontier Mono.
+  The game was in different states for the before and after of the group scan: it used 6.7 GB then and 2.2 GB now.
+- **Tests:** C# unchanged (2156), Rust 128 / 129, C++ 2705 / 2694 (was 2608 / 2601), CE Lua 87 + 475, all passed.
+- **Sizes:** `DiscreteUI.exe` 60,553,216 bytes (AOT), sha256 `d9537d6970f59b17…`; `Discrete-IL2CPP.dll` 2,206,208, `7e3dcbd48e560df0…`;
+  `Discrete-Mono.dll` 1,654,784, `26fa01c799fb0a9d…` (x86 1,488,896, `a55e17236e86c3be…`); `metadata-cli.exe` 729,600,
+  `baae57d628ecba75…`.
+- **Limit:** the legacy `mono.dll` keeps a plain pointer to the monitor behind the vtable, so a runtime structure with a
+  pointer there looks like a locked object and stays: 15 of 35 such hits in Kingdom: Classic (x86).
+- **Not verified:** the live runs used the DLLs of builds 1638 and 1639, whose sources differ from 1640 in nothing but the
+  build number (1639) or the Mono walk (1638, IL2CPP only). x64 with the legacy `mono.dll`, SaGa Frontier 2 again, and the UI.
+
 ## 2026-12-24 (build 1636) — A bad argument or a game change is reported instead of giving a wrong result `[CALL-ARGS-AND-GAME-CHANGE-2026-12-24]`
 
 The open item of build 1635 and the suspected bugs that the coverage measurement had listed. The Lua and C# fixes got a

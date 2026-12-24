@@ -33,6 +33,30 @@ bool SafeWriteBytes(void* addr, const void* src, std::size_t size) noexcept;
 // Use ONLY for read-heavy sequential-region decode paths.
 bool SafeReadBytesSeq(const void* addr, void* dst, std::size_t size) noexcept;
 
+// While one is alive, the reads of this thread look regions up in a list taken at
+// construction and ask the system only about addresses the list does not have. For a
+// loop over many scan hits: a VirtualQuery walks the pages of the region it lands in,
+// which takes long in a large heap. SEH still guards every read, so a page that went
+// away since is a failed read. An inner scope uses the list of the outer one.
+class RegionListScope {
+public:
+    RegionListScope();
+    ~RegionListScope();
+    RegionListScope(const RegionListScope&) = delete;
+    RegionListScope& operator=(const RegionListScope&) = delete;
+
+private:
+    bool owner_ = false;
+};
+
+// False when a RegionListScope is alive and its list has no readable [addr, addr + size);
+// true when the answer is not known. Lets a heap walk pass over the words that are no
+// pointers without a failed read for each.
+bool MayBeReadable(std::uintptr_t addr, std::size_t size) noexcept;
+
+// Whether `addr` lies in a loaded image or a mapped file.
+bool PointsIntoLoadedFile(std::uintptr_t addr) noexcept;
+
 // Typed read. Returns std::nullopt on AV / unreadable region.
 template <typename T>
 std::optional<T> SafeRead(const void* addr) noexcept {

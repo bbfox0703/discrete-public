@@ -39,6 +39,50 @@ inline constexpr bool ValidateMonoVtableHeader(std::uintptr_t vtAddr,
     return true;
 }
 
+// What a runtime puts at the start of an object. `objectAlign`: every object starts at
+// a multiple of it. `lockWord`: the word behind the vtable keeps its state in the two
+// low bits, so a bare pointer there is none.
+struct MonoObjectLayout {
+    std::uintptr_t objectAlign = 8u;
+    bool           lockWord    = false;
+
+    // bdwgc hands out granules of two pointers. The legacy mono.dll has an older
+    // collector and keeps a plain pointer to the monitor.
+    static constexpr MonoObjectLayout Of(bool isBdwgc) noexcept {
+        return isBdwgc ? MonoObjectLayout{2u * sizeof(void*), true} : MonoObjectLayout{};
+    }
+};
+
+// How far into a MonoClass its pointers are looked at, in words.
+inline constexpr std::size_t kMonoClassHeadWords = 64u;
+
+// Whether the word at `addr`, known to be a vtable pointer, can start an object. The
+// runtime keeps the same pointer in its own tables, in the same kind of memory:
+//   * the list of all vtables of a domain has another vtable behind it;
+//   * MonoClassRuntimeInfo {max_domain, vtables[]} is pointed to by the class itself,
+//     a little below the vtable word, where no pointer to an object ever goes;
+//   * constants in compiled code have code or a bare pointer behind them.
+// `isVtable(word)`; `readClassHead(dst)` copies kMonoClassHeadWords words of the
+// object's class and returns false when they cannot be read.
+template <typename IsVtableFn, typename ReadClassHeadFn>
+bool CanBeMonoObjectHeader(std::uintptr_t addr, std::uintptr_t syncWord, const MonoObjectLayout& layout,
+                           IsVtableFn&& isVtable, ReadClassHeadFn&& readClassHead) {
+    if ((addr & (layout.objectAlign - 1u)) != 0u) return false;
+    if (syncWord != 0u) {
+        const auto wide = static_cast<std::uint64_t>(syncWord);
+        if ((wide >> 47) != 0u) return false;   // not a user-mode address
+        if (layout.lockWord && (wide >> 32) != 0u && (syncWord & 3u) == 0u) return false;
+        if (isVtable(syncWord)) return false;
+    }
+    std::uintptr_t head[kMonoClassHeadWords];
+    if (!readClassHead(head)) return true;
+    constexpr std::uintptr_t kInfoReach = 4u * sizeof(void*);
+    for (const std::uintptr_t word : head) {
+        if (word < addr && addr - word <= kInfoReach) return false;
+    }
+    return true;
+}
+
 // Whether the objects a heap walk found are still instances of `expectedKlass`: the
 // collector may have reused an address since. Reads memory only. `read(addr, dst, n)`
 // is a guarded read. A vtable outlives the walk, so the one seen last is not followed

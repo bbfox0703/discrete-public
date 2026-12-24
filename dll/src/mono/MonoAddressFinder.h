@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -86,6 +87,10 @@ void ReleaseReverseIndexCache();
 ClassRangeStats GetClassRangeStats();
 
 AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan);
+
+// ScanForPointer's `reject` for a search for the vtable of `target`: true for a word
+// that is no object header. Empty when the class cache cannot be built.
+std::function<bool(std::uintptr_t)> RuntimeTableFilter(MonoClass* target);
 
 // Layout of the elements an array of `klass` holds. False when the class cannot be
 // read. Not for a generic definition, which has no layout to ask for.

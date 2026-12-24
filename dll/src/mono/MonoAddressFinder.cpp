@@ -995,6 +995,34 @@ VtableVerdict InspectVTable(std::uintptr_t vtCandidate,
     return v;
 }
 
+namespace {
+
+// CanBeMonoObjectHeader for the vtable word at `addr`, whose class is `klass`. Reads
+// memory only.
+bool IsObjectHeader(std::uintptr_t addr, std::uintptr_t klass, std::uintptr_t rootDomainAddr,
+                    const KlassSets& sets) {
+    std::uintptr_t sync = 0;
+    if (!SehReadKlassAt(addr + sizeof(void*), sync)) return false;
+    const auto layout = MonoObjectLayout::Of(GetResolver().moduleName != MagicStrings::ModuleMonoLegacy);
+    return CanBeMonoObjectHeader(addr, sync, layout,
+        [&](std::uintptr_t word) {
+            return KnownVtableKlass(word) != 0u || InspectVTable(word, rootDomainAddr, sets).klass != 0u;
+        },
+        [klass](std::uintptr_t (&head)[kMonoClassHeadWords]) {
+            return SehCopyRegionWindow(reinterpret_cast<const std::uint8_t*>(klass), head, sizeof(head));
+        });
+}
+
+}  // namespace
+
+std::function<bool(std::uintptr_t)> RuntimeTableFilter(MonoClass* target) {
+    const KlassSetsPtr sets = BuildClassRangeCache() ? CurrentSets() : nullptr;
+    if (!sets) return {};
+    const auto domain = reinterpret_cast<std::uintptr_t>(GetRootDomain());
+    const auto klass = reinterpret_cast<std::uintptr_t>(target);
+    return [sets, domain, klass](std::uintptr_t addr) { return !IsObjectHeader(addr, klass, domain, *sets); };
+}
+
 bool DescribeElementClass(MonoClass* klass, ExportHelpers::ArrayElementClass& out) {
     ThreadAttachGuard guard(GetRootDomain());
     if (!guard.Attached() || !ProbeKlassValid(klass)) return false;
@@ -1096,6 +1124,7 @@ AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan) {
             if (klassCandidate == 0) continue;
             RememberVtable(vtCandidate, klassCandidate);
         }
+        if (!IsObjectHeader(p, klassCandidate, rootDomainAddr, *sets)) continue;
 
         MonoClass* k = reinterpret_cast<MonoClass*>(klassCandidate);
         const char* name = (r.class_get_name != nullptr)
@@ -1142,7 +1171,7 @@ std::size_t UnreadableBytesFrom(std::uintptr_t addr) noexcept {
     return reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize - addr;
 }
 
-// Collect the vtable-shaped words of one region. Growth happens outside any SEH
+// Collect the words of one region that may point to a vtable. Growth happens outside any SEH
 // frame. False when memory ran out: the output then misses part of the region.
 bool SweepRegionLoad(const std::uint8_t* base, std::size_t size,
                      std::pmr::vector<std::uintptr_t>& outQwords,
@@ -1156,7 +1185,8 @@ bool SweepRegionLoad(const std::uint8_t* base, std::size_t size,
     try {
         PagedSweep::SweepWords(base, size, window, kWindowBytes, copy, UnreadableBytesFrom,
             [&](std::uintptr_t addr, std::uintptr_t word) {
-                if (!IsPlausibleMonoVtableCandidate(word)) return;
+                if (!IsPlausibleMonoVtableCandidate(word) ||
+                    !Memory::MayBeReadable(word, kMonoVtableDomainOffset + sizeof(void*))) return;
                 outQwords.push_back(word);
                 outAddrs.push_back(reinterpret_cast<const std::uint8_t*>(addr));
             });
@@ -1242,6 +1272,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
         PAGE_READWRITE | PAGE_WRITECOPY |
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
+    const Memory::RegionListScope regionList;
     auto regions = Memory::EnumerateCommittedRegions();
     auto stacks  = Memory::CollectThreadStackRanges();
 
@@ -1322,17 +1353,14 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
             }
             if (k == nullptr) continue;
 
-            // Real Mono objects are 8-byte aligned; random locations that hold a
-            // vtable pointer value often are not, and would fill the per-class cap.
+            // A slot of a runtime table would use up the per-class cap.
             const std::uintptr_t instAddr =
                 reinterpret_cast<std::uintptr_t>(slots[i]);
-            if ((instAddr & 7u) != 0) continue;
-
-            auto& list = out.byClass[k];
-            if (list.size() < perClassCap) {
-                list.push_back(instAddr);
-                ++out.totalInstances;
-            }
+            const auto listed = out.byClass.find(k);
+            if (listed != out.byClass.end() && listed->second.size() >= perClassCap) continue;
+            if (!IsObjectHeader(instAddr, reinterpret_cast<std::uintptr_t>(k), rootDomainAddr, *sets)) continue;
+            out.byClass[k].push_back(instAddr);
+            ++out.totalInstances;
         }
         if (out.cancelled) break;
     }
@@ -1444,6 +1472,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
         PAGE_READWRITE | PAGE_WRITECOPY |
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
+    const Memory::RegionListScope regionList;
     auto regions = Memory::EnumerateCommittedRegions();
     auto stacks  = Memory::CollectThreadStackRanges();
 
@@ -1518,7 +1547,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
             }
 
             const std::uintptr_t instAddr = reinterpret_cast<std::uintptr_t>(slots[i]);
-            if ((instAddr & 7u) != 0) continue;   // real objects are 8-aligned
+            if (!IsObjectHeader(instAddr, klass, rootDomainAddr, *sets)) continue;
             bases_.push_back(Entry{instAddr, qw, klass});
         }
     }
