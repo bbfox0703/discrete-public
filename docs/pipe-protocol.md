@@ -2008,7 +2008,7 @@ can't be reloaded into a debugger after a game restart.
 //   "rows": [
 //     { "kind": "class",  "assembly": "Assembly-CSharp",
 //       "namespace": "Game", "class": "Player",
-//       "address": "0x00007FF6A7990400" },
+//       "address": "0x000001F2C4990400" },         // not inside the module
 //     { "kind": "method", "assembly": "Assembly-CSharp",
 //       "namespace": "Game", "class": "Player",
 //       "name":     "TakeDamage",
@@ -2027,13 +2027,16 @@ can't be reloaded into a debugger after a game restart.
 
 **Address spaces**:
 
-- Class rows' `address` is the `Il2CppClass*` — a `.data` pointer inside
-  `GameAssembly.dll`. Useful as a label when reverse-engineering vtable /
-  RGCTX lookups.
+- Class rows' `address` is the `Il2CppClass*`. The runtime allocates that
+  structure while the game runs, so do not expect it inside
+  `GameAssembly.dll`: it is valid for this run of the game only, and it has no
+  module-relative offset. Compare it with `moduleBase` and `moduleSize`
+  before you subtract.
 - Method rows' `address` is the AOT `methodPointer` — a `.text` entry
   point. Same value `findMethodInstances` returns.
-- Both are subtractable from `moduleBase` to produce a stable
-  module-relative offset, which is what x64dbg's `.dd64` labels use.
+- `address - moduleBase` of a method row is a stable module-relative offset,
+  which is what x64dbg's `.dd64` labels use. For labels that must survive a
+  restart of the game, ask for `kinds: ["method"]`.
 
 **Suffix collisions**: when `computeHumanSuffix` is enabled, two overloads
 of the same method get distinct rows (`HumanSuffix="int"` vs
