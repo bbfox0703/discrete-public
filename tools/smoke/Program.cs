@@ -6,6 +6,7 @@
 // reads from <BaseDir>\x86\, so our proxy version.dll never lands next to this
 // harness exe (where the CLR would load it as a real dependency).
 
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using UnityDumpUI.Core.Platform;
 using UnityDumpUI.Platform;
@@ -22,6 +23,10 @@ static class Program
             ? Path.GetDirectoryName(pp) : null;
         return string.IsNullOrEmpty(d) ? AppContext.BaseDirectory : d;
     }
+
+    // From this source file, not the exe: the exe's depth below the repo depends on the build configuration.
+    static string RepoRoot([CallerFilePath] string thisFile = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
 
     static string Sha(string p)
     {
@@ -45,10 +50,18 @@ static class Program
 
     static async Task<int> Main()
     {
-        const string dist86 = @"D:\Github\discrete\dist\x86";
+        string dist86 = Path.Combine(RepoRoot(), "dist", "x86");
+        string[] ours = ["version.dll", "winmm.dll", "Discrete-Mono.dll"];
+        foreach (string f in ours.Append("inject-x86.exe"))
+            if (!File.Exists(Path.Combine(dist86, f)))
+            {
+                Console.WriteLine($"missing prerequisite: {Path.Combine(dist86, f)} (build the DLLs first)");
+                return 2;
+            }
+
         string stage = Path.Combine(BaseDir(), "x86");
         Directory.CreateDirectory(stage);
-        foreach (string f in new[] { "version.dll", "winmm.dll", "Discrete-Mono.dll" })
+        foreach (string f in ours)
             File.Copy(Path.Combine(dist86, f), Path.Combine(stage, f), true);
         Console.WriteLine($"harness exe dir : {BaseDir()}");
         Console.WriteLine($"source (x86)    : {stage}");
@@ -57,7 +70,7 @@ static class Program
         string fakeExeSrc = Path.Combine(dist86, "inject-x86.exe");   // real 32-bit PE
         string sysVersion = @"C:\Windows\SysWOW64\version.dll";       // 'third-party' stand-in
         string sysWinmm = @"C:\Windows\SysWOW64\winmm.dll";
-        foreach (string f in new[] { fakeExeSrc, sysVersion, sysWinmm })
+        foreach (string f in new[] { sysVersion, sysWinmm })
             if (!File.Exists(f)) { Console.WriteLine($"missing prerequisite: {f}"); return 2; }
 
         var inst = new WindowsProxyInstaller();

@@ -65,7 +65,10 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # --- pipe plumbing (matches Test-WhatIsAt.ps1 convention) -------------------
-$client = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'DiscreteBfx', 'InOut')
+# The plain name can lead to another game, so it serves only when no game has its own pipe.
+$names = @(if ($env:DISCRETE_PID) { "DiscreteBfx_$env:DISCRETE_PID" } else { Get-ChildItem '\\.\pipe\' | Where-Object Name -like 'DiscreteBfx_*' | ForEach-Object Name })
+if ($names.Count -gt 1) { throw "Several games answer ($($names -join ', ')). Set `$env:DISCRETE_PID to the process id to test." }
+$client = New-Object System.IO.Pipes.NamedPipeClientStream('.', $(if ($names) { $names[0] } else { 'DiscreteBfx' }), 'InOut')
 try { $client.Connect($TimeoutMs) }
 catch { throw 'Pipe connect failed. Inject DLL first (Pick & inject / unity_dump.lua / Test-Handshake.ps1).' }
 

@@ -73,6 +73,7 @@ set(DLL_SHARED_SOURCES
     # MinHook, backend-agnostic → compiles into both DLL flavors.
     src/shared/ForegroundHook.cpp
     src/shared/ForegroundHook.h
+    src/shared/LateImages.h
     src/shared/Logger.cpp
     src/shared/Logger.h
     src/shared/MagicStrings.h
@@ -105,6 +106,7 @@ set(DLL_SHARED_SOURCES
     src/shared/GroupMatch.h
     src/shared/GroupScanSession.cpp
     src/shared/GroupScanSession.h
+    src/shared/GroupCandidates.h
     # Phase 29 — snapshot & diff session container. Holds the per-class
     # plan + cached instance address map between snapshotBegin / Chunk /
     # End RPCs so chunk emit can stream without re-running the wide heap

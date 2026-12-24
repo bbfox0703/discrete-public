@@ -17,10 +17,9 @@
 --   mono_registerSymbol(name, ns, cls, method)
 --     First match by method name. Fine when there's no overload.
 --   mono_registerSymbolEx(name, ns, cls, method, paramTypes)
---     Exact count + ordered substring match per parameter type
---     (string.find with literal=true). Pass the full
---     `System.Int32` / `UnityEngine.Vector3` form to avoid the
---     `Int32` matches `UInt32` substring trap.
+--     Exact count + ordered match per parameter type. `System.Int32`,
+--     `Int32` and `int` are the same type; `UInt32` and `Int32[]` are
+--     others. More than one matching overload is refused.
 --   mono_registerSymbolBySignatureMatch(name, ns, cls, method,
 --                                       sigContains, sigExcludes)
 --     Substring match against mono_method_getSignature's rendered
@@ -186,69 +185,13 @@ end
 
 -- ----------------------------------------------------------------
 -- mono_registerSymbolEx — exact-count, ordered param-type match.
--- Each paramTypes[i] is substring-matched against the i-th param's
--- typename via string.find(plain=true). Pass full names like
--- "System.Int32" / "UnityEngine.Vector3" — the substring matcher
--- will otherwise let "Int32" match "UInt32" and friends.
+-- CE's mono_method_get_parameters gives names and type handles but no
+-- type names, so an overload can only be told apart by its rendered
+-- signature. discrete_mono_registerSymbolEx knows how to read one.
 -- ----------------------------------------------------------------
 if _mayDefine('mono_registerSymbolEx') then
   _G.mono_registerSymbolEx = function(symbolname, namespace, classname, methodname, paramTypes)
-    if not _G.mono_ensureAttached() then return false end
-
-    local cls = mono_findClass(namespace, classname)
-    if not cls then
-      eprint(string.format("mono_registerSymbolEx: ERROR class not found - %s.%s",
-                          namespace, classname))
-      return false
-    end
-
-    local methods = mono_class_enumMethods(cls)
-    if not methods then
-      eprint(string.format("mono_registerSymbolEx: ERROR no methods in %s.%s",
-                          namespace, classname))
-      return false
-    end
-
-    for _, m in ipairs(methods) do
-      if m.name == methodname then
-        -- mono_method_get_parameters can throw (generic / uncompiled methods)
-        -- and an entry's `.typename` can be nil on some CE/Mono builds — both
-        -- previously crashed string.find with "bad argument #1 (got nil)".
-        local ok, p = pcall(mono_method_get_parameters, m.method)
-        local matched = ok and type(p) == "table" and type(p.parameters) == "table"
-
-        if matched then
-          if #p.parameters ~= #paramTypes then
-            matched = false
-          else
-            for i = 1, #paramTypes do
-              local tn = p.parameters[i] and p.parameters[i].typename
-              if type(tn) ~= "string" or type(paramTypes[i]) ~= "string"
-                  or not string.find(tn, paramTypes[i], 1, true) then
-                matched = false
-                break
-              end
-            end
-          end
-        end
-
-        if matched then
-          local addr = mono_compile_method(m.method)
-          if addr == 0 then
-            eprint(string.format("mono_registerSymbolEx: ERROR matched but failed to compile - %s.%s.%s",
-                                namespace, classname, methodname))
-            return false
-          end
-          registerSymbol(symbolname, addr, true)
-          print(string.format("mono_registerSymbolEx: registered %s = %X", symbolname, addr))
-          return true
-        end
-      end
-    end
-
-    eprint(string.format("mono_registerSymbolEx: ERROR no matching overload - %s.%s.%s",
-                        namespace, classname, methodname))
-    return false
+    return _G.discrete_mono_registerSymbolEx(symbolname, namespace, classname, methodname, paramTypes)
   end
 end
 

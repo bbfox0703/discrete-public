@@ -494,4 +494,23 @@ public class SpcQueryViewModelTests : IDisposable
         await snap.OnGameDbContextAsync("b1", "GameA.exe", Ct);
         Assert.Equal(new[] { true, false, true, false }, Ticks());
     }
+
+    [Fact]
+    public void RunGroup_FollowsThePool_AfterGroupModeWasPicked()
+    {
+        var (snap, spc) = BuildVms();
+        spc.IsGroupMode = true;
+        Assert.False(spc.RunGroupCommand.CanExecute(null));
+        int told = 0;
+        spc.RunGroupCommand.CanExecuteChanged += (_, _) => told++;
+
+        snap.Snapshots.Add(MakeEnv("b1", "s1", "A", "2026-05-29T10:00:00Z"));
+        Assert.True(told > 0, "the button was not told that a snapshot arrived");
+        Assert.True(spc.RunGroupCommand.CanExecute(null));
+
+        told = 0;
+        snap.Snapshots.Clear();
+        Assert.True(told > 0, "the button was not told that the snapshots are gone");
+        Assert.False(spc.RunGroupCommand.CanExecute(null));
+    }
 }

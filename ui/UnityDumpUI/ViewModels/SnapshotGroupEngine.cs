@@ -57,13 +57,48 @@ public sealed class SnapshotGroupQuery
     /// <summary>Optional case-insensitive substring filter on ClassFqn.</summary>
     public string? ClassFilter { get; init; }
 
-    /// <summary>Max group candidates returned.</summary>
+    /// <summary>Max candidates listed of each kind, see <see cref="GroupScanMatches"/>.</summary>
     public int MaxResults { get; init; } = 500;
+}
+
+/// <summary>What a group search over snapshots found: the candidates to list, and how many
+/// objects matched in all. Game types and engine / framework types have a cap each, so that
+/// engine matches cannot take the places of game ones and the "ignore system" view can be
+/// switched without a new run.</summary>
+public sealed class GroupScanMatches : List<GroupCandidate>
+{
+    private readonly int _capPerKind;
+
+    internal GroupScanMatches(int capPerKind) => _capPerKind = capPerKind;
+
+    public int GameMatches   { get; private set; }
+    public int SystemMatches { get; private set; }
+    public int TotalMatches  => GameMatches + SystemMatches;
+
+    /// <summary>Count the match that <paramref name="field"/> belongs to. False when the list
+    /// already holds its share of that kind.</summary>
+    internal bool Admit(SnapshotFieldValue field)
+        => ValueSearchViewModel.IsSystemType(field.Assembly, field.Namespace, field.ClassName)
+            ? ++SystemMatches <= _capPerKind
+            : ++GameMatches   <= _capPerKind;
+
+    /// <summary>Status fragment that names what is left out; empty when every match is listed.</summary>
+    public string TruncationNote
+    {
+        get
+        {
+            var cut = new List<string>(2);
+            if (GameMatches   > _capPerKind) cut.Add($"{_capPerKind} of {GameMatches} game matches");
+            if (SystemMatches > _capPerKind) cut.Add($"{_capPerKind} of {SystemMatches} system matches");
+            return cut.Count == 0 ? string.Empty
+                : $" ⚠ Not all matches are listed: {string.Join(" and ", cut)}. Use more specific values to narrow.";
+        }
+    }
 }
 
 public static class SnapshotGroupEngine
 {
-    public static List<GroupCandidate> Run(SnapshotGroupQuery query)
+    public static GroupScanMatches Run(SnapshotGroupQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
         if (query.Snapshots.Count == 0)
@@ -126,17 +161,17 @@ public static class SnapshotGroupEngine
             list.Add((fv, leaf));
         }
 
-        var results = new List<GroupCandidate>();
+        var results = new GroupScanMatches(query.MaxResults);
         foreach (var kv in byObject)
         {
-            if (results.Count >= query.MaxResults) break;
             var fields = kv.Value;
             var leaves = fields.Select(f => f.leaf).ToList();
             if (!GroupMatch.Run(leaves, slots, out var perSlot)) continue;
             var asg = GroupMatch.Assignment(perSlot, leaves.Count);
             if (asg is null) continue;
 
-            results.Add(BuildCandidate(fields, perSlot, asg, query.Snapshots.Count));
+            if (results.Admit(fields[0].fv))
+                results.Add(BuildCandidate(fields, perSlot, asg, query.Snapshots.Count));
         }
 
         // Deterministic order: by class then instance.

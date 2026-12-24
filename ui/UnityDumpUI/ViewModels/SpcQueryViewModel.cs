@@ -45,14 +45,15 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 
         // Re-publish the snapshot pool so the SPC tab tracks adds/removes
         // from the Snapshot tab without separate plumbing. Two side-effects
-        // on every change: re-sync SelectionRows + re-evaluate Run button's
-        // CanExecute (default RelayCommand source-gen only checks on its
-        // own property changes — we have to call NotifyCanExecuteChanged
-        // when external state crosses the canRun gate).
+        // on every change: re-sync SelectionRows + re-evaluate the CanExecute
+        // of each command gated on the pool (default RelayCommand source-gen
+        // only checks on its own property changes — we have to call
+        // NotifyCanExecuteChanged when external state crosses the gate).
         _snapshot.Snapshots.CollectionChanged += (_, _) =>
         {
             SyncSelectionRows();
             RunCommand.NotifyCanExecuteChanged();
+            RunGroupCommand.NotifyCanExecuteChanged();
         };
         SyncSelectionRows();
         RunCommand.NotifyCanExecuteChanged();

@@ -100,6 +100,11 @@ CompileOutcome CompileMethod_Attached(MonoClass* klass, MonoMethod* method) {
         out.reason = "no method, or mono_compile_method is not exported";
         return out;
     }
+    // A fault may have left the loader lock held: the next compile would wait for it for ever.
+    if (RuntimeHealth::HasFaulted()) {
+        out.reason = RuntimeHealth::FormatReason();
+        return out;
+    }
     if (r.method_get_flags != nullptr && (SehMethodFlags(r.method_get_flags, method) & kMethodAbstract) != 0u) {
         out.reason = "abstract or interface method: it has no code of its own";
         return out;

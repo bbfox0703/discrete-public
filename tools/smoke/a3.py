@@ -25,10 +25,10 @@ import sys
 import time
 sys.path.insert(0, _HERE)
 import dh
-from b1_proxy_exports import PE, read
+from b1_proxy_exports import PE, dist, need, read
 
 GAME = sys.argv[1] if len(sys.argv) > 1 else 'CoreKeeper'
-DLL = sys.argv[2] if len(sys.argv) > 2 else r'D:\Github\discrete\dist\Discrete-Mono.dll'
+DLL = need(sys.argv[2] if len(sys.argv) > 2 else dist('Discrete-Mono.dll'))
 pid, pname = dh.find_pid(GAME)
 rep = dh.Report('A-3 keep-foreground across Shutdown/Init on %s (pid %s)' % (pname, pid))
 

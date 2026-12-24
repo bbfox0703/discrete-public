@@ -14,7 +14,8 @@ ADDITIVE DRIFT: a commit adds a caller / field / pipe key / enum value, and the 
 file, written months earlier -- is never opened. No gate can know what a
 comment should say; what a tool can do is put that comment in front of the author at the moment it goes stale.
 
-Not a gate (exit 0 whatever it finds). It collects the distinctive identifiers on the diff's changed CODE lines (a new
+Not a gate (exit 0 whatever it finds; exit 2 when git cannot give the diff).
+It collects the distinctive identifiers on the diff's changed CODE lines (a new
 call site counts: that is exactly the change that makes a caller list stale) plus each hunk's enclosing function,
 then lists every comment BLOCK outside the diff that names one -- in its text, or on the declaration directly below
 it, because a doc comment rarely repeats the name it documents (the caller list over FindInstancesByClass in Aura.h
@@ -25,6 +26,8 @@ than --max-hits blocks are reported as broad and not listed: at that spread the 
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import re
 import subprocess
@@ -129,7 +132,11 @@ def git_diff(args: list[str]) -> str:
         cmd = base + [args[args.index("--range") + 1]]
     else:
         cmd = base + ["HEAD"]
-    return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:                                      # an empty diff here would read as "nothing to check"
+        print(f"comment_impact: git failed, nothing was compared: {r.stderr.strip()}", file=sys.stderr)
+        raise SystemExit(2)
+    return r.stdout
 
 
 def blocks_of(path, lines):
@@ -267,6 +274,12 @@ def selftest() -> int:
     if not risky(" the callers are FindA, FindB, FindC today"): bad.append("an identifier comma list not starred")
     if not risky(" used by Wirbel, Edel, and Solitar"): bad.append("a module-name comma list not starred")
     if risky(" reads the value, then writes it back, and logs"): bad.append("a lowercase verb list starred")
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            git_diff(["--rev", "no-such-ref"])
+        bad.append("an unknown revision gave a diff")
+    except SystemExit as e:
+        if e.code != 2: bad.append(f"an unknown revision exits {e.code}, want 2")
     for b in bad:
         print("SELFTEST FAIL:", b)
     return 1 if bad else 0

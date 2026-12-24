@@ -2394,7 +2394,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// Inspector shows but the snapshot didn't see) is obvious.</summary>
     [ObservableProperty] private string _debugLookupClass = string.Empty;
 
-    /// <summary>Result of the last <see cref="DebugLookupInstance"/>.
+    /// <summary>Result of the last <see cref="DebugLookupInstanceAsync"/>.
     /// Multi-line text bound to a read-only TextBox so the user can
     /// copy / inspect freely. Empty until first lookup runs.</summary>
     [ObservableProperty] private string _debugLookupOutput = string.Empty;
@@ -2406,7 +2406,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// values, or captured with identical values (= unchanged, default-
     /// filtered out).</summary>
     [RelayCommand]
-    public void DebugLookupInstance()
+    public async Task DebugLookupInstanceAsync()
     {
         var sb = new System.Text.StringBuilder();
         string normalised = NormaliseAddressForLookup(DebugLookupAddress);
@@ -2416,13 +2416,17 @@ public sealed partial class SnapshotViewModel : ObservableObject
             return;
         }
 
+        SnapshotEnvelope? a = SelectedSnapshotA, b = SelectedSnapshotB;
+        using SnapshotLease lease = LeaseEnvelopes(new[] { a, b }.OfType<SnapshotEnvelope>());
+        if (!await LoadForLookupAsync(lease, withIndex: true).ConfigureAwait(true)) return;
+
         sb.Append("Lookup '").Append(normalised).AppendLine("' across selected snapshots.");
-        sb.Append("A = ").Append(SelectedSnapshotA?.ShortLabel ?? "(not set)").AppendLine();
-        sb.Append("B = ").Append(SelectedSnapshotB?.ShortLabel ?? "(not set)").AppendLine();
+        sb.Append("A = ").Append(a?.ShortLabel ?? "(not set)").AppendLine();
+        sb.Append("B = ").Append(b?.ShortLabel ?? "(not set)").AppendLine();
         sb.AppendLine();
 
-        var aRows = CollectMatchingRows(SelectedSnapshotA, normalised);
-        var bRows = CollectMatchingRows(SelectedSnapshotB, normalised);
+        var aRows = CollectMatchingRows(a, normalised);
+        var bRows = CollectMatchingRows(b, normalised);
 
         DumpSnapshotSection(sb, "Snapshot A", aRows);
         sb.AppendLine();
@@ -2496,7 +2500,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// missing address compared to the live game stands out
     /// instantly.</summary>
     [RelayCommand]
-    public void DebugLookupClassInstances()
+    public async Task DebugLookupClassInstancesAsync()
     {
         var sb = new System.Text.StringBuilder();
         string pattern = (DebugLookupClass ?? string.Empty).Trim();
@@ -2505,16 +2509,39 @@ public sealed partial class SnapshotViewModel : ObservableObject
             DebugLookupOutput = "Enter a class-name substring (e.g. \"Mortal.Core.GameStat\" or \"GameStat\").";
             return;
         }
+        SnapshotEnvelope? a = SelectedSnapshotA, b = SelectedSnapshotB;
+        using SnapshotLease lease = LeaseEnvelopes(new[] { a, b }.OfType<SnapshotEnvelope>());
+        if (!await LoadForLookupAsync(lease, withIndex: false).ConfigureAwait(true)) return;
+
         sb.Append("Class lookup '").Append(pattern).AppendLine("' across selected snapshots.");
-        sb.Append("A = ").Append(SelectedSnapshotA?.ShortLabel ?? "(not set)").AppendLine();
-        sb.Append("B = ").Append(SelectedSnapshotB?.ShortLabel ?? "(not set)").AppendLine();
+        sb.Append("A = ").Append(a?.ShortLabel ?? "(not set)").AppendLine();
+        sb.Append("B = ").Append(b?.ShortLabel ?? "(not set)").AppendLine();
         sb.AppendLine();
 
-        DumpClassSection(sb, "Snapshot A", SelectedSnapshotA, pattern);
+        DumpClassSection(sb, "Snapshot A", a, pattern);
         sb.AppendLine();
-        DumpClassSection(sb, "Snapshot B", SelectedSnapshotB, pattern);
+        DumpClassSection(sb, "Snapshot B", b, pattern);
 
         DebugLookupOutput = sb.ToString();
+    }
+
+    /// <summary>Load what a lookup reads: a snapshot that is not in memory looks like one that
+    /// did not capture the object. The A/B pair stays loaded, as it does after a Diff. False
+    /// when it could not be loaded; the output then says why.</summary>
+    private async Task<bool> LoadForLookupAsync(SnapshotLease lease, bool withIndex)
+    {
+        DebugLookupOutput = "Loading snapshot data…";
+        try
+        {
+            await lease.HydrateAsync(withIndex, keep: true).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            DebugLookupOutput = $"Failed to load snapshot data: {ex.Message}";
+            return false;
+        }
+        EvictUnusedEnvelopes();
+        return true;
     }
 
     private static void DumpClassSection(System.Text.StringBuilder sb, string label,
@@ -2630,9 +2657,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         SnapshotEnvelope? env, string normalisedAddress)
     {
         var hits = new List<(string, SnapshotFieldValue)>();
-        if (env is null || !env.ClassesLoaded) return hits;
-        // Build the index on demand (the debug lookup runs after
-        // the user has selected/diffed A/B, so Classes are loaded).
+        if (env is null) return hits;
         foreach (var kvp in env.EnsureFieldIndex())
         {
             // Key shape: "{asm}|{fqn}|{instAddrOrStatic}|{offset}|{fieldName}".

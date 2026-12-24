@@ -1073,7 +1073,11 @@ function Copy-CompanionArtifacts {
     $readmeMd     = Join-Path $scriptsDir 'README.md'
     $readmeHtml   = Join-Path $DIST_DIR   'README.html'
     $converter    = Join-Path $RepoRoot   'tools\Convert-ReadmeToHtml.ps1'
+    # A page left by an earlier build must not pass for this build's.
+    Remove-Item $readmeHtml -Force -ErrorAction SilentlyContinue
+    $script:ReadmeHtmlOk = $false
     if ((Test-Path $readmeMd) -and (Test-Path $converter)) {
+        $why  = 'pwsh (PowerShell 7) not on PATH'
         $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
         if ($pwsh) {
             try {
@@ -1081,12 +1085,15 @@ function Copy-CompanionArtifacts {
                     -File $converter `
                     -InputPath $readmeMd `
                     -OutputPath $readmeHtml
+                # A native process that fails does not throw.
+                $script:ReadmeHtmlOk = ($LASTEXITCODE -eq 0) -and (Test-Path $readmeHtml)
+                $why = "README → HTML conversion failed (exit code $LASTEXITCODE)"
             } catch {
-                Write-Info "README → HTML conversion failed: $_"
-                Copy-Item $readmeMd -Destination (Join-Path $DIST_DIR 'README.md') -Force
+                $why = "README → HTML conversion failed: $_"
             }
-        } else {
-            Write-Info 'pwsh (PowerShell 7) not on PATH — shipping raw README.md instead of HTML'
+        }
+        if (-not $script:ReadmeHtmlOk) {
+            Write-Host "   [WARN] $why — shipping raw README.md instead of HTML" -ForegroundColor Yellow
             Copy-Item $readmeMd -Destination (Join-Path $DIST_DIR 'README.md') -Force
         }
     }
@@ -1132,6 +1139,11 @@ switch ($Target) {
 if ($Target -in $buildTargets -and -not $script:StampBuildNumber) { $exitCode = 1 }
 
 Copy-CompanionArtifacts
+if ($Mode -eq 'Publish' -and -not $script:ReadmeHtmlOk) {
+    # The release notes send users to README.html.
+    Write-Fail 'dist\README.html was not produced'
+    $exitCode = 1
+}
 
 # ---------------------------------------------------------------------------
 # Summary

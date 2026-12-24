@@ -88,7 +88,8 @@ public sealed partial class FieldWriteViewModel : ObservableObject
 
     // ---------- Bound editor state --------------------------------------
 
-    [ObservableProperty] private decimal _numericValue;
+    /// <summary>Null while the box is empty, which is no number to write.</summary>
+    [ObservableProperty] private decimal? _numericValue;
     [ObservableProperty] private string  _floatText = string.Empty;
     [ObservableProperty] private string  _boolText = "false";
     [ObservableProperty] private string  _addressText = "0x0000000000000000";
@@ -193,27 +194,28 @@ public sealed partial class FieldWriteViewModel : ObservableObject
             {
                 // NumericUpDown gives us a decimal already clamped to [Min, Max].
                 // For unsigned we route through ulong; for signed through long.
+                if (NumericValue is not { } number)
+                {
+                    error = "enter a number";
+                    return default;
+                }
                 if (TypeInfo.IsUnsigned)
                 {
-                    if (NumericValue < 0m)
+                    if (number < 0m)
                     {
                         error = "value cannot be negative for unsigned type";
                         return default;
                     }
-                    ulong u = (ulong)NumericValue;
+                    ulong u = (ulong)number;
                     return SetFieldValueFactory.UInt(u);
                 }
-                long v = (long)NumericValue;
+                long v = (long)number;
                 return SetFieldValueFactory.Int(v);
             }
             case FieldWriteEditorKind.Float:
             {
-                if (!double.TryParse(FloatText, NumberStyles.Float, CultureInfo.InvariantCulture, out double d))
-                {
-                    error = $"'{FloatText}' is not a valid number";
-                    return default;
-                }
-                return SetFieldValueFactory.Float(d);
+                SetFieldValueParser.TryParse(TypeInfo, FloatText, out System.Text.Json.JsonElement f, out error);
+                return f;
             }
             case FieldWriteEditorKind.Address:
             {

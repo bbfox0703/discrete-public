@@ -1015,8 +1015,13 @@ public static partial class CeXmlExporter
                      || !UnityTypeMap.Resolve(keyType, options.PointerSize).IsPointer)
                 EmitTypedValue(sb, inner, rs, "key", keyType, keyRel, 0, options);
             else
-                EmitLeaf(sb, inner, rs, "key", vartype: PointerVartype(options), showAsHex: true,
-                         address: keyRel, offsets: null);
+            {
+                int room = (pair.Offset > keyOff ? pair.Offset : dict.DictStride) - keyOff;
+                bool pointer = await IsReferenceKeyAsync(keyType, room, assemblyName, options, live, ct)
+                    .ConfigureAwait(false);
+                EmitLeaf(sb, inner, rs, "key", vartype: pointer ? PointerVartype(options) : "Array of byte",
+                         showAsHex: true, address: keyRel, offsets: null, byteLength: pointer ? null : room);
+            }
         }
         await EmitWalkedFieldLiveAsync(sb, inner, rs, pair, assemblyName, options, live, visited,
                                        currentDepth + 2, ct, addrOverride: RelAddr(pair.Offset),
@@ -1024,6 +1029,28 @@ public static partial class CeXmlExporter
                                        name: "value")
             .ConfigureAwait(false);
         CloseGroup(sb, indent);
+    }
+
+    /// <summary>Whether a dictionary key whose type is not a scalar is an object pointer, given the
+    /// <paramref name="room"/> in bytes up to what follows it in the Entry. For a class that cannot
+    /// be resolved the room decides: after a pointer the next field starts within 8 bytes, whatever
+    /// its alignment.</summary>
+    private static async Task<bool> IsReferenceKeyAsync(
+        string keyType, int room, string? assemblyName, ExportOptions options,
+        ILiveExportSource live, CancellationToken ct)
+    {
+        int ptr = options.PointerSize == 4 ? 4 : 8;
+        if (room < ptr) return false;
+        TemplateExportHelpers.ClassResolver resolve =
+            (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
+        TemplateExportHelpers.TypeClass tc = await TemplateExportHelpers.ClassifyAsync(
+            keyType, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
+        return tc.Category switch
+        {
+            TemplateExportHelpers.TypeCategory.Reference  => true,
+            TemplateExportHelpers.TypeCategory.Unresolved => room <= 8,
+            _ => false,
+        };
     }
 
     /// <summary>

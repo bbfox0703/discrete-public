@@ -791,6 +791,12 @@ CallMethodResult CallMethod(MonoClass* klass,
     result.humanSuffix     = m.humanSuffix;
     result.ret.typeName    = m.returnType;
 
+    // Resolving compiles the method, and that may have faulted the runtime. A null address
+    // alone is no reason to stop: the runtime can invoke a method whose code it did not name.
+    if (RuntimeHealth::HasFaulted()) {
+        result.error = RuntimeHealth::FormatReason();
+        return finish();
+    }
     if (m.isAbstract) {
         result.error = "method_is_abstract";
         return finish();

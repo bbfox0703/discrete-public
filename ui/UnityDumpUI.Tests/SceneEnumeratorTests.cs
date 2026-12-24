@@ -1,9 +1,8 @@
 // SceneEnumeratorTests.cs — fake-pipe smoke for SceneEnumerator.
 //
-// Multi-RPC paths (EnumerateGameObjectAddressesAsync, GetChildrenAsync)
-// involve fanout to several pipe RPCs in sequence and need a live
-// game rather than a fake pipe (too much harness
-// for too little signal). This file pins the wire shape of the single-
+// How the multi-RPC paths (EnumerateGameObjectAddressesAsync, GetChildrenAsync)
+// behave in a real scene needs a live game: a fake pipe answers what it is
+// told to. This file pins the wire shape of the single-
 // RPC entry points + the "every Unity icall sets main_thread=true"
 // invariant — the critical correctness contract.
 
@@ -305,6 +304,29 @@ public class SceneEnumeratorTests
         Assert.Equal("UnityEngine.CoreModule", TeleportFakePipe.Params(sent[1]).GetProperty("assembly").GetString());
         Assert.Contains("0x0000000000002222", sent[1]);
         Assert.DoesNotContain("0x0000000000001111", sent[1]);
+    }
+
+    [Fact]
+    public async Task Enumerate_TotalInScene_IsTheArrayLength_NotTheCappedCount()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        static string Returns(string address) => $$"""
+            { "ok": true, "returnType": "System.Object", "returnValue": "{{address}}",
+              "elapsedMs": 1, "method": { "address": "0x0", "signature": "()", "humanSuffix": "" } }
+            """;
+        const string array = """
+            { "address": "0x0000000000002222", "length": 15000, "limit": 2, "count": 2, "is_pointer": true,
+              "elements": [ { "index": 0, "ptr": "0x0000000000003000" }, { "index": 1, "ptr": "0x0000000000003100" } ] }
+            """;
+        await using TeleportFakePipe game = await TeleportFakePipe.StartAsync(
+            new[] { Returns("0x0000000000001111"), Returns("0x0000000000002222"), array }, ct);
+        using var logger = new FileLogger(Path.Combine(Path.GetTempPath(), $"DiscreteUITestLogs_{Guid.NewGuid():N}"));
+
+        EnumerateResult r = await new SceneEnumerator(game.Adapter, logger).EnumerateGameObjectAddressesAsync(2, ct);
+
+        Assert.True(r.Ok, r.Error);
+        Assert.Equal(2, r.Addresses.Count);
+        Assert.Equal(15000, r.TotalInScene);
     }
 
     [Fact]

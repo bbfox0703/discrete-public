@@ -125,7 +125,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     public ObservableCollection<ValueSearchRow> FilteredResults { get; } = new();
 
     /// <summary>When true, hide hits in engine / framework assemblies
-    /// (Unity*, System*, Cinemachine*, …) so the grid shows game-code hits
+    /// (UnityEngine, System, Cinemachine, …) so the grid shows game-code hits
     /// only. Defaults on — a value like 65 otherwise matches thousands of
     /// engine objects (see the Cinemachine.* noise). Toggling re-filters the
     /// existing results in place.</summary>
@@ -138,28 +138,39 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     [ObservableProperty] private string _resultFilter = string.Empty;
     partial void OnResultFilterChanged(string value) => RefreshResultView();
 
-    // Engine / framework assembly + namespace prefixes hidden when
-    // IgnoreSystemAssemblies is on. Matched against the row's Assembly,
-    // Namespace AND ClassDisplay (so namespaced engine types like
-    // "Cinemachine.CinemachineBrain" are caught even when the Assembly field
-    // is blank). Game code (Assembly-CSharp, bare-namespace types like
-    // CharacterData) is left visible.
+    // Engine / framework assemblies and namespaces hidden when
+    // IgnoreSystemAssemblies is on. An entry matches as a whole word, so a name
+    // that continues it without a separator (UnityEngine after Unity) needs an
+    // entry of its own.
     private static readonly string[] SystemPrefixes =
     {
-        "Unity", "System", "Mono", "Microsoft", "mscorlib", "netstandard",
+        "Unity", "UnityEngine", "UnityEngineInternal", "UnityEditor", "UnityEditorInternal",
+        "UnityScript", "UnityStandardAssets",
+        "System", "Mono", "Microsoft", "mscorlib", "netstandard",
         "Cinemachine", "Newtonsoft", "TMPro", "DG.Tweening", "Spine",
     };
 
+    /// <summary>True when an assembly name or a dotted type name starts with an engine /
+    /// framework entry. The entry has to end there: a game's own "Systems.Inventory" or
+    /// "MonoPlayer" is not a system name.</summary>
     public static bool IsSystemName(string? name)
     {
         if (string.IsNullOrEmpty(name)) return false;
         foreach (string p in SystemPrefixes)
-            if (name.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return true;
+            if (name.StartsWith(p, StringComparison.OrdinalIgnoreCase)
+                && (name.Length == p.Length || !char.IsLetterOrDigit(name[p.Length]))) return true;
         return false;
     }
 
+    /// <summary>True for a type of the engine or a framework. The class name counts when there
+    /// is no assembly to go by, because it can then carry the namespace; next to a known
+    /// assembly it is the game's own choice of word.</summary>
+    internal static bool IsSystemType(string? assembly, string? ns, string? className)
+        => IsSystemName(assembly) || IsSystemName(ns)
+        || (string.IsNullOrWhiteSpace(assembly) && IsSystemName(className));
+
     public static bool IsSystemRow(ValueSearchRow r)
-        => IsSystemName(r.Assembly) || IsSystemName(r.Namespace) || IsSystemName(r.ClassDisplay);
+        => IsSystemType(r.Assembly, r.Namespace, r.Class);
 
     /// <summary>Rebuild <see cref="FilteredResults"/> from <see cref="Results"/>
     /// applying the assembly toggle + substring filter. Cheap O(n) rebuild —
@@ -218,6 +229,11 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     [ObservableProperty] private string _toleranceText = "0.5";
     [ObservableProperty] private int    _limit          = 10000;
 
+    /// <summary>The most rows the DLL sends in one scan reply.</summary>
+    internal const int MaxDisplayRows = 50000;
+
+    private int DisplayLimit => Math.Clamp(Limit, 1, MaxDisplayRows);
+
     /// <summary>Max managed candidates the DLL RETAINS for refine — decoupled
     /// from the display <see cref="Limit"/> (only Limit rows cross the pipe).
     /// High so a COMMON value's specific instance survives the first scan and
@@ -261,6 +277,17 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// <c>internal static</c> + pure so it can be unit-tested directly.</summary>
     internal static string RetainNote(int retained, int shown)
         => retained > shown ? $" — {retained:N0} retained for refine" : string.Empty;
+
+    /// <summary>Next-Scan status fragment: how many of the remaining candidates the grid holds
+    /// when some were left out (<paramref name="cut"/>), and how many of those the filters let
+    /// through.</summary>
+    internal static string RefineShownNote(int listed, int visible, long total, bool cut)
+    {
+        if (!cut)
+            return visible != listed ? $" (showing {visible} after filters)" : string.Empty;
+        string filtered = visible != listed ? $", {visible} left after filters" : string.Empty;
+        return $" (showing {listed} of {total}{filtered}; raise Limit or refine again to see the rest)";
+    }
 
     /// <summary>The Tol box as a number; null when it is not one, which leaves the DLL's default.</summary>
     private double? Tolerance
@@ -344,6 +371,41 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         }
     }
 
+    /// <summary>Forgets the results and the sessions of the game that was left. The game
+    /// ends the sessions of a client that disconnects, so nothing is sent. The inputs
+    /// stay. A scan that is still running ends without writing to the tab.</summary>
+    public void ResetForNewConnection()
+    {
+        _cts?.Cancel();
+        _cts = null;
+        StopElapsedTimer();
+        SessionId = null;
+        _multiSessions.Clear();
+        NotifyMultiSessionChanged();
+        Results.Clear();
+        FilteredResults.Clear();
+        SelectedRow = null;
+        GroupSessionId = null;
+        _groupAll.Clear();
+        GroupResults.Clear();
+        SelectedGroupRow = null;
+        StatusMessage = ReadyStatus;
+        ErrorMessage  = null;
+    }
+
+    /// <summary>Whether <see cref="ResetForNewConnection"/> ran since the scan that owns
+    /// <paramref name="cts"/> began. A cancel by the user leaves the source in place: such a
+    /// scan keeps what it has.</summary>
+    private bool WasReset(CancellationTokenSource cts) => !ReferenceEquals(_cts, cts);
+
+    /// <summary>To be called after every await of a scan, before it touches the tab.</summary>
+    private void ThrowIfReset(CancellationTokenSource cts)
+    {
+        if (WasReset(cts)) throw new OperationCanceledException();
+    }
+
+    private const string ReadyStatus = "Pick a dataType, type a value, press First Scan.";
+
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(FirstScanCommand))]
     [NotifyCanExecuteChangedFor(nameof(NextScanCommand))]
@@ -354,7 +416,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     [NotifyCanExecuteChangedFor(nameof(GroupEndSessionCommand))]
     private bool _isBusy;
 
-    [ObservableProperty] private string _statusMessage = "Pick a dataType, type a value, press First Scan.";
+    [ObservableProperty] private string _statusMessage = ReadyStatus;
     [ObservableProperty] private string? _errorMessage;
 
     [ObservableProperty] private ValueSearchRow? _selectedRow;
@@ -369,8 +431,8 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     public async Task FirstScanAsync()
     {
         _cts?.Cancel();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
+        CancellationTokenSource cts = _cts = new();
+        CancellationToken ct = cts.Token;
 
         IsBusy = true; ErrorMessage = null;
         _bulkLease = _bulkGate?.TryEnter("Value search");
@@ -386,6 +448,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         var sw = Stopwatch.StartNew();
         try
         {
+            ThrowIfReset(cts);
             BeginValueScanResult result;
             if (IsStringMode)
             {
@@ -404,7 +467,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                 if (IsAggregateMode)
                 {
                     await RunAggregateFirstScanAsync(
-                        ValueText, NeedsValueTo ? ValueToText : null, tol, sw, ct).ConfigureAwait(true);
+                        ValueText, NeedsValueTo ? ValueToText : null, tol, sw, cts).ConfigureAwait(true);
                     return;
                 }
 
@@ -434,6 +497,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                     parallel: ParallelArg, ct: ct).ConfigureAwait(true);
                 _activeSessionDataType = SelectedDataType;
             }
+            ThrowIfReset(cts);
 
             if (string.Equals(result.Error, "cancelled", StringComparison.Ordinal))
             {
@@ -468,6 +532,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                 $"{Results.Count} shown{shownNote}{retainNote}; dropped {result.DroppedNonManaged} non-managed; " +
                 $"scanned {result.ScannedBytes / (1024 * 1024)} MB in {sw.ElapsedMilliseconds} ms{sessionNote}.{truncNote}";
         }
+        catch (Exception) when (WasReset(cts)) { /* the game was left; the tab is not this scan's any more */ }
         catch (OperationCanceledException) { StatusMessage = "Scan cancelled."; }
         catch (Exception ex)
         {
@@ -494,8 +559,9 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// already validated the value/range/tolerance args.
     /// </summary>
     private async Task RunAggregateFirstScanAsync(
-        string rawVal, string? rawValTo, double? tol, Stopwatch sw, CancellationToken ct)
+        string rawVal, string? rawValTo, double? tol, Stopwatch sw, CancellationTokenSource cts)
     {
+        CancellationToken ct = cts.Token;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var newSessions = new List<(string id, string type)>();
         long totalScannedBytes = 0;
@@ -551,6 +617,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                 firstError ??= $"{type}: {ex.Message}";
                 continue;
             }
+            ThrowIfReset(cts);
 
             if (string.Equals(r.Error, "cancelled", StringComparison.Ordinal)) { cancelled = true; break; }
             if (!string.IsNullOrEmpty(r.Error))
@@ -579,6 +646,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             perWidth.Add(r.Candidates);
         }
 
+        ThrowIfReset(cts);
         foreach (ValueScanCandidate c in ShareRows(perWidth, c => c.Address, Limit))
             Results.Add(new ValueSearchRow(c));
         bool truncated = seen.Count > Results.Count;
@@ -656,8 +724,8 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     {
         if (!HasSession) return;
         _cts?.Cancel();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
+        CancellationTokenSource cts = _cts = new();
+        CancellationToken ct = cts.Token;
 
         IsBusy = true; ErrorMessage = null;
         _bulkLease = _bulkGate?.TryEnter("Value search");
@@ -673,7 +741,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             {
                 string? rawV  = needsArg ? ValueText : null;
                 string? rawVt = (needsArg && SelectedRefineType == "range") ? ValueToText : null;
-                await NextScanMultiAsync(rawV, rawVt, sw, ct).ConfigureAwait(true);
+                await NextScanMultiAsync(rawV, rawVt, sw, cts).ConfigureAwait(true);
                 return;
             }
 
@@ -702,7 +770,8 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             }
 
             RefineValueScanResult result = await _backend.RefineValueScanAsync(
-                SessionId!, SelectedRefineType, valEl, valToEl, 500, Tolerance, ct).ConfigureAwait(true);
+                SessionId!, SelectedRefineType, valEl, valToEl, DisplayLimit, Tolerance, ct).ConfigureAwait(true);
+            ThrowIfReset(cts);
 
             if (IsSessionGone(result.Error))
             {
@@ -724,10 +793,11 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             RefreshResultView();
 
             sw.Stop();
-            string shownNote = FilteredResults.Count != Results.Count
-                ? $" (showing {FilteredResults.Count} after filters)" : string.Empty;
+            string shownNote = RefineShownNote(Results.Count, FilteredResults.Count,
+                result.TotalCandidates, cut: result.TotalCandidates > Results.Count);
             StatusMessage = $"refined '{SelectedRefineType}' — {result.TotalCandidates} remaining{shownNote}, removed {result.Removed} this round ({sw.ElapsedMilliseconds} ms).";
         }
+        catch (Exception) when (WasReset(cts)) { /* the game was left; the tab is not this scan's any more */ }
         catch (OperationCanceledException) { StatusMessage = "Next Scan cancelled."; }
         catch (Exception ex)
         {
@@ -744,25 +814,29 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
     /// <summary>
     /// Next Scan for aggregate mode: refine each retained per-width session with
-    /// the same comparator + value, merge the surviving unique addresses, and
+    /// the same comparator + value, merge the surviving unique addresses
+    /// (<see cref="Limit"/> rows, shared between the widths), and
     /// report aggregate remaining/removed counts. A width whose session no longer
     /// exists is dropped from the set (the shown rows stay when none is left);
     /// other errors keep the session and are surfaced. A cancel counts until the
     /// first width is refined; after that the rest follow, so every width and the
     /// rows stand at the same step. Caller owns the elapsed timer + IsBusy.
     /// </summary>
-    private async Task NextScanMultiAsync(string? rawVal, string? rawValTo, Stopwatch sw, CancellationToken ct)
+    private async Task NextScanMultiAsync(string? rawVal, string? rawValTo, Stopwatch sw, CancellationTokenSource cts)
     {
         var seen      = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var survivors = new List<(string id, string type)>();
         long totalRemaining = 0, totalRemoved = 0;
         int  widthsRefined  = 0;
         string? firstError  = null;
-        var merged = new List<ValueSearchRow>();
+        var  perWidth = new List<List<ValueScanCandidate>>();
+        int  limit    = DisplayLimit;
+        bool cut      = false;
 
         foreach ((string id, string type) in _multiSessions.ToArray())
         {
-            CancellationToken stepCt = widthsRefined == 0 ? ct : CancellationToken.None;
+            ThrowIfReset(cts);   // the next game may use the same session ids
+            CancellationToken stepCt = widthsRefined == 0 ? cts.Token : CancellationToken.None;
             stepCt.ThrowIfCancellationRequested();
 
             JsonElement? valEl = null, valToEl = null;
@@ -789,7 +863,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             RefineValueScanResult r;
             try
             {
-                r = await _backend.RefineValueScanAsync(id, SelectedRefineType, valEl, valToEl, 500, Tolerance, stepCt)
+                r = await _backend.RefineValueScanAsync(id, SelectedRefineType, valEl, valToEl, limit, Tolerance, stepCt)
                     .ConfigureAwait(true);
             }
             catch (OperationCanceledException) { throw; }
@@ -814,10 +888,12 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             totalRemaining += r.TotalCandidates;
             totalRemoved   += r.Removed;
             survivors.Add((id, type));
-            foreach (ValueScanCandidate c in r.Candidates)
-                if (seen.Add(c.Address)) merged.Add(new ValueSearchRow(c));
+            cut |= r.TotalCandidates > r.Candidates.Count;
+            foreach (ValueScanCandidate c in r.Candidates) seen.Add(c.Address);
+            perWidth.Add(r.Candidates);
         }
 
+        ThrowIfReset(cts);
         _multiSessions.Clear();
         _multiSessions.AddRange(survivors);
         NotifyMultiSessionChanged();
@@ -828,14 +904,15 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             return;
         }
         Results.Clear();
-        foreach (ValueSearchRow row in merged) Results.Add(row);
+        foreach (ValueScanCandidate c in ShareRows(perWidth, c => c.Address, limit))
+            Results.Add(new ValueSearchRow(c));
+        cut |= seen.Count > Results.Count;
         RefreshResultView();
         sw.Stop();
 
         if (firstError is not null)
             ErrorMessage = $"some widths errored (first: {firstError})";
-        string shownNote = FilteredResults.Count != Results.Count
-            ? $" (showing {FilteredResults.Count} after filters)" : string.Empty;
+        string shownNote = RefineShownNote(Results.Count, FilteredResults.Count, totalRemaining, cut);
         StatusMessage =
             $"refined '{SelectedRefineType}' across {widthsRefined} width(s) — "
             + $"{totalRemaining} remaining{shownNote}, removed {totalRemoved} this round "
@@ -869,11 +946,14 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
     private void OnElapsedTick(object? sender, EventArgs e)
     {
+        if (sender is DispatcherTimer { Tag: string verb }) ShowElapsed(verb);
+    }
+
+    /// <summary>What a tick of the clock does; nothing once the clock was stopped.</summary>
+    internal void ShowElapsed(string verb)
+    {
         if (_elapsedStopwatch is null) return;
-        if (sender is DispatcherTimer t && t.Tag is string verb)
-        {
-            StatusMessage = $"{verb}… {_elapsedStopwatch.Elapsed.TotalSeconds:F1} s";
-        }
+        StatusMessage = $"{verb}… {_elapsedStopwatch.Elapsed.TotalSeconds:F1} s";
     }
 
     [RelayCommand(CanExecute = nameof(CanEndSession))]

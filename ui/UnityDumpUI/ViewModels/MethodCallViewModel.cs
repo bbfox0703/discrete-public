@@ -772,10 +772,8 @@ public sealed partial class MethodCallParamRow : ObservableObject
 
     partial void OnNumericValueChanged(decimal? value)
     {
-        if (value.HasValue)
-        {
-            ValueText = value.Value.ToString(CultureInfo.InvariantCulture);
-        }
+        // An emptied box is no number: ValueText is what gets sent.
+        ValueText = value?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
     }
 
     /// <summary>

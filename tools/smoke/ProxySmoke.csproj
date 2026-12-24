@@ -13,6 +13,6 @@
     <RootNamespace>ProxySmoke</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="D:\Github\discrete\ui\UnityDumpUI\UnityDumpUI.csproj" />
+    <ProjectReference Include="..\..\ui\UnityDumpUI\UnityDumpUI.csproj" />
   </ItemGroup>
 </Project>

@@ -410,4 +410,20 @@ inline BackwardScanRange ComputeBackwardScanRange(
     return r;
 }
 
+/// Copy `[from, from + bytes)` to `dst`. A guarded read fails as a whole when any
+/// part of it is unreadable, so each read stays inside one page. What cannot be
+/// read leaves `dst` as it was.
+template <typename ReadBytesFn>
+void ReadRangeByPage(std::uintptr_t from, std::uint8_t* dst, std::size_t bytes,
+                     ReadBytesFn&& readBytes) {
+    constexpr std::size_t kPage = 4096u;
+    std::size_t off = 0u;
+    while (off < bytes) {
+        const std::size_t toPageEnd = kPage - static_cast<std::size_t>((from + off) & (kPage - 1u));
+        const std::size_t n = std::min(toPageEnd, bytes - off);
+        (void)readBytes(from + off, dst + off, n);
+        off += n;
+    }
+}
+
 }  // namespace Discrete::AddressBounds

@@ -85,9 +85,7 @@ public sealed partial class SpcQueryViewModel
     }
 
     private static bool IsSystemGroupRow(GroupCandidateRow r)
-        => ValueSearchViewModel.IsSystemName(r.Assembly)
-        || ValueSearchViewModel.IsSystemName(r.Namespace)
-        || ValueSearchViewModel.IsSystemName(r.ClassDisplay);
+        => ValueSearchViewModel.IsSystemType(r.Assembly, r.Namespace, r.Class);
 
     [RelayCommand(CanExecute = nameof(CanRunGroup))]
     private async Task RunGroupAsync()
@@ -142,12 +140,12 @@ public sealed partial class SpcQueryViewModel
             foreach (var c in cands) _groupAll.Add(new GroupCandidateRow(c));
             RefreshGroupView();
 
-            string filt = GroupResults.Count != _groupAll.Count
-                ? $" ({_groupAll.Count - GroupResults.Count} system hidden)" : string.Empty;
+            string filt = IgnoreSystemAssembliesGroup && cands.SystemMatches > 0
+                ? $" ({cands.SystemMatches} system hidden)" : string.Empty;
             string staticNote = anySessionMismatch ? " (statics-only — snapshots span sessions)" : string.Empty;
             int evicted = lease.Release();
             string evictionNote = evicted > 0 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)" : string.Empty;
-            StatusMessage = $"SPC group: {GroupResults.Count} shown{filt} of {cands.Count} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms{staticNote}{evictionNote}.";
+            StatusMessage = $"SPC group: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms{staticNote}{evictionNote}.{cands.TruncationNote}";
         }
         catch (ArgumentException ax)
         {

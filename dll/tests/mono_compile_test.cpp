@@ -9,6 +9,7 @@
 #include "MonoClassWalker.h"
 #include "MonoExceptionText.h"
 #include "MonoMethodCompiler.h"
+#include "MonoMethodInvoker.h"
 #include "MonoResolver.h"
 #include "RuntimeHealth.h"
 
@@ -169,6 +170,7 @@ void Test_RefusedWithoutAskingTheRuntime() {
     int code = 0;
     Resolver r = OldMono();
     const PublishedResolver published(r);
+    Discrete::RuntimeHealth::ResetForTests();
     g_directCompiles = 0;
 
     MonoMethod abstractMethod{0x06000002u, kAbstract, &code, nullptr, false};
@@ -202,6 +204,11 @@ void Test_RefusedWithoutAskingTheRuntime() {
     CHECK(faulted.address == nullptr && faulted.reason.find("SEH fault") != std::string::npos);
     CHECK(g_directCompiles == 1);
     CHECK(Discrete::RuntimeHealth::GetSnapshot().faulted);
+    // The fault may have left a runtime lock held: nothing else is compiled.
+    MonoMethod next{0x06000002u, 0, &code, nullptr, false};
+    const CompileOutcome refused = CompileMethod_Attached(&g_plainClass, &next);
+    CHECK(refused.address == nullptr && refused.reason == Discrete::RuntimeHealth::FormatReason());
+    CHECK(g_directCompiles == 1);
     Discrete::RuntimeHealth::ResetForTests();
 }
 
@@ -254,6 +261,109 @@ void Test_FaultInManagedCompilerIsRecorded() {
     CHECK(g_managedCompiles == 1 && g_directCompiles == 0);
     CHECK(Discrete::RuntimeHealth::GetSnapshot().faulted);
     Discrete::RuntimeHealth::ResetForTests();
+}
+
+int g_invokes = 0;
+MonoMethod* g_onlyMethod = nullptr;
+
+// A method whose compile faulted is not invoked; one that got no address is.
+void Test_NothingIsInvokedAfterACompileFault() {
+    int code = 0;
+    Resolver r = OldMono();
+    BindManagedCompiler(r);
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.runtime_invoke = [](MonoMethod* m, void* self, void** params, MonoObject** exc) -> MonoObject* {
+        if (m == &g_getFunctionPointer) return Invoke(m, self, params, exc);
+        ++g_invokes;
+        return nullptr;
+    };
+    r.class_get_methods = [](MonoClass*, void** iter) -> MonoMethod* {
+        if (*iter != nullptr) return nullptr;
+        *iter = g_onlyMethod;
+        return g_onlyMethod;
+    };
+    r.method_get_name = [](MonoMethod*) -> const char* { return "Go"; };
+    const PublishedResolver published(r);
+    Discrete::RuntimeHealth::ResetForTests();
+    g_invokes = 0;
+
+    MonoMethod plain{0x06000002u, kStatic, &code, nullptr, false};
+    MonoMethod noAddress{0x06000002u, kStatic, nullptr, nullptr, false};
+    MonoMethod faulting{0x06000002u, kStatic, nullptr, nullptr, true};
+    g_onlyMethod = &plain;
+    CHECK(CallMethod(&g_plainClass, "Go", "", 0, {}).ok && g_invokes == 1);
+    g_onlyMethod = &noAddress;
+    CHECK(CallMethod(&g_plainClass, "Go", "", 0, {}).ok && g_invokes == 2);
+    g_onlyMethod = &faulting;
+    const CallMethodResult stopped = CallMethod(&g_plainClass, "Go", "", 0, {});
+    CHECK(!stopped.ok && stopped.error.find("SEH fault") != std::string::npos);
+    CHECK(g_invokes == 2);
+    g_onlyMethod = nullptr;
+    Discrete::RuntimeHealth::ResetForTests();
+}
+
+// The assemblies of the stand-in domain, and the two classes of each.
+std::vector<MonoImage*> g_loadedImages;
+alignas(16) MonoClass g_imageClasses[3][2];
+int g_classGets = 0;
+
+// An object whose assembly loaded after the class set was built is recognised, and the
+// images known before are not walked again for it.
+void Test_ClassesOfALateAssembly() {
+    static MonoImage images[3] = {{0}, {1}, {2}};
+    for (auto& image : g_imageClasses) {
+        image[0] = {"Game", "First", nullptr, nullptr, 0};
+        image[1] = {"Game", "Second", nullptr, nullptr, 0};
+    }
+    Resolver r = OldMono();
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.assembly_foreach = [](GFunc each, void* user) {
+        for (MonoImage* image : g_loadedImages) each(image, user);
+    };
+    r.assembly_get_image = [](MonoAssembly* a) { return reinterpret_cast<MonoImage*>(a); };
+    r.image_get_table_info = [](MonoImage*, int) { return reinterpret_cast<const MonoTableInfo*>(kSignatureRows); };
+    r.table_info_get_rows = [](const MonoTableInfo*) { return 3; };   // <Module> and two classes
+    r.class_get = [](MonoImage* image, std::uint32_t token) -> MonoClass* {
+        ++g_classGets;
+        return &g_imageClasses[image->id][(token & 0x00FFFFFFu) - 2u];
+    };
+    const PublishedResolver published(r);
+    Discrete::RuntimeHealth::ResetForTests();
+    InvalidateClassRangeCache();
+    ExpireImageRecheckForTests();
+    g_classGets = 0;
+
+    // The word behind the class is where a vtable keeps its domain.
+    const auto domain = reinterpret_cast<std::uintptr_t>(&g_corlib);
+    MonoClass& late = g_imageClasses[2][0];
+    alignas(16) std::uintptr_t vtable[4] = {reinterpret_cast<std::uintptr_t>(&late), 0, domain, 0};
+    alignas(16) std::uintptr_t object[4] = {reinterpret_cast<std::uintptr_t>(vtable), 0, 0, 0};
+    const auto at = reinterpret_cast<std::uintptr_t>(object);
+
+    g_loadedImages = {&images[0], &images[1]};
+    CHECK(BuildClassRangeCache());
+    CHECK(GetClassRangeStats().classCount == 4u && g_classGets == 4);
+    CHECK(WhatIsAt(at, 8).klassPtr != reinterpret_cast<std::uintptr_t>(&late));
+
+    ExpireImageRecheckForTests();
+    CHECK(BuildClassRangeCache());                    // nothing new: nothing is walked
+    CHECK(GetClassRangeStats().classCount == 4u && g_classGets == 4);
+
+    g_loadedImages.push_back(&images[2]);
+    ExpireImageRecheckForTests();
+    CHECK(BuildClassRangeCache());
+    CHECK(GetClassRangeStats().classCount == 6u && g_classGets == 6);
+    const AddressLookup hit = WhatIsAt(at, 8);
+    CHECK(hit.found && hit.instance == at && hit.klassPtr == reinterpret_cast<std::uintptr_t>(&late));
+
+    // A list that cannot be read keeps the classes there are.
+    g_loadedImages.clear();
+    ExpireImageRecheckForTests();
+    CHECK(BuildClassRangeCache());
+    CHECK(GetClassRangeStats().classCount == 6u);
+    InvalidateClassRangeCache();
 }
 
 // The class an array holds, its size and the primitive at an address inside, from the class alone.
@@ -389,6 +499,8 @@ void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_RefusedWithoutAskingTheRuntime();
     Test_ManagedExceptionComesBack();
     Test_FaultInManagedCompilerIsRecorded();
+    Test_NothingIsInvokedAfterACompileFault();
+    Test_ClassesOfALateAssembly();
     Test_ArrayElementLayout();
     Test_OpenLayout();
     checks += g_checks;

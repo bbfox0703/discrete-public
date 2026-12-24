@@ -27,6 +27,8 @@ on Cheat Engine's own Lua 5.3 VM (ce_lua53_host.py) to verify:
  10. Every symbol is registered with donotsave, so a saved table keeps no address.
  11. A collector that did not connect is reported, by both register layers.
  12. A re-load replaces this file's own public functions, never a user's.
+ 13. The public `mono_registerSymbolEx` finds a method with parameters when the
+     parameter records carry no typename, as CE's own do.
 """
 
 from __future__ import annotations
@@ -324,6 +326,26 @@ dofile(helperPath)
 check(_G.discrete_mono_registerSymbolEx ~= oldEx, "the private function is replaced")
 check(_G.mono_registerSymbolEx ~= oldPublic, "so is the public one this file defined")
 check(_G.mono_registerSymbol == theirs, "a user's own function stays")
+
+-- 15. The public Ex on parameter records shaped like CE's: name, monotype and type, no typename
+local function ceParam(name) return { name = name, monotype = 0x7FF0, type = 8 } end
+reset({
+  { name = "TakeDamage", params = { parameters = {} }, sig = "", addr = 0xF001 },
+  { name = "TakeDamage", params = { parameters = { ceParam("n") } }, sig = "uint", addr = 0xF002 },
+  { name = "TakeDamage", params = { parameters = { ceParam("n") } }, sig = "int", addr = 0xF003 },
+  { name = "TakeDamage", params = { parameters = { ceParam("n"), ceParam("by") } }, sig = "int,string", addr = 0xF004 },
+})
+check(_G.mono_registerSymbolEx("e1", "Game", "Player", "TakeDamage", { "System.Int32" }) == true,
+      "the public Ex matches a one-parameter method")
+check(registered["e1"] == 0xF003, "the int overload's address")
+check(_G.mono_registerSymbolEx("e2", "Game", "Player", "TakeDamage", { "System.Int32", "System.String" }) == true,
+      "the public Ex matches a two-parameter method")
+check(registered["e2"] == 0xF004, "the int,string overload's address")
+check(_G.mono_registerSymbolEx("e0", "Game", "Player", "TakeDamage", {}) == true, "and a parameterless one")
+check(registered["e0"] == 0xF001, "the parameterless overload's address")
+check(rawget(_G, "DISCRETE_HAD_ERROR") == false, "no errors on the public matches")
+check(_G.mono_registerSymbolEx("e3", "Game", "Player", "TakeDamage", { "System.String" }) == false, "no such overload")
+check(registered["e3"] == nil and rawget(_G, "DISCRETE_HAD_ERROR") == true, "refused with an error")
 
 _origPrint(string.format("OK: %d Lua checks passed", passed))
 '''

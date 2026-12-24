@@ -78,9 +78,7 @@ public sealed partial class SnapshotViewModel
     }
 
     private static bool IsSystemGroupRow(GroupCandidateRow r)
-        => ValueSearchViewModel.IsSystemName(r.Assembly)
-        || ValueSearchViewModel.IsSystemName(r.Namespace)
-        || ValueSearchViewModel.IsSystemName(r.ClassDisplay);
+        => ValueSearchViewModel.IsSystemType(r.Assembly, r.Namespace, r.Class);
 
     [RelayCommand(CanExecute = nameof(CanRunSnapshotGroup))]
     private async Task RunSnapshotGroupAsync()
@@ -155,10 +153,10 @@ public sealed partial class SnapshotViewModel
             RefreshGroupView();
 
             string mode = snaps.Count > 1 ? "Mode B (2-snapshot temporal)" : "Mode A (single, absolute)";
-            string filt = GroupResults.Count != _groupAll.Count
-                ? $" ({_groupAll.Count - GroupResults.Count} system hidden)" : string.Empty;
+            string filt = IgnoreSystemAssembliesGroup && cands.SystemMatches > 0
+                ? $" ({cands.SystemMatches} system hidden)" : string.Empty;
             string staticNote = staticsOnly ? " (statics-only — snapshots span sessions)" : string.Empty;
-            StatusMessage = $"Snapshot group [{mode}]: {GroupResults.Count} shown{filt} of {cands.Count} match(es) in {sw.ElapsedMilliseconds} ms{staticNote}.";
+            StatusMessage = $"Snapshot group [{mode}]: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) in {sw.ElapsedMilliseconds} ms{staticNote}.{cands.TruncationNote}";
         }
         catch (ArgumentException ax)
         {

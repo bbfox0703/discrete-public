@@ -203,6 +203,7 @@ try {
     $remoteAddr = [UCED.Inject]::VirtualAllocEx($hProc, [IntPtr]::Zero, $size, $MEM_COMMIT_RESERVE, $PAGE_READWRITE)
     if ($remoteAddr -eq [IntPtr]::Zero) { throw "VirtualAllocEx failed." }
 
+    $safeToFree = $true
     try {
         $written = [UIntPtr]::Zero
         if (-not [UCED.Inject]::WriteProcessMemory($hProc, $remoteAddr, $pathBytes, $size, [ref]$written)) {
@@ -219,7 +220,12 @@ try {
         try {
             Write-Host "Waiting for LoadLibraryW to finish..." -ForegroundColor DarkGray
             $wait = [UCED.Inject]::WaitForSingleObject($hThread, 10000)
-            if ($wait -ne 0) { throw "Remote thread did not finish in 10 s (wait code $wait)." }
+            if ($wait -ne 0) {
+                # The thread is still alive and may not have read the path yet. Freeing the
+                # page under it would crash the game, so one page stays allocated there.
+                $safeToFree = $false
+                throw "Remote thread did not finish in 10 s (wait code $wait)."
+            }
 
             $code = 0
             [void][UCED.Inject]::GetExitCodeThread($hThread, [ref]$code)
@@ -233,7 +239,7 @@ try {
             [void][UCED.Inject]::CloseHandle($hThread)
         }
     } finally {
-        [void][UCED.Inject]::VirtualFreeEx($hProc, $remoteAddr, [UIntPtr]::Zero, $MEM_RELEASE)
+        if ($safeToFree) { [void][UCED.Inject]::VirtualFreeEx($hProc, $remoteAddr, [UIntPtr]::Zero, $MEM_RELEASE) }
     }
 } finally {
     [void][UCED.Inject]::CloseHandle($hProc)

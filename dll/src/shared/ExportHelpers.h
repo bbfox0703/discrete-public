@@ -805,6 +805,13 @@ inline SnapshotArrayElemPlan ResolveSnapshotArrayElementPlan(
     return plan;  // Unknown
 }
 
+// The type a field's bytes are decoded as. An enum is stored as its underlying
+// integer; under its own name it would be read as a pointer.
+inline const std::string& DecodedTypeName(const std::string& typeName, bool isEnum,
+                                          const std::string& underlyingTypeName) noexcept {
+    return (isEnum && !underlyingTypeName.empty()) ? underlyingTypeName : typeName;
+}
+
 // Revalidate an IL2CPP managed object header word against the expected
 // Il2CppClass* before decoding fields on a deferred streaming chunk.
 inline bool IsLiveIl2CppInstanceHeader(std::uintptr_t liveHeaderWord,

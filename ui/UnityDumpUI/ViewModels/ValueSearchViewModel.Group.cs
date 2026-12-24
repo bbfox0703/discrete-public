@@ -50,7 +50,7 @@ public sealed partial class ValueSearchViewModel
     private readonly List<GroupCandidateRow> _groupAll = new();
 
     /// <summary>Conservative opt-in: hide candidates in engine / framework
-    /// assemblies (Unity*/System*/Cinemachine*/…) so the grid shows game-code
+    /// assemblies (UnityEngine, System, Cinemachine, …) so the grid shows game-code
     /// objects only. ON by default — a value like 65 otherwise matches thousands
     /// of engine objects. Reuses the single-mode prefix list.</summary>
     [ObservableProperty] private bool _ignoreSystemAssembliesGroup = true;
@@ -67,8 +67,12 @@ public sealed partial class ValueSearchViewModel
         }
     }
 
+    private string GroupShownNote()
+        => $"{GroupResults.Count} shown"
+         + (GroupResults.Count != _groupAll.Count ? $" ({_groupAll.Count - GroupResults.Count} system hidden)" : string.Empty);
+
     private static bool IsSystemGroupRow(GroupCandidateRow r)
-        => IsSystemName(r.Assembly) || IsSystemName(r.Namespace) || IsSystemName(r.ClassDisplay);
+        => IsSystemType(r.Assembly, r.Namespace, r.Class);
 
     [ObservableProperty] private GroupCandidateRow? _selectedGroupRow;
 
@@ -142,8 +146,8 @@ public sealed partial class ValueSearchViewModel
         }
 
         _cts?.Cancel();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
+        CancellationTokenSource cts = _cts = new();
+        CancellationToken ct = cts.Token;
 
         IsBusy = true; ErrorMessage = null;
         _bulkLease = _bulkGate?.TryEnter("Group scan");
@@ -157,9 +161,11 @@ public sealed partial class ValueSearchViewModel
         var sw = Stopwatch.StartNew();
         try
         {
+            ThrowIfReset(cts);
             var result = await _backend.BeginGroupScanAsync(
                 slots, limit: Limit, retainCap: MaxCandidates,
                 parallel: ParallelArg, ct: ct).ConfigureAwait(true);
+            ThrowIfReset(cts);
 
             if (string.Equals(result.Error, "cancelled", StringComparison.Ordinal) || result.Cancelled)
             {
@@ -184,13 +190,12 @@ public sealed partial class ValueSearchViewModel
                 ? " ⚠ more matches exist than were read, so an instance may be missing — "
                   + "use a more specific type or value (refining cannot bring it back)."
                 : result.Truncated ? " (truncated — refine to narrow)" : string.Empty;
-            string filt = GroupResults.Count != _groupAll.Count
-                ? $" ({_groupAll.Count - GroupResults.Count} system hidden)" : string.Empty;
             StatusMessage =
-                $"{GroupResults.Count} shown{filt} of {result.TotalCandidates} retained; " +
+                $"{GroupShownNote()} of {result.TotalCandidates} retained; " +
                 $"scanned {result.ScannedBytes / (1024 * 1024)} MB in {sw.ElapsedMilliseconds} ms, " +
                 $"session={GroupSessionId}.{trunc}";
         }
+        catch (Exception) when (WasReset(cts)) { /* the game was left; the tab is not this scan's any more */ }
         catch (OperationCanceledException) { StatusMessage = "Group scan cancelled."; }
         catch (Exception ex)
         {
@@ -244,8 +249,8 @@ public sealed partial class ValueSearchViewModel
         }
 
         _cts?.Cancel();
-        _cts = new CancellationTokenSource();
-        var ct = _cts.Token;
+        CancellationTokenSource cts = _cts = new();
+        CancellationToken ct = cts.Token;
 
         IsBusy = true; ErrorMessage = null;
         StartElapsedTimer("Group refining");
@@ -253,8 +258,9 @@ public sealed partial class ValueSearchViewModel
         var sw = Stopwatch.StartNew();
         try
         {
-            var result = await _backend.RefineGroupScanAsync(GroupSessionId!, slots, 500, ct)
+            var result = await _backend.RefineGroupScanAsync(GroupSessionId!, slots, DisplayLimit, ct)
                 .ConfigureAwait(true);
+            ThrowIfReset(cts);
             if (IsSessionGone(result.Error))
             {
                 GroupSessionId = null;
@@ -274,11 +280,13 @@ public sealed partial class ValueSearchViewModel
             RefreshGroupView();
 
             sw.Stop();
-            string trunc = result.Truncated ? " (more retained than shown)" : string.Empty;
+            string trunc = result.TotalCandidates > _groupAll.Count
+                ? " Raise Limit or refine again to see the rest." : string.Empty;
             StatusMessage =
-                $"{result.TotalCandidates} group candidate(s) remaining, removed {result.Removed} this round " +
-                $"({sw.ElapsedMilliseconds} ms).{trunc}";
+                $"{GroupShownNote()} of {result.TotalCandidates} group candidate(s) remaining, " +
+                $"removed {result.Removed} this round ({sw.ElapsedMilliseconds} ms).{trunc}";
         }
+        catch (Exception) when (WasReset(cts)) { /* the game was left; the tab is not this scan's any more */ }
         catch (OperationCanceledException) { StatusMessage = "Group Next Scan cancelled."; }
         catch (Exception ex)
         {

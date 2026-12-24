@@ -40,12 +40,13 @@ public sealed class SpcGroupQuery
     public bool    StaticsOnly      { get; init; }
     public bool    ExcludeSynthetic { get; init; } = true;
     public string? ClassFilter      { get; init; }
+    /// <summary>Max candidates listed of each kind, see <see cref="GroupScanMatches"/>.</summary>
     public int     MaxResults       { get; init; } = 500;
 }
 
 public static class SpcGroupEngine
 {
-    public static List<GroupCandidate> Run(SpcGroupQuery query)
+    public static GroupScanMatches Run(SpcGroupQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
         int n = query.Snapshots.Count;
@@ -109,10 +110,9 @@ public static class SpcGroupEngine
             list.Add(new FieldSeq(anchorVal, values, nums));
         }
 
-        var results = new List<GroupCandidate>();
+        var results = new GroupScanMatches(query.MaxResults);
         foreach (var kv in byObject)
         {
-            if (results.Count >= query.MaxResults) break;
             var fields = kv.Value;
 
             // Per-slot membership: fields whose sequence satisfies the slot's
@@ -138,7 +138,8 @@ public static class SpcGroupEngine
             var asg = GroupMatch.Assignment(perSlot, fields.Count);
             if (asg is null) continue;
 
-            results.Add(BuildCandidate(fields, perSlot, asg, n));
+            if (results.Admit(fields[0].Anchor))
+                results.Add(BuildCandidate(fields, perSlot, asg, n));
         }
 
         results.Sort((a, b) =>

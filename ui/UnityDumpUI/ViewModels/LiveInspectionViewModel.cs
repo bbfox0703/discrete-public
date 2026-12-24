@@ -605,8 +605,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// Each row re-inspects at its address on activation.</summary>
     public ObservableCollection<RelatedObject> RelatedObjects { get; } = new();
 
-    [ObservableProperty] private string _relatedStatus =
-        "Show the GameObject, parent, and children of the selected instance.";
+    private const string RelatedHint = "Show the GameObject, parent, and children of the selected instance.";
+    [ObservableProperty] private string _relatedStatus = RelatedHint;
 
     /// <summary>Populate the related-objects list for the current selected
     /// instance (its GameObject + transform parent + direct children).</summary>
@@ -1074,6 +1074,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         Instances.Clear();
         SelectedInstance = null;
         Fields.Clear();
+        RelatedObjects.Clear();
+        RelatedStatus = RelatedHint;
         WalkSummary  = string.Empty;
         ErrorMessage = null;
     }

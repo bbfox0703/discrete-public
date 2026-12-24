@@ -483,6 +483,8 @@ public sealed class ListFieldValuesResult
     [JsonPropertyName("vtable")]      public string?                    VTable      { get; set; }
     [JsonPropertyName("count")]       public int                        Count       { get; set; }
     [JsonPropertyName("limit")]       public int                        Limit       { get; set; }
+    /// <summary>The scan stopped at the limit; null from a DLL that does not say.</summary>
+    [JsonPropertyName("limit_reached")] public bool?                    LimitReached { get; set; }
     [JsonPropertyName("fieldOffset")] public long                       FieldOffset { get; set; }
     [JsonPropertyName("fieldType")]   public string?                    FieldType   { get; set; }
     [JsonPropertyName("rows")]        public List<ListFieldValueRow>?   Rows        { get; set; }

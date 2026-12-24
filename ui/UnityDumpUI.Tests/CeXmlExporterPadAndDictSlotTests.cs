@@ -354,6 +354,59 @@ public class CeXmlExporterPadAndDictSlotTests
         Assert.StartsWith("\"value", inner[0].Element("Description")!.Value);
     }
 
+    // Dictionary<Game.CellKey,int> with the key at +8. Whether CellKey is a struct or a class is
+    // what its metadata says; null leaves it unresolved.
+    private static async Task<XElement> KeyRecord(int valueOffset, string? parent, int pointerSize = 8)
+    {
+        FakeLive live = Dict(keyOffsets: true);
+        WalkedField dict = live.Instances[Base].Fields![0];
+        dict.DictStride = valueOffset + 4;
+        foreach (WalkedField pair in dict.Fields!)
+        {
+            pair.Offset = valueOffset;
+            pair.KeyType = "Game.CellKey";
+        }
+        if (parent is not null)
+            live.Classes["Game.CellKey"] = new GetClassInfoResult
+            {
+                Namespace = "Game", Name = "CellKey",
+                Fields = new List<FieldEntry> { new() { Name = "x", Type = "System.Int16", Offset = 0x10 } },
+                Parent = new ClassRef { Namespace = "System", Name = parent },
+            };
+        XDocument doc = await Render(live, Live with { DictSlotLabels = true, PointerSize = pointerSize });
+        XElement key = Slots(doc)[0].Element("CheatEntries")!.Elements("CheatEntry").First();
+        Assert.Equal("\"key\"", key.Element("Description")!.Value);
+        Assert.Equal("+8", Addr(key));
+        return key;
+    }
+
+    [Theory]
+    [InlineData(0x0C, "ValueType", 8, 4)]    // two shorts
+    [InlineData(0x10, "ValueType", 8, 8)]    // as wide as a pointer
+    [InlineData(0x14, "ValueType", 8, 12)]
+    [InlineData(0x0C, "ValueType", 4, 4)]
+    [InlineData(0x0C, null, 8, 4)]           // no room for a pointer
+    [InlineData(0x18, null, 8, 16)]          // more room than a pointer leaves
+    public async Task DictSlots_StructKey_IsItsBytesUpToTheValue(int valueOffset, string? parent, int ptr, int length)
+    {
+        XElement key = await KeyRecord(valueOffset, parent, ptr);
+        Assert.Equal("Array of byte", (string?)key.Element("VariableType"));
+        Assert.Equal(length.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                     (string?)key.Element("ByteLength"));
+    }
+
+    [Theory]
+    [InlineData(0x10, "Object", 8, "8 Bytes")]
+    [InlineData(0x10, null, 8, "8 Bytes")]
+    [InlineData(0x0C, "Object", 4, "4 Bytes")]
+    [InlineData(0x10, null, 4, "4 Bytes")]   // an 8-byte value is aligned past the key
+    public async Task DictSlots_ClassKey_StaysAPointer(int valueOffset, string? parent, int ptr, string vartype)
+    {
+        XElement key = await KeyRecord(valueOffset, parent, ptr);
+        Assert.Equal(vartype, (string?)key.Element("VariableType"));
+        Assert.Null(key.Element("ByteLength"));
+    }
+
     // Pairs in slots 0 and 2 of an Entry[5]; slot 1 is free and 3, 4 are unused.
     private static FakeLive DictWithGap(int? capacity)
     {

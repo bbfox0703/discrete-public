@@ -143,6 +143,9 @@ public sealed class SnapshotStore : IAsyncDisposable
             // (e.g. two windows open against the same game) — though our
             // single-instance Mutex makes that mostly hypothetical.
             Cache      = SqliteCacheMode.Shared,
+            // A pooled connection keeps its file handle after Dispose, so the user
+            // could not delete or replace the database of a closed store.
+            Pooling    = false,
         }.ConnectionString;
 
         var conn = new SqliteConnection(connStr);

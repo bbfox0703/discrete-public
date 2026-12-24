@@ -44,12 +44,10 @@ working tree, and a stale DLL silently tests old code.
 | `h1b.py` | **H-1**: every `getMethodAobPattern` result must match the bytes at its own method address (a desynced decoder puts wildcards on the wrong bytes), reported separately for windows containing an F6/F7 opcode |
 | `g3.py`, `g3b.py` | **D-1 / D-2** on 32-bit Mono. Incomplete: see the caveat in the smoke doc — `g3.py` must skip **value-type** classes (their metadata offsets are not addressable from an instance base) and needs a hand-picked, populated `IntPtr[]` |
 | `b1_proxy_exports.py` | **B-1** with no game running: parses every installed Unity game's `UnityPlayer.dll` imports and diffs them against our proxy's export table |
-| `Program.cs` + `ProxySmoke.csproj` | **B-4 / B-4b**: drives the real `WindowsProxyInstaller` against synthetic game folders (a third-party `version.dll`, our own, and a foreign DLL in the other slot). Never touches a real game install. `dotnet build` then run the exe — not `dotnet run`, because the installer resolves its source dir from `Environment.ProcessPath` |
+| `Program.cs` + `ProxySmoke.csproj` | **B-4 / B-4b**: drives the real `WindowsProxyInstaller` against synthetic game folders (a third-party `version.dll`, our own, and a foreign DLL in the other slot). Never touches a real game install. Build it from `ui\` (`dotnet build ..\tools\smoke\ProxySmoke.csproj`): `ui\global.json` holds there, and another SDK rewrites the lock files of the UI projects. Then run the exe — not `dotnet run`, because the installer resolves its source dir from `Environment.ProcessPath` |
 
 ## Gotchas found the hard way
 
-- `scanFieldValue` owns **no** `ScanCancel::Scope`, so it is not cancellable and
-  ignores client disconnect. Use `beginValueScan` when testing cancellation.
 - Response keys are not guessable: value-scan candidates use `addr` (not
   `address`), and `findMethodInstances` returns `matches` (not `overloads`).
 - Field offsets from `getClassInfo` **include** the object header, so
@@ -68,10 +66,10 @@ working tree, and a stale DLL silently tests old code.
 These need one manual step, because CE only auto-runs Lua from its own install
 directory and a `.CT`'s table script prompts on load. In Cheat Engine open
 **Table → Show Cheat Table Lua Script** (Ctrl+Alt+L), paste this one line and
-press *Execute*:
+press *Execute* (put your own checkout in place of `<repo>`):
 
 ```
-dofile[[D:\Github\discrete\tools\smoke\ce\dispatcher.lua]]
+dofile[[<repo>\tools\smoke\ce\dispatcher.lua]]
 ```
 
 That arms a resident dispatcher. From then on every CE test is driven from

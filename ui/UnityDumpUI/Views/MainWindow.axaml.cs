@@ -1912,7 +1912,15 @@ public partial class MainWindow : Window
 
     private async Task<string?> SaveFileAsync(string suggestedName, string description, string ext)
     {
-        var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        var file = await StorageProvider.SaveFilePickerAsync(SaveOptions(suggestedName, description, ext));
+        return file?.TryGetLocalPath();
+    }
+
+    /// <param name="ext">The extension, with or without its leading dot.</param>
+    internal static FilePickerSaveOptions SaveOptions(string suggestedName, string description, string ext)
+    {
+        ext = ext.TrimStart('.');
+        return new FilePickerSaveOptions
         {
             SuggestedFileName = suggestedName,
             DefaultExtension  = ext,
@@ -1920,8 +1928,7 @@ public partial class MainWindow : Window
             {
                 new(description) { Patterns = new[] { "*." + ext } },
             },
-        });
-        return file?.TryGetLocalPath();
+        };
     }
 
     // ----------------------------------------------------------------------
@@ -2106,12 +2113,12 @@ public partial class MainWindow : Window
     }
 
     // Class Pivot overhaul Wave D — "Pivot this class…" from a Snapshot diff row.
-    // ClassDisplay is the FQN; the pivot resolves the assembly at Run time.
+    // ClassDisplay is the FQN.
     private void OnSnapshotPivotClassClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
         var row = ResolveDataGridRow<SnapshotDiffRow>(sender, this.FindControl<DataGrid>("SnapshotDiffGrid"));
-        if (row is not null) vm.PivotForClass(null, row.ClassDisplay);
+        if (row is not null) vm.PivotForClass(row.Assembly, row.ClassDisplay);
     }
 
     private async void OnSnapshotCopyInstanceAddr(object? sender, Avalonia.Interactivity.RoutedEventArgs e)

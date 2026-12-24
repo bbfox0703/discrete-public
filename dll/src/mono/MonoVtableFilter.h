@@ -39,4 +39,29 @@ inline constexpr bool ValidateMonoVtableHeader(std::uintptr_t vtAddr,
     return true;
 }
 
+// Whether the objects a heap walk found are still instances of `expectedKlass`: the
+// collector may have reused an address since. Reads memory only. `read(addr, dst, n)`
+// is a guarded read. A vtable outlives the walk, so the one seen last is not followed
+// again.
+class MonoInstanceCheck {
+public:
+    explicit MonoInstanceCheck(std::uintptr_t expectedKlass) noexcept : klass_(expectedKlass) {}
+
+    template <typename ReadFn>
+    bool IsLive(std::uintptr_t object, ReadFn&& read) {
+        std::uintptr_t vtable = 0;
+        if (!read(object, &vtable, sizeof(vtable))) return false;
+        if (vtable != 0 && vtable == knownVtable_) return true;
+        if (!IsPlausibleMonoVtableCandidate(vtable)) return false;
+        std::uintptr_t klass = 0;   // the first field of a MonoVTable
+        if (!read(vtable, &klass, sizeof(klass)) || klass != klass_) return false;
+        knownVtable_ = vtable;
+        return true;
+    }
+
+private:
+    std::uintptr_t klass_;
+    std::uintptr_t knownVtable_ = 0;
+};
+
 }  // namespace Discrete::Mono

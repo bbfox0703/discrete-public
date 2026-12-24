@@ -40,6 +40,9 @@ enum class ProbeEffort {
     Batch,  // one of tens of thousands of scan hits: stay cheap
 };
 
+// A verdict holds for the set of known classes and images it was reached with, so a
+// memo belongs to one set and goes with it. A walk that still uses an older set then
+// cannot tell a newer one that a class is none.
 class DynamicKlassMemo {
 public:
     DynamicKlassMemo(std::size_t positiveCap, std::size_t negativeCap)
@@ -82,12 +85,6 @@ public:
     OwnMemory::Vector<std::pair<std::uintptr_t, DynamicKlassKind>> Klasses() const {
         std::lock_guard<std::mutex> lk(mu_);
         return {positive_.begin(), positive_.end()};
-    }
-
-    void Clear() {
-        std::lock_guard<std::mutex> lk(mu_);
-        positive_.clear();
-        negative_.clear();
     }
 
 private:

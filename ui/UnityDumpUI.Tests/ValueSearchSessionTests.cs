@@ -106,6 +106,36 @@ public sealed class ValueSearchSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task GroupNextScan_AsksForTheLimit_AndSaysWhatIsLeftOutOrHidden()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var fp = await TeleportFakePipe.StartAsync(new[]
+        {
+            """
+            { "ok": true, "sessionId": "7", "count": 2, "totalCandidates": 9, "removed": 4, "truncated": true, "candidates": [
+              { "instAddr": "0x1000", "asm": "Assembly-CSharp", "class": "Hero" },
+              { "instAddr": "0x2000", "asm": "UnityEngine.UI", "class": "Slider" } ] }
+            """.ReplaceLineEndings(" "),
+        }, ct);
+        try
+        {
+            var vm = BuildVm(fp);
+            vm.IsGroupMode    = true;
+            vm.Limit          = 2;
+            vm.GroupSessionId = "7";
+            foreach (GroupSlotInput s in vm.GroupInputs) s.ScanType = "unchanged";
+            await vm.GroupNextScanAsync().ConfigureAwait(true);
+
+            Assert.Null(vm.ErrorMessage);
+            Assert.StartsWith("1 shown (1 system hidden) of 9 group candidate(s) remaining, removed 4", vm.StatusMessage);
+            Assert.EndsWith("Raise Limit or refine again to see the rest.", vm.StatusMessage);
+            string request = Assert.Single(await fp.ServerTask.ConfigureAwait(true));
+            Assert.Equal(2, TeleportFakePipe.Params(request).GetProperty("limit").GetInt32());
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
+    [Fact]
     public async Task NextScan_SessionGone_ClearsTheSessionAndKeepsTheRows()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
@@ -380,5 +410,72 @@ public sealed class ValueSearchSessionTests : IDisposable
             Assert.Contains(expected, vm.StatusMessage);
         }
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
+    private static string CutHits(string session, int first, int count, int total)
+    {
+        string rows = string.Join(", ", Enumerable.Range(first, count).Select(i => $$"""{ "addr": "0x{{i:X}}" }"""));
+        return $$"""{ "ok": true, "sessionId": "{{session}}", "totalCandidates": {{total}}, "truncated": true, "candidates": [ {{rows}} ] }""";
+    }
+
+    [Theory]
+    [InlineData(700, 700)]
+    [InlineData(999999, ValueSearchViewModel.MaxDisplayRows)]
+    public async Task NextScan_AsksForTheLimit_AndSaysWhenRowsAreLeftOut(int limit, int sent)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var fp = await TeleportFakePipe.StartAsync(new[] { CutHits("3", 0x1000, 3, 20) }, ct);
+        try
+        {
+            var vm = BuildVm(fp);
+            vm.SessionId          = "3";
+            vm.Limit              = limit;
+            vm.SelectedRefineType = "unchanged";
+            await vm.NextScanAsync().ConfigureAwait(true);
+
+            Assert.Null(vm.ErrorMessage);
+            string request = Assert.Single(await fp.ServerTask.ConfigureAwait(true));
+            Assert.Equal(sent, TeleportFakePipe.Params(request).GetProperty("limit").GetInt32());
+            Assert.Contains("20 remaining (showing 3 of 20", vm.StatusMessage);
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
+    [Fact]
+    public async Task AggregateNextScan_SharesTheLimitBetweenTheWidths()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var fp = await TeleportFakePipe.StartAsync(new[]
+        {
+            Hits("1", 0x1000, 1), Hits("2", 0x2000, 1),
+            CutHits("1", 0x1000, 4, 10), Hits("2", 0x2000, 2),
+        }, ct);
+        try
+        {
+            var vm = BuildVm(fp);
+            vm.SelectedDataType = ValueSearchViewModel.AggregateNoByte;
+            vm.ValueText        = "1.5";
+            vm.Limit            = 4;
+            await vm.FirstScanAsync().ConfigureAwait(true);
+            vm.SelectedRefineType = "unchanged";
+            await vm.NextScanAsync().ConfigureAwait(true);
+
+            Assert.Null(vm.ErrorMessage);
+            Assert.Equal(new[] { "0x1000", "0x1001", "0x2000", "0x2001" }, vm.Results.Select(r => r.Address));
+            Assert.Contains("12 remaining (showing 4 of 12", vm.StatusMessage);
+            List<string> reqs = await fp.ServerTask.ConfigureAwait(true);
+            Assert.All(reqs.Where(r => Cmd(r) == "refineValueScan"),
+                r => Assert.Equal(4, TeleportFakePipe.Params(r).GetProperty("limit").GetInt32()));
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
+    [Fact]
+    public void RefineShownNote_KeepsTheFiltersAndTheCutApart()
+    {
+        Assert.Equal(string.Empty, ValueSearchViewModel.RefineShownNote(5, 5, 5, cut: false));
+        Assert.Equal(" (showing 2 after filters)", ValueSearchViewModel.RefineShownNote(5, 2, 5, cut: false));
+        Assert.StartsWith(" (showing 5 of 9;", ValueSearchViewModel.RefineShownNote(5, 5, 9, cut: true));
+        Assert.StartsWith(" (showing 5 of 9, 2 left after filters;", ValueSearchViewModel.RefineShownNote(5, 2, 9, cut: true));
     }
 }
