@@ -1528,12 +1528,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         }
 
         // Refresh the header label with the live count + element type.
-        string elemLabel = result.ElementClassName is { Length: > 0 }
+        // The runtime's name of a generic class leaves out its type arguments.
+        string elemLabel = result.ElementClassName is { Length: > 0 } && !result.ElementClassName.Contains('`')
             ? (string.IsNullOrEmpty(result.ElementClassNamespace)
                 ? result.ElementClassName!
                 : $"{result.ElementClassNamespace}.{result.ElementClassName}")
             : elementType;
-        node.LoadHint = $"[{result.Length} of {elemLabel}, showing {result.Count}]";
+        node.LoadHint = $"[{result.Length} of {elemLabel}, showing {result.Count}]"
+            + (result.ElementLayout == "assumed" ? " (element size unknown, read as pointers)" : string.Empty);
 
         if (result.Elements is null) return;
 
@@ -1568,7 +1570,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         {
             WalkedFieldNode child = WalkedFieldNode.FromArrayElement(
                 e, elementType, result.IsPointer,
-                indent: node.IndentLevel + 1, actions: _actions, elementSize: result.ElementSize);
+                indent: node.IndentLevel + 1, actions: _actions, elementSize: result.ElementSize,
+                isEnum: result.ElementIsEnum, underlyingType: result.ElementUnderlyingType);
             child.Parent = node;
             node.Children.Add(child);
         }
@@ -2586,7 +2589,8 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
 
     public static WalkedFieldNode FromArrayElement(
         WalkedArrayElement e, string elementType, bool isPointerArray,
-        int indent, WalkedFieldActions actions, int elementSize = 0)
+        int indent, WalkedFieldActions actions, int elementSize = 0,
+        bool isEnum = false, string? underlyingType = null)
     {
         string display = FormatArrayElement(e);
         WalkedFieldKind kind;
@@ -2602,14 +2606,13 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
                           : WalkedFieldKind.ArraySlotLeaf;
             effective = e.Ptr;
         }
-        else if (InstanceFieldClassifier.TryParseClassName(elementType, out _, out _)
+        else if (!isEnum && InstanceFieldClassifier.TryParseClassName(elementType, out _, out _)
                  && !string.IsNullOrEmpty(e.Address))
         {
             // Inline value-type struct slot (e.g. PlayerData[], Vector3[]) — the
             // struct data lives at e.Address with no object header. Expand it
             // exactly like a ValueStruct field: a name-based walkInstance at that
-            // address iterates the struct's fields by offset. (Primitive / enum
-            // element types fail TryParseClassName and stay leaves below.)
+            // address iterates the struct's fields by offset.
             kind      = WalkedFieldKind.ValueStruct;
             effective = e.Address;
             display   = "(struct — expand)";
@@ -2636,6 +2639,8 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             StringLength = e.StringLength,
             Value        = e.Value,
             IsValueType  = !isPointerArray,
+            IsEnum       = isEnum,
+            UnderlyingType = underlyingType,
             ValueSize    = !isPointerArray && elementSize > 0 ? elementSize : null,
         };
 

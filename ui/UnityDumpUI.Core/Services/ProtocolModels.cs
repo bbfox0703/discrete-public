@@ -419,12 +419,16 @@ public sealed class WalkArrayResult
     [JsonPropertyName("count")]         public int                   Count        { get; set; }
     [JsonPropertyName("elements")]      public List<WalkedArrayElement>? Elements { get; set; }
     [JsonPropertyName("error")]         public string?               Error        { get; set; }
-    // ↓ populated only when the caller supplied an elementAssembly/Namespace/Name
-    //   triple AND the runtime resolver had class_value_size / class_is_valuetype
-    //   bound (Unity 2021.3+ exports both for IL2CPP; Mono bdwgc usually too).
+    // ↓ empty when the DLL knows no element class (see ElementLayout).
     [JsonPropertyName("element_class_namespace")] public string? ElementClassNamespace { get; set; }
     [JsonPropertyName("element_class_name")]      public string? ElementClassName      { get; set; }
     [JsonPropertyName("element_is_value_type")]   public bool?   ElementIsValueType    { get; set; }
+    [JsonPropertyName("element_is_enum")]         public bool    ElementIsEnum         { get; set; }
+    [JsonPropertyName("element_underlying_type")] public string? ElementUnderlyingType { get; set; }
+    /// <summary>What the stride rests on: <c>runtime</c> (the array's own class), <c>class</c>
+    /// (the class the request named), <c>name</c>, <c>caller</c> (the request's size), or
+    /// <c>assumed</c>: pointer slots because nothing said otherwise.</summary>
+    [JsonPropertyName("element_layout")]          public string? ElementLayout         { get; set; }
 }
 
 /// <summary>
@@ -1015,6 +1019,9 @@ public sealed class BeginGroupScanResult
     [JsonPropertyName("totalCandidates")] public int    TotalCandidates { get; set; }
     [JsonPropertyName("retainCap")]       public int    RetainCap       { get; set; }
     [JsonPropertyName("rawTotal")]        public long   RawTotal        { get; set; }
+    /// <summary>A slot had more memory matches than were read: an instance may be
+    /// missing, and refining cannot bring it back.</summary>
+    [JsonPropertyName("rawTruncated")]    public bool   RawTruncated    { get; set; }
     [JsonPropertyName("truncated")]       public bool   Truncated       { get; set; }
     [JsonPropertyName("scannedBytes")]    public long   ScannedBytes    { get; set; }
     [JsonPropertyName("cancelled")]       public bool   Cancelled       { get; set; }

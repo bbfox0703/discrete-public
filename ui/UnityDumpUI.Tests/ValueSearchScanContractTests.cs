@@ -96,7 +96,7 @@ public class ValueSearchScanContractTests : IDisposable
     public void ScanTruncationNote_Empty_WhenNeitherCapHit()
         => Assert.Equal(string.Empty,
             ValueSearchViewModel.ScanTruncationNote(
-                rawTruncated: false, retainTruncated: false, retainCap: 50_000, maxCandidates: 200_000));
+                rawTruncated: false, retainTruncated: false, retainCap: 50_000));
 
     [Fact]
     public void ScanTruncationNote_RawCap_TakesPriorityOverRetainCap()
@@ -104,9 +104,9 @@ public class ValueSearchScanContractTests : IDisposable
         // Both flags set: the raw-scan cap is the more fundamental limit, so it
         // wins and the retain-cap message must NOT also appear.
         string note = ValueSearchViewModel.ScanTruncationNote(
-            rawTruncated: true, retainTruncated: true, retainCap: 50_000, maxCandidates: 200_000);
+            rawTruncated: true, retainTruncated: true, retainCap: 50_000);
         Assert.Contains("raw scan capped", note);
-        Assert.Contains($"{200_000:N0}", note);          // surfaces Max candidates to raise
+        Assert.DoesNotContain("Max candidates", note);   // it does not raise the raw cap
         Assert.DoesNotContain("retained set capped", note);
     }
 
@@ -114,7 +114,7 @@ public class ValueSearchScanContractTests : IDisposable
     public void ScanTruncationNote_RetainCap_WhenOnlyRetainTruncated()
     {
         string note = ValueSearchViewModel.ScanTruncationNote(
-            rawTruncated: false, retainTruncated: true, retainCap: 50_000, maxCandidates: 200_000);
+            rawTruncated: false, retainTruncated: true, retainCap: 50_000);
         Assert.Contains("retained set capped", note);
         Assert.Contains($"{50_000:N0}", note);           // surfaces the retain cap that was hit
     }

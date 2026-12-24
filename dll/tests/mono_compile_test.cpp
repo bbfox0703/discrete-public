@@ -1,10 +1,11 @@
-// mono_compile_test.cpp — MonoMethodCompiler and MonoGenericGuard against a stand-in runtime that binds
-// what an old mono.dll exports: no *_method_is_generic, and a compile that must not be reached with a
-// method the runtime raises on.
+// mono_compile_test.cpp — MonoMethodCompiler, MonoGenericGuard and the element layout of arrays against a
+// stand-in runtime that binds what an old mono.dll exports: no *_method_is_generic, and a compile that must
+// not be reached with a method the runtime raises on.
 
 #include "mono_compile_test.h"
 
 #include "ManagedLayout.h"
+#include "MonoAddressFinder.h"
 #include "MonoExceptionText.h"
 #include "MonoMethodCompiler.h"
 #include "MonoResolver.h"
@@ -12,17 +13,26 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace Discrete::Mono {
 
 struct MonoImage { int id; };
-struct MonoClass { const char* ns; const char* name; MonoClass* parent; MonoClassField* fields; std::size_t fieldCount; };
-struct MonoClassField { const char* name; int offset; };
+struct MonoType { const char* name; MonoClass* klass; };
+struct MonoClass {
+    const char* ns; const char* name; MonoClass* parent; MonoClassField* fields; std::size_t fieldCount;
+    int valueSize = 0;            // of a value type
+    MonoClass* element = nullptr; // of an array
+    bool isEnum = false;
+};
+struct MonoClassField { const char* name; int offset; MonoType* type = nullptr; };
 struct MonoMethod { std::uint32_t token; std::uint32_t flags; void* code; MonoObject* raises; bool faults; };
 struct MonoObject { MonoClass* klass; void* sync; void* data[6]; };
 
@@ -245,6 +255,93 @@ void Test_FaultInManagedCompilerIsRecorded() {
     Discrete::RuntimeHealth::ResetForTests();
 }
 
+// The class an array holds, its size and the primitive at an address inside, from the class alone.
+void Test_ArrayElementLayout() {
+    using Discrete::ManagedLayout::kArrayDataOffset;
+    constexpr int kHeader = static_cast<int>(Discrete::ManagedLayout::kObjectHeader);
+    Resolver r = OldMono();
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.class_is_valuetype = [](MonoClass* k) { return k->valueSize > 0 ? 1 : 0; };
+    r.class_value_size = [](MonoClass* k, std::uint32_t*) { return k->valueSize; };
+    r.class_is_enum = [](MonoClass* k) { return k->isEnum ? 1 : 0; };
+    r.class_enum_basetype = [](MonoClass* k) { return k->fields[0].type; };
+    r.class_get_element_class = [](MonoClass* k) { return k->element != nullptr ? k->element : k; };
+    r.class_get_rank = [](MonoClass* k) { return k->element != nullptr ? 1 : 0; };
+    r.field_get_type = [](MonoClassField* f) { return f->type; };
+    r.class_from_mono_type = [](MonoType* t) { return t->klass; };
+    r.type_get_name = [](MonoType* t) { return const_cast<char*>(t->name); };
+    const PublishedResolver published(r);
+
+    MonoClass int32{"System", "Int32", nullptr, nullptr, 0, 4};
+    MonoClass single{"System", "Single", nullptr, nullptr, 0, 4};
+    MonoClass byte{"System", "Byte", nullptr, nullptr, 0, 1};
+    MonoClass text{"System", "String", nullptr, nullptr, 0};
+    MonoType int32Type{"System.Int32", &int32}, singleType{"System.Single", &single}, byteType{"System.Byte", &byte};
+    MonoClassField int32Value{"m_value", kHeader, &int32Type}, byteValue{"m_value", kHeader, &byteType};
+    int32.fields = &int32Value; int32.fieldCount = 1;
+    byte.fields = &byteValue; byte.fieldCount = 1;
+    MonoClassField rarityValue{"value__", kHeader, &byteType};
+    MonoClass rarity{"Game", "Rarity", nullptr, &rarityValue, 1, 1, nullptr, true};
+    MonoType rarityType{"Game.Rarity", &rarity};
+    // An int over a float and two bytes, as `Color32` and hand-made unions are laid out.
+    MonoClassField mixFields[] = {{"all", kHeader, &int32Type}, {"f", kHeader, &singleType},
+                                  {"r", kHeader, &byteType}, {"g", kHeader + 1, &byteType}};
+    MonoClass mix{"Game", "Mix", nullptr, mixFields, 4, 4};
+    MonoClassField itemFields[] = {{"id", kHeader, &int32Type}, {"weight", kHeader + 4, &singleType},
+                                   {"rarity", kHeader + 8, &rarityType}};
+    MonoClass item{"Game", "Item", nullptr, itemFields, 3, 12};
+
+    struct Row { MonoClass* element; bool valueType; std::size_t size; const char* underlying; };
+    for (const Row& row : {Row{&int32, true, 4, ""}, Row{&rarity, true, 1, "System.Byte"},
+                           Row{&item, true, 12, ""}, Row{&text, false, 0, ""}}) {
+        MonoClass arrayClass{row.element->ns, "Any[]", nullptr, nullptr, 0, 0, row.element};
+        MonoObject arr{&arrayClass, nullptr, {}};
+        Discrete::ExportHelpers::ArrayElementClass elem;
+        CHECK(DescribeArrayElement(reinterpret_cast<std::uintptr_t>(&arr), elem));
+        CHECK(elem.ns == row.element->ns && elem.name == row.element->name);
+        CHECK(elem.isValueType == row.valueType && elem.valueSize == row.size);
+        CHECK(elem.isEnum == (*row.underlying != '\0') && elem.underlyingTypeName == row.underlying);
+    }
+    Discrete::ExportHelpers::ArrayElementClass none;
+    MonoObject plain{&g_plainClass, nullptr, {}};
+    CHECK(!DescribeArrayElement(reinterpret_cast<std::uintptr_t>(&plain), none));
+    CHECK(!DescribeArrayElement(0, none));
+
+    MonoClass items{"Game", "Item[]", nullptr, nullptr, 0, 0, &item};
+    MonoObject arr{&items, nullptr, {}};
+    const auto at = reinterpret_cast<std::uintptr_t>(&arr);
+    using Names = std::vector<std::string>;
+    const auto startAt = [&](MonoClass& klass, std::size_t offset) {
+        AddressLookup hit;
+        ResolveInstanceLookup(at + offset, at, 0, reinterpret_cast<std::uintptr_t>(&klass), hit);
+        CHECK(hit.field.present);
+        return hit.field.scalarTypes;
+    };
+    CHECK(startAt(items, kArrayDataOffset) == Names{"System.Int32"});
+    CHECK(startAt(items, kArrayDataOffset + 12 + 4) == Names{"System.Single"});
+    CHECK(startAt(items, kArrayDataOffset + 12 + 8) == Names{"System.Byte"});
+    CHECK(startAt(items, kArrayDataOffset + 2).empty() && startAt(items, kArrayDataOffset + 12 + 10).empty());
+
+    // The same members in an array, in a struct field, and laid over each other in a class.
+    const Names atFirst{"System.Int32", "System.Single", "System.Byte"}, atSecond{"System.Byte"};
+    MonoClass mixes{"Game", "Mix[]", nullptr, nullptr, 0, 0, &mix};
+    MonoType mixType{"Game.Mix", &mix};
+    MonoClassField tint{"tint", kHeader + 8, &mixType};
+    MonoClass actor{"Game", "Actor", nullptr, &tint, 1};
+    MonoClass overlaid{"Game", "Overlaid", nullptr, mixFields, 4};
+    for (const auto& [klass, base] : {std::pair<MonoClass*, std::size_t>{&mixes, kArrayDataOffset + 4},
+                                      {&actor, kHeader + 8}, {&overlaid, kHeader}}) {
+        Names first = startAt(*klass, base);
+        std::sort(first.begin(), first.end());
+        Names expected = atFirst;
+        std::sort(expected.begin(), expected.end());
+        CHECK(first == expected);
+        CHECK(startAt(*klass, base + 1) == atSecond);
+        CHECK(startAt(*klass, base + 2).empty());
+    }
+}
+
 }  // namespace
 
 void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
@@ -253,6 +350,7 @@ void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_RefusedWithoutAskingTheRuntime();
     Test_ManagedExceptionComesBack();
     Test_FaultInManagedCompilerIsRecorded();
+    Test_ArrayElementLayout();
     checks += g_checks;
     failures += g_failures;
 }

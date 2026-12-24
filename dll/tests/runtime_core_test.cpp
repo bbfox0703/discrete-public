@@ -788,8 +788,14 @@ template <typename OwnContainer>
 void CheckInvisible(const OwnContainer& own, const void* where, std::uintptr_t word) {
     std::vector<std::uintptr_t> heap(512u, 0u);
     heap[300] = word;
-    const auto matches = Discrete::Memory::ScanForPointer(word, 4096u);
+    Discrete::Memory::ScanStats stats;
+    const auto matches = Discrete::Memory::ScanForPointer(word, 4096u, &stats);
     CHECK(Contains(matches, &heap[300]));
+    if (!Contains(matches, &heap[300]) || stats.readFailureBytes != 0) {
+        std::printf("  scan for a heap word: %zu hits, %zu bytes unreadable, %zu of %zu regions, %zu on %zu stacks\n",
+                    matches.size(), stats.readFailureBytes, stats.regionsScanned, stats.regionsTotal,
+                    stats.regionsSkipStack, stats.threadStacks);
+    }
     CHECK(!Contains(matches, where));
     CHECK(!RegionListed(where));
     CHECK(RegionListed(heap.data()));

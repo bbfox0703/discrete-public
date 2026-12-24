@@ -184,7 +184,7 @@ inline constexpr const char* CmdCancelScan            = "cancelScan";
 // value-scan pipeline: one shared ReverseLookupIndex, ScanForValue per slot,
 // then a System-of-Distinct-Representatives combine per instance (GroupMatch).
 //   beginGroupScan:  { slots:[{dataType,scanType(exact|range),value,valueTo?,tolerance?}], parallel?, retainCap?, rawCap?, limit?, maxBackwardScan? }
-//                    -> { ok, sessionId, mode:"group", count, totalCandidates, candidates:[{instAddr,asm,ns,class,slots:[{slotIdx,matchedOffsets,locked,addr,field,fieldType,fieldOffset,currentValue}]}] }
+//                    -> { ok, sessionId, mode:"group", count, totalCandidates, rawTruncated, truncated, candidates:[{instAddr,asm,ns,class,slots:[{slotIdx,matchedOffsets,locked,addr,field,fieldType,fieldOffset,currentValue}]}] }
 //   refineGroupScan: { sessionId, slots:[{scanType,value?,valueTo?,tolerance?}], limit? }  (per-slot predicate; relative kinds re-check the SDR)
 //   queryGroupCandidates: { sessionId, offset?, limit? } -> paged candidate view
 //   endGroupScan:    { sessionId } -> { ok, sessionId, dropped }

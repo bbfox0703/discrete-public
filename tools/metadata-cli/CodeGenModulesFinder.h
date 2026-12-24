@@ -20,11 +20,12 @@
 //       0x10  ptr   methodPointers          (array of native func ptrs)
 //       0x18+ ... version-variable tail (adjustorThunks etc.)
 //
-// The `moduleName` is a string ending in ".dll" — strong signal for
-// validation. We scan the data sections for arrays of 8-byte aligned
-// pointers where every entry dereferences to a struct whose first
-// field points to a ".dll" string. Once located, we expose each
-// module's name + methodPointers RVA + count.
+// A `moduleName` that ends in ".dll" is a strong signal: it starts a run of
+// 8-byte aligned pointers in the data sections. The other entries need only
+// a text name, because the toolchain also emits modules that are no assembly
+// file (`__Generated`). Code registration stores the entry count in front of
+// its pointer to the array; where that pointer is found, the count decides
+// the length. We expose each module's name + methodPointers RVA + count.
 //
 // Limitations (this v0.1):
 //   * Pre-v24.2 (R-Type Dimensions! v24.0) has NO codeGenModules —

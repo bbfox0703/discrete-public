@@ -8,6 +8,8 @@
 //      unvalidated pointers.
 //   3. Bounded interval lookup with backtracking over embedded false-positive
 //      header pointers inside larger objects.
+//   4. Telling an IL2CPP object header from the metadata words that hold the same
+//      class pointer.
 #pragma once
 
 #include "ManagedLayout.h"
@@ -281,6 +283,40 @@ inline std::string ComposeClosedGenericName(const std::string& chain,
         else if (fullTypeName[i] == open && --depth == 0) return chain + fullTypeName.substr(i);
     }
     return {};
+}
+
+// ---------------------------------------------------------------------------
+// IL2CPP object header vs metadata residue
+// ---------------------------------------------------------------------------
+
+// The collector hands out 16-byte granules on x64, the one bitness IL2CPP is
+// supported on.
+inline constexpr std::uintptr_t kIl2CppObjectAlignment = 16u;
+
+/// Whether the word at `addr`, known to hold a class pointer, can start an
+/// object. The runtime's metadata holds the same pointer in many places
+/// (FieldInfo.parent, MethodInfo.klass, tables of classes, the class structs
+/// themselves) in the same kind of memory as the heap, and metadata blocks lie
+/// between heap sections, so no address range separates the two. What does is
+/// the word behind it: an object keeps its monitor there, null or a pointer to
+/// private memory, while metadata keeps a class, a pointer into a loaded file or
+/// a packed offset and token.
+///
+/// `insideKlass(addr)`: addr lies in a class struct. `isKlass(word)`: word is a
+/// class. `isLoadedFile(word)`: word points into an image or a mapped file.
+template <typename InsideKlassFn, typename IsKlassFn, typename IsLoadedFileFn>
+bool CanBeIl2CppObjectHeader(std::uintptr_t addr, std::uint64_t monitorWord,
+                             InsideKlassFn&& insideKlass, IsKlassFn&& isKlass,
+                             IsLoadedFileFn&& isLoadedFile) {
+    if ((addr & (kIl2CppObjectAlignment - 1u)) != 0u) return false;
+    if (insideKlass(addr)) return false;
+    if (monitorWord == 0u) return true;
+    if ((monitorWord >> 47) != 0u) return false;          // not a user-mode address
+    const auto word = static_cast<std::uintptr_t>(monitorWord);
+    if (isKlass(word)) return false;
+    // A small value is no pointer the runtime made; leave lock state packed into
+    // the word alone.
+    return (monitorWord >> 32) == 0u || !isLoadedFile(word);
 }
 
 // ---------------------------------------------------------------------------

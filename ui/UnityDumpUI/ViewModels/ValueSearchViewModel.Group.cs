@@ -152,7 +152,7 @@ public sealed partial class ValueSearchViewModel
         StartElapsedTimer("Group scanning");
 
         if (HasGroupSession)
-            await CloseGroupSessionAsync(ct).ConfigureAwait(true);
+            await CloseGroupSessionAsync().ConfigureAwait(true);
 
         var sw = Stopwatch.StartNew();
         try
@@ -180,7 +180,10 @@ public sealed partial class ValueSearchViewModel
             RefreshGroupView();
 
             sw.Stop();
-            string trunc = result.Truncated ? " (truncated — refine to narrow)" : string.Empty;
+            string trunc = result.RawTruncated
+                ? " ⚠ more matches exist than were read, so an instance may be missing — "
+                  + "use a more specific type or value (refining cannot bring it back)."
+                : result.Truncated ? " (truncated — refine to narrow)" : string.Empty;
             string filt = GroupResults.Count != _groupAll.Count
                 ? $" ({_groupAll.Count - GroupResults.Count} system hidden)" : string.Empty;
             StatusMessage =
@@ -188,7 +191,7 @@ public sealed partial class ValueSearchViewModel
                 $"scanned {result.ScannedBytes / (1024 * 1024)} MB in {sw.ElapsedMilliseconds} ms, " +
                 $"session={GroupSessionId}.{trunc}";
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (OperationCanceledException) { StatusMessage = "Group scan cancelled."; }
         catch (Exception ex)
         {
             ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
@@ -276,7 +279,7 @@ public sealed partial class ValueSearchViewModel
                 $"{result.TotalCandidates} group candidate(s) remaining, removed {result.Removed} this round " +
                 $"({sw.ElapsedMilliseconds} ms).{trunc}";
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (OperationCanceledException) { StatusMessage = "Group Next Scan cancelled."; }
         catch (Exception ex)
         {
             ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
@@ -301,10 +304,10 @@ public sealed partial class ValueSearchViewModel
         ErrorMessage  = null;
     }
 
-    private async Task CloseGroupSessionAsync(CancellationToken ct = default)
+    private async Task CloseGroupSessionAsync()
     {
         if (string.IsNullOrEmpty(GroupSessionId)) return;
-        try { await _backend.EndGroupScanAsync(GroupSessionId!, ct).ConfigureAwait(true); }
+        try { await _backend.EndGroupScanAsync(GroupSessionId!, CancellationToken.None).ConfigureAwait(true); }
         catch { /* best-effort */ }
         GroupSessionId = null;
     }

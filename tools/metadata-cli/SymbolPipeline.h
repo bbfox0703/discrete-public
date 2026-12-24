@@ -77,6 +77,7 @@ struct PipelineResult {
 
     std::vector<ResolvedClass>  classes;
     std::vector<ResolvedMethod> methods;
+    std::vector<std::string>    unmatchedImages;   // in the metadata, without a codeGenModule
 };
 
 // Re-exported from dll/src/shared/MethodTokenIndex.h for callers in

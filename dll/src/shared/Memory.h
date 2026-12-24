@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <type_traits>
@@ -111,7 +112,8 @@ struct ScanStats {
     std::size_t regionsSkipMapped = 0;  // skipped because mbi.Type == MEM_MAPPED (only when skipMapped)
     std::size_t regionsSkipStack  = 0;  // skipped because overlaps a thread stack
     std::size_t bytesScanned      = 0;
-    std::size_t excludedMatches   = 0;  // qword==target hits dropped: addr inside [excludeLow, excludeHigh)
+    std::size_t excludedMatches   = 0;  // qword==target hits the caller's `reject` refused
+    std::size_t readFailureBytes  = 0;  // pages that could not be read any more
     std::size_t threadStacks      = 0;  // count of stack ranges collected
 };
 
@@ -151,6 +153,9 @@ struct ValueScanRequest {
     double         tolerance  = 0.0001;   // float/double epsilon (CE default)
     std::size_t    alignment  = 0;        // 0 = default (sizeof(dataType))
     std::size_t    limit      = 50000;    // cap on pre-filter hits (post-filter cap is caller's job)
+    // Float / double: do not match a denormal. Small integers and pointers read as
+    // one, so a tolerance or range that takes in 0 otherwise matches most of the heap.
+    bool           skipDenormals = false;
 };
 
 struct ValueScanCandidate {
@@ -175,8 +180,8 @@ struct ValueScanStats {
 //
 // The scan runs in-process across a bounded worker pool (or single-threaded
 // when capped / on thread-creation fallback); memory is read through an SEH
-// leaf, so AC-stripped pages don't crash the host. A chunk that could not be
-// read counts toward `stats->readFailureBytes` without aborting the scan.
+// leaf, so AC-stripped pages don't crash the host. A page that could not be read
+// counts toward `stats->readFailureBytes`; everything around it is still scanned.
 // Throws when the scan could not be completed (out of memory): it never returns
 // a partial list for that reason.
 //
@@ -258,16 +263,11 @@ bool ScanStringSpan(const std::uint8_t* base, std::size_t size,
 //   • Skip regions overlapping any live thread's stack (stale local-variable
 //     pointers from old frames survive until overwritten by deeper calls).
 //
-// **Address-exclusion range (findInstances metadata-arena filter):**
-//   When `excludeHigh > excludeLow`, any match whose *address* lies inside
-//   `[excludeLow, excludeHigh)` is dropped and does NOT count toward `limit`.
-//   IL2CPP findInstances passes the Il2CppClass* metadata-arena span here so
-//   that class self-references (element_class/castClass) and FieldInfo[].parent
-//   slots — which legitimately hold the class pointer but are not heap objects —
-//   stop crowding out real instances. Because excluded hits don't fill the
-//   quota, the scan keeps walking past the low-address arena up to the GC heap
-//   regions where genuine instances live (the early break then fires only on
-//   `limit` *validated* matches).
+// **`reject`:** a match whose address it returns true for is dropped and does
+//   NOT count toward `limit`, so words that hold the pointer without being an
+//   object cannot crowd out the instances behind them. Called on the worker
+//   threads: it must be thread-safe, must not throw and must not call the game's
+//   runtime.
 //
 // **`skipMapped`:** when true, also skip `MEM_MAPPED` regions (file-backed
 //   game-data mappings that can contain class-pointer values).
@@ -276,8 +276,7 @@ bool ScanStringSpan(const std::uint8_t* base, std::size_t size,
 std::vector<const void*> ScanForPointer(std::uintptr_t target,
                                         std::size_t    limit       = 256,
                                         ScanStats*     stats       = nullptr,
-                                        std::uintptr_t excludeLow  = 0,
-                                        std::uintptr_t excludeHigh = 0,
+                                        const std::function<bool(std::uintptr_t)>& reject = {},
                                         bool           skipMapped  = false);
 
 }  // namespace Discrete::Memory

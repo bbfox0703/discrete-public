@@ -17,6 +17,7 @@
 #include "OwnMemory.h"
 #include "GroupMatch.h"
 #include "ValueRefine.h"
+#include "GroupProbeRule.h"
 #include "GroupScanSession.h"
 #include "PipeServer.h"
 #include "RuntimeHealth.h"
@@ -2970,11 +2971,9 @@ void RegisterCoreHandlers() {
     // List<T> handling stays client-side: the caller readMemory()s the
     // List._items pointer first, then walkArray()s that.
     //
-    // When the caller supplies an `elementAssembly`/`elementNamespace`/`elementName`
-    // triple, the active backend resolves the element class and fills element_size +
-    // is_pointer + element_class_* from class_value_size / class_is_valuetype. Lets
-    // the UI walk struct arrays (Vector3[] etc.) correctly without needing to
-    // hand-hint the stride.
+    // The element class comes from the array's own header, so a class of any assembly
+    // and an instantiated generic get their real stride; `element_layout` says when
+    // the slots had to be read on less than that.
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdWalkArray,
         [parseAddr, formatHex, decodeField, bytesToHex](const json& args) -> json {
@@ -2990,78 +2989,30 @@ void RegisterCoreHandlers() {
         if (limit == 0)    limit = 256;
         if (limit > 4096)  limit = 4096;
 
-        // Element width: well-known primitive table first, caller hint as
-        // override / fallback for struct arrays we can't introspect from
-        // here.
-        auto knownElemSize = [](const std::string& t) -> std::size_t {
-            if (t == "System.Boolean" || t == "System.Byte" || t == "System.SByte") return 1;
-            if (t == "System.Int16"   || t == "System.UInt16" || t == "System.Char") return 2;
-            if (t == "System.Int32"   || t == "System.UInt32" || t == "System.Single") return 4;
-            if (t == "System.Int64"   || t == "System.UInt64" || t == "System.Double") return 8;
-            // Pointer-sized, NOT a literal 8 — see the twin above (x86 Mono).
-            if (t == "System.IntPtr"  || t == "System.UIntPtr")
-                return ::Discrete::ManagedLayout::kPointerSize;
-            return 0;  // unknown / reference type
-        };
-
-        const std::size_t knownPrimSize = knownElemSize(elementType);
-        bool        elemClassResolved = false;
-        std::string elemClassNs, elemClassName;
-        bool        elemIsValueType = false;
-        int         classValueSize  = 0;
-
-        // Optional: caller-supplied element-class spec for runtime lookup.
-        // The active backend (this DLL is built for one or the other) drives
-        // the resolution. Falls through cleanly when not supplied or when
-        // the resolver doesn't have the optional exports bound.
-        std::string elemAsm = args.value("elementAssembly",  std::string{});
-        std::string elemNs  = args.value("elementNamespace", std::string{});
-        std::string elemNm  = args.value("elementName",      std::string{});
-        if (!elemAsm.empty() && !elemNm.empty()) {
+        // The array object names its own element class; the caller's spec stands in when
+        // the header cannot be read.
+        ExportHelpers::ArrayElementClass elem;
+        const char* elemSource = "";
+        const std::string elemAsm = args.value("elementAssembly",  std::string{});
+        const std::string elemNs  = args.value("elementNamespace", std::string{});
+        const std::string elemNm  = args.value("elementName",      std::string{});
 #if defined(DISCRETE_BACKEND_IL2CPP)
-            const auto& r = IL2CPP::GetResolver();
-            if (r.resolved) {
-                const IL2CPP::Il2CppImage* img = IL2CPP::FindImageByName(elemAsm);
-                IL2CPP::Il2CppClass* k = (img != nullptr) ? IL2CPP::FindClass(img, elemNs, elemNm) : nullptr;
-                if (k != nullptr) {
-                    elemClassResolved = true;
-                    elemClassName   = IL2CPP::ClassLeafName(k);
-                    elemClassNs     = IL2CPP::ClassNamespace(k);
-                    elemIsValueType = IL2CPP::ClassIsValueType(k);
-                    // Only query class_value_size for value types.
-                    if (elemIsValueType && r.class_value_size != nullptr) {
-                        classValueSize = SehValueSize(r.class_value_size, k);
-                    }
-                }
-            }
-#elif defined(DISCRETE_BACKEND_MONO)
-            const auto& r = Mono::GetResolver();
-            if (r.resolved) {
-                // Mono::Find* helpers attach for themselves.
-                Mono::MonoImage* img = Mono::FindImageByName(elemAsm);
-                Mono::MonoClass* k = (img != nullptr) ? Mono::FindClass(img, elemNs, elemNm) : nullptr;
-                if (k != nullptr) {
-                    Mono::MonoDomain* domain = Mono::GetRootDomain();
-                    Mono::ThreadAttachGuard guard(domain);
-                    if (guard.Attached()) {
-                        elemClassResolved = true;
-                        elemClassName   = Mono::ClassLeafName(k);
-                        elemClassNs     = Mono::ClassNamespace(k);
-                        elemIsValueType = Mono::ClassIsValueType(k);
-                        // Only query class_value_size for value types.
-                        if (elemIsValueType && r.class_value_size != nullptr) {
-                            classValueSize = SehValueSize(r.class_value_size, k);
-                        }
-                    }
-                }
-            }
+        namespace Backend = IL2CPP;
+#else
+        namespace Backend = Mono;
 #endif
-            if (elemClassResolved && elementType.empty()) {
-                elementType = elemClassNs.empty()
-                    ? elemClassName
-                    : (elemClassNs + "." + elemClassName);
+        if (Backend::GetResolver().resolved) {
+            if (Backend::DescribeArrayElement(addr, elem)) {
+                elemSource = "runtime";
+            } else if (!elemAsm.empty() && !elemNm.empty() &&
+                       elemNm.find('`') == std::string::npos) {   // a definition has no layout
+                auto* img = Backend::FindImageByName(elemAsm);
+                auto* k   = img != nullptr ? Backend::FindClass(img, elemNs, elemNm) : nullptr;
+                if (k != nullptr && Backend::DescribeElementClass(k, elem)) elemSource = "class";
             }
         }
+        const bool elemClassResolved = *elemSource != '\0';
+        if (elementType.empty() && elemClassResolved) elementType = elem.FullName();
 
         // A caller-supplied stride is refused rather than clamped when implausible:
         // a smaller stride would put every element after the first at a wrong address.
@@ -3076,11 +3027,10 @@ void RegisterCoreHandlers() {
             return json{{"error", "'elementSize' out of range"}};
         }
         const auto callerElemSize = static_cast<std::size_t>(callerElemSizeRaw);
-        const auto elemLayout = Discrete::ExportHelpers::ResolveArrayElementLayout(
-            knownPrimSize, elemClassResolved, elemIsValueType, classValueSize,
-            hasCallerElemSize, callerElemSize);
-        const std::size_t elemSize  = elemLayout.elemSize;
-        const bool        isPointer = elemLayout.isPointer;
+        const auto slots = ExportHelpers::PlanArraySlots(
+            elementType, elemClassResolved ? &elem : nullptr, elemSource, callerElemSize);
+        const std::size_t elemSize  = slots.elemSize;
+        const bool        isPointer = slots.isPointer;
 
         // Read array header — bounds (validate SZARRAY) + max_length. Both
         // fields are pointer-sized: 8 bytes on x64, 4 on x86. Offsets come
@@ -3119,13 +3069,12 @@ void RegisterCoreHandlers() {
                 std::uintptr_t v = 0;
                 if (rd(slotAddr, &v, sizeof(std::uintptr_t))) e["ptr"] = formatHex(v);
                 else                                          e["error"] = "unreadable";
-            } else if (!elementType.empty()) {
-                // Decode primitive inline using the existing field decoder.
-                json decoded = decodeField(elementType, slotAddr);
+            } else if (!slots.decodeType.empty()) {
+                json decoded = decodeField(slots.decodeType, slotAddr);
                 for (auto kv = decoded.begin(); kv != decoded.end(); ++kv)
                     e[kv.key()] = kv.value();
             } else {
-                // Caller gave us a struct width but no name — return raw bytes.
+                // A struct no decoder knows: its raw bytes.
                 OwnMemory::Vector<std::uint8_t> buf(std::min(elemSize, kMaxElementHexBytes));
                 if (rd(slotAddr, buf.data(), buf.size())) {
                     e["hex"] = bytesToHex(buf.data(), buf.size());
@@ -3145,13 +3094,18 @@ void RegisterCoreHandlers() {
             {"element_type", elementType},
             {"element_size", elemSize},
             {"is_pointer",   isPointer},
+            {"element_layout", slots.source},
             {"count",        n},
             {"elements",     std::move(elements)},
         };
         if (elemClassResolved) {
-            out["element_class_namespace"] = elemClassNs;
-            out["element_class_name"]      = elemClassName;
-            out["element_is_value_type"]   = elemIsValueType;
+            out["element_class_namespace"] = elem.ns;
+            out["element_class_name"]      = elem.name;
+            out["element_is_value_type"]   = elem.isValueType;
+            if (elem.isEnum) {
+                out["element_is_enum"]         = true;
+                out["element_underlying_type"] = elem.underlyingTypeName;
+            }
         }
         return out;
     });
@@ -4238,7 +4192,7 @@ void RegisterCoreHandlers() {
                         // identical to the wide walk's.
                         auto m = Memory::ScanForPointer(
                             reinterpret_cast<std::uintptr_t>(vt), instanceCap, nullptr,
-                            /*excludeLow=*/0, /*excludeHigh=*/0, /*skipMapped=*/true);
+                            /*reject=*/{}, /*skipMapped=*/true);
                         if (ScanCancel::IsCancelRequested()) break;
                         if (!m.empty()) {
                             auto& vec = bulk.byClass[d.klass];
@@ -5423,7 +5377,7 @@ void RegisterCoreHandlers() {
         const bool skipMapped = args.value("skipMapped", true);
         if (!usedLiveWalk) {
             matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(vtable),
-                                             limit, &stats, 0, 0, skipMapped);
+                                             limit, &stats, {}, skipMapped);
         }
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
@@ -5553,7 +5507,7 @@ void RegisterCoreHandlers() {
         const bool skipMapped = args.value("skipMapped", true);
         ScanCancel::Scope scanCancelScope;
         auto matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(vtable),
-                                              limit, nullptr, 0, 0, skipMapped);
+                                              limit, nullptr, {}, skipMapped);
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
@@ -5793,7 +5747,7 @@ void RegisterCoreHandlers() {
             const std::size_t instanceLimit = std::min<std::size_t>(req.limit * 4, 4096);
             // The same instance set as findInstances / listFieldValuesAcrossInstances.
             auto matches = Memory::ScanForPointer(
-                reinterpret_cast<std::uintptr_t>(vtable), instanceLimit, nullptr, 0, 0,
+                reinterpret_cast<std::uintptr_t>(vtable), instanceLimit, nullptr, {},
                 args.value("skipMapped", true));
             if (ScanCancel::IsCancelRequested())
                 return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
@@ -6246,27 +6200,17 @@ void RegisterCoreHandlers() {
                 req.scanType  = st;
                 req.tolerance = js.value("tolerance", 0.0001);
                 req.alignment = static_cast<std::size_t>(js.value("alignment", 0));
+                req.skipDenormals = true;
                 if (!PackJsonValueToBytes(js["value"], w, req.lo)) continue;  // value can't fit this width — aggregate skips it
                 if (st == Memory::ValueScanType::Range) {
                     if (!js.contains("valueTo")) return json{{"error", "slot scanType=range requires 'valueTo'"}};
                     if (!PackJsonValueToBytes(js["valueTo"], w, req.hi)) continue;
                 }
-                // Skip a width whose scan would be byte-identical to one already
-                // queued for this slot — int32/uint32 (and the other signed/unsigned
-                // pairs) of a positive value pack the same bytes, so scanning both
-                // just doubles the heap walk for identical hits.
-                const std::size_t wsz = Memory::ValueDataTypeSize(w);
-                bool dupTask = false;
-                for (const auto& tk : tasks) {
-                    if (tk.slotIdx != static_cast<int>(s)) continue;
-                    if (Memory::ValueDataTypeSize(tk.width) == wsz &&
-                        std::memcmp(tk.req.lo, req.lo, wsz) == 0 &&
-                        (st != Memory::ValueScanType::Range ||
-                         std::memcmp(tk.req.hi, req.hi, wsz) == 0)) { dupTask = true; break; }
-                }
-                if (dupTask) { anyFit = true; continue; }
-                tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
                 anyFit = true;
+                const bool queued = std::any_of(tasks.begin(), tasks.end(), [&](const ScanTask& tk) {
+                    return tk.slotIdx == static_cast<int>(s) && GroupScan::SameProbe(tk.req, req);
+                });
+                if (!queued) tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
             }
             if (!anyFit) return json{{"error", "slot 'value' fits no numeric width"}};
         }
@@ -6292,6 +6236,7 @@ void RegisterCoreHandlers() {
         // Raw scan every task (pure SafeReadBytes; no mono_* APIs).
         std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
+        bool rawTruncated = false;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
             Memory::ValueScanRequest scanReq = tasks[t].req;
@@ -6299,6 +6244,7 @@ void RegisterCoreHandlers() {
             Memory::ValueScanStats stats{};
             rawPerTask[t] = Memory::ScanForValue(scanReq, &stats);
             totalRaw += rawPerTask[t].size();
+            rawTruncated = rawTruncated || rawPerTask[t].size() >= rawCapPerSlot;
             scannedBytesTotal += stats.bytesScanned;
         }
 
@@ -6311,7 +6257,7 @@ void RegisterCoreHandlers() {
 
         // Resolve each raw hit to (instance, field), tag with its slot.
         std::vector<GroupScanHit> hits;
-        std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOverrun = 0;
+        std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
             const Memory::ValueDataType taskWidth = tasks[t].width;
@@ -6326,28 +6272,16 @@ void RegisterCoreHandlers() {
                 if (!lookup.found) { droppedNonManaged++; continue; }
                 if (IsCompilerGeneratedClassName(lookup.className)) { droppedNoise++; continue; }
                 if (!lookup.field.present) { droppedNoField++; continue; }  // group leaves must be real fields
-                // Reject a WIDE probe that matched by reading PAST the resolved
-                // field's own storage — the value bytes came partly from the
-                // physically-adjacent field, so this hit does not mean the field
-                // holds the slot's value. Without this, a value-26 Double/Int64
-                // probe co-tags a genuine value-20 narrow field into a 26-slot
-                // (leaves are addr-keyed + first-hit-wins), and the SDR then
-                // renders the neighbour-crossed slot as the wrong value.
-                if (lookup.field.size != 0 && vSize > lookup.field.size) { droppedOverrun++; continue; }
+                Memory::ValueDataType leafWidth{};
+                if (!GroupScan::ProbeReadsAnyScalar(taskWidth, cc.value, lookup.field.scalarTypes, leafWidth)) {
+                    droppedOtherType++;
+                    continue;
+                }
                 GroupScanHit h;
                 h.instance    = lookup.instance;
                 h.addr        = addr;
                 h.fieldOffset = static_cast<std::int64_t>(lookup.fieldOffset);
-                // Record the leaf's decode width from the RESOLVED field's true type
-                // (correct signedness), not the probe width. Aggregate-mode dedup keeps
-                // whichever byte-identical same-size width GroupSlotScanWidths emitted
-                // first (the SIGNED one), which would make refine's ordered increased/
-                // decreased/range misread an unsigned field whose value later crosses
-                // the sign boundary. Fall back to the probe width for types
-                // ParseValueDataType doesn't map (enums, Char, custom).
-                h.width       = taskWidth;
-                { Memory::ValueDataType fieldDt{};
-                  if (ParseValueDataType(lookup.field.typeName, fieldDt)) h.width = fieldDt; }
+                h.width       = leafWidth;
                 h.asmName     = lookup.assembly;
                 h.ns          = lookup.ns;
                 h.className   = lookup.className;
@@ -6381,10 +6315,10 @@ void RegisterCoreHandlers() {
         {
             char line[256];
             std::snprintf(line, sizeof(line),
-                "beginGroupScan(Mono) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu shown=%zu non=%zu noField=%zu noise=%zu overrun=%zu idx=%d bytes=%zu",
+                "beginGroupScan(Mono) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu shown=%zu non=%zu noField=%zu noise=%zu otherType=%zu idx=%d bytes=%zu",
                 static_cast<unsigned long long>(sessionId), slotSpecs.size(), totalRaw,
                 hits.size(), totalCands, shown, droppedNonManaged, droppedNoField, droppedNoise,
-                droppedOverrun, revIndexOk ? 1 : 0, scannedBytesTotal);
+                droppedOtherType, revIndexOk ? 1 : 0, scannedBytesTotal);
             Discrete::Log::Write(MagicStrings::LogCategoryScan, line);
         }
 
@@ -6397,7 +6331,8 @@ void RegisterCoreHandlers() {
             {"totalCandidates", totalCands},
             {"retainCap",       retainCap},
             {"rawTotal",        totalRaw},
-            {"truncated",       totalCands >= retainCap || totalCands > shown},
+            {"rawTruncated",    rawTruncated},
+            {"truncated",       rawTruncated || totalCands >= retainCap || totalCands > shown},
             {"scannedBytes",    scannedBytesTotal},
             {"candidates",      std::move(rows)},
         };
@@ -7186,33 +7121,13 @@ void RegisterCoreHandlers() {
 #elif defined(DISCRETE_BACKEND_IL2CPP)
     // IL2CPP API path. Same command names as the Mono variant.
 
-    // Computes the Il2CppClass* metadata-arena address span so an instance heap scan
-    // can exclude class self-references (element_class/castClass) and
-    // FieldInfo[].parent slots — which legitimately hold the class pointer but
-    // aren't heap objects. Without it the scan fills its `limit` quota with
-    // low-address arena residue and never reaches the GC heap regions where genuine
-    // objects live. The bound is widened to the committed regions holding
-    // minKlass/maxKlass because the metadata allocator places FieldInfo/method
-    // arrays just past the class structs. Capture-less so handlers can copy it by
-    // value safely. Yields [0,0) (no exclusion) when disabled or the cache is
-    // unavailable.
-    auto computeArenaExclude = [](bool excludeArena,
-                                  std::uintptr_t& exLow, std::uintptr_t& exHigh) {
-        exLow = 0; exHigh = 0;
-        if (!excludeArena || !IL2CPP::BuildClassRangeCache()) return;
-        auto crs = IL2CPP::GetClassRangeStats();
-        if (!(crs.built && crs.classCount > 0 && crs.maxKlass >= crs.minKlass)) return;
-        exLow  = crs.minKlass;
-        exHigh = crs.maxKlass;
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (::VirtualQuery(reinterpret_cast<const void*>(crs.maxKlass), &mbi, sizeof(mbi)) == sizeof(mbi)) {
-            auto end = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-            if (end > exHigh) exHigh = end;
-        }
-        if (::VirtualQuery(reinterpret_cast<const void*>(crs.minKlass), &mbi, sizeof(mbi)) == sizeof(mbi)) {
-            auto base = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
-            if (base < exLow) exLow = base;
-        }
+    // The `excludeArena` argument: keep a heap scan for `k` from counting the
+    // metadata words that hold the class pointer without starting an object, which
+    // would fill its `limit` before the real instances. Null when the caller turned
+    // it off or the class cache is unavailable.
+    auto metadataFilter = [](const json& args, IL2CPP::Il2CppClass* k) {
+        return args.value("excludeArena", true) ? IL2CPP::MetadataHitFilter(k)
+                                                : std::function<bool(std::uintptr_t)>{};
     };
 
     PipeServer::RegisterHandler(MagicStrings::CmdGetAssemblies, [](const json&) -> json {
@@ -8905,7 +8820,7 @@ void RegisterCoreHandlers() {
     // Each Il2CppObject's first qword is its Il2CppClass*. Resolve the class
     // and scan committed RW pages for that pointer.
     PipeServer::RegisterHandler(MagicStrings::CmdFindInstances,
-        [resolveClassFromArgs, formatHex, computeArenaExclude, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, metadataFilter, filterMatches](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         std::string err;
         IL2CPP::Il2CppClass* k = resolveClassFromArgs(args, err);
@@ -8916,20 +8831,16 @@ void RegisterCoreHandlers() {
             limit = std::min<std::size_t>(args["limit"].get<std::size_t>(), 4096);
         }
 
-        // Exclude the Il2CppClass* metadata arena (see computeArenaExclude above).
-        // Excluded hits don't count toward `limit`, so the walk continues past the
-        // low-address arena to the real instances. Both filters default on;
-        // `excludeArena` / `skipMapped` args let a caller compare with the raw scan.
-        const bool excludeArena = args.value("excludeArena", true);
-        const bool skipMapped   = args.value("skipMapped", true);
-        std::uintptr_t exLow = 0, exHigh = 0;
-        computeArenaExclude(excludeArena, exLow, exHigh);
+        // Both filters default on; the `excludeArena` / `skipMapped` args let a
+        // caller compare with the raw scan.
+        const bool skipMapped = args.value("skipMapped", true);
+        const auto rejectHit  = metadataFilter(args, k);
 
         // Own a ScanCancel::Scope across the IL2CPP instance scan.
         ScanCancel::Scope scanCancelScope;
         Memory::ScanStats stats{};
         auto matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(k),
-                                              limit, &stats, exLow, exHigh, skipMapped);
+                                              limit, &stats, rejectHit, skipMapped);
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
@@ -8985,12 +8896,11 @@ void RegisterCoreHandlers() {
             std::snprintf(line, sizeof(line),
                 "findInstances(IL2CPP) class=%p matches=%zu "
                 "regions total=%zu scanned=%zu skipImage=%zu skipMapped=%zu skipStack=%zu "
-                "bytes=%zu stacks=%zu excluded=%zu exRange=[%p,%p)",
+                "bytes=%zu stacks=%zu excluded=%zu",
                 static_cast<const void*>(k), matches.size(),
                 stats.regionsTotal, stats.regionsScanned,
                 stats.regionsSkipImage, stats.regionsSkipMapped, stats.regionsSkipStack,
-                stats.bytesScanned, stats.threadStacks, stats.excludedMatches,
-                reinterpret_cast<const void*>(exLow), reinterpret_cast<const void*>(exHigh));
+                stats.bytesScanned, stats.threadStacks, stats.excludedMatches);
             Discrete::Log::Write(MagicStrings::LogCategoryScan, line);
         }
         return json{
@@ -9007,8 +8917,6 @@ void RegisterCoreHandlers() {
                 {"regions_skip_stack",  stats.regionsSkipStack},
                 {"bytes_scanned",       stats.bytesScanned},
                 {"excluded_matches",    stats.excludedMatches},
-                {"exclude_low",         formatHex(exLow)},
-                {"exclude_high",        formatHex(exHigh)},
                 {"thread_stacks",       stats.threadStacks},
             }},
         };
@@ -9019,7 +8927,7 @@ void RegisterCoreHandlers() {
     //   * heap scan target is the Il2CppClass* (not a VTable).
     //   * `vtable` is not emitted (Mono-specific).
     PipeServer::RegisterHandler(MagicStrings::CmdListFieldValuesAcrossInstances,
-        [resolveClassFromArgs, formatHex, decodeField, computeArenaExclude, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, decodeField, metadataFilter, filterMatches](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         std::string err;
         IL2CPP::Il2CppClass* k = resolveClassFromArgs(args, err);
@@ -9039,18 +8947,15 @@ void RegisterCoreHandlers() {
             limit = std::min<std::size_t>(args["limit"].get<std::size_t>(), 4096);
         }
 
-        // Same metadata-arena exclusion as findInstances: the pointer scan is
-        // identical, and so is the arena residue that would fill the quota.
-        const bool excludeArena = args.value("excludeArena", true);
-        const bool skipMapped   = args.value("skipMapped", true);
-        std::uintptr_t exLow = 0, exHigh = 0;
-        computeArenaExclude(excludeArena, exLow, exHigh);
+        // The same instance set as findInstances.
+        const bool skipMapped = args.value("skipMapped", true);
+        const auto rejectHit  = metadataFilter(args, k);
 
         // Own a ScanCancel::Scope across the IL2CPP heap scan + decode.
         ScanCancel::Scope scanCancelScope;
         Memory::ScanStats stats{};
         auto matches = Memory::ScanForPointer(reinterpret_cast<std::uintptr_t>(k),
-                                              limit, &stats, exLow, exHigh, skipMapped);
+                                              limit, &stats, rejectHit, skipMapped);
         if (ScanCancel::IsCancelRequested()) {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
@@ -9087,8 +8992,6 @@ void RegisterCoreHandlers() {
                 {"regions_skip_mapped", stats.regionsSkipMapped},
                 {"bytes_scanned",       stats.bytesScanned},
                 {"excluded_matches",    stats.excludedMatches},
-                {"exclude_low",         formatHex(exLow)},
-                {"exclude_high",        formatHex(exHigh)},
             }},
         };
     });
@@ -9100,7 +9003,7 @@ void RegisterCoreHandlers() {
     //   * `vtable` is not emitted (IL2CPP doesn't separate it).
     //   * AOT means JIT-compile is not needed; all field offsets are static.
     PipeServer::RegisterHandler(MagicStrings::CmdScanFieldValue,
-        [resolveClassFromArgs, formatHex, computeArenaExclude, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, metadataFilter, filterMatches](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         // Cancellable for the same reason as the Mono twin: this sweeps the whole
         // heap and builds a ReverseLookupIndex, and without a Scope
@@ -9299,12 +9202,10 @@ void RegisterCoreHandlers() {
 
             const std::size_t instanceLimit = std::min<std::size_t>(req.limit * 4, 4096);
             // The same instance set as findInstances / listFieldValuesAcrossInstances:
-            // without the metadata-arena exclusion the arena's class pointers fill the
-            // hit budget and no real instance is read.
-            std::uintptr_t exLow = 0, exHigh = 0;
-            computeArenaExclude(args.value("excludeArena", true), exLow, exHigh);
+            // without the metadata filter other class pointers fill the hit budget and
+            // no real instance is read.
             auto matches = Memory::ScanForPointer(
-                reinterpret_cast<std::uintptr_t>(k), instanceLimit, nullptr, exLow, exHigh,
+                reinterpret_cast<std::uintptr_t>(k), instanceLimit, nullptr, metadataFilter(args, k),
                 args.value("skipMapped", true));
             if (ScanCancel::IsCancelRequested())
                 return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
@@ -9712,27 +9613,17 @@ void RegisterCoreHandlers() {
                 req.scanType  = st;
                 req.tolerance = js.value("tolerance", 0.0001);
                 req.alignment = static_cast<std::size_t>(js.value("alignment", 0));
+                req.skipDenormals = true;
                 if (!PackJsonValueToBytes(js["value"], w, req.lo)) continue;  // value can't fit this width — aggregate skips it
                 if (st == Memory::ValueScanType::Range) {
                     if (!js.contains("valueTo")) return json{{"error", "slot scanType=range requires 'valueTo'"}};
                     if (!PackJsonValueToBytes(js["valueTo"], w, req.hi)) continue;
                 }
-                // Skip a width whose scan would be byte-identical to one already
-                // queued for this slot — int32/uint32 (and the other signed/unsigned
-                // pairs) of a positive value pack the same bytes, so scanning both
-                // just doubles the heap walk for identical hits.
-                const std::size_t wsz = Memory::ValueDataTypeSize(w);
-                bool dupTask = false;
-                for (const auto& tk : tasks) {
-                    if (tk.slotIdx != static_cast<int>(s)) continue;
-                    if (Memory::ValueDataTypeSize(tk.width) == wsz &&
-                        std::memcmp(tk.req.lo, req.lo, wsz) == 0 &&
-                        (st != Memory::ValueScanType::Range ||
-                         std::memcmp(tk.req.hi, req.hi, wsz) == 0)) { dupTask = true; break; }
-                }
-                if (dupTask) { anyFit = true; continue; }
-                tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
                 anyFit = true;
+                const bool queued = std::any_of(tasks.begin(), tasks.end(), [&](const ScanTask& tk) {
+                    return tk.slotIdx == static_cast<int>(s) && GroupScan::SameProbe(tk.req, req);
+                });
+                if (!queued) tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
             }
             if (!anyFit) return json{{"error", "slot 'value' fits no numeric width"}};
         }
@@ -9757,6 +9648,7 @@ void RegisterCoreHandlers() {
         // Raw scan every task (pure SafeReadBytes; no runtime APIs).
         std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
+        bool rawTruncated = false;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
             Memory::ValueScanRequest scanReq = tasks[t].req;
@@ -9764,6 +9656,7 @@ void RegisterCoreHandlers() {
             Memory::ValueScanStats stats{};
             rawPerTask[t] = Memory::ScanForValue(scanReq, &stats);
             totalRaw += rawPerTask[t].size();
+            rawTruncated = rawTruncated || rawPerTask[t].size() >= rawCapPerSlot;
             scannedBytesTotal += stats.bytesScanned;
         }
 
@@ -9776,7 +9669,7 @@ void RegisterCoreHandlers() {
 
         // Resolve each raw hit to (instance, field), tag with its slot.
         std::vector<GroupScanHit> hits;
-        std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOverrun = 0;
+        std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
             const Memory::ValueDataType taskWidth = tasks[t].width;
@@ -9793,23 +9686,16 @@ void RegisterCoreHandlers() {
                 if (!lookup.found) { droppedNonManaged++; continue; }
                 if (IsCompilerGeneratedClassName(lookup.className)) { droppedNoise++; continue; }
                 if (!lookup.field.present) { droppedNoField++; continue; }  // group leaves must be real fields
-                // Reject a WIDE probe that matched by reading PAST the resolved
-                // field's own storage (see the Mono handler for the rationale).
-                if (lookup.field.size != 0 && vSize > lookup.field.size) { droppedOverrun++; continue; }
+                Memory::ValueDataType leafWidth{};
+                if (!GroupScan::ProbeReadsAnyScalar(taskWidth, cc.value, lookup.field.scalarTypes, leafWidth)) {
+                    droppedOtherType++;
+                    continue;
+                }
                 GroupScanHit h;
                 h.instance    = lookup.instance;
                 h.addr        = addr;
                 h.fieldOffset = static_cast<std::int64_t>(lookup.fieldOffset);
-                // Record the leaf's decode width from the RESOLVED field's true type
-                // (correct signedness), not the probe width. Aggregate-mode dedup keeps
-                // whichever byte-identical same-size width GroupSlotScanWidths emitted
-                // first (the SIGNED one), which would make refine's ordered increased/
-                // decreased/range misread an unsigned field whose value later crosses
-                // the sign boundary. Fall back to the probe width for types
-                // ParseValueDataType doesn't map (enums, Char, custom).
-                h.width       = taskWidth;
-                { Memory::ValueDataType fieldDt{};
-                  if (ParseValueDataType(lookup.field.typeName, fieldDt)) h.width = fieldDt; }
+                h.width       = leafWidth;
                 h.asmName     = lookup.assembly;
                 h.ns          = lookup.ns;
                 h.className   = lookup.className;
@@ -9843,10 +9729,10 @@ void RegisterCoreHandlers() {
         {
             char line[256];
             std::snprintf(line, sizeof(line),
-                "beginGroupScan(IL2CPP) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu shown=%zu non=%zu noField=%zu noise=%zu overrun=%zu idx=%d bytes=%zu",
+                "beginGroupScan(IL2CPP) sess=%llu slots=%zu rawTotal=%zu hits=%zu cands=%zu shown=%zu non=%zu noField=%zu noise=%zu otherType=%zu idx=%d bytes=%zu",
                 static_cast<unsigned long long>(sessionId), slotSpecs.size(), totalRaw,
                 hits.size(), totalCands, shown, droppedNonManaged, droppedNoField, droppedNoise,
-                droppedOverrun, revIndexOk ? 1 : 0, scannedBytesTotal);
+                droppedOtherType, revIndexOk ? 1 : 0, scannedBytesTotal);
             Discrete::Log::Write(MagicStrings::LogCategoryScan, line);
         }
 
@@ -9859,7 +9745,8 @@ void RegisterCoreHandlers() {
             {"totalCandidates", totalCands},
             {"retainCap",       retainCap},
             {"rawTotal",        totalRaw},
-            {"truncated",       totalCands >= retainCap || totalCands > shown},
+            {"rawTruncated",    rawTruncated},
+            {"truncated",       rawTruncated || totalCands >= retainCap || totalCands > shown},
             {"scannedBytes",    scannedBytesTotal},
             {"candidates",      std::move(rows)},
         };

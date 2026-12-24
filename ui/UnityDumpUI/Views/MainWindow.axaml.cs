@@ -1214,10 +1214,10 @@ public partial class MainWindow : Window
         if (targetRow is null) return;
 
         string asm = browser.SelectedAssembly.Name;
-        string ns  = browser.SelectedClass.Namespace;
-        string cls = browser.SelectedClass.Name;
+        string ns  = targetRow.DeclaringNamespace;
+        string cls = targetRow.DeclaringName;
         string mth = targetRow.Name;
-        string? defaultInstance = GetDefaultMethodCallInstance(vm, asm, ns, cls);
+        string? defaultInstance = GetDefaultMethodCallInstance(vm, asm, targetRow);
 
         // Probe overloads first. Single-overload → jump straight to the
         // call dialog. Anything else (zero / multiple / RPC error) falls
@@ -1239,9 +1239,8 @@ public partial class MainWindow : Window
         }
 
         if (probe is not null && string.IsNullOrEmpty(probe.Error) &&
-            probe.Count == 1 && probe.Matches.Count == 1)
+            probe.Matches.Count == 1 && targetRow.FindIn(probe.Matches) is { } only)
         {
-            var only = probe.Matches[0];
             string sig    = only.Signature ?? "()";
             string sigLbl = only.Signature ?? "()";
             var callVm = new MethodCallViewModel(
@@ -1293,9 +1292,6 @@ public partial class MainWindow : Window
 
         var bridge = vm.AobMaker;
 
-        string ns  = browser.SelectedClass.Namespace;
-        string cls = browser.SelectedClass.Name;
-
         string? addr = await ResolveMethodAddressAsync(vm, row, "jump to").ConfigureAwait(true);
         if (addr is null) return;
 
@@ -1305,7 +1301,7 @@ public partial class MainWindow : Window
         {
             browser.ErrorMessage = null;
             vm.Logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
-                $"goto method address in CE: {ns}.{cls}.{row.Name} @ {addr}");
+                $"goto method address in CE: {row.DeclaredIn}.{row.Name} @ {addr}");
         }
         else
         {
@@ -1325,11 +1321,11 @@ public partial class MainWindow : Window
     {
         var browser = vm.Browser;
         if (!string.IsNullOrEmpty(row.Address)) return row.Address;
-        if (browser.SelectedAssembly is null || browser.SelectedClass is null) return null;
+        if (browser.SelectedAssembly is null) return null;
 
         string asm = browser.SelectedAssembly.Name;
-        string ns  = browser.SelectedClass.Namespace;
-        string cls = browser.SelectedClass.Name;
+        string ns  = row.DeclaringNamespace;
+        string cls = row.DeclaringName;
 
         UnityDumpUI.Core.Services.FindMethodInstancesResult? probe = null;
         try
@@ -1350,11 +1346,7 @@ public partial class MainWindow : Window
             return null;
         }
 
-        // A class with exactly one overload of this name needs no token match.
-        UnityDumpUI.Core.Services.MethodOverloadEntry? match = null;
-        foreach (var m in probe.Matches)
-            if (m.Token == row.Token) { match = m; break; }
-        if (match is null && probe.Matches.Count == 1) match = probe.Matches[0];
+        UnityDumpUI.Core.Services.MethodOverloadEntry? match = row.FindIn(probe.Matches);
         if (match is null)
         {
             browser.ErrorMessage =
@@ -1409,8 +1401,8 @@ public partial class MainWindow : Window
                                                               MethodRow targetRow)
     {
         string asm = browser.SelectedAssembly!.Name;
-        string ns  = browser.SelectedClass!.Namespace;
-        string cls = browser.SelectedClass.Name;
+        string ns  = targetRow.DeclaringNamespace;
+        string cls = targetRow.DeclaringName;
         return new MethodOverloadsViewModel(
             vm.BackendAdapter, vm.Logger,
             asm, ns, cls, targetRow.Name,
@@ -1421,7 +1413,7 @@ public partial class MainWindow : Window
             // Thread the inspector's selected instance through
             // when its target class matches the browser's selected class.
             // Pre-fills the Instance address textbox in MethodCallWindow.
-            defaultInstanceAddress: GetDefaultMethodCallInstance(vm, asm, ns, cls),
+            defaultInstanceAddress: GetDefaultMethodCallInstance(vm, asm, targetRow),
             // Backend-agnostic — CE's "Active Mono features" dissector
             // drives mono_* on every connected Unity runtime, so gate on
             // IsConnected rather than parsing the backend string.
@@ -1446,6 +1438,12 @@ public partial class MainWindow : Window
     /// is acceptable, so we scope strictly. Null = no default; the
     /// MethodCallWindow shows an empty Instance textbox the user fills in.
     /// </summary>
+    private static string? GetDefaultMethodCallInstance(MainWindowViewModel vm, string assembly, MethodRow row)
+        // An instance of the class on screen has every method its base classes declare.
+        => (vm.Browser.SelectedClass is { } shown
+                ? GetDefaultMethodCallInstance(vm, assembly, shown.Namespace, shown.Name) : null)
+           ?? GetDefaultMethodCallInstance(vm, assembly, row.DeclaringNamespace, row.DeclaringName);
+
     private static string? GetDefaultMethodCallInstance(MainWindowViewModel vm,
                                                         string assembly, string @namespace, string className)
     {

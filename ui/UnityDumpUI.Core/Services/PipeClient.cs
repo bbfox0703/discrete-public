@@ -329,8 +329,9 @@ public sealed class PipeClient : IAsyncDisposable
                 await DisposeStreamsAsync().ConfigureAwait(false);
                 throw new PipeProtocolException(disconnectInfo.Reason);
             }
-            // Honour the late cancel now — pipe is back in a clean state.
-            ct.ThrowIfCancellationRequested();
+            // Honour the late cancel now — pipe is back in a clean state. The answer goes
+            // along: it may name something the server now holds for this client.
+            if (ct.IsCancellationRequested) throw new CancelledAfterReplyException(envelope, ct);
             return (envelope, telemetry);
         }
         finally
@@ -432,4 +433,12 @@ public sealed class PipeDisconnectedInfo
 {
     public PipeDisconnectedInfo(string reason) { Reason = reason; }
     public string Reason { get; }
+}
+
+/// <summary>The caller cancelled while the server was answering. <see cref="Reply"/> is the
+/// envelope that arrived.</summary>
+public sealed class CancelledAfterReplyException(object reply, CancellationToken token)
+    : OperationCanceledException(token)
+{
+    public object Reply { get; } = reply;
 }

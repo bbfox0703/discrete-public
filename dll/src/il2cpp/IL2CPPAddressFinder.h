@@ -9,10 +9,12 @@
 #pragma once
 
 #include "IL2CPPTypes.h"
+#include "../shared/ExportHelpers.h"
 #include "../shared/OwnMemory.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -41,6 +43,9 @@ struct FieldHit {
     //   "interior"       — address falls inside the field but not at its boundary
     std::string   kind;
     std::ptrdiff_t interiorOffset = 0;    // when kind == "interior", offset within the field
+    // CLR names of the primitives that start at the queried address, looking through
+    // structs, enums and array elements. Several where an explicit layout overlaps them.
+    std::vector<std::string> scalarTypes;
 };
 
 struct AddressLookup {
@@ -87,11 +92,23 @@ void InvalidateClassRangeCache();
 
 ClassRangeStats GetClassRangeStats();
 
+// For Memory::ScanForPointer(target): refuses the metadata words that hold
+// `target` but start no object, the same rule the sweeps and lookups below apply.
+// Null when the class cache is unavailable. The predicate makes no runtime call.
+std::function<bool(std::uintptr_t)> MetadataHitFilter(Il2CppClass* target);
+
 // Strategy A backward scan from `addr`. Walks backwards in 8-byte strides up
 // to `maxBackwardScan` bytes, validates each candidate via the class-range
 // cache + SEH-protected name probe, returns the first hit. Builds the cache
 // implicitly on first use.
 AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan);
+
+// Layout of the elements an array of `klass` holds. False when the class cannot be
+// read. Not for a generic definition, which has no layout to ask for.
+bool DescribeElementClass(Il2CppClass* klass, ExportHelpers::ArrayElementClass& out);
+// The element class of the live array object at `arrayObj`, from its own header.
+// False when that is no array.
+bool DescribeArrayElement(std::uintptr_t arrayObj, ExportHelpers::ArrayElementClass& out);
 
 // Superset of WhatIsAt that also accepts value-type-element array objects
 // (int[], ItemInfo[], List<T>._items backing arrays) whose runtime-synthesized

@@ -1234,6 +1234,13 @@ int CmdSymbols(int argc, wchar_t** argv) {
                      r->methodsIndexMismatch);
     }
 
+    if (!r->unmatchedImages.empty()) {
+        std::fprintf(stderr, "metadata-cli: note — %zu image(s) have no codeGenModule, their methods "
+                             "are not in the output:", r->unmatchedImages.size());
+        for (const auto& name : r->unmatchedImages) std::fprintf(stderr, " %s", name.c_str());
+        std::fputc('\n', stderr);
+    }
+
     // Stats line for the CLI consumer.
     std::printf("{\"ok\":true,"
                 "\"image_base\":\"0x%016llX\","

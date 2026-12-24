@@ -17,6 +17,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -223,7 +224,8 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// refine can narrow to it. The DLL clamps this by bitness (32-bit Mono →
     /// 50000 since the DLL shares the game's address space; x64 → up to
     /// 1,000,000), so it's a request, not a guarantee.</summary>
-    [ObservableProperty] private int    _maxCandidates  = 200000;
+    [ObservableProperty] private int    _maxCandidates  = DefaultMaxCandidates;
+    private const int DefaultMaxCandidates = 200000;
 
     /// <summary>Multi-threaded scanning. On by default (cores−2 worker threads ⇒
     /// much faster). Turn OFF for games whose anti-tamper reacts to many threads
@@ -260,15 +262,21 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     internal static string RetainNote(int retained, int shown)
         => retained > shown ? $" — {retained:N0} retained for refine" : string.Empty;
 
+    /// <summary>The Tol box as a number; null when it is not one, which leaves the DLL's default.</summary>
+    private double? Tolerance
+        => double.TryParse(ToleranceText, NumberStyles.Float, CultureInfo.InvariantCulture, out double t)
+           && double.IsFinite(t) ? t : null;
+
     /// <summary>First-Scan status fragment naming WHY the result set was capped,
-    /// so the user knows whether to raise Max candidates or just refine
-    /// (1aabf94). Raw-scan truncation takes priority over retain-set truncation
+    /// so the user knows whether to raise Max candidates or search more narrowly.
+    /// Raw-scan truncation takes priority over retain-set truncation
     /// (a capped raw scan is the more fundamental limit); empty when neither
     /// cap was hit. <c>internal static</c> + pure for direct unit testing.</summary>
     internal static string ScanTruncationNote(
-        bool rawTruncated, bool retainTruncated, int retainCap, int maxCandidates)
+        bool rawTruncated, bool retainTruncated, int retainCap)
         => rawTruncated
-            ? $" ⚠ raw scan capped — more instances may exist; raise Max candidates ({maxCandidates:N0}) or refine."
+            ? " ⚠ raw scan capped — more matches exist than were read, so an instance may be missing; "
+              + "use a more specific type or value (refining cannot bring it back)."
             : retainTruncated
                 ? $" ⚠ retained set capped at {retainCap:N0} — raise Max candidates to keep more."
                 : string.Empty;
@@ -313,12 +321,14 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     }
 
     /// <summary>Close every live session (single + per-width) and clear state.
-    /// Best-effort — a failed End is non-fatal (server expiry reaps it).</summary>
-    private async Task CloseAllSessionsAsync(CancellationToken ct = default)
+    /// Best-effort — a failed End is non-fatal (server expiry reaps it). Takes no token:
+    /// the ids are forgotten here, so an End that was not sent would leave its session
+    /// in the game.</summary>
+    private async Task CloseAllSessionsAsync()
     {
         if (!string.IsNullOrEmpty(SessionId))
         {
-            try { await _backend.EndValueScanAsync(SessionId!, ct).ConfigureAwait(true); }
+            try { await _backend.EndValueScanAsync(SessionId!, CancellationToken.None).ConfigureAwait(true); }
             catch { /* best-effort */ }
             SessionId = null;
         }
@@ -326,7 +336,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         {
             foreach ((string id, _) in _multiSessions.ToArray())
             {
-                try { await _backend.EndValueScanAsync(id, ct).ConfigureAwait(true); }
+                try { await _backend.EndValueScanAsync(id, CancellationToken.None).ConfigureAwait(true); }
                 catch { /* best-effort */ }
             }
             _multiSessions.Clear();
@@ -371,7 +381,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         // If any previous session is alive (single OR per-width aggregate), free
         // it before opening a new one.
         if (HasSession)
-            await CloseAllSessionsAsync(ct).ConfigureAwait(true);
+            await CloseAllSessionsAsync().ConfigureAwait(true);
 
         var sw = Stopwatch.StartNew();
         try
@@ -386,10 +396,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             }
             else
             {
-                double? tol = null;
-                if (double.TryParse(ToleranceText, NumberStyles.Float, CultureInfo.InvariantCulture, out double t)
-                    && double.IsFinite(t))
-                    tol = t;
+                double? tol = Tolerance;
 
                 // Aggregate "any numeric width" mode: encode per concrete width
                 // so 64-bit integers stay lossless and fractional inputs skip
@@ -456,12 +463,12 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             int retained = result.TotalCandidates;
             string retainNote = RetainNote(retained, Results.Count);
             string truncNote  = ScanTruncationNote(
-                result.RawTruncated, result.RetainTruncated, result.RetainCap, MaxCandidates);
+                result.RawTruncated, result.RetainTruncated, result.RetainCap);
             StatusMessage =
                 $"{Results.Count} shown{shownNote}{retainNote}; dropped {result.DroppedNonManaged} non-managed; " +
                 $"scanned {result.ScannedBytes / (1024 * 1024)} MB in {sw.ElapsedMilliseconds} ms{sessionNote}.{truncNote}";
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (OperationCanceledException) { StatusMessage = "Scan cancelled."; }
         catch (Exception ex)
         {
             ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
@@ -479,11 +486,12 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// <summary>
     /// Fan-out First Scan for the aggregate "any numeric width" modes. Runs
     /// one <c>beginValueScan</c> per concrete width, merges the unique hit
-    /// addresses into <see cref="Results"/> (capped at <see cref="Limit"/>),
-    /// and RETAINS each width's session in <see cref="_multiSessions"/> so
-    /// Next Scan can refine every width and re-merge (the DLL's SessionManager
-    /// holds them all concurrently). Caller has already validated the
-    /// value/range/tolerance args.
+    /// addresses into <see cref="Results"/> (<see cref="Limit"/> rows, shared
+    /// between the widths), and RETAINS each width's session in
+    /// <see cref="_multiSessions"/> so Next Scan can refine every width and
+    /// re-merge (the DLL's SessionManager holds them all concurrently). A scan
+    /// that stops early keeps the sessions of the widths it finished. Caller has
+    /// already validated the value/range/tolerance args.
     /// </summary>
     private async Task RunAggregateFirstScanAsync(
         string rawVal, string? rawValTo, double? tol, Stopwatch sw, CancellationToken ct)
@@ -493,8 +501,14 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         long totalScannedBytes = 0;
         long totalDropped = 0;
         int  typesScanned = 0;
-        bool truncated = false;
+        bool cancelled = false;
         string? firstError = null;
+        var perWidth    = new List<List<ValueScanCandidate>>();
+        var rawCut      = new List<string>();
+        var retainedCut = new List<string>();
+        // Every width keeps a set of its own, so the untouched default is left to the
+        // DLL, which keeps fewer in a 32-bit game.
+        int? retainCap = MaxCandidates == DefaultMaxCandidates ? null : MaxCandidates;
 
         // Reuse window for the DLL-side reverse-lookup index. Every width in
         // this fan-out scans the same heap, so the instance-base index is
@@ -507,7 +521,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
         foreach (string type in CurrentAggregateTypes)
         {
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
 
             // Encode per concrete width — skips widths where the input
             // doesn't fit (e.g. fractional "3.7" skips integer widths; huge
@@ -527,23 +541,24 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             try
             {
                 r = await _backend.BeginValueScanAsync(
-                    type, SelectedScanType, valEl, valToEl, Limit, tol,
+                    type, SelectedScanType, valEl, valToEl, Limit, tol, retainCap: retainCap,
                     reuseIndexMs: kReuseIndexMs, parallel: ParallelArg, ct: ct)
                     .ConfigureAwait(true);
             }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException) { cancelled = true; break; }
             catch (Exception ex)
             {
                 firstError ??= $"{type}: {ex.Message}";
                 continue;
             }
 
+            if (string.Equals(r.Error, "cancelled", StringComparison.Ordinal)) { cancelled = true; break; }
             if (!string.IsNullOrEmpty(r.Error))
             {
                 // Failed width — close its session if one was opened, then skip.
                 if (!string.IsNullOrEmpty(r.SessionId))
                 {
-                    try { await _backend.EndValueScanAsync(r.SessionId!, ct).ConfigureAwait(true); }
+                    try { await _backend.EndValueScanAsync(r.SessionId!, CancellationToken.None).ConfigureAwait(true); }
                     catch { /* best-effort */ }
                 }
                 firstError ??= $"{type}: {r.Error}";
@@ -558,14 +573,15 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             totalScannedBytes = Math.Max(totalScannedBytes, r.ScannedBytes);
             totalDropped += r.DroppedNonManaged;
 
-            foreach (ValueScanCandidate c in r.Candidates)
-            {
-                if (Results.Count >= Limit) { truncated = true; break; }
-                if (seen.Add(c.Address))
-                    Results.Add(new ValueSearchRow(c));
-            }
-            if (Results.Count >= Limit) { truncated = true; break; }
+            if (r.RawTruncated)         rawCut.Add(type);
+            else if (r.RetainTruncated) retainedCut.Add(type);
+            foreach (ValueScanCandidate c in r.Candidates) seen.Add(c.Address);
+            perWidth.Add(r.Candidates);
         }
+
+        foreach (ValueScanCandidate c in ShareRows(perWidth, c => c.Address, Limit))
+            Results.Add(new ValueSearchRow(c));
+        bool truncated = seen.Count > Results.Count;
 
         SessionId = null;
         // If a value/error left us with NO usable sessions, don't pretend we have
@@ -589,16 +605,50 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         if (firstError is not null)
             ErrorMessage = $"some widths errored (first: {firstError})";
 
-        string trunc = truncated ? $" (truncated at limit={Limit})" : string.Empty;
+        string trunc = truncated ? $" (truncated at limit={Limit}, shared between the widths)" : string.Empty;
+        string cutNote =
+            (rawCut.Count == 0 ? string.Empty
+                : $" ⚠ {string.Join(", ", rawCut)}: more matches exist than were read — search a more specific type or value.")
+            + (retainedCut.Count == 0 ? string.Empty
+                : $" ⚠ {string.Join(", ", retainedCut)}: only the first matches are kept for Next Scan — raise Max candidates to keep more.");
         string shownNote = FilteredResults.Count != Results.Count
             ? $" (showing {FilteredResults.Count} after filters)" : string.Empty;
         string refineNote = _multiSessions.Count > 0
             ? $" (Next Scan refines all {_multiSessions.Count} width(s))"
             : " (one-shot)";
         StatusMessage =
-            $"{Results.Count} unique hit(s){shownNote} across {typesScanned} numeric width(s){trunc}; "
+            (cancelled ? "Scan cancelled — " : string.Empty)
+            + $"{Results.Count} unique hit(s){shownNote} across {typesScanned} numeric width(s){trunc}; "
             + $"dropped {totalDropped} non-managed; scanned {totalScannedBytes / (1024 * 1024)} MB "
-            + $"in {sw.ElapsedMilliseconds} ms{refineNote}.";
+            + $"in {sw.ElapsedMilliseconds} ms{refineNote}.{cutNote}";
+    }
+
+    /// <summary>Up to <paramref name="limit"/> rows of <paramref name="groups"/>, one per
+    /// <paramref name="key"/>, in the order of the groups. The groups take turns, each adding its
+    /// next row that no other has shown, so a long group cannot hide a short one, not even with
+    /// a row both hold.</summary>
+    internal static List<T> ShareRows<T>(IReadOnlyList<List<T>> groups, Func<T, string> key, int limit)
+    {
+        var shown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var taken = groups.Select(_ => new List<T>()).ToList();
+        var next  = new int[groups.Count];
+        bool any = true;
+        while (any && shown.Count < limit)
+        {
+            any = false;
+            for (int i = 0; i < groups.Count && shown.Count < limit; i++)
+            {
+                while (next[i] < groups[i].Count)
+                {
+                    T row = groups[i][next[i]++];
+                    if (!shown.Add(key(row))) continue;
+                    taken[i].Add(row);
+                    any = true;
+                    break;
+                }
+            }
+        }
+        return taken.SelectMany(rows => rows).ToList();
     }
 
     [RelayCommand(CanExecute = nameof(CanNextScan))]
@@ -652,7 +702,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             }
 
             RefineValueScanResult result = await _backend.RefineValueScanAsync(
-                SessionId!, SelectedRefineType, valEl, valToEl, 500, ct).ConfigureAwait(true);
+                SessionId!, SelectedRefineType, valEl, valToEl, 500, Tolerance, ct).ConfigureAwait(true);
 
             if (IsSessionGone(result.Error))
             {
@@ -678,7 +728,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                 ? $" (showing {FilteredResults.Count} after filters)" : string.Empty;
             StatusMessage = $"refined '{SelectedRefineType}' — {result.TotalCandidates} remaining{shownNote}, removed {result.Removed} this round ({sw.ElapsedMilliseconds} ms).";
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (OperationCanceledException) { StatusMessage = "Next Scan cancelled."; }
         catch (Exception ex)
         {
             ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
@@ -697,8 +747,9 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// the same comparator + value, merge the surviving unique addresses, and
     /// report aggregate remaining/removed counts. A width whose session no longer
     /// exists is dropped from the set (the shown rows stay when none is left);
-    /// other errors keep the session and are surfaced. Caller owns the elapsed
-    /// timer + IsBusy.
+    /// other errors keep the session and are surfaced. A cancel counts until the
+    /// first width is refined; after that the rest follow, so every width and the
+    /// rows stand at the same step. Caller owns the elapsed timer + IsBusy.
     /// </summary>
     private async Task NextScanMultiAsync(string? rawVal, string? rawValTo, Stopwatch sw, CancellationToken ct)
     {
@@ -711,7 +762,8 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
         foreach ((string id, string type) in _multiSessions.ToArray())
         {
-            if (ct.IsCancellationRequested) return;
+            CancellationToken stepCt = widthsRefined == 0 ? ct : CancellationToken.None;
+            stepCt.ThrowIfCancellationRequested();
 
             JsonElement? valEl = null, valToEl = null;
             if (rawVal is not null)
@@ -737,10 +789,10 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             RefineValueScanResult r;
             try
             {
-                r = await _backend.RefineValueScanAsync(id, SelectedRefineType, valEl, valToEl, 500, ct)
+                r = await _backend.RefineValueScanAsync(id, SelectedRefineType, valEl, valToEl, 500, Tolerance, stepCt)
                     .ConfigureAwait(true);
             }
-            catch (OperationCanceledException) { return; }
+            catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 firstError ??= $"{type}: {ex.Message}";

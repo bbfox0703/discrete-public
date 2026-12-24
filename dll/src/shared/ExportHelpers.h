@@ -78,49 +78,6 @@ inline std::size_t PlausibleValueSize(int raw) noexcept {
     return raw > 0 && raw <= kMaxValueSize ? static_cast<std::size_t>(raw) : 0;
 }
 
-struct ArrayElementLayout {
-    std::size_t elemSize  = 0;
-    bool        isPointer = false;
-};
-
-// Resolve the slot stride and pointer classification for `walkArray`.
-// Value-type elements sit inline in the SZARRAY payload (stride = class_value_size
-// or known primitive width); reference-type elements are ALWAYS pointer-sized
-// slots (kPointerSize: 4 on x86, 8 on x64), never class_value_size.
-inline ArrayElementLayout ResolveArrayElementLayout(
-    std::size_t knownPrimitiveSize,
-    bool        elemClassResolved,
-    bool        elemIsValueType,
-    int         classValueSize,
-    bool        hasCallerElementSize,
-    std::size_t callerElementSize,
-    std::size_t pointerSize = ManagedLayout::kPointerSize) noexcept {
-    std::size_t elemSize  = knownPrimitiveSize;
-    bool        isPointer = false;
-
-    if (elemClassResolved) {
-        isPointer = !elemIsValueType;
-        if (elemIsValueType) {
-            if (classValueSize > 0) {
-                elemSize = static_cast<std::size_t>(classValueSize);
-            }
-        } else {
-            elemSize = pointerSize;
-        }
-    }
-
-    if (elemSize == 0) {
-        if (hasCallerElementSize && callerElementSize > 0) {
-            elemSize = callerElementSize;
-        } else {
-            elemSize  = pointerSize;
-            isPointer = true;
-        }
-    }
-
-    return ArrayElementLayout{elemSize, isPointer};
-}
-
 // libil2cpp's ReadCompressedUInt32 (utils/MemoryRead.cpp). The 1/2/4-byte forms
 // follow ECMA-335 II.23.2; 0xF0 is followed by a raw little-endian uint32, and
 // 0xFE / 0xFF stand for UINT32_MAX - 1 / UINT32_MAX. False when the lead byte is
@@ -662,6 +619,56 @@ inline std::size_t KnownNamedMathStructSize(std::string_view typeName) noexcept 
     if (typeName == "UnityEngine.Vector4"    || typeName == "UnityEngine.Quaternion" ||
         typeName == "UnityEngine.Color"      || typeName == "UnityEngine.Rect") return 16;
     return 0;
+}
+
+// What the runtime says about the element class of an array.
+struct ArrayElementClass {
+    std::string ns;
+    std::string name;
+    bool        isValueType = false;
+    bool        isEnum      = false;
+    std::size_t valueSize   = 0;        // unboxed bytes of a value type; 0 if unknown
+    std::string underlyingTypeName;     // an enum's own integer type
+
+    std::string FullName() const { return ns.empty() ? name : ns + "." + name; }
+};
+
+// How `walkArray` reads the slots of an array.
+struct ArraySlotPlan {
+    std::size_t elemSize  = 0;
+    bool        isPointer = false;
+    std::string decodeType;             // for decodeField; empty: raw bytes
+    const char* source    = "";         // `element_layout` on the wire
+};
+
+// `elem` is the element class, null when it is not known; `elemSource` says where
+// it came from. A class beats every hint, except that a primitive the caller names
+// is a way to read the slots as long as it has their width. Without a class the
+// name decides, then the caller's stride, and pointer slots are the last guess.
+inline ArraySlotPlan PlanArraySlots(std::string_view callerType,
+                                    const ArrayElementClass* elem,
+                                    const char* elemSource,
+                                    std::size_t callerElementSize,
+                                    std::size_t pointerSize = ManagedLayout::kPointerSize) {
+    const std::size_t callerPrimitive = KnownPrimitiveElementSize(callerType, pointerSize);
+    if (elem != nullptr) {
+        const std::string  name    = elem->FullName();
+        const std::string& scalar  = elem->isEnum ? elem->underlyingTypeName : name;
+        const std::size_t  natural = KnownPrimitiveElementSize(scalar, pointerSize);
+        const std::size_t  size    = !elem->isValueType ? pointerSize
+                                   : elem->valueSize > 0 ? elem->valueSize : natural;
+        if (size > 0) {
+            if (callerPrimitive == size) return {size, false, std::string(callerType), elemSource};
+            if (!elem->isValueType)      return {size, true, {}, elemSource};
+            if (natural > 0)             return {size, false, scalar, elemSource};
+            return {size, false, KnownNamedMathStructSize(name) > 0 ? name : std::string{}, elemSource};
+        }
+    }
+    if (callerPrimitive > 0) return {callerPrimitive, false, std::string(callerType), "name"};
+    if (const std::size_t math = KnownNamedMathStructSize(callerType); math > 0)
+        return {math, false, std::string(callerType), "name"};
+    if (callerElementSize > 0) return {callerElementSize, false, {}, "caller"};
+    return {pointerSize, true, {}, "assumed"};
 }
 
 struct SnapshotArrayElemHint {
