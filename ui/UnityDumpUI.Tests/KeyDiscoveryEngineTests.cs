@@ -144,6 +144,36 @@ public class KeyDiscoveryEngineTests
         Assert.Equal(1.0 / 3, ScoreOf(r, "_const").SCardinality, 3);
     }
 
+    [Fact]
+    public void AFieldWhoseNameHoldsDots_IsReadWhenTheKeyIsTried()
+    {
+        // The backing field of `int IEntity.Id { get; set; }`.
+        const string id = "<Game.IEntity.Id>k__BackingField";
+        var snap = MakeEnv(MakeClass("Game.Stat",
+            Inst("0x1", IntF(id, 1), IntF("_const", 9)),
+            Inst("0x2", IntF(id, 2), IntF("_const", 9)),
+            Inst("0x3", IntF(id, 3), IntF("_const", 9))));
+        Assert.Equal(new[] { id }, RunOn(snap).SuggestedKey);
+    }
+
+    [Fact]
+    public void ResolveDottedFieldValue_FollowsTheNamesAndNotTheDots()
+    {
+        const string pos = "<Game.IMover.Pos>k__BackingField";
+        var fields = new List<SnapshotFieldEntry>
+        {
+            IntF("hp", 5),
+            new() { Name = pos, Type = "Game.Vec", Fields = new List<SnapshotFieldEntry> { IntF("x", 7) } },
+            new() { Name = "a", Type = "Game.Pair", Fields = new List<SnapshotFieldEntry> { IntF("b", 8) } },
+        };
+        Assert.Equal("5", SnapshotEnvelope.ResolveDottedFieldValue(fields, "hp"));
+        Assert.Equal("7", SnapshotEnvelope.ResolveDottedFieldValue(fields, pos + ".x"));
+        Assert.Equal("8", SnapshotEnvelope.ResolveDottedFieldValue(fields, "a.b"));
+        Assert.Null(SnapshotEnvelope.ResolveDottedFieldValue(fields, "a.c"));
+        Assert.Null(SnapshotEnvelope.ResolveDottedFieldValue(fields, "h"));
+        Assert.Null(SnapshotEnvelope.ResolveDottedFieldValue(fields, "hp.x"));
+    }
+
     // ─── Stability ─────────────────────────────────────────────────────
 
     [Fact]

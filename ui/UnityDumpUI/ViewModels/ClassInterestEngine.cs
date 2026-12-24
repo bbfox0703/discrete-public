@@ -170,14 +170,13 @@ public static class ClassInterestEngine
                 var map = new Dictionary<string, SnapshotFieldEntry>(inst.Fields.Count, StringComparer.Ordinal);
                 foreach (var f in inst.Fields) map.TryAdd(f.Name, f);
 
-                string kt = BuildKeyTuple(map, keyFields);
+                string kt = BuildKeyTuple(map, inst.Fields, keyFields);
                 if (!keyPresence.TryGetValue(kt, out var pres)) { pres = new HashSet<int>(); keyPresence[kt] = pres; }
                 pres.Add(s);
 
                 foreach (var nf in numericFields)
                 {
-                    if (!map.TryGetValue(nf, out var fe)) continue;
-                    string v = SnapshotEnvelope.FormatFieldValue(fe);
+                    if (SnapshotEnvelope.RenderFlatField(nf, map, inst.Fields) is not { } v) continue;
                     var fk = (nf, kt);
                     if (!fieldVals.TryGetValue(fk, out var set)) { set = new HashSet<string>(StringComparer.Ordinal); fieldVals[fk] = set; }
                     set.Add(v);
@@ -225,13 +224,13 @@ public static class ClassInterestEngine
         }
     }
 
-    private static string BuildKeyTuple(Dictionary<string, SnapshotFieldEntry> map, IReadOnlyList<string> keyFields)
+    private static string BuildKeyTuple(
+        Dictionary<string, SnapshotFieldEntry> map, IReadOnlyList<SnapshotFieldEntry> fields,
+        IReadOnlyList<string> keyFields)
     {
         var parts = new string[keyFields.Count];
         for (int i = 0; i < keyFields.Count; i++)
-            parts[i] = map.TryGetValue(keyFields[i], out var f)
-                ? SnapshotEnvelope.FormatFieldValue(f)
-                : "(missing)";
+            parts[i] = SnapshotEnvelope.RenderFlatField(keyFields[i], map, fields) ?? "(missing)";
         return string.Join('\x1F', parts);
     }
 }

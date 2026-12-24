@@ -25,6 +25,7 @@
 
 #include "../../dll/src/il2cpp/MetadataParser.h"
 #include "../../dll/src/il2cpp/MetadataTypeMatch.h"
+#include "../../dll/src/shared/ExportHelpers.h"
 #include "PEParser.h"
 #include "RegistrationFinder.h"
 #include "CodeGenModulesFinder.h"
@@ -455,6 +456,68 @@ int CmdMethod(const std::wstring& path,
     return 0;
 }
 
+// Whether bytes that may be a number spell text: valid UTF-8 without control
+// characters. The decoder has put U+FFFD in the place of malformed bytes, so that
+// character says the same as they did.
+bool ReadsAsText(const std::string& s) {
+    if (s.empty()) return false;
+    for (const char c : s) {
+        const auto b = static_cast<unsigned char>(c);
+        if (b == 0x7F || (b < 0x20 && c != '\t' && c != '\n' && c != '\r')) return false;
+    }
+    if (s.find("\xEF\xBF\xBD") != std::string::npos) return false;
+    return ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), static_cast<int>(s.size()),
+                                 nullptr, 0) > 0;
+}
+
+// A field's default value. How its bytes read depends on its type, which the
+// binary's type table holds; without the binary the bytes go out as they are,
+// and text they happen to spell is marked as a guess.
+void PutFieldDefault(const Parser& p, const Parser::FieldDefaultBlob& def,
+                     const Discrete::Phase_D::Binary::TypeInfo* info) {
+    constexpr std::uint8_t kTagString = 0x0E;
+    std::fputs(",\"has_default\":true", stdout);
+
+    const auto tag = info ? info->TypeTag(def.typeIndex) : std::optional<std::uint8_t>{};
+    if (tag) {
+        if (const char* tn = Discrete::Phase_D::Binary::TypeTagName(*tag)) {
+            std::fputs(",\"default_type\":", stdout);
+            PutJsonString(tn);
+        } else {
+            std::printf(",\"default_type\":%u", static_cast<unsigned>(*tag));
+        }
+        if (*tag == kTagString) {
+            if (auto sv = p.TryDecodeStringDefault(def.dataIndex)) {
+                std::fputs(",\"default_string\":", stdout);
+                PutJsonString(*sv);
+                return;
+            }
+        }
+        nlohmann::json decoded;
+        if (Discrete::ExportHelpers::DecodeIl2CppFieldDefaultByTag(
+                p.version(), *tag, def.data.data(), def.data.size(), decoded)) {
+            if (const auto v = decoded.find("value"); v != decoded.end())
+                std::printf(",\"default_value\":%s", v->dump().c_str());
+            // Infinity and NaN have no JSON number.
+            if (const auto k = decoded.find("value_kind"); k != decoded.end() && *k != "normal")
+                std::printf(",\"default_value_kind\":%s", k->dump().c_str());
+            return;
+        }
+    }
+
+    // The blob does not say where a value ends, so this is its start.
+    constexpr std::size_t kRawBytes = 16;
+    std::fputs(",\"default_raw\":\"", stdout);
+    for (std::size_t i = 0; i < (std::min)(def.data.size(), kRawBytes); ++i)
+        std::printf("%02X", static_cast<unsigned>(def.data[i]));
+    std::fputc('"', stdout);
+    if (tag) return;
+    if (auto sv = p.TryDecodeStringDefault(def.dataIndex); sv && ReadsAsText(*sv)) {
+        std::fputs(",\"default_string_guess\":", stdout);
+        PutJsonString(*sv);
+    }
+}
+
 int CmdType(const std::wstring& path, const std::string& ns, const std::string& name,
             const BinaryEnrichment* enr) {
     Parser p;
@@ -523,18 +586,7 @@ int CmdType(const std::wstring& path, const std::string& ns, const std::string& 
                                     isValueType, isStatic);
             if (off) std::printf("%d", *off); else std::fputs("null", stdout);
         }
-        // Decode any FieldDefault that looks string-shaped — numeric
-        // defaults need the runtime types[] table which the offline tool
-        // can't see, so we limit ourselves to strings.
-        auto def = p.FindFieldDefault(f.index);
-        if (def) {
-            std::printf(",\"has_default\":true");
-            auto sv = p.TryDecodeStringDefault(def->dataIndex);
-            if (sv) {
-                std::fputs(",\"default_string\":", stdout);
-                PutJsonString(*sv);
-            }
-        }
+        if (auto def = p.FindFieldDefault(f.index)) PutFieldDefault(p, *def, info);
         std::fputc('}', stdout);
     }
     std::fputs("]}\n", stdout);

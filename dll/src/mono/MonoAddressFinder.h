@@ -73,6 +73,10 @@ struct ClassRangeStats {
 
 bool BuildClassRangeCache();
 void InvalidateClassRangeCache();
+
+// Give back the instance list that ReverseLookupIndex::Build keeps for a run of
+// scans. Call it when the run is over; the next Build() walks the heap again.
+void ReleaseReverseIndexCache();
 ClassRangeStats GetClassRangeStats();
 
 AddressLookup WhatIsAt(std::uintptr_t addr, std::size_t maxBackwardScan);
@@ -149,7 +153,7 @@ public:
     // back to WhatIsAt), or the walk was cancelled or ran out of memory.
     //
     // reuseWindowMs > 0 opts into a process-wide cache of the sorted base list:
-    // if a previous Build() ran within the window, its bases are copied instead
+    // if a previous Build() that opted in ran within the window, its bases are copied instead
     // of re-walking the heap. For a fan-out of back-to-back scans whose
     // instance-base lists are identical. 0 (default) = always a fresh walk —
     // single / refine scans must stay fresh because a GC cycle between calls

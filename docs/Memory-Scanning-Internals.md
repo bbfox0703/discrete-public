@@ -611,7 +611,7 @@ ConcurrentBag<ulong> results;                                   // 115 — lock-
 **`Memory.cpp` 新增平行掃描基礎建設**（anon namespace）：
 - `ScanThreadCount()`（已 export 到 `Memory.h`）= `clamp(hardware_concurrency - 2, 1, 16)`，留核心給遊戲 + pipe/UI 執行緒。
 - `ScanWorkItem{base, scanSize}` + `BuildScanChunks(regions, elemSize, stride)`：把已過濾區段切成 `kScanWorkChunk = 1 MB`、**stride 對齊**的 chunk worklist。每個 chunk `scanSize = min(ownLen + elemSize-1, rend-base)` 折入尾端 overlap，使跨 chunk 接縫的元素仍被「擁有其起始位置的那個 chunk」找到恰好一次（數學推導見原始碼註解；8/8 的 pointer/snapshot 情形 overlap 自然為 0）。
-- `RunParallelScan<ResultT>(chunks, limit, &readFailureBytes, chunkScanFn)`：N 執行緒以 `atomic nextChunk.fetch_add` work-steal，結果寫入 `perChunk[idx]` slot（依 index 串接 → **位址升冪、免排序**）；`atomic totalMatches` 達 `limit` 即提前停（grabbed 集合恆為低 index 連續前綴 → 截斷保留最低位址，符合舊序列語意）。`nthreads<=1` 走 inline 不開執行緒。
+- `RunParallelScan<ResultT>(chunks, limit, &readFailureBytes, chunkScanFn)`：N 執行緒以 `atomic nextChunk.fetch_add` work-steal，結果寫入 `perChunk[idx]` slot（放在這次掃描專用的 `OwnMemory::Arena`，掃描看不到；依 index 串接 → **位址升冪、免排序**）；`atomic totalMatches` 達 `limit` 即提前停（grabbed 集合恆為低 index 連續前綴 → 截斷保留最低位址，符合舊序列語意）。`nthreads<=1` 走 inline 不開執行緒。
 - `FilterScanRegions(skipMapped)`：序列過濾 (RW / 非 image / 選擇性非 mapped / 非 stack)，一次填好 region-level 統計。
 - **拿掉 per-chunk `IsReadable`**：region 表已濾 guard/no-access，內層 `__try` 接住罕見 AC-stripped page（只損該 1 MB chunk，計入 `readFailureBytes`）。
 

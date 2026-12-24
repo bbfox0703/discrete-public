@@ -17,6 +17,8 @@
 //      HUDWidget -> {hud, widget}, XMLParser -> {xml, parser}
 //   5. digits stay attached to their neighbour (no digit-boundary split):
 //      Player100Health -> {player100health}  (use underscores for boundaries)
+// The backing field of an auto-property is read as the property, or none of its
+// words would be a token:  <MaxHealth>k__BackingField -> {max, health}
 // All tokens are returned lowercase so downstream comparison is a dict lookup.
 
 using System;
@@ -39,6 +41,7 @@ public static class KeywordTokenizer
     {
         if (string.IsNullOrEmpty(identifier))
             return Array.Empty<string>();
+        identifier = CompilerNameDemangler.PropertyOfBackingField(identifier) ?? identifier;
 
         var tokens = new List<string>(8);
         var current = new StringBuilder(identifier.Length);

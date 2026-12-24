@@ -70,6 +70,7 @@ public static class SdkHeaderExporter
 
         int ptr = TemplateExportHelpers.NormalizePointerSize(pointerSize);
         lookup = TemplateExportHelpers.Memoize(lookup);
+        ancestors = TemplateExportHelpers.WithKnownLayout(ancestors, report);
 
         string ns   = self.Namespace ?? string.Empty;
         string nm   = self.Name      ?? "Unknown";

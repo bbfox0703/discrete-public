@@ -11,6 +11,7 @@
 #include "../shared/OwnMemory.h"
 #include "../shared/PagedSweep.h"
 #include "../shared/ParallelScanDriver.h"
+#include "../shared/ReuseCache.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/ScanCancel.h"
 #include "../shared/SehFilter.h"
@@ -1173,6 +1174,7 @@ void InvalidateClassRangeCache() {
         cache().extentInfo.clear();
     }
     cache().dynamic.Clear();
+    ReleaseReverseIndexCache();
     // Drop the array-klass verdicts too — a new assembly load can change which
     // pointers are classSet members. The klass struct offsets stay: they do not
     // depend on which assemblies are loaded.
@@ -1889,16 +1891,13 @@ bool DescribeDynamicKlass(Il2CppClass* klass, std::string& ns, std::string& name
 // back-to-back beginValueScan calls whose instance-base lists are identical;
 // reuseWindowMs > 0 copies a recent build instead of re-walking. Heap-leaked
 // (matches the class-cache pattern) so process exit skips the destructor.
-struct RevIndexCache {
-    std::mutex                 mu;
-    OwnMemory::Vector<ReverseLookupIndex::Entry> bases;
-    DWORD                      builtAtTick = 0;
-    bool                       valid       = false;
-};
+using RevIndexCache = Shared::ReuseCache<OwnMemory::Vector<ReverseLookupIndex::Entry>>;
 RevIndexCache& revIndexCache() {
     static RevIndexCache* p = new RevIndexCache();   // intentional leak
     return *p;
 }
+
+void ReleaseReverseIndexCache() { revIndexCache().Release(); }
 
 bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     bases_.clear();
@@ -1906,17 +1905,11 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     lastExtent_ = 0;
     hits_ = localityHits_ = 0;
 
-    // Reuse fast-path: copy a recent build's bases if still inside the window.
-    if (reuseWindowMs > 0) {
-        std::lock_guard<std::mutex> lk(revIndexCache().mu);
-        auto& c = revIndexCache();
-        if (c.valid && (GetTickCount() - c.builtAtTick) <= reuseWindowMs) {
-            bases_ = c.bases;
-            Log::Write(MagicStrings::LogCategoryScan,
-                       "ReverseLookupIndex(IL2CPP): reused cached index instances=" +
-                       std::to_string(bases_.size()));
-            return true;
-        }
+    if (revIndexCache().TryCopy(bases_, reuseWindowMs, GetTickCount())) {
+        Log::Write(MagicStrings::LogCategoryScan,
+                   "ReverseLookupIndex(IL2CPP): reused cached index instances=" +
+                   std::to_string(bases_.size()));
+        return true;
     }
 
     if (!BuildClassRangeCache()) {
@@ -1988,14 +1981,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
                " qwords=" + std::to_string(qtotal) +
                " threads=" + std::to_string(nthreads));
 
-    // Publish to the reuse cache for a back-to-back aggregate fan-out.
-    {
-        std::lock_guard<std::mutex> lk(revIndexCache().mu);
-        auto& c = revIndexCache();
-        c.bases       = bases_;
-        c.builtAtTick = GetTickCount();
-        c.valid       = true;
-    }
+    revIndexCache().Keep(bases_, reuseWindowMs, GetTickCount());
     return true;
 }
 

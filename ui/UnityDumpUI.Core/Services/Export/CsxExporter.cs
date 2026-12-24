@@ -91,7 +91,7 @@ public static class CsxExporter
         var sb = new StringBuilder(4096);
         sb.Append("<Structures>\n");
         var visited = new HashSet<string>();
-        await RenderRootAsync(sb, rs, self, ancestors, assemblyName,
+        await RenderRootAsync(sb, rs, self, TemplateExportHelpers.WithKnownLayout(ancestors, rs.Report), assemblyName,
                               options, lookup, visited, ct).ConfigureAwait(false);
         sb.Append("</Structures>\n");
         return sb.ToString();
@@ -168,31 +168,43 @@ public static class CsxExporter
         visited.Add(structName);
 
         var body = new StringBuilder(2048);
-        int totalSize = 0;
+        int totalSize = await EmitObjectFieldsAsync(
+            body, rs, "      ", self, ancestors, assemblyName, options, lookup, visited,
+            currentDepth: 0, ptr, ct).ConfigureAwait(false);
 
-        List<FieldEntry> layout = TemplateExportHelpers.ChainFields(self, ancestors);
+        OpenStructure(sb, "  ", structName, totalSize);
+        sb.Append(body);
+        CloseStructure(sb, "  ");
+    }
+
+    /// <summary>The fields of a whole object, inherited ones first; returns where the last
+    /// one ends.</summary>
+    private static async Task<int> EmitObjectFieldsAsync(
+        StringBuilder sb, RenderState rs, string indent, GetClassInfoResult info,
+        IReadOnlyList<GetClassInfoResult>? ancestors, string? assemblyName,
+        ExportOptions options, IClassInfoLookup? lookup,
+        HashSet<string> visited, int currentDepth, int ptr, CancellationToken ct)
+    {
+        List<FieldEntry> layout = TemplateExportHelpers.ChainFields(info, ancestors);
+        int total = 0;
         if (ancestors is { Count: > 0 })
         {
             foreach (GetClassInfoResult anc in ancestors)
             {
                 int end = await EmitClassFieldsAsync(
-                    body, rs, "      ", anc, isInherited: true,
+                    sb, rs, indent, anc, isInherited: true,
                     baseOffset: 0, offsetAdjust: 0, namePrefix: null,
                     assemblyName, options, lookup, visited,
-                    currentDepth: 0, ptr, ct, layout).ConfigureAwait(false);
-                if (end > totalSize) totalSize = end;
+                    currentDepth, ptr, ct, layout).ConfigureAwait(false);
+                if (end > total) total = end;
             }
         }
         int selfEnd = await EmitClassFieldsAsync(
-            body, rs, "      ", self, isInherited: false,
+            sb, rs, indent, info, isInherited: false,
             baseOffset: 0, offsetAdjust: 0, namePrefix: null,
             assemblyName, options, lookup, visited,
-            currentDepth: 0, ptr, ct, layout).ConfigureAwait(false);
-        if (selfEnd > totalSize) totalSize = selfEnd;
-
-        OpenStructure(sb, "  ", structName, totalSize);
-        sb.Append(body);
-        CloseStructure(sb, "  ");
+            currentDepth, ptr, ct, layout).ConfigureAwait(false);
+        return Math.Max(total, selfEnd);
     }
 
     // ---------- Element models & sync fallback ---------------------------
@@ -445,9 +457,10 @@ public static class CsxExporter
                     string childStructIndent = indent + "  ";
                     string childElemsIndent  = indent + "      ";
                     var childBody = new StringBuilder(512);
-                    int childTotal = await EmitClassFieldsAsync(
-                        childBody, rs, childElemsIndent, tc.Info!, isInherited: false,
-                        baseOffset: 0, offsetAdjust: 0, namePrefix: null,
+                    List<GetClassInfoResult> bases = await TemplateExportHelpers.ResolveAncestorsAsync(
+                        tc.Info!, TemplateExportHelpers.ResolverFor(lookup, assemblyName), rs.Report, ct).ConfigureAwait(false);
+                    int childTotal = await EmitObjectFieldsAsync(
+                        childBody, rs, childElemsIndent, tc.Info!, bases,
                         assemblyName, options, lookup, visited,
                         currentDepth + 1, ptr, ct).ConfigureAwait(false);
 
@@ -666,6 +679,8 @@ public static class CsxExporter
                 arrLabel = $"{elemName}[{options.ArrayLimit}]";
                 try
                 {
+                    List<GetClassInfoResult> bases = await TemplateExportHelpers.ResolveAncestorsAsync(
+                        tc.Info!, TemplateExportHelpers.ResolverFor(lookup, assemblyName), rs.Report, ct).ConfigureAwait(false);
                     for (int i = 0; i < options.ArrayLimit; ++i)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -676,9 +691,8 @@ public static class CsxExporter
                         body.Append(">\n");
 
                         var childBody = new StringBuilder(512);
-                        int childTotal = await EmitClassFieldsAsync(
-                            childBody, rs, elemsIndent + "      ", tc.Info!, isInherited: false,
-                            baseOffset: 0, offsetAdjust: 0, namePrefix: null,
+                        int childTotal = await EmitObjectFieldsAsync(
+                            childBody, rs, elemsIndent + "      ", tc.Info!, bases,
                             assemblyName, options, lookup, visited,
                             currentDepth + 1, ptr, ct).ConfigureAwait(false);
 

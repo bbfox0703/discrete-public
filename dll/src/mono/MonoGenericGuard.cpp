@@ -104,14 +104,15 @@ Shared::ExportAnswer DeclaredGeneric(MonoClass* klass, MonoMethod* method) {
     return Shared::MethodSignatureIsGeneric(head, got);
 }
 
-// Whether an own or inherited field is a type parameter, or a struct that holds one.
-// The depth bounds a corrupt chain; real ones are far shorter.
-bool StorageUsesParameter(MonoClass* klass, int depth) {
+// Whether an own or inherited field is a type parameter, or a struct that holds one;
+// `instanceOnly` leaves static fields out. The depth bounds a corrupt chain; real ones are far shorter.
+bool StorageUsesParameter(MonoClass* klass, int depth, bool instanceOnly) {
     const auto& r = GetResolver();
     if (r.class_get_fields == nullptr || r.field_get_type == nullptr || r.type_get_type == nullptr) return false;
     for (; klass != nullptr && depth > 0; --depth) {
         void* iter = nullptr;
         while (MonoClassField* f = SehNextField(r.class_get_fields, klass, &iter)) {
+            if (instanceOnly && r.field_get_flags != nullptr && (SehCall(r.field_get_flags, f) & 0x10u) != 0) continue;
             MonoType* type = SehCall(r.field_get_type, f);
             const int element = ElementType(type);
             if (element == Shared::kElementTypeVar || element == Shared::kElementTypeMVar) return true;
@@ -121,7 +122,7 @@ bool StorageUsesParameter(MonoClass* klass, int depth) {
             }
             MonoClass* fc = SehCall(r.class_from_mono_type, type);
             if (fc != nullptr && fc != klass && SehCall(r.class_is_valuetype, fc) != 0 &&
-                StorageUsesParameter(fc, depth - 1)) {
+                StorageUsesParameter(fc, depth - 1, instanceOnly)) {
                 return true;
             }
         }
@@ -156,9 +157,13 @@ bool IsOpenConstructedClass(MonoClass* klass) {
     bool storage = false;
     if (!definition && open == Shared::ExportAnswer::Unbound) {
         if (r.class_get_type != nullptr) element = ElementType(SehCall(r.class_get_type, klass));
-        storage = StorageUsesParameter(klass, 16);
+        storage = StorageUsesParameter(klass, 16, /*instanceOnly=*/false);
     }
     return Shared::IsOpenConstructedClass(open, definition, element, storage);
+}
+
+bool IsOpenLayout(MonoClass* klass) {
+    return IsOpenGenericClass(klass) && StorageUsesParameter(klass, 16, /*instanceOnly=*/true);
 }
 
 bool IsOpenGenericMethod(MonoClass* klass, MonoMethod* method) {

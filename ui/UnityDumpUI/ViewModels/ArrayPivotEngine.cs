@@ -126,9 +126,8 @@ public static class ArrayPivotEngine
                     var outerParts = new string[outerCount];
                     for (int k = 0; k < outerCount; k++)
                     {
-                        outerParts[k] = ownerMap.TryGetValue(query.OuterKeyFields[k], out var of)
-                            ? SnapshotEnvelope.FormatFieldValue(of)
-                            : "(missing)";
+                        outerParts[k] = SnapshotEnvelope.RenderFlatField(
+                            query.OuterKeyFields[k], ownerMap, inst.Fields) ?? "(missing)";
                     }
 
                     // Locate the reference array field; skip the instance if it
@@ -151,18 +150,16 @@ public static class ArrayPivotEngine
                         for (int k = 0; k < outerCount; k++) keyParts[k] = outerParts[k];
                         for (int k = 0; k < innerCount; k++)
                         {
-                            keyParts[outerCount + k] = elemMap.TryGetValue(query.InnerKeyFields[k], out var ik)
-                                ? SnapshotEnvelope.FormatFieldValue(ik)
-                                : "(missing)";
+                            keyParts[outerCount + k] = SnapshotEnvelope.RenderFlatField(
+                                query.InnerKeyFields[k], elemMap, el.Fields) ?? "(missing)";
                         }
                         string keyTupleStr = string.Join(KeyDelim, keyParts);
 
                         var valParts = new string?[valueCount];
                         for (int v = 0; v < valueCount; v++)
                         {
-                            valParts[v] = elemMap.TryGetValue(query.ValueFields[v], out var vf)
-                                ? SnapshotEnvelope.FormatFieldValue(vf)
-                                : null;
+                            valParts[v] = SnapshotEnvelope.RenderFlatField(
+                                query.ValueFields[v], elemMap, el.Fields);
                         }
 
                         // Element object's own address for Inspector handoff;

@@ -1765,9 +1765,29 @@ public static partial class CeXmlExporter
         // No variance (every populated slot is exactly the declared type) → no
         // normalization; the per-slot walk is already uniform and more faithful.
         if (seen.Count <= 1 && !differsFromDeclared) return null;
-        return await ResolveClassInfoAsync(assemblyName, bestNs ?? string.Empty, bestName!, live, ct)
-            .ConfigureAwait(false);
+        GetClassInfoResult? richest = await ResolveClassInfoAsync(
+            assemblyName, bestNs ?? string.Empty, bestName!, live, ct).ConfigureAwait(false);
+        // Without a layout for each class of the template, the walks of the objects are
+        // what is left.
+        GetClassInfoResult? level = richest;
+        for (int depth = 0; level is not null && depth < 32; ++depth)
+        {
+            if (TemplateExportHelpers.HasNoLayout(level)) return null;
+            level = MetadataBase(level) is { } b
+                ? await ResolveClassInfoAsync(assemblyName, b.Namespace ?? string.Empty, b.Name!, live, ct).ConfigureAwait(false)
+                : null;
+        }
+        return richest;
     }
+
+    /// <summary>The base class whose fields a metadata layout goes on with. Null at a framework
+    /// or value-type base (System.Object / ValueType / Enum and any framework namespace).</summary>
+    private static ClassRef? MetadataBase(GetClassInfoResult info)
+        => info.Parent is { Name: { Length: > 0 } name } parent
+           && !(parent.Namespace == "System" && name is "Object" or "ValueType" or "Enum")
+           && !IsFrameworkReferenceType($"{parent.Namespace}.{name}")
+            ? parent
+            : null;
 
     /// <summary>
     /// Emit a class's field tree from METADATA (<c>getClassInfo</c>) rather than a
@@ -1805,19 +1825,18 @@ public static partial class CeXmlExporter
         if (!typeVisited.Add(typeKey)) return;   // self-referential type — stop
         try
         {
-            List<FieldEntry> layout = TemplateExportHelpers.ChainFields(info, null);
+            // Its bases are ordinary classes again, so the walk up goes on.
+            bool known = TemplateExportHelpers.ReportLayout(info, rs.Report);
+            List<FieldEntry> layout = known ? TemplateExportHelpers.ChainFields(info, null) : new List<FieldEntry>();
             if (derived is not null) layout.AddRange(derived);
-            // Inherited fields first. Stop at framework / value-type base classes
-            // (System.Object / ValueType / Enum and any framework namespace).
-            if (info.Parent is { Name: { Length: > 0 } pn } parent
-                && !(parent.Namespace == "System" && pn is "Object" or "ValueType" or "Enum")
-                && !IsFrameworkReferenceType($"{parent.Namespace}.{pn}"))
+            // Inherited fields first.
+            if (MetadataBase(info) is { } parent)
             {
                 await EmitMetadataBodyAsync(sb, indent, rs, assemblyName,
-                                            parent.Namespace ?? string.Empty, pn, options,
+                                            parent.Namespace ?? string.Empty, parent.Name!, options,
                                             live, typeVisited, currentDepth, ct, layout).ConfigureAwait(false);
             }
-            if (info.Fields is { Count: > 0 } fields)
+            if (known && info.Fields is { Count: > 0 } fields)
             {
                 foreach (FieldEntry fld in fields)
                 {

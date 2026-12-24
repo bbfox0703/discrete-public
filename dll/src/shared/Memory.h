@@ -2,6 +2,8 @@
 // All reads/writes operate on the host process's address space (the game we're injected into).
 #pragma once
 
+#include "OwnMemory.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -158,6 +160,8 @@ struct ValueScanRequest {
     bool           skipDenormals = false;
 };
 
+// Holds the value that was searched for, so a list of these on the heap is found by the
+// next scan, and by the one still running: keep it in OwnMemory.
 struct ValueScanCandidate {
     const void*  addr;
     std::uint8_t value[8];   // raw current value (low N bytes valid, N = ValueDataTypeSize)
@@ -188,8 +192,8 @@ struct ValueScanStats {
 // For float / double, comparison uses `std::fabs(value - target) <= tolerance`.
 // For integers, exact bitwise comparison.
 // For range, comparison is typed (lo and hi reinterpreted as the dataType).
-std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
-                                              ValueScanStats*         stats = nullptr);
+OwnMemory::Vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
+                                                   ValueScanStats*         stats = nullptr);
 
 // Convenience helpers — pack a typed value into the request's `lo` or `hi`
 // bytes without the caller having to memcpy by hand.

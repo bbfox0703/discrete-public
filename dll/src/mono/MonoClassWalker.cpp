@@ -492,6 +492,8 @@ ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {
         }
     }
 
+    if (maybeOpenGeneric) result.info.layoutOpen = IsOpenLayout(klass);
+
     if (!maybeOpenGeneric && !result.info.fields.empty()
         && r.class_is_valuetype != nullptr && r.class_value_size != nullptr
         && SehClassIsValueType(r.class_is_valuetype, klass) != 0) {

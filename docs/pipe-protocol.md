@@ -469,7 +469,12 @@ What the runtime says about an instance field's type is added where the type nam
 does not give it (BCL scalars, static fields and absent facts are left out):
 `is_enum`, `is_value_type`, `underlying_type` (enums), `value_size` (inline size of a
 value type, enums included). The class itself carries `value_size` when it is a value
-type. A generic class, whose definition has no layout, gets no `value_size`.
+type. A generic definition gets no `value_size`.
+
+`layout_open: true` marks a generic definition whose field offsets need not be those of an
+object. On IL2CPP that is each one, and the offsets are 0. On Mono it is one with an
+instance field, own or inherited, that is of a type parameter or a struct that holds one;
+its offsets hold when the type argument is a class. Otherwise the key is absent.
 
 `enum_class` (`{"assembly", "namespace", "name"}`) is the exact class of an enum field, or
 of the enum elements of a `T[]` field, ready for [`getEnumValues`](#getenumvalues-both): a
@@ -528,7 +533,7 @@ pipe RPC (used by batch SDK header / symbol exporters).
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `assemblies` | string[] | required; short assembly names (e.g. `["Assembly-CSharp"]`) |
+| `assemblies` | string[] | required; short assembly names (e.g. `["Assembly-CSharp"]`). A name listed twice counts once |
 | `limit` | uint | optional; max classes returned (0 / omitted = unlimited) |
 
 ```jsonc
@@ -536,7 +541,7 @@ pipe RPC (used by batch SDK header / symbol exporters).
 //   "rows": [
 //     { "assembly": "Assembly-CSharp", "namespace": "Game", "name": "Player",
 //       "parent": { "namespace": "UnityEngine", "name": "MonoBehaviour" },
-//       "fields": [...], "methods": [...], "value_size": 12, "error": null }
+//       "fields": [...], "methods": [...], "value_size": 12, "layout_open": true, "error": null }
 //   ],
 //   "count": 1503,
 //   "scanned": 1503,
@@ -860,7 +865,8 @@ with several-hundred classes.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `assembly` | string | required; same name string `getClasses` accepts (e.g. `"Assembly-CSharp"`, `"UnityEngine.CoreModule"`). |
+| `assembly` | string | required unless `assemblies` is given; same name string `getClasses` accepts (e.g. `"Assembly-CSharp"`, `"UnityEngine.CoreModule"`). |
+| `assemblies` | string[] | optional; searches several, in this order. A name listed twice counts once. |
 | `pattern`  | string | required; non-empty ASCII case-insensitive substring (`'A'`-`'Z'` fold to `'a'`-`'z'`; non-ASCII bytes compare as-is). |
 | `kinds`    | string[] | optional; subset of `["field", "method"]`. Default = both. At least one must be present; passing `[]` errors. |
 | `limit`    | int    | optional; cap on returned rows. Default 200, hard cap 5000. |
@@ -1802,7 +1808,7 @@ can't be reloaded into a debugger after a game restart.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `assemblies`         | string[] | required; same name shape as `getClasses` (e.g. `"Assembly-CSharp"`). Missing assemblies are reported in `missing_assemblies` rather than failing the whole call. |
+| `assemblies`         | string[] | required; same name shape as `getClasses` (e.g. `"Assembly-CSharp"`). Missing assemblies are reported in `missing_assemblies` rather than failing the whole call. A name listed twice counts once. |
 | `kinds`              | string[] | optional; subset of `["class", "method"]`. Default = both. |
 | `computeHumanSuffix` | bool    | optional, default `true`. When `true`, every method row carries a `humanSuffix` field built from its formal-parameter types — same shape as `findMethodInstances`. Skip only if you don't care about overload collisions and want to shave the per-method param-walk cost on very large dumps. |
 | `limit`              | int     | optional; `0` (default) = unlimited up to a 1,000,000-row safety cap. When the cap fires `truncated` is `true`. |
@@ -1869,7 +1875,7 @@ reports is captured except the system / engine ones.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `assemblies` | string array | explicit scope; also admits system / engine assemblies |
+| `assemblies` | string array | explicit scope; also admits system / engine assemblies. A name listed twice counts once |
 | `includeSystemAssemblies` | bool | default `false`; keep system / engine assemblies in the default scope |
 | `instanceCap` | uint | instances per class; default `100`, max `8192` |
 | `arrayCap` | uint | elements per array; default `50`, max `4096` |

@@ -146,9 +146,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 "OnGameDbContextAsync: empty buildId — leaving snapshot store closed");
             return;
         }
-        if (_store is not null && string.Equals(_store.GameBuildId, gameBuildId, StringComparison.Ordinal))
+        if (_store is not null
+            && string.Equals(_store.GameBuildId, gameBuildId, StringComparison.Ordinal)
+            && string.Equals(_currentGameBuildId, gameBuildId, StringComparison.Ordinal))
         {
-            // Same game build → keep the existing store + in-memory list.
+            // Same game build, and no switch to another one under way → keep the
+            // existing store + in-memory list.
             return;
         }
         ErrorMessage = null;
@@ -164,6 +167,38 @@ public sealed partial class SnapshotViewModel : ObservableObject
         _currentGameBuildId = gameBuildId;
         _currentGameModule  = gameModule;
 
+        // One at a time: the DB opens off the UI thread, so another connect or a
+        // settings change can arrive meanwhile. The latest request wins.
+        int request = ++_storeSwitchRequest;
+        // Not in the queue behind a switch that is still cleaning up its DB: a
+        // capture of this game must not go into the other game's.
+        if (_store is { } previous
+            && !string.Equals(previous.GameBuildId, gameBuildId, StringComparison.Ordinal))
+        {
+            RecomputeStaleFlags(gameBuildId, currentSessionId: null);
+            await CloseStoreAsync().ConfigureAwait(true);
+        }
+        await _storeSwitch.WaitAsync(CancellationToken.None).ConfigureAwait(true);
+        try
+        {
+            if (request == _storeSwitchRequest)
+                await SwitchStoreCoreAsync(gameBuildId, gameModule, request, ct).ConfigureAwait(true);
+        }
+        finally
+        {
+            _storeSwitch.Release();
+        }
+    }
+
+    private readonly SemaphoreSlim _storeSwitch = new(1, 1);
+    private int _storeSwitchRequest;
+
+    private async Task SwitchStoreCoreAsync(string gameBuildId, string gameModule, int request, CancellationToken ct)
+    {
+        // It can be the same file: its last writes come before the clean-up that
+        // opening it does.
+        await _storeClosing.ConfigureAwait(true);
+
         SnapshotStore? opened = null;
         List<PersistedSnapshotMeta> rows;
         try
@@ -171,14 +206,15 @@ public sealed partial class SnapshotViewModel : ObservableObject
             opened = await OpenStoreAsync(gameBuildId, gameModule, ct).ConfigureAwait(true);
             // Lazy-load metadata only — class blobs decompress on
             // first diff selection (see EnsureLoadedAsync).
-            rows = await opened.ListSnapshotsAsync(ct).ConfigureAwait(true);
+            SnapshotStore listed = opened;
+            rows = await Task.Run(() => listed.ListSnapshotsAsync(ct), ct).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
-            if (opened is not null)
-            {
-                try { await opened.DisposeAsync().ConfigureAwait(true); } catch { /* best effort */ }
-            }
+            if (opened is not null) await DisposeStoreAsync(opened).ConfigureAwait(true);
+            _logger.Write(SnapshotStore.LogCategory,
+                $"SwitchStoreAsync FAILED: {ex.GetType().Name}: {ex.Message}");
+            if (request != _storeSwitchRequest) return;
             ErrorMessage = $"Failed to open snapshot DB: {ex.Message}";
             if (_store is { } inUse && string.Equals(inUse.GameBuildId, gameBuildId, StringComparison.Ordinal))
             {
@@ -186,15 +222,18 @@ public sealed partial class SnapshotViewModel : ObservableObject
             }
             else
             {
-                await CloseStoreAsync().ConfigureAwait(true);
                 RecomputeStaleFlags(gameBuildId, currentSessionId: null);
+                await CloseStoreAsync().ConfigureAwait(true);
             }
-            _logger.Write(SnapshotStore.LogCategory,
-                $"SwitchStoreAsync FAILED: {ex.GetType().Name}: {ex.Message}");
             return;
         }
 
-        await CloseStoreAsync().ConfigureAwait(true);
+        if (request == _storeSwitchRequest) await CloseStoreAsync().ConfigureAwait(true);
+        if (request != _storeSwitchRequest)
+        {
+            await DisposeStoreAsync(opened).ConfigureAwait(true);
+            return;
+        }
         _store = opened;
         string fileName = System.IO.Path.GetFileName(opened.DatabasePath);
         try
@@ -212,6 +251,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             await AutoPruneAndMaybeVacuumAsync(ct).ConfigureAwait(true);
 
             await RefreshDbStatusAsync(ct).ConfigureAwait(true);
+            if (!ReferenceEquals(_store, opened)) return;   // the next switch has its own message
             // The DB name / saved-count / size already shows in the persistent
             // DbStatusLine strip on the tab, so don't restate it here.
             // Keep StatusMessage for capture/diff feedback.
@@ -223,17 +263,29 @@ public sealed partial class SnapshotViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"Snapshot DB opened, but cleaning it up failed: {ex.Message}";
+            if (ReferenceEquals(_store, opened))
+                ErrorMessage = $"Snapshot DB opened, but cleaning it up failed: {ex.Message}";
             _logger.Write(SnapshotStore.LogCategory,
                 $"SwitchStoreAsync clean-up FAILED: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
+    // Microsoft.Data.Sqlite does its work in the calling thread, async methods
+    // included, so the store is called through Task.Run in this class. What comes
+    // back is applied on the UI thread, after a check that _store is still the one
+    // that was asked: its row ids mean nothing in another DB.
     private Task<SnapshotStore> OpenStoreAsync(string gameBuildId, string gameModule, CancellationToken ct)
-        => SnapshotStore.OpenAsync(
-            System.IO.Path.Combine(ResolveSnapshotDbDirectory(),
-                SnapshotStore.ResolveDatabaseFileName(gameModule, gameBuildId)),
-            gameBuildId, gameModule, logger: _logger, ct: ct);
+    {
+        string path = System.IO.Path.Combine(ResolveSnapshotDbDirectory(),
+            SnapshotStore.ResolveDatabaseFileName(gameModule, gameBuildId));
+        return Task.Run(() => SnapshotStore.OpenAsync(path, gameBuildId, gameModule, logger: _logger, ct: ct), ct);
+    }
+
+    private static async Task DisposeStoreAsync(SnapshotStore store)
+    {
+        try { await Task.Run(async () => await store.DisposeAsync().ConfigureAwait(false)).ConfigureAwait(true); }
+        catch { /* best effort */ }
+    }
 
     /// <summary>Close the active store. The snapshots saved in it leave the list,
     /// because their row ids mean nothing in another DB; the unsaved ones stay.</summary>
@@ -250,11 +302,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
         SnapshotStore? old = _store;
         _store = null;
-        if (old is not null)
-        {
-            try { await old.DisposeAsync().ConfigureAwait(true); } catch { /* best effort */ }
-        }
+        OnPropertyChanged(nameof(DbStatusLine));
+        if (old is not null) _storeClosing = Task.WhenAll(_storeClosing, DisposeStoreAsync(old));
+        await _storeClosing.ConfigureAwait(true);
     }
+
+    private Task _storeClosing = Task.CompletedTask;
 
     /// <summary>Distinct (assembly, class FQN) pairs from
     /// the open per-game DB's metadata, with no blob hydration. Returns
@@ -264,10 +317,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
     public async Task<IReadOnlyList<PersistedClassRef>> GetPersistedClassesAsync(
         CancellationToken ct = default)
     {
-        if (_store is null) return System.Array.Empty<PersistedClassRef>();
+        if (_store is not { } store) return System.Array.Empty<PersistedClassRef>();
         try
         {
-            return await _store.ListDistinctClassesAsync(ct).ConfigureAwait(true);
+            return await Task.Run(() => store.ListDistinctClassesAsync(ct), ct).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
@@ -310,13 +363,17 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// reflects current on-disk usage.</summary>
     public async Task RefreshDbStatusAsync(CancellationToken ct = default)
     {
-        if (_store is null)
+        if (_store is not { } store)
         {
             _dbTotalBytes = 0;
         }
         else
         {
-            _dbTotalBytes = await _store.GetTotalPayloadBytesAsync(ct).ConfigureAwait(true);
+            long total;
+            try { total = await Task.Run(() => store.GetTotalPayloadBytesAsync(ct), ct).ConfigureAwait(true); }
+            catch (Exception) when (!ReferenceEquals(store, _store)) { return; }   // closed meanwhile
+            if (!ReferenceEquals(store, _store)) return;
+            _dbTotalBytes = total;
         }
         OnPropertyChanged(nameof(DbStatusLine));
     }
@@ -368,6 +425,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
         }
         else
         {
+            // The store in use is the wanted one: a switch to another folder that is
+            // still opening must not replace it.
+            _storeSwitchRequest++;
             await AutoPruneAndMaybeVacuumAsync(ct).ConfigureAwait(true);
         }
         OnPropertyChanged(nameof(DbStatusLine));
@@ -405,29 +465,36 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
     private async Task AutoPruneAndMaybeVacuumAsync(CancellationToken ct)
     {
-        if (_store is null) return;
-        var result = await _store.PruneAsync(_settings.AutoPruneThresholdBytes, ct: ct).ConfigureAwait(true);
-        if (result.Removed > 0)
+        if (_store is not { } store) return;
+        long threshold = _settings.AutoPruneThresholdBytes;
+        PruneResult result;
+        try { result = await Task.Run(() => store.PruneAsync(threshold, ct: ct), ct).ConfigureAwait(true); }
+        catch (Exception) when (!ReferenceEquals(store, _store)) { return; }   // closed meanwhile
+        if (result.Removed > 0 && ReferenceEquals(store, _store))
         {
             // Drop pruned snapshots from the in-memory list too.
-            var alive = await _store.ListSnapshotsAsync(ct).ConfigureAwait(true);
-            var aliveIds = new HashSet<long>(alive.Select(m => m.Id));
+            var removedIds = new HashSet<long>(result.RemovedIds);
             for (int i = Snapshots.Count - 1; i >= 0; i--)
             {
                 var env = Snapshots[i];
-                if (env.PersistedId is long pid && !aliveIds.Contains(pid))
+                if (env.PersistedId is long pid && removedIds.Contains(pid))
                 {
                     if (ReferenceEquals(SelectedSnapshotA, env)) SelectedSnapshotA = null;
                     if (ReferenceEquals(SelectedSnapshotB, env)) SelectedSnapshotB = null;
                     Snapshots.RemoveAt(i);
                 }
             }
-            StatusMessage = $"Auto-pruned {result.Removed:N0} snapshot(s) (freed {FormatMemory(result.FreedBytes)}) to stay under {FormatMemory(_settings.AutoPruneThresholdBytes)}.";
+            StatusMessage = $"Auto-pruned {result.Removed:N0} snapshot(s) (freed {FormatMemory(result.FreedBytes)}) to stay under {FormatMemory(threshold)}.";
 
-            if (await _store.ShouldVacuumAsync(ct: ct).ConfigureAwait(true))
+            try
             {
-                await _store.VacuumAsync(ct).ConfigureAwait(true);
+                await Task.Run(async () =>
+                {
+                    if (await store.ShouldVacuumAsync(ct: ct).ConfigureAwait(false))
+                        await store.VacuumAsync(ct).ConfigureAwait(false);
+                }, ct).ConfigureAwait(true);
             }
+            catch (Exception) when (!ReferenceEquals(store, _store)) { /* closed meanwhile */ }
         }
     }
 
@@ -460,10 +527,17 @@ public sealed partial class SnapshotViewModel : ObservableObject
         };
     }
 
-    /// <summary>In-flight hydrations, keyed by persisted snapshot id. Concurrent
+    /// <summary>Hold <paramref name="envelopes"/> in memory for one query. Dispose
+    /// the lease when the query ends, whichever way it ends.</summary>
+    public SnapshotLease LeaseEnvelopes(IEnumerable<SnapshotEnvelope> envelopes) => new(this, envelopes);
+
+    internal void NotifySnapshotMemoryChanged() => OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
+
+    /// <summary>In-flight hydrations, keyed by envelope: a row id can name a row in
+    /// two DBs while one is being replaced by the other. Concurrent
     /// callers for the SAME envelope await the same Task instead of each running
     /// their own load — see <see cref="EnsureLoadedAsync"/>.</summary>
-    private readonly Dictionary<long, Task> _loadsInFlight = new();
+    private readonly Dictionary<SnapshotEnvelope, Task> _loadsInFlight = new();
 
     /// <summary>Hydrate an envelope's <see cref="SnapshotEnvelope.Classes"/>
     /// + <see cref="SnapshotEnvelope.FieldIndex"/> from disk on demand.
@@ -482,14 +556,14 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // ~280 MB decompress twice.
         lock (_loadsInFlight)
         {
-            if (_loadsInFlight.TryGetValue(id, out Task? pending)) return pending;
+            if (_loadsInFlight.TryGetValue(env, out Task? pending)) return pending;
             Task run = LoadClassesIntoAsync(env, id, ct);
             // Only track it while it is actually in flight. Removing under the
             // same lock keeps a later re-load (e.g. after a failure) possible.
-            _loadsInFlight[id] = run;
+            _loadsInFlight[env] = run;
             _ = run.ContinueWith(_ =>
             {
-                lock (_loadsInFlight) _loadsInFlight.Remove(id);
+                lock (_loadsInFlight) _loadsInFlight.Remove(env);
             }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
                TaskScheduler.Default);
             return run;
@@ -521,6 +595,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // demand. Pivot/ArrayPivot read Classes directly. Just refresh the
         // cheap cached count for the memory estimate + status line.
         env.RecomputeFieldValueCount();
+        env.ReleaseFieldIndex();   // one built before the classes arrived is empty
         env.ClassesLoaded = true;
         _logger.Write(SnapshotStore.LogCategory,
             $"lazy-loaded snapshot id={id} → {env.FieldValueCount:N0} field-values (index lazy)");
@@ -1122,7 +1197,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
             {
                 var parts = ScopeAssembliesText
                     .Split(new[] { ',', ' ', '\t', ';' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length > 0) scope = parts;
+                // A name typed twice is one assembly; its classes would be sent, and saved, twice.
+                if (parts.Length > 0) scope = parts.Distinct(StringComparer.Ordinal).ToList();
             }
 
             int cap = InstanceCap > 0 ? InstanceCap : 512;
@@ -1223,7 +1299,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             int  streamFieldValues  = 0;
             if (stream)
             {
-                streamRowId = await streamStore!.BeginStreamingSaveAsync(new SnapshotStreamBeginRequest
+                var row = new SnapshotStreamBeginRequest
                 {
                     Label             = string.IsNullOrWhiteSpace(PendingLabel) ? null : PendingLabel.Trim(),
                     CapturedAtUtc     = begin.CapturedAt,
@@ -1239,10 +1315,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     ArrayCap          = ArrayCap,
                     IncludeUnchanged  = IncludeUnchangedRows,
                     AssemblyFilter    = string.IsNullOrWhiteSpace(ScopeAssembliesText) ? null : ScopeAssembliesText.Trim(),
-                }, ct).ConfigureAwait(true);
+                };
+                streamRowId = await Task.Run(() => streamStore!.BeginStreamingSaveAsync(row, ct), ct).ConfigureAwait(true);
                 unfinishedRow = streamRowId;
                 // Fresh gzip/insert accumulators for this capture.
-                streamStore.ResetCaptureTelemetry();
+                streamStore!.ResetCaptureTelemetry();
             }
 
             // Non-streaming path accumulates here; streaming leaves it empty
@@ -1391,6 +1468,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // chunk (the metadata-only envelope itself keeps 0 — it holds no
             // in-memory tree, same as a snapshot loaded lazily from disk).
             int fieldValueCountForStatus;
+            string elsewhereNote = string.Empty;
 
             if (stream)
             {
@@ -1398,8 +1476,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 // sentinel) and build a metadata-only envelope: classes live on
                 // disk, hydrated on demand by EnsureLoadedAsync. No Intern, no
                 // FieldIndex, no SaveSnapshotAsync — it's already persisted.
-                await streamStore!.FinishStreamingSaveAsync(streamRowId, streamPayloadBytes, streamFieldValues, ct)
-                    .ConfigureAwait(true);
+                await Task.Run(() => streamStore!.FinishStreamingSaveAsync(
+                    streamRowId, streamPayloadBytes, streamFieldValues, ct), ct).ConfigureAwait(true);
                 unfinishedRow = 0;
                 fieldValueCountForStatus = streamFieldValues;
                 env = new SnapshotEnvelope
@@ -1418,9 +1496,17 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     IsDirty        = false,
                     ClassesLoaded  = false,
                 };
-                Snapshots.Add(env);
-                if (SelectedSnapshotA is null)      SelectedSnapshotA = env;
-                else if (SelectedSnapshotB is null) SelectedSnapshotB = env;
+                if (ReferenceEquals(streamStore, _store))
+                {
+                    Snapshots.Add(env);
+                    if (SelectedSnapshotA is null)      SelectedSnapshotA = env;
+                    else if (SelectedSnapshotB is null) SelectedSnapshotB = env;
+                }
+                else
+                {
+                    // Its row id names another snapshot in the DB that is open now.
+                    elsewhereNote = $"  ⚠ Not in this list: it is saved in {streamStore!.DatabasePath}, which is no longer open.";
+                }
 
                 // Mirror SaveSnapshotAsync's tail: enforce the size budget then
                 // refresh the DB status line.
@@ -1522,7 +1608,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 ? $", {begin.GenericClasses:N0} generic classes{(begin.GenericClassesTruncated ? " (capped)" : string.Empty)}"
                 : string.Empty;
             string streamNote = stream ? ", streamed to disk" : string.Empty;
-            StatusMessage = $"Snapshot #{Snapshots.Count} {label} — {env.TotalClasses:N0} classes, {env.TotalInstances:N0} instances, {fieldValueCountForStatus:N0} field-values (captured in {sw.Elapsed.TotalSeconds:F1}s across {chunkCount} chunks{excluded}{genericNote}{cacheNote}{memNote}{gameMemNote}{streamNote}).{truncNote}";
+            StatusMessage = $"Snapshot #{Snapshots.Count} {label} — {env.TotalClasses:N0} classes, {env.TotalInstances:N0} instances, {fieldValueCountForStatus:N0} field-values (captured in {sw.Elapsed.TotalSeconds:F1}s across {chunkCount} chunks{excluded}{genericNote}{cacheNote}{memNote}{gameMemNote}{streamNote}).{truncNote}{elsewhereNote}";
             _logger.Write(Constants.LogCategoryView,
                 $"Snapshot: id={begin.SnapshotId} classes={env.TotalClasses} instances={env.TotalInstances} fieldValues={fieldValueCountForStatus} streamed={stream} elapsed={sw.Elapsed.TotalSeconds:F1}s excluded={begin.ExcludedSystemAssemblies} workingSet={wsEnd} workingSetDelta={wsEnd - _captureStartWorkingSet} gameWorkingSet={GameWorkingSet} gamePrivateUsage={GamePrivateUsage}");
             // Per-capture cost split (always one line) so a perf
@@ -1651,13 +1737,14 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
         // Lazy-load class blobs on demand. The
         // FieldIndex is no longer built at load — build it here (only for the
-        // active A/B pair) via EnsureFieldIndex. EvictUnusedEnvelopes below
-        // releases every other snapshot's index.
+        // active A/B pair). EvictUnusedEnvelopes below releases every other
+        // snapshot's index. The lease keeps a query that ends meanwhile in another
+        // tab from unloading one of the two before it is compared.
+        using SnapshotLease lease = LeaseEnvelopes(new[] { a, b });
         Dictionary<string, SnapshotFieldValue> ai, bi;
         try
         {
-            await EnsureLoadedAsync(a).ConfigureAwait(true);
-            await EnsureLoadedAsync(b).ConfigureAwait(true);
+            await lease.HydrateAsync(withIndex: true, keep: true).ConfigureAwait(true);
             ai = a.EnsureFieldIndex();
             bi = b.EnsureFieldIndex();
         }
@@ -1745,7 +1832,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// re-hydrates on demand). Dirty/in-memory-only envelopes are NEVER
     /// unloaded — that would lose the user's unsaved snapshot — but their
     /// FieldIndex is a rebuildable cache, so it's released while
-    /// <see cref="SnapshotEnvelope.Classes"/> stays put.
+    /// <see cref="SnapshotEnvelope.Classes"/> stays put. One that a running query
+    /// holds is dropped when that query ends.
     /// Returns the number of fully-evicted (unloaded) envelopes for the diff
     /// status line.</summary>
     private int EvictUnusedEnvelopes()
@@ -1757,6 +1845,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
             if (!env.ClassesLoaded) continue;
             if (ReferenceEquals(env, SelectedSnapshotA)) continue;
             if (ReferenceEquals(env, SelectedSnapshotB)) continue;
+            if (env.LeaseCount > 0)
+            {
+                env.UnloadOnRelease       = true;
+                env.ReleaseIndexOnRelease = true;
+                continue;
+            }
             if (env.PersistedId is not null)
             {
                 freedEstimate += env.EstimatedMemoryBytes;
@@ -1945,8 +2039,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // Together, before anything is awaited: a store switch sorts the list by them.
             env.PersistedId    = id;
             env.IsDirty        = false;
-            env.PersistedBytes = await store.GetTotalPayloadBytesAsync().ConfigureAwait(true)
-                                 - (await SumOtherPersistedBytesAsync(store, id).ConfigureAwait(true));
+            try { env.PersistedBytes = await Task.Run(() => PayloadBytesOfAsync(store, id)).ConfigureAwait(true); }
+            catch (Exception) when (!ReferenceEquals(store, _store)) { /* closed meanwhile; the row is in it */ }
             StatusMessage = $"Saved snapshot {env.ShortLabel} to DB (id={id}).";
             _logger.Write(SnapshotStore.LogCategory,
                 $"SaveSnapshotAsync ok id={id} label=\"{env.Label}\"");
@@ -1962,23 +2056,18 @@ public sealed partial class SnapshotViewModel : ObservableObject
         }
         finally
         {
-            if (otherGame is not null)
-            {
-                try { await otherGame.DisposeAsync().ConfigureAwait(true); } catch { /* best effort */ }
-            }
+            if (otherGame is not null) await DisposeStoreAsync(otherGame).ConfigureAwait(true);
         }
     }
 
-    /// <summary>Sum of payload_bytes for every snapshot EXCEPT the given
-    /// id — backs out the freshly-saved envelope's own bytes
-    /// when computing its PersistedBytes display value.</summary>
-    private static async Task<long> SumOtherPersistedBytesAsync(SnapshotStore store, long excludeId)
+    /// <summary>Size of one saved snapshot in <paramref name="store"/>, 0 when it
+    /// is not there.</summary>
+    private static async Task<long> PayloadBytesOfAsync(SnapshotStore store, long id)
     {
-        long total = 0;
-        var list = await store.ListSnapshotsAsync().ConfigureAwait(true);
+        var list = await store.ListSnapshotsAsync().ConfigureAwait(false);
         foreach (var m in list)
-            if (m.Id != excludeId) total += m.PayloadBytes;
-        return total;
+            if (m.Id == id) return m.PayloadBytes;
+        return 0;
     }
 
     /// <summary>Remove a snapshot from BOTH the in-memory list AND disk.
@@ -1988,14 +2077,24 @@ public sealed partial class SnapshotViewModel : ObservableObject
     public async Task DeleteSnapshotFromDbAsync(SnapshotEnvelope env)
     {
         if (env is null) return;
-        if (env.PersistedId is long id && _store is not null)
+        if (env.PersistedId is long id && _store is { } store)
         {
-            await _store.DeleteSnapshotAsync(id).ConfigureAwait(true);
-            env.PersistedId    = null;
-            env.PersistedBytes = 0;
-            await RefreshDbStatusAsync().ConfigureAwait(true);
+            try
+            {
+                await Task.Run(() => store.DeleteSnapshotAsync(id)).ConfigureAwait(true);
+                env.PersistedId    = null;
+                env.PersistedBytes = 0;
+                await RefreshDbStatusAsync().ConfigureAwait(true);
+            }
+            catch (Exception ex)
+            {
+                ErrorMessage = $"Delete failed: {ex.GetType().Name}: {ex.Message}";
+                _logger.Write(SnapshotStore.LogCategory,
+                    $"DeleteSnapshotFromDbAsync FAILED: {ex.GetType().Name}: {ex.Message}");
+                return;
+            }
         }
-        DropOne(env, "DB-delete");
+        if (Snapshots.Contains(env)) DropOne(env, "DB-delete");
     }
 
     /// <summary>Best-effort backend tag — Mono module names contain "mono",
@@ -2771,6 +2870,16 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     /// <c>SnapshotViewModel.EnsureLoadedAsync</c> before reading these.</summary>
     public bool ClassesLoaded { get; set; } = true;
 
+    /// <summary>Queries that hold this envelope; see <see cref="SnapshotLease"/>.</summary>
+    internal int LeaseCount { get; set; }
+
+    /// <summary>Loaded for a query, or not wanted any more while one reads it: unload
+    /// with the last lease.</summary>
+    internal bool UnloadOnRelease { get; set; }
+
+    /// <summary>As <see cref="UnloadOnRelease"/>, for the field index alone.</summary>
+    internal bool ReleaseIndexOnRelease { get; set; }
+
     /// <summary>UI-friendly label for the save/load state: "💾 not saved",
     /// "✓ saved (12 MB)", "📁 loaded (12 MB)".</summary>
     public string PersistenceStatus
@@ -2829,10 +2938,16 @@ public sealed partial class SnapshotEnvelope : ObservableObject
 
     /// <summary>Build the FieldIndex on demand (no-op if already built) and
     /// return it. Requires <see cref="Classes"/> to be loaded — call
-    /// <c>SnapshotViewModel.EnsureLoadedAsync</c> first for lazy envelopes.</summary>
+    /// <c>SnapshotViewModel.EnsureLoadedAsync</c> first for lazy envelopes. The
+    /// index of an unloaded envelope is empty and is not kept, or it would still be
+    /// the answer after the classes are loaded.</summary>
     public Dictionary<string, SnapshotFieldValue> EnsureFieldIndex()
     {
-        if (_fieldIndex is null) BuildFieldIndex();
+        if (_fieldIndex is null)
+        {
+            if (!ClassesLoaded) return new Dictionary<string, SnapshotFieldValue>(StringComparer.Ordinal);
+            BuildFieldIndex();
+        }
         return _fieldIndex!;
     }
 
@@ -3185,31 +3300,35 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
     }
 
-    /// <summary>Resolve a possibly-dotted field path
-    /// (<c>_position.x</c>) against a field list, descending into inline
-    /// value-type struct members. Returns the rendered value, or null if any
-    /// path segment is missing. A plain name resolves the top field.</summary>
+    /// <summary>Render the field called <paramref name="name"/>, which may be a struct
+    /// component (<c>_position.x</c>) as <see cref="EnumerateFlatFields"/> names it, or null
+    /// when it is absent. <paramref name="topLevel"/> indexes <paramref name="fields"/> and
+    /// is asked first: a top-level name can hold a dot itself.</summary>
+    internal static string? RenderFlatField(
+        string name,
+        Dictionary<string, SnapshotFieldEntry> topLevel,
+        IReadOnlyList<SnapshotFieldEntry> fields)
+    {
+        if (topLevel.TryGetValue(name, out var f)) return FormatFieldValue(f);
+        return name.Contains('.') ? ResolveDottedFieldValue(fields, name) : null;
+    }
+
+    /// <summary>Render the field that <see cref="EnumerateFlatFields"/> calls
+    /// <paramref name="path"/> (<c>hp</c>, <c>_position.x</c>), or null when there is
+    /// none. The path is matched against the names and not cut at its dots: the
+    /// backing field of an explicitly implemented property holds dots of its own
+    /// (<c>&lt;Game.IEntity.Id&gt;k__BackingField</c>).</summary>
     internal static string? ResolveDottedFieldValue(IReadOnlyList<SnapshotFieldEntry> fields, string path)
     {
-        int dot = path.IndexOf('.');
-        string head = dot < 0 ? path : path.Substring(0, dot);
-        SnapshotFieldEntry? cur = null;
         foreach (var f in fields)
-            if (string.Equals(f.Name, head, StringComparison.Ordinal)) { cur = f; break; }
-        if (cur is null) return null;
-        while (dot >= 0)
         {
-            int next = path.IndexOf('.', dot + 1);
-            string seg = next < 0 ? path.Substring(dot + 1) : path.Substring(dot + 1, next - dot - 1);
-            if (cur.Fields is null) return null;
-            SnapshotFieldEntry? child = null;
-            foreach (var m in cur.Fields)
-                if (string.Equals(m.Name, seg, StringComparison.Ordinal)) { child = m; break; }
-            if (child is null) return null;
-            cur = child;
-            dot = next;
+            if (!path.StartsWith(f.Name, StringComparison.Ordinal)) continue;
+            if (path.Length == f.Name.Length) return FormatFieldValue(f);
+            if (path[f.Name.Length] == '.' && f.Fields is { } members
+                && ResolveDottedFieldValue(members, path[(f.Name.Length + 1)..]) is { } value)
+                return value;
         }
-        return FormatFieldValue(cur);
+        return null;
     }
 
     /// <summary>Render one captured array element. Mirrors

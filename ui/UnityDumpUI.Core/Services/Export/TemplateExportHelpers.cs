@@ -586,6 +586,69 @@ internal static class TemplateExportHelpers
         }
     }
 
+    /// <summary>The game's own base classes of <paramref name="info"/>, oldest first. The walk
+    /// ends at a framework or engine class. One whose layout is not known goes to
+    /// <paramref name="report"/>: its fields are missing from the output.</summary>
+    public static async Task<List<GetClassInfoResult>> ResolveAncestorsAsync(
+        GetClassInfoResult info, ClassResolver? resolve, ExportReport report, CancellationToken ct)
+    {
+        const int kMaxDepth = 32;   // a parent cycle in what the game reports ends here
+        var chain = new List<GetClassInfoResult>();
+        GetClassInfoResult current = info;
+        for (int i = 0; i < kMaxDepth && current.Parent is { Name: { Length: > 0 } name } parent; ++i)
+        {
+            string ns = parent.Namespace ?? string.Empty;
+            string full = ns.Length == 0 ? name : $"{ns}.{name}";
+            if (IsFrameworkOrEngineNamespace(full)) break;
+            GetClassInfoResult? next = resolve is null
+                ? null
+                : await resolve(ns, name, ct).ConfigureAwait(false);
+            if (next is null)
+            {
+                report.Unresolved(full);
+                break;
+            }
+            // Without one, its own bases are still ordinary classes.
+            if (ReportLayout(next, report)) chain.Insert(0, next);
+            current = next;
+        }
+        return chain;
+    }
+
+    /// <summary>Whether <paramref name="info"/> has instance fields without an offset. A class is
+    /// looked up by name, which finds the definition of a generic one, and IL2CPP lays none out.</summary>
+    public static bool HasNoLayout(GetClassInfoResult info)
+        => info.Name is { } name && name.Contains('`')
+           && info.Fields is { } fields && fields.Exists(f => !f.Static && f.Offset <= 0);
+
+    /// <summary>Whether the fields of <paramref name="info"/> can be written. Tells
+    /// <paramref name="report"/> when not, and when their offsets depend on a type argument.</summary>
+    public static bool ReportLayout(GetClassInfoResult info, ExportReport? report)
+    {
+        string full = string.IsNullOrEmpty(info.Namespace) ? info.Name ?? "?" : $"{info.Namespace}.{info.Name}";
+        if (HasNoLayout(info))
+        {
+            report?.Unresolved(full);
+            return false;
+        }
+        if (info.LayoutOpen && info.Fields is { } fields && fields.Exists(f => !f.Static)) report?.ParameterLayout(full);
+        return true;
+    }
+
+    /// <summary>The <paramref name="ancestors"/> whose fields have offsets. The others go
+    /// to <paramref name="report"/>: their fields are missing from the output.</summary>
+    public static IReadOnlyList<GetClassInfoResult>? WithKnownLayout(
+        IReadOnlyList<GetClassInfoResult>? ancestors, ExportReport? report)
+    {
+        if (ancestors is null) return null;
+        var known = new List<GetClassInfoResult>(ancestors.Count);
+        foreach (GetClassInfoResult a in ancestors)
+        {
+            if (ReportLayout(a, report)) known.Add(a);
+        }
+        return known;
+    }
+
     /// <summary>The fields of a class and its ancestors: one object's layout.</summary>
     public static List<FieldEntry> ChainFields(GetClassInfoResult self, IReadOnlyList<GetClassInfoResult>? ancestors)
     {

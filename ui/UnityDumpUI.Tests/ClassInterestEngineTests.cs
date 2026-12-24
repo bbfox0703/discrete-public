@@ -147,4 +147,23 @@ public class ClassInterestEngineTests
         });
         Assert.Equal(0.5, RowFor(rows, "Game.Unit").MaxVolatility, 5);
     }
+
+    [Fact]
+    public void Run_StructComponents_AreKeysAndValuesToo()
+    {
+        static SnapshotFieldEntry Struct(string name, SnapshotFieldEntry member)
+            => new() { Name = name, Type = "Game.S", Fields = new List<SnapshotFieldEntry> { member } };
+        SnapshotEnvelope Env(int a, int b) => MakeEnv(MakeClass("Game.Unit",
+            Inst("0x1", Struct("_id", IntF("raw", 1)), Struct("_stat", IntF("hp", a))),
+            Inst("0x2", Struct("_id", IntF("raw", 2)), Struct("_stat", IntF("hp", b)))));
+
+        List<ClassInterestRow> rows = ClassInterestEngine.Run(new ClassInterestQuery
+        {
+            Snapshots = new[] { Env(100, 200), Env(150, 260) }, Candidates = new[] { Cand("Game.Unit") },
+        });
+
+        ClassInterestRow row = RowFor(rows, "Game.Unit");
+        Assert.True(row.InterestScore > 0);
+        Assert.Contains(row.TopValueFieldsList, f => f.Contains("_stat.hp"));
+    }
 }

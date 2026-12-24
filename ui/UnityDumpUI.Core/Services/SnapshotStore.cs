@@ -188,8 +188,12 @@ public sealed class SnapshotStore : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _connection.DisposeAsync().ConfigureAwait(false);
-        _gate.Dispose();
+        // After the operation in progress: the connection is not thread-safe, and
+        // callers run on the pool. The gate itself stays usable, because one that
+        // waits on a disposed semaphore never wakes; it gets a closed connection.
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try { await _connection.DisposeAsync().ConfigureAwait(false); }
+        finally { _gate.Release(); }
     }
 
     // ─── Public ops ────────────────────────────────────────────────────
@@ -514,6 +518,8 @@ public sealed class SnapshotStore : IAsyncDisposable
     /// <summary>Load every <c>SnapshotClassEntry</c> for a snapshot.
     /// Decompresses + JsonSerializer-deserialises each blob via the
     /// source-gen <see cref="ProtocolJsonContext"/>.</summary>
+    /// <exception cref="InvalidOperationException">There is no such snapshot. An empty
+    /// list says that it has no classes.</exception>
     public async Task<List<SnapshotClassEntry>> LoadClassesAsync(
         long snapshotId, CancellationToken ct = default)
     {
@@ -529,12 +535,23 @@ public sealed class SnapshotStore : IAsyncDisposable
                  ORDER BY class_fqn ASC;
                 """;
             Bind(cmd, "$id", snapshotId);
-            using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            using (var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
             {
-                using var blobStream = reader.GetStream(0);
-                var entry = DeserializeGzipped(blobStream);
-                if (entry is not null) results.Add(entry);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    using var blobStream = reader.GetStream(0);
+                    var entry = DeserializeGzipped(blobStream);
+                    if (entry is not null) results.Add(entry);
+                }
+            }
+            if (results.Count == 0)
+            {
+                // Under the same gate as the read: a delete can have been queued before it.
+                using var exists = _connection.CreateCommand();
+                exists.CommandText = "SELECT 1 FROM snapshots WHERE id = $id;";
+                Bind(exists, "$id", snapshotId);
+                if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is null)
+                    throw new InvalidOperationException($"Snapshot {snapshotId} was deleted from the database.");
             }
         }
         finally
@@ -655,10 +672,10 @@ public sealed class SnapshotStore : IAsyncDisposable
                 return new PruneResult(0, 0);
             }
 
-            int removed = 0;
+            var removedIds = new List<long>();
             long freed = 0;
             using var tx = (SqliteTransaction)await _connection.BeginTransactionAsync(ct).ConfigureAwait(false);
-            while (currentBytes > thresholdBytes && removed < removable)
+            while (currentBytes > thresholdBytes && removedIds.Count < removable)
             {
                 long? oldestId = null;
                 long  oldestBytes = 0;
@@ -689,12 +706,12 @@ public sealed class SnapshotStore : IAsyncDisposable
                 }
                 currentBytes -= oldestBytes;
                 freed        += oldestBytes;
-                removed++;
+                removedIds.Add(oldestId.Value);
             }
             await tx.CommitAsync(ct).ConfigureAwait(false);
 
-            Log($"prune removed={removed} freed={freed:N0}B newTotal={currentBytes:N0}B threshold={thresholdBytes:N0}B minRetain={minRetain}");
-            return new PruneResult(removed, freed);
+            Log($"prune removed={removedIds.Count} freed={freed:N0}B newTotal={currentBytes:N0}B threshold={thresholdBytes:N0}B minRetain={minRetain}");
+            return new PruneResult(removedIds.Count, freed) { RemovedIds = removedIds };
         }
         finally
         {
@@ -981,7 +998,11 @@ public sealed class SnapshotStreamBeginRequest
 
 /// <summary>Outcome of <see cref="SnapshotStore.PruneAsync"/>. Surfaced
 /// in the snapshot tab status line so the user sees the prune fire.</summary>
-public readonly record struct PruneResult(int Removed, long FreedBytes);
+public sealed record PruneResult(int Removed, long FreedBytes)
+{
+    /// <summary>Row ids of the removed snapshots.</summary>
+    public IReadOnlyList<long> RemovedIds { get; init; } = System.Array.Empty<long>();
+}
 
 /// <summary>A class identity (assembly + FQN) read straight from the
 /// <c>snapshot_classes</c> metadata columns — no gzipped blob load.

@@ -1027,6 +1027,97 @@ public class CeXmlExporterLiveTests
     }
 
     [Fact]
+    public async Task RenderLive_FillEmptyArraySlots_ABaseWithoutALayout_KeepsTheWalks()
+    {
+        const string baseAddr = "0x000000000000B900";
+        const string enemies  = "0x0000000000500000";
+        const string boss     = "0x0000000000600000";
+        var live = new FakeLive();
+        live.AddInstance(baseAddr, new List<WalkedField>
+        {
+            new() { Name = "enemies_", Type = "MainGame.Enemy[]", Offset = 0x18, Address = "0x000000000000B918", Ptr = enemies },
+        });
+        live.AddArray(enemies, new WalkArrayResult
+        {
+            Length = 1, Count = 1, IsPointer = true, ElementSize = 8,
+            DataAddress = "0x0000000000500020", ElementClassName = "Enemy",
+            Elements = new List<WalkedArrayElement> { new() { Index = 0, Ptr = boss } },
+        });
+        live.AddInstance(boss, new List<WalkedField>
+        {
+            new() { Name = "owner", Type = "System.Int32", Offset = 0x24, Value = Json("3") },
+            new() { Name = "phase", Type = "System.Int32", Offset = 0x28, Value = Json("1") },
+        }, "MainGame", "Boss");
+        live.AddClassInfo("MainGame", "Boss", new List<FieldEntry> { new() { Name = "phase", Type = "System.Int32", Offset = 0x28 } },
+            new ClassRef { Namespace = "MainGame", Name = "Pooled`1" });
+        live.AddClassInfo("MainGame", "Pooled`1", new List<FieldEntry> { new() { Name = "owner", Type = "System.Int32", Offset = 0 } });
+
+        var report = new ExportReport();
+        string xml = await CeXmlExporter.RenderAsync(
+            baseAddr, RootClass(), ancestors: null, "MainGame",
+            ExportOptions.Defaults with { LiveData = true, PointerSize = 8, DrilldownDepth = 2, FillEmptyArraySlots = true },
+            live, TestContext.Current.CancellationToken, report: report);
+
+        Assert.Equal(1, CountOccurrences(xml, "owner"));
+        Assert.Equal(1, CountOccurrences(xml, "phase"));
+        Assert.Contains("<Address>+24</Address>", xml);
+        Assert.Empty(report.UnresolvedTypes);
+    }
+
+    [Fact]
+    public async Task RenderLive_FillEmptyArraySlots_AGenericClassGivesNoLayout()
+    {
+        // Metadata has the open definition of a generic class, whose offsets are not
+        // those of an object. A null slot leaves such a base out and says so; slots
+        // that hold generic objects keep the walks of the objects.
+        const string baseAddr = "0x000000000000B900";
+        const string quests   = "0x0000000000500000";
+        const string slots    = "0x0000000000510000";
+        const string held     = "0x0000000000600000";
+        var live = new FakeLive();
+        live.AddInstance(baseAddr, new List<WalkedField>
+        {
+            new() { Name = "quests_", Type = "MainGame.Quest[]", Offset = 0x18, Address = "0x000000000000B918", Ptr = quests },
+            new() { Name = "slots_",  Type = "MainGame.Slot[]",  Offset = 0x20, Address = "0x000000000000B920", Ptr = slots },
+        });
+        live.AddArray(quests, new WalkArrayResult
+        {
+            Length = 1, Count = 1, IsPointer = true, ElementSize = 8,
+            DataAddress = "0x0000000000500020", ElementClassName = "Quest",
+            Elements = new List<WalkedArrayElement> { new() { Index = 0, Ptr = "0x0000000000000000" } },
+        });
+        live.AddArray(slots, new WalkArrayResult
+        {
+            Length = 1, Count = 1, IsPointer = true, ElementSize = 8,
+            DataAddress = "0x0000000000510020", ElementClassName = "Slot",
+            Elements = new List<WalkedArrayElement> { new() { Index = 0, Ptr = held } },
+        });
+        live.AddInstance(held, new List<WalkedField>
+        {
+            new() { Name = "amount", Type = "System.Int32", Offset = 0x24, Value = Json("3") },
+        }, "MainGame", "SlotOf`1");
+        live.AddClassInfo("MainGame", "Quest", new List<FieldEntry> { new() { Name = "questId", Type = "System.Int32", Offset = 0x28 } },
+            new ClassRef { Namespace = "MainGame", Name = "Pooled`1" });
+        live.AddClassInfo("MainGame", "Pooled`1", new List<FieldEntry> { new() { Name = "owner", Type = "System.Int32", Offset = 0 } },
+            new ClassRef { Namespace = "MainGame", Name = "Entity" });
+        live.AddClassInfo("MainGame", "Entity", new List<FieldEntry> { new() { Name = "serial", Type = "System.Int32", Offset = 0x10 } });
+        live.AddClassInfo("MainGame", "SlotOf`1", new List<FieldEntry> { new() { Name = "amount", Type = "System.Int32", Offset = 0 } });
+
+        var report = new ExportReport();
+        string xml = await CeXmlExporter.RenderAsync(
+            baseAddr, RootClass(), ancestors: null, "MainGame",
+            ExportOptions.Defaults with { LiveData = true, PointerSize = 8, DrilldownDepth = 2, FillEmptyArraySlots = true },
+            live, TestContext.Current.CancellationToken, report: report);
+
+        Assert.Equal(1, CountOccurrences(xml, "questId"));
+        Assert.Equal(1, CountOccurrences(xml, "serial"));
+        Assert.DoesNotContain("owner", xml);
+        Assert.Contains("MainGame.Pooled`1", report.UnresolvedTypes);
+        Assert.Equal(1, CountOccurrences(xml, "amount"));
+        Assert.Contains("<Address>+24</Address>", xml);
+    }
+
+    [Fact]
     public async Task RenderLive_X86_NonEmptyList_ReadsFourByteItemsPointer()
     {
         // On 32-bit Mono targets (PointerSize == 4),

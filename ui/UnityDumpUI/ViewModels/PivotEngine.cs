@@ -288,9 +288,7 @@ public static class PivotEngine
         Dictionary<string, SnapshotFieldEntry> topMap,
         IReadOnlyList<SnapshotFieldEntry> fields)
     {
-        if (name.IndexOf('.') >= 0)
-            return SnapshotEnvelope.ResolveDottedFieldValue(fields, name);
-        return topMap.TryGetValue(name, out var f) ? SnapshotEnvelope.FormatFieldValue(f) : null;
+        return SnapshotEnvelope.RenderFlatField(name, topMap, fields);
     }
 
     /// <summary>Max distinct values shown inside a collision cell before

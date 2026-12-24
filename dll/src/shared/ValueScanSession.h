@@ -19,6 +19,7 @@
 #pragma once
 
 #include "Memory.h"
+#include "OwnMemory.h"
 
 #include <chrono>
 #include <cstdint>
@@ -36,7 +37,8 @@ namespace Discrete::ValueScan {
 // re-resolve (which is expensive — backward scan + name probe per address).
 // The `prevValue` slot is updated to the LATEST read value on every
 // successful refine, so changed/unchanged/etc. always compare against
-// "what we saw last time we looked at this slot".
+// "what we saw last time we looked at this slot". A list of these belongs in
+// OwnMemory: on the heap, a later scan for the value finds `prevValue`.
 struct Candidate {
     std::uintptr_t addr        = 0;     // memory address of the value
     std::uintptr_t instAddr    = 0;     // managed instance base (whatIsAt)
@@ -56,7 +58,7 @@ struct Session {
     std::uint64_t                          id            = 0;
     std::uint64_t                          ownerClientId = 0;  // 0 = unowned/test
     Memory::ValueDataType                  dt            = Memory::ValueDataType::Int32;
-    std::vector<Candidate>                 candidates;
+    OwnMemory::Vector<Candidate>           candidates;
     std::chrono::steady_clock::time_point  lastUse;
 };
 
@@ -68,7 +70,7 @@ public:
     // return its sessionId. Triggers a lazy expiry pass on existing
     // sessions so abandoned sessions don't accumulate.
     std::uint64_t Begin(Memory::ValueDataType dt,
-                        std::vector<Candidate> candidates,
+                        OwnMemory::Vector<Candidate> candidates,
                         std::uint64_t ownerClientId = 0);
 
     // Run `fn(dataType, candidates&)` under the manager's lock. Returns false if

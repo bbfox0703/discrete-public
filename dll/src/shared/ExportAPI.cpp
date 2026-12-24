@@ -105,6 +105,7 @@ namespace {
 
 std::atomic<bool> g_initialized{false};
 
+using Discrete::ExportHelpers::AddDistinct;
 using Discrete::ExportHelpers::AddFieldShape;
 using Discrete::ExportHelpers::NormalizeFieldOffset;
 #if defined(DISCRETE_BACKEND_IL2CPP)
@@ -1798,7 +1799,7 @@ std::vector<Memory::ValueDataType> GroupSlotScanWidths(const std::string& dtStr)
 // where a System of Distinct Representatives exists across all slots. Result is
 // sorted by instance address for a deterministic view.
 std::vector<Discrete::GroupScan::Candidate> BuildGroupCandidates(
-        const std::vector<GroupScanHit>& hits, int nSlots,
+        const Discrete::OwnMemory::Vector<GroupScanHit>& hits, int nSlots,
         std::size_t retainCap, std::size_t perInstanceLeafCap) {
     namespace GS = Discrete::GroupScan;
     struct Accum {
@@ -2080,6 +2081,21 @@ void TryInstallMainThreadHookAndReport(json& j) {
     j["main_thread"] = std::move(mt);
 }
 
+// The client whose run of value scans keeps the list of every instance between its
+// scans (`reuseIndexMs`); 0 is none.
+std::atomic<std::uint64_t> g_reuseIndexOwner{0};
+
+// Gives that list back when it is `clientId`'s: it has moved on to something else,
+// or left. The run of another client goes on with it.
+void ReleaseReuseIndexOf(std::uint64_t clientId) {
+    if (clientId == 0 || !g_reuseIndexOwner.compare_exchange_strong(clientId, 0)) return;
+#if defined(DISCRETE_BACKEND_MONO)
+    Discrete::Mono::ReleaseReverseIndexCache();
+#elif defined(DISCRETE_BACKEND_IL2CPP)
+    Discrete::IL2CPP::ReleaseReverseIndexCache();
+#endif
+}
+
 // Registers one backend's walkInstance under its single and its batch command. A
 // batch item runs the same handler, so it attaches its thread, validates and
 // traces exactly as a single walk does.
@@ -2183,6 +2199,7 @@ void RegisterCoreHandlers() {
     };
     PipeServer::RegisterHandler(MagicStrings::CmdRefineValueScan,
         [formatHexCore](const json& args) -> json {
+        ReleaseReuseIndexOf(PipeServer::CurrentClientId());
         if (!args.contains("sessionId")) return json{{"error", "missing 'sessionId'"}};
         std::uint64_t sessionId = 0;
         try {
@@ -2208,7 +2225,7 @@ void RegisterCoreHandlers() {
 
         auto fmtHex = std::function<std::string(std::uintptr_t)>(formatHexCore);
         bool ok = ValueScan::SessionManager::Instance().RefineWith(sessionId,
-            [&](Memory::ValueDataType dt, std::vector<ValueScan::Candidate>& cands) {
+            [&](Memory::ValueDataType dt, OwnMemory::Vector<ValueScan::Candidate>& cands) {
             const std::size_t vSize = Memory::ValueDataTypeSize(dt);
             std::uint8_t argLo[8] = {};
             std::uint8_t argHi[8] = {};
@@ -2362,7 +2379,7 @@ void RegisterCoreHandlers() {
                 GroupScan::Candidate& c = cands[reader];
                 const std::size_t nLeaves = c.leaves.size();
                 // Re-read each leaf once (8 bytes; only the low N per slot dt used).
-                std::vector<std::array<std::uint8_t, 8>> cur(nLeaves);
+                OwnMemory::Vector<std::array<std::uint8_t, 8>> cur(nLeaves);
                 std::vector<char> readOk(nLeaves, 0);
                 for (std::size_t li = 0; li < nLeaves; ++li) {
                     std::uint8_t buf[8] = {};
@@ -3858,6 +3875,7 @@ void RegisterCoreHandlers() {
             {"methods",   std::move(methods)},
         };
         if (res.info.valueSize > 0) out["value_size"] = res.info.valueSize;
+        if (res.info.layoutOpen) out["layout_open"] = true;
         return out;
     });
 
@@ -3874,8 +3892,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
         }
         if (assemblyNames.empty()) {
@@ -3971,6 +3988,7 @@ void RegisterCoreHandlers() {
                 row["fields"]  = std::move(fields);
                 row["methods"] = std::move(methods);
                 if (res.info.valueSize > 0) row["value_size"] = res.info.valueSize;
+                if (res.info.layoutOpen) row["layout_open"] = true;
                 rows.push_back(std::move(row));
                 if (rows.size() >= effectiveCap) { truncated = true; break; }
             }
@@ -4004,6 +4022,7 @@ void RegisterCoreHandlers() {
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotBegin,
         [formatHex, decodeField, walkArrayElementsInline](const json& args) -> json {
+        ReleaseReuseIndexOf(PipeServer::CurrentClientId());
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
 
         // Parse args ----------------------------------------------------------
@@ -4080,8 +4099,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) requestedAssemblies.push_back(s);
+                AddDistinct(requestedAssemblies, a.get_ref<const std::string&>());
             }
             explicitScope = !requestedAssemblies.empty();
         }
@@ -4096,7 +4114,7 @@ void RegisterCoreHandlers() {
                     ++excludedSystemCount;
                     continue;
                 }
-                requestedAssemblies.push_back(a.name);
+                AddDistinct(requestedAssemblies, a.name);
             }
         }
         if (requestedAssemblies.empty()) {
@@ -4938,8 +4956,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
             if (assemblyNames.empty()) {
                 return json{{"error", "'assemblies' array is empty"}};
@@ -6064,10 +6081,11 @@ void RegisterCoreHandlers() {
         // identical per width). Single scans omit it → always a fresh walk.
         std::uint32_t reuseIndexMs =
             static_cast<std::uint32_t>(args.value("reuseIndexMs", 0));
+        if (reuseIndexMs > 0) g_reuseIndexOwner = PipeServer::CurrentClientId();
         Mono::ReverseLookupIndex revIndex;
         bool revIndexOk = rawCandidates.size() >= kRevIndexMinCandidates && revIndex.Build(reuseIndexMs);
 
-        std::vector<ValueScan::Candidate> sessionCands;
+        OwnMemory::Vector<ValueScan::Candidate> sessionCands;
         sessionCands.reserve(std::min<std::size_t>(retainCap, 65536));
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
@@ -6117,7 +6135,7 @@ void RegisterCoreHandlers() {
         std::size_t kept = 0, shown = 0;
         auto fmtHex = std::function<std::string(std::uintptr_t)>(formatHex);
         ValueScan::SessionManager::Instance().ViewWith(sessionId,
-            [&](Memory::ValueDataType d, const std::vector<ValueScan::Candidate>& cands) {
+            [&](Memory::ValueDataType d, const OwnMemory::Vector<ValueScan::Candidate>& cands) {
             kept  = cands.size();                       // RETAINED (for refine)
             shown = std::min(kept, emitLimit);          // DISPLAYED (sent to UI)
             for (std::size_t i = 0; i < shown; ++i)
@@ -6181,7 +6199,7 @@ void RegisterCoreHandlers() {
 
         struct ScanTask { int slotIdx; Memory::ValueDataType width; Memory::ValueScanRequest req; };
         std::vector<GroupScan::SlotSpec> slotSpecs(slotsJson.size());
-        std::vector<ScanTask> tasks;
+        OwnMemory::Vector<ScanTask> tasks;   // the searched values
         for (std::size_t s = 0; s < slotsJson.size(); ++s) {
             const json& js = slotsJson[s];
             std::string dtStr = js.value("dataType", std::string{"int32"});
@@ -6234,7 +6252,7 @@ void RegisterCoreHandlers() {
         const std::size_t perInstanceLeafCap = 256;
 
         // Raw scan every task (pure SafeReadBytes; no mono_* APIs).
-        std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
+        std::vector<OwnMemory::Vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
         bool rawTruncated = false;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
@@ -6256,7 +6274,7 @@ void RegisterCoreHandlers() {
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
         // Resolve each raw hit to (instance, field), tag with its slot.
-        std::vector<GroupScanHit> hits;
+        OwnMemory::Vector<GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
@@ -7284,6 +7302,7 @@ void RegisterCoreHandlers() {
             {"fields", std::move(fields)}, {"methods", std::move(methods)},
         };
         if (res.info.valueSize > 0) out["value_size"] = res.info.valueSize;
+        if (res.info.layoutOpen) out["layout_open"] = true;
         return out;
     });
 
@@ -7307,8 +7326,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
             if (assemblyNames.empty()) {
                 return json{{"error", "'assemblies' array is empty"}};
@@ -7854,8 +7872,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
         }
         if (assemblyNames.empty()) {
@@ -7999,8 +8016,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
         }
         if (assemblyNames.empty()) {
@@ -8079,6 +8095,7 @@ void RegisterCoreHandlers() {
                 row["fields"]  = std::move(fields);
                 row["methods"] = std::move(methods);
                 if (res.info.valueSize > 0) row["value_size"] = res.info.valueSize;
+                if (res.info.layoutOpen) row["layout_open"] = true;
                 rows.push_back(std::move(row));
                 if (rows.size() >= effectiveCap) { truncated = true; break; }
             }
@@ -8106,6 +8123,7 @@ void RegisterCoreHandlers() {
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotBegin,
         [formatHex, decodeField, walkArrayElementsInline](const json& args) -> json {
+        ReleaseReuseIndexOf(PipeServer::CurrentClientId());
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
 
         // Hard caps mirror the Mono handler.
@@ -8178,8 +8196,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) requestedAssemblies.push_back(s);
+                AddDistinct(requestedAssemblies, a.get_ref<const std::string&>());
             }
             explicitScope = !requestedAssemblies.empty();
         }
@@ -8190,7 +8207,7 @@ void RegisterCoreHandlers() {
                     ++excludedSystemCount;
                     continue;
                 }
-                requestedAssemblies.push_back(a.name);
+                AddDistinct(requestedAssemblies, a.name);
             }
         }
         if (requestedAssemblies.empty()) {
@@ -9474,10 +9491,11 @@ void RegisterCoreHandlers() {
         // one index build across its N back-to-back scans. Single scans omit it.
         std::uint32_t reuseIndexMs =
             static_cast<std::uint32_t>(args.value("reuseIndexMs", 0));
+        if (reuseIndexMs > 0) g_reuseIndexOwner = PipeServer::CurrentClientId();
         IL2CPP::ReverseLookupIndex revIndex;
         bool revIndexOk = rawCandidates.size() >= kRevIndexMinCandidates && revIndex.Build(reuseIndexMs);
 
-        std::vector<ValueScan::Candidate> sessionCands;
+        OwnMemory::Vector<ValueScan::Candidate> sessionCands;
         sessionCands.reserve(std::min<std::size_t>(retainCap, 65536));
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0, arrayResolved = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
@@ -9530,7 +9548,7 @@ void RegisterCoreHandlers() {
         std::size_t kept = 0, shown = 0;
         auto fmtHex = std::function<std::string(std::uintptr_t)>(formatHex);
         ValueScan::SessionManager::Instance().ViewWith(sessionId,
-            [&](Memory::ValueDataType d, const std::vector<ValueScan::Candidate>& cands) {
+            [&](Memory::ValueDataType d, const OwnMemory::Vector<ValueScan::Candidate>& cands) {
             kept  = cands.size();                       // RETAINED (for refine)
             shown = std::min(kept, emitLimit);          // DISPLAYED (sent to UI)
             for (std::size_t i = 0; i < shown; ++i)
@@ -9594,7 +9612,7 @@ void RegisterCoreHandlers() {
         // game stores it (the "I searched float but it's an int" case).
         struct ScanTask { int slotIdx; Memory::ValueDataType width; Memory::ValueScanRequest req; };
         std::vector<GroupScan::SlotSpec> slotSpecs(slotsJson.size());
-        std::vector<ScanTask> tasks;
+        OwnMemory::Vector<ScanTask> tasks;   // the searched values
         for (std::size_t s = 0; s < slotsJson.size(); ++s) {
             const json& js = slotsJson[s];
             std::string dtStr = js.value("dataType", std::string{"int32"});
@@ -9646,7 +9664,7 @@ void RegisterCoreHandlers() {
         const std::size_t perInstanceLeafCap = 256;
 
         // Raw scan every task (pure SafeReadBytes; no runtime APIs).
-        std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
+        std::vector<OwnMemory::Vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
         bool rawTruncated = false;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
@@ -9668,7 +9686,7 @@ void RegisterCoreHandlers() {
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
         // Resolve each raw hit to (instance, field), tag with its slot.
-        std::vector<GroupScanHit> hits;
+        OwnMemory::Vector<GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
@@ -10514,6 +10532,7 @@ int Discrete_Init() {
         Discrete::Snapshot::SessionManager::Instance().ExpireOldSessions();
         Discrete::ValueScan::SessionManager::Instance().ExpireOldSessions();
         Discrete::GroupScan::SessionManager::Instance().ExpireOldSessions();
+        ReleaseReuseIndexOf(cid);
         if (dSnap + dVal + dGrp > 0) {
             Discrete::Log::Write(Discrete::MagicStrings::LogCategoryPipe,
                 "client " + std::to_string(cid) + " disconnected — dropped sessions"

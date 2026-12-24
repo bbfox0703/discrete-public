@@ -372,12 +372,9 @@ public sealed partial class PivotViewModel : ObservableObject
             IsRunning = true;
             ElementFieldScoreStatus = $"Hydrating {selected.Count:N0} snapshot(s)…";
 
-            var preloaded = new HashSet<SnapshotEnvelope>();
-            foreach (var r in selected)
-                if (r.Snapshot.ClassesLoaded) preloaded.Add(r.Snapshot);
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
 
-            foreach (var r in selected)
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
+            await lease.HydrateAsync().ConfigureAwait(true);
 
             RefreshKnownClassesAndFields();
 
@@ -413,15 +410,7 @@ public sealed partial class PivotViewModel : ObservableObject
                 : "(none)";
             SuggestedInnerKeyReason  = result.SuggestedKeyReason;
 
-            int evicted = 0;
-            foreach (var r in selected)
-            {
-                if (preloaded.Contains(r.Snapshot)) continue;
-                if (!r.Snapshot.ClassesLoaded) continue;
-                if (r.Snapshot.PersistedId is null) continue;
-                r.Snapshot.Unload();
-                evicted++;
-            }
+            int evicted = lease.Release();
 
             ElementFieldScoreStatus = _allElementFieldScores.Count == 0
                 ? "No element fields scored — the array has no captured inner fields. Re-take the snapshot with \"Capture array element fields\" enabled on the Snapshot tab."
@@ -558,11 +547,8 @@ public sealed partial class PivotViewModel : ObservableObject
             IsRunning = true;
             LocatorStatus = "Hydrating…";
 
-            var preloaded = new HashSet<SnapshotEnvelope>();
-            foreach (var r in rowsForHydrate)
-                if (r.Snapshot.ClassesLoaded) preloaded.Add(r.Snapshot);
-            foreach (var r in rowsForHydrate)
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(rowsForHydrate.Select(r => r.Snapshot));
+            await lease.HydrateAsync().ConfigureAwait(true);
 
             RefreshKnownClassesAndFields();
 
@@ -589,15 +575,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
             foreach (var h in result.Hits) LocatorHits.Add(h);
 
-            int evicted = 0;
-            foreach (var r in rowsForHydrate)
-            {
-                if (preloaded.Contains(r.Snapshot)) continue;
-                if (!r.Snapshot.ClassesLoaded) continue;
-                if (r.Snapshot.PersistedId is null) continue;
-                r.Snapshot.Unload();
-                evicted++;
-            }
+            int evicted = lease.Release();
             string evictionNote = evicted > 0 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)" : string.Empty;
 
             LocatorStatus = $"{result.Summary} {sw.ElapsedMilliseconds} ms{evictionNote}. Double-tap a hit to load it into the pivot query.";
@@ -752,11 +730,8 @@ public sealed partial class PivotViewModel : ObservableObject
             IsRunning = true;
             InterestStatus = $"Hydrating {selected.Count:N0} snapshot(s)…";
 
-            var preloaded = new HashSet<SnapshotEnvelope>();
-            foreach (var r in selected)
-                if (r.Snapshot.ClassesLoaded) preloaded.Add(r.Snapshot);
-            foreach (var r in selected)
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
+            await lease.HydrateAsync().ConfigureAwait(true);
 
             RefreshKnownClassesAndFields();
 
@@ -820,15 +795,7 @@ public sealed partial class PivotViewModel : ObservableObject
             _allInterestRows = rows.ToList();
             RebuildInterestView();
 
-            int evicted = 0;
-            foreach (var r in selected)
-            {
-                if (preloaded.Contains(r.Snapshot)) continue;
-                if (!r.Snapshot.ClassesLoaded) continue;
-                if (r.Snapshot.PersistedId is null) continue;
-                r.Snapshot.Unload();
-                evicted++;
-            }
+            int evicted = lease.Release();
 
             InterestStatus =
                 $"Ranked {rows.Count:N0} candidate class(es) in {sw.ElapsedMilliseconds} ms (from {candidateCount:N0} candidate classes). " +
@@ -991,12 +958,9 @@ public sealed partial class PivotViewModel : ObservableObject
             IsRunning = true;
             ShortlistStatus = $"Hydrating {selected.Count:N0} snapshot(s)…";
 
-            var preloaded = new HashSet<SnapshotEnvelope>();
-            foreach (var r in selected)
-                if (r.Snapshot.ClassesLoaded) preloaded.Add(r.Snapshot);
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
 
-            foreach (var r in selected)
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
+            await lease.HydrateAsync().ConfigureAwait(true);
 
             RefreshKnownClassesAndFields();
 
@@ -1012,16 +976,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
             RebuildShortlistView();
 
-            // Evict query-only hydrates (same policy as Run).
-            int evicted = 0;
-            foreach (var r in selected)
-            {
-                if (preloaded.Contains(r.Snapshot)) continue;
-                if (!r.Snapshot.ClassesLoaded) continue;
-                if (r.Snapshot.PersistedId is null) continue;
-                r.Snapshot.Unload();
-                evicted++;
-            }
+            int evicted = lease.Release();
 
             int truncated = _allShortlistRows.Count(r => r.IsTruncated);
             string truncNote = truncated > 0
@@ -1107,12 +1062,9 @@ public sealed partial class PivotViewModel : ObservableObject
             IsRunning = true;
             FieldScoreStatus = $"Hydrating {selected.Count:N0} snapshot(s)…";
 
-            var preloaded = new HashSet<SnapshotEnvelope>();
-            foreach (var r in selected)
-                if (r.Snapshot.ClassesLoaded) preloaded.Add(r.Snapshot);
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
 
-            foreach (var r in selected)
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
+            await lease.HydrateAsync().ConfigureAwait(true);
 
             RefreshKnownClassesAndFields();
 
@@ -1146,16 +1098,7 @@ public sealed partial class PivotViewModel : ObservableObject
                 : "(none)";
             SuggestedKeyReason  = result.SuggestedKeyReason;
 
-            // Evict query-only hydrates.
-            int evicted = 0;
-            foreach (var r in selected)
-            {
-                if (preloaded.Contains(r.Snapshot)) continue;
-                if (!r.Snapshot.ClassesLoaded) continue;
-                if (r.Snapshot.PersistedId is null) continue;
-                r.Snapshot.Unload();
-                evicted++;
-            }
+            int evicted = lease.Release();
 
             FieldScoreStatus =
                 $"Scored {_allFieldScores.Count:N0} field(s) in {sw.ElapsedMilliseconds} ms. " +
@@ -1302,13 +1245,7 @@ public sealed partial class PivotViewModel : ObservableObject
             UpdateModeBanner(selected,
                 ArrayPivotMode ? keyFields.Concat(innerKeyFields).ToList() : keyFields);
 
-            // Track which envelopes were already hydrated BEFORE this run
-            // so we evict only the ones we ourselves loaded (same policy
-            // as SpcQueryViewModel — keeps user-loaded snaps hot for
-            // re-diff while not bloating RAM with query-only hydrates).
-            var preloaded = new HashSet<SnapshotEnvelope>();
-            foreach (var r in selected)
-                if (r.Snapshot.ClassesLoaded) preloaded.Add(r.Snapshot);
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
 
             if (selected.Count > kLargeNAdvisory)
             {
@@ -1319,8 +1256,7 @@ public sealed partial class PivotViewModel : ObservableObject
                 StatusMessage = $"Hydrating {selected.Count:N0} snapshots (~{FormatMb(total)} estimated peak RAM).";
             }
 
-            foreach (var r in selected)
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
+            await lease.HydrateAsync().ConfigureAwait(true);
 
             RefreshKnownClassesAndFields();
 
@@ -1414,15 +1350,7 @@ public sealed partial class PivotViewModel : ObservableObject
                 });
             }
 
-            int evicted = 0;
-            foreach (var r in selected)
-            {
-                if (preloaded.Contains(r.Snapshot)) continue;
-                if (!r.Snapshot.ClassesLoaded) continue;
-                if (r.Snapshot.PersistedId is null) continue;
-                r.Snapshot.Unload();
-                evicted++;
-            }
+            int evicted = lease.Release();
             string evictionNote = evicted > 0 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)" : string.Empty;
 
             int collisionCount = matches.Count(m => m.HasCollision);

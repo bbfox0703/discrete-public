@@ -6,6 +6,7 @@
 
 #include "ManagedLayout.h"
 #include "MonoAddressFinder.h"
+#include "MonoClassWalker.h"
 #include "MonoExceptionText.h"
 #include "MonoMethodCompiler.h"
 #include "MonoResolver.h"
@@ -25,14 +26,14 @@
 namespace Discrete::Mono {
 
 struct MonoImage { int id; };
-struct MonoType { const char* name; MonoClass* klass; };
+struct MonoType { const char* name; MonoClass* klass; int element = 0x12; };
 struct MonoClass {
     const char* ns; const char* name; MonoClass* parent; MonoClassField* fields; std::size_t fieldCount;
     int valueSize = 0;            // of a value type
     MonoClass* element = nullptr; // of an array
     bool isEnum = false;
 };
-struct MonoClassField { const char* name; int offset; MonoType* type = nullptr; };
+struct MonoClassField { const char* name; int offset; MonoType* type = nullptr; std::uint32_t flags = 0; };
 struct MonoMethod { std::uint32_t token; std::uint32_t flags; void* code; MonoObject* raises; bool faults; };
 struct MonoObject { MonoClass* klass; void* sync; void* data[6]; };
 
@@ -342,6 +343,44 @@ void Test_ArrayElementLayout() {
     }
 }
 
+// Whether the offsets of a generic definition are those of its objects.
+void Test_OpenLayout() {
+    constexpr int kHeader = static_cast<int>(Discrete::ManagedLayout::kObjectHeader);
+    Resolver r = OldMono();
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.class_is_valuetype = [](MonoClass* k) { return k->valueSize > 0 ? 1 : 0; };
+    r.field_get_type = [](MonoClassField* f) { return f->type; };
+    r.field_get_flags = [](MonoClassField* f) { return f->flags; };
+    r.class_from_mono_type = [](MonoType* t) { return t->klass; };
+    r.type_get_name = [](MonoType* t) { return const_cast<char*>(t->name); };
+    r.type_get_type = [](MonoType* t) { return t->element; };
+    const PublishedResolver published(r);
+
+    MonoClass single{"System", "Single", nullptr, nullptr, 0, 4};
+    MonoClass parameter{"", "T", nullptr, nullptr, 0};
+    MonoType singleType{"System.Single", &single, 0x0C}, parameterType{"T", &parameter, 0x13};
+    MonoClassField held{"held", kHeader, &parameterType};
+    MonoClass pair{"Game", "Pair`1", nullptr, &held, 1, 8};       // a struct over T
+    MonoClass box{"Game", "Box`1", nullptr, &held, 1};            // a class over T
+    MonoType pairType{"Game.Pair<T>", &pair, 0x15}, boxType{"Game.Box<T>", &box, 0x15};
+
+    MonoClassField singleton[] = {{"_instance", 0, &parameterType, kStatic}, {"delay", kHeader, &singleType},
+                                  {"box", kHeader + 8, &boxType}};
+    MonoClassField pooled[] = {{"delay", kHeader, &singleType}, {"pair", kHeader + 8, &pairType}};
+    MonoClass kept{"Game", "Singleton`1", nullptr, singleton, 3};
+    MonoClass direct{"Game", "Slot`1", nullptr, &held, 1};
+    MonoClass nested{"Game", "Pooled`1", nullptr, pooled, 2};
+    MonoClass inherited{"Game", "Derived`1", &direct, &singleton[1], 1};
+    MonoClass plain{"Game", "Boss", &direct, &singleton[1], 1};   // its base is closed by its own declaration
+    struct Row { MonoClass* klass; bool open; };
+    for (const Row& row : {Row{&kept, false}, Row{&direct, true}, Row{&nested, true}, Row{&inherited, true},
+                           Row{&plain, false}}) {
+        const ClassInfoResult info = ReadClassInfo(row.klass, /*forceSetup=*/false);
+        CHECK(info.ok && info.info.layoutOpen == row.open);
+    }
+}
+
 }  // namespace
 
 void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
@@ -351,6 +390,7 @@ void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_ManagedExceptionComesBack();
     Test_FaultInManagedCompilerIsRecorded();
     Test_ArrayElementLayout();
+    Test_OpenLayout();
     checks += g_checks;
     failures += g_failures;
 }
