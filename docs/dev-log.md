@@ -25,6 +25,19 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (no build change) — Release v1640 is published `[RELEASE-V1640-2026-12-24]`
+
+- **What changes:** tag `v1640` on `main`'s merge commit `f4bc950` (PR #19); `release.yml` built
+  `Discrete-v1640-win.zip` (37,493,924 bytes, sha256 `48373199375f1d08…`), and the maintainer published the release
+  on 2026-12-24 with the rewritten notes: builds 1614–1640 against v1613.
+- **Tests:** the draft's `.sha256` matched the zip; its `DiscreteUI.exe` is the AOT build (60,553,216 bytes, the local
+  publish's size), its `build_number.txt` reads 1640, and its `pipe-protocol.md` equals the tag's. CI ran the release
+  build on a GitHub Windows runner; the CE Lua tests and the checks on real metadata and runtime samples are skipped
+  there, because it has no Cheat Engine and no private samples.
+- **Not verified:** the agent that prepared the draft did not run the programs in the zip.
+
+-----
+
 ## 2026-12-24 (no build change) — The docs say where the class addresses of a symbol dump really are `[SYMBOL-CLASS-ADDRESS-2026-12-24]`
 
 - **What changes:** [pipe-protocol.md](pipe-protocol.md) and [export-formats.md](export-formats.md) no longer say that the
