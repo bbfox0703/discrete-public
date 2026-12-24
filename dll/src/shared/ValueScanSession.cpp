@@ -17,7 +17,7 @@ SessionManager& SessionManager::Instance() {
 }
 
 std::uint64_t SessionManager::Begin(Memory::ValueDataType dt,
-                                     std::vector<Candidate> candidates,
+                                     OwnMemory::Vector<Candidate> candidates,
                                      std::uint64_t ownerClientId) {
     auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lk(mu_);

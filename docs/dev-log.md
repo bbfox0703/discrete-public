@@ -25,6 +25,34 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1632) — A value scan no longer finds copies of its own hits `[OWN-HITS-2026-12-24]`
+
+- **What changes (Value Search, group scan):** the raw match count is the game's own again. Hits kept by an earlier scan,
+  by an open session or by the scan still running are not found any more.
+  - They counted toward the raw cap (1,000,000, or 50,000 in a 32-bit game). The cap keeps the lowest addresses, so
+    copies could push out real matches above them.
+  - They also counted toward `rawTruncated`, `truncated`, `droppedNonManaged` and `rawTotal`, and toward the 5000 hits
+    that make the reverse index worth building. Below that, each one cost a lookup.
+- **Why:** a hit keeps the value next to its address, on the heap that the scans read. The value is padded with zeros to
+  8 bytes, so one `Int32` hit was also found as the other integer widths. In a group scan the lists of the first
+  widths were there while the next ones ran.
+- **How:** these lists live in `OwnMemory`, which `EnumerateCommittedRegions` skips: the hits of `ScanForValue`, the
+  session candidates and leaves, the resolved group hits, the searched values of a group scan, and the values a group
+  Next Scan reads. The per-chunk lists of all three scanners use an arena that goes back to the OS with the scan.
+- **Text scan:** its hits hold an address and a length, no text, so the returned list stays on the heap. It still finds
+  the needle of its own request, once.
+- **Tests:** C# 1943, Rust 128 / 129, C++ 2485 / 2478 (was 2460 / 2453), CE Lua 78 + 368, golden 1589 + 33, all passed.
+  The new test repeats a scan with 16,576 real matches, with earlier results held and freed and with sessions open and
+  closed. On the old code it failed on both architectures, with up to 273,735 (x64) and 384,281 (x86) hits.
+  `Test_ScanGoesOnPastALostPage` is back to a limit of 1000.
+- **Sizes:** `DiscreteUI.exe` 60,397,568 bytes (AOT), sha256 `8ea043f9eb6e8aa5…`; `Discrete-IL2CPP.dll` 2,190,848,
+  `dc13b601ac94c772…`; `Discrete-Mono.dll` 1,636,352, `dd8d1928daee99a2…` (x86 1,477,120, `51288b8babc19798…`);
+  `metadata-cli.exe` 695,808, `9d1e303ac1bba19f…`.
+- **Not verified:** anything with a running game. The effect on the handlers was read from the code; the test host does
+  not compile them.
+- **Left as it was:** the JSON of a request and its reply holds the values on the heap too: a few per request, and one
+  for each row that is shown. A later scan can find those.
+
 ## 2026-12-24 (build 1630) — Instances, group scans, arrays and symbol exports no longer leave things out or show the wrong value without a word `[SILENT-RESULTS-2026-12-24]`
 
 Second batch of the review of the whole repository: results that were wrong while nothing on the screen said so.

@@ -20,6 +20,7 @@
 #pragma once
 
 #include "Memory.h"
+#include "OwnMemory.h"
 
 #include <chrono>
 #include <cstdint>
@@ -44,7 +45,8 @@ struct SlotSpec {
 // One numeric field of a candidate instance that matched >= 1 slot. `addr` is the
 // absolute field address (the distinctness key — one leaf per address);
 // `prevValue` is updated to the latest read on every successful refine so
-// changed/increased/etc. compare against "what we saw last time".
+// changed/increased/etc. compare against "what we saw last time". A list of these
+// belongs in OwnMemory: on the heap, a later scan for the value finds `prevValue`.
 struct Leaf {
     std::uintptr_t        addr        = 0;
     std::int64_t          fieldOffset = 0;
@@ -62,7 +64,7 @@ struct Candidate {
     std::string    asmName;
     std::string    ns;
     std::string    className;
-    std::vector<Leaf>             leaves;
+    OwnMemory::Vector<Leaf>       leaves;
     std::vector<std::vector<int>> slotLeaves;   // size == session.slots.size()
 };
 

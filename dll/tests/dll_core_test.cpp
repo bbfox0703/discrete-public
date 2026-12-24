@@ -259,6 +259,87 @@ void Test_ScanRejectAndDenormals() {
     ::VirtualFree(page, 0, MEM_RELEASE);
 }
 
+// What a value scan and its sessions keep of the value is not found by a later scan, nor by
+// the one still running, whether it is held or already freed.
+void Test_ValueScanDoesNotFindItsOwnHits() {
+    using namespace Discrete::Memory;
+    namespace VS = Discrete::ValueScan;
+    namespace GS = Discrete::GroupScan;
+    constexpr std::size_t kMiB = 1024u * 1024u, kSize = 4u * kMiB;
+    auto* mem = static_cast<std::uint8_t*>(
+        ::VirtualAlloc(nullptr, kSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    CHECK(mem != nullptr);
+    if (mem == nullptr) return;
+    std::memset(mem, 0xFF, kSize);
+    // Many in the first block of work and few in the others: long and short hit lists.
+    constexpr std::int32_t kValue = 0x5A3C71E9;
+    std::vector<const void*> real;
+    for (std::size_t at = 64; at < kSize; at += at < kMiB ? 64u : 16384u) {
+        std::memcpy(mem + at, &kValue, sizeof(kValue));
+        real.push_back(mem + at);
+    }
+
+    ValueScanRequest narrow{};
+    narrow.dataType = ValueDataType::Int32;
+    narrow.limit    = std::size_t{1} << 20;
+    SetScanValueLo(narrow, kValue);
+    // No real match: the word behind each one is not 0. A kept value is padded with zeros.
+    ValueScanRequest wide{};
+    wide.dataType = ValueDataType::Int64;
+    wide.limit    = narrow.limit;
+    SetScanValueLo(wide, static_cast<std::int64_t>(kValue));
+    StringScanRequest text{};
+    text.encoding = StringEncoding::Ascii;
+    text.limit    = narrow.limit;
+    // The needle is on the heap. The byte in front keeps its copy of the value off the grid
+    // of the value scans.
+    text.needle.assign(1u + sizeof(kValue), 0xFF);
+    std::memcpy(text.needle.data() + 1, &kValue, sizeof(kValue));
+
+    const auto scan = [&](const char* when) {
+        auto hits = ScanForValue(narrow);
+        const bool exact = std::equal(hits.begin(), hits.end(), real.begin(), real.end(),
+                                      [](const ValueScanCandidate& h, const void* a) { return h.addr == a; });
+        const std::size_t wideHits = ScanForValue(wide).size();
+        // One more than the matches: the request's own needle.
+        const std::size_t textHits = ScanForString(text).size();
+        CHECK(exact);
+        CHECK(wideHits == 0u);
+        CHECK(textHits == real.size() + 1u);
+        if (!exact || wideHits != 0u || textHits != real.size() + 1u) {
+            std::printf("  own hits, %s: %zu matches, found %zu as Int32, %zu as Int64, %zu as text\n",
+                        when, real.size(), hits.size(), wideHits, textHits);
+        }
+        return hits;
+    };
+
+    {
+        std::vector<decltype(ScanForValue(narrow))> held;
+        for (int i = 0; i < 6; ++i) {
+            auto hits = scan("repeated");
+            if (i % 2 == 0) held.push_back(std::move(hits));
+        }
+    }
+    auto& values = VS::SessionManager::Instance();
+    auto& groups = GS::SessionManager::Instance();
+    {
+        decltype(VS::Session::candidates) single(300);
+        for (auto& c : single) std::memcpy(c.prevValue, &kValue, sizeof(kValue));
+        decltype(GS::Session::candidates) grouped(300);
+        for (auto& c : grouped) {
+            c.leaves.resize(2);
+            for (auto& leaf : c.leaves) std::memcpy(leaf.prevValue, &kValue, sizeof(kValue));
+        }
+        values.Begin(ValueDataType::Int32, std::move(single));
+        groups.Begin(std::vector<GS::SlotSpec>(2), std::move(grouped));
+    }
+    scan("sessions open");
+    values.DropAll();
+    groups.DropAll();
+    scan("sessions closed");
+    ::VirtualFree(mem, 0, MEM_RELEASE);
+}
+
 // A page that goes away while a scan runs costs that page and nothing around it.
 void Test_ScanGoesOnPastALostPage() {
     using namespace Discrete::Memory;
@@ -311,20 +392,16 @@ void Test_ScanGoesOnPastALostPage() {
     text.encoding = StringEncoding::Ascii;
     text.needle.resize(sizeof(word));
     std::memcpy(text.needle.data(), &word, sizeof(word));
-    // A value hit keeps the value, so later scans find those copies too, more each time: the
-    // limit has to leave room for them, the text scans go first and the value scans are few.
-    value.limit = text.limit = std::size_t{1} << 20;
+    value.limit = text.limit = 1000;
     int missedValues = 0, missedTexts = 0;
     std::size_t mostValues = 0, mostTexts = 0;
     for (int i = 0; i < 40; ++i) {
         const auto hits = ScanForString(text);
         mostTexts = std::max(mostTexts, hits.size());
         missedTexts += found(hits, [](const auto& c) { return c.addr; }) != all;
-    }
-    for (int i = 0; i < 12; ++i) {
-        const auto hits = ScanForValue(value);
-        mostValues = std::max(mostValues, hits.size());
-        missedValues += found(hits, [](const auto& c) { return c.addr; }) != all;
+        const auto values = ScanForValue(value);
+        mostValues = std::max(mostValues, values.size());
+        missedValues += found(values, [](const auto& c) { return c.addr; }) != all;
     }
     stop = true;
     flip.join();
@@ -3044,17 +3121,17 @@ void Test_CL6_SessionOwnershipAndSharedClasses() {
         auto& mgr = Discrete::ValueScan::SessionManager::Instance();
         mgr.DropAll();
 
-        std::vector<Discrete::ValueScan::Candidate> c1(1);
+        Discrete::OwnMemory::Vector<Discrete::ValueScan::Candidate> c1(1);
         c1[0].addr = 0x1000u;
         const std::uint64_t id1 = mgr.Begin(Discrete::Memory::ValueDataType::Int32, std::move(c1), 11u);
         const std::uint64_t id2 = mgr.Begin(Discrete::Memory::ValueDataType::Int32, {}, 22u);
 
-        CHECK(!mgr.RefineWith(id1, [](Discrete::Memory::ValueDataType, std::vector<Discrete::ValueScan::Candidate>&) {}, 22u));
-        CHECK(!mgr.ViewWith(id1, [](Discrete::Memory::ValueDataType, const std::vector<Discrete::ValueScan::Candidate>&) {}, 22u));
+        CHECK(!mgr.RefineWith(id1, [](Discrete::Memory::ValueDataType, Discrete::OwnMemory::Vector<Discrete::ValueScan::Candidate>&) {}, 22u));
+        CHECK(!mgr.ViewWith(id1, [](Discrete::Memory::ValueDataType, const Discrete::OwnMemory::Vector<Discrete::ValueScan::Candidate>&) {}, 22u));
         CHECK(!mgr.End(id1, 22u));
 
         std::size_t seen = 0;
-        CHECK(mgr.ViewWith(id1, [&](Discrete::Memory::ValueDataType, const std::vector<Discrete::ValueScan::Candidate>& v) {
+        CHECK(mgr.ViewWith(id1, [&](Discrete::Memory::ValueDataType, const Discrete::OwnMemory::Vector<Discrete::ValueScan::Candidate>& v) {
             seen = v.size();
         }, 11u));
         CHECK(seen == 1u);
@@ -3634,6 +3711,7 @@ int main(int argc, char** argv) {
     Test_GroupProbeRule();
     Test_ScanRejectAndDenormals();
     Test_ScanGoesOnPastALostPage();
+    Test_ValueScanDoesNotFindItsOwnHits();
     Test_CH3_Il2CppFieldDefaultDecoder();
     Test_RpcNumericOperands();
     Test_AH2_ScannerExceptionSafety();

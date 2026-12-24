@@ -1798,7 +1798,7 @@ std::vector<Memory::ValueDataType> GroupSlotScanWidths(const std::string& dtStr)
 // where a System of Distinct Representatives exists across all slots. Result is
 // sorted by instance address for a deterministic view.
 std::vector<Discrete::GroupScan::Candidate> BuildGroupCandidates(
-        const std::vector<GroupScanHit>& hits, int nSlots,
+        const Discrete::OwnMemory::Vector<GroupScanHit>& hits, int nSlots,
         std::size_t retainCap, std::size_t perInstanceLeafCap) {
     namespace GS = Discrete::GroupScan;
     struct Accum {
@@ -2208,7 +2208,7 @@ void RegisterCoreHandlers() {
 
         auto fmtHex = std::function<std::string(std::uintptr_t)>(formatHexCore);
         bool ok = ValueScan::SessionManager::Instance().RefineWith(sessionId,
-            [&](Memory::ValueDataType dt, std::vector<ValueScan::Candidate>& cands) {
+            [&](Memory::ValueDataType dt, OwnMemory::Vector<ValueScan::Candidate>& cands) {
             const std::size_t vSize = Memory::ValueDataTypeSize(dt);
             std::uint8_t argLo[8] = {};
             std::uint8_t argHi[8] = {};
@@ -2362,7 +2362,7 @@ void RegisterCoreHandlers() {
                 GroupScan::Candidate& c = cands[reader];
                 const std::size_t nLeaves = c.leaves.size();
                 // Re-read each leaf once (8 bytes; only the low N per slot dt used).
-                std::vector<std::array<std::uint8_t, 8>> cur(nLeaves);
+                OwnMemory::Vector<std::array<std::uint8_t, 8>> cur(nLeaves);
                 std::vector<char> readOk(nLeaves, 0);
                 for (std::size_t li = 0; li < nLeaves; ++li) {
                     std::uint8_t buf[8] = {};
@@ -6067,7 +6067,7 @@ void RegisterCoreHandlers() {
         Mono::ReverseLookupIndex revIndex;
         bool revIndexOk = rawCandidates.size() >= kRevIndexMinCandidates && revIndex.Build(reuseIndexMs);
 
-        std::vector<ValueScan::Candidate> sessionCands;
+        OwnMemory::Vector<ValueScan::Candidate> sessionCands;
         sessionCands.reserve(std::min<std::size_t>(retainCap, 65536));
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
@@ -6117,7 +6117,7 @@ void RegisterCoreHandlers() {
         std::size_t kept = 0, shown = 0;
         auto fmtHex = std::function<std::string(std::uintptr_t)>(formatHex);
         ValueScan::SessionManager::Instance().ViewWith(sessionId,
-            [&](Memory::ValueDataType d, const std::vector<ValueScan::Candidate>& cands) {
+            [&](Memory::ValueDataType d, const OwnMemory::Vector<ValueScan::Candidate>& cands) {
             kept  = cands.size();                       // RETAINED (for refine)
             shown = std::min(kept, emitLimit);          // DISPLAYED (sent to UI)
             for (std::size_t i = 0; i < shown; ++i)
@@ -6181,7 +6181,7 @@ void RegisterCoreHandlers() {
 
         struct ScanTask { int slotIdx; Memory::ValueDataType width; Memory::ValueScanRequest req; };
         std::vector<GroupScan::SlotSpec> slotSpecs(slotsJson.size());
-        std::vector<ScanTask> tasks;
+        OwnMemory::Vector<ScanTask> tasks;   // the searched values
         for (std::size_t s = 0; s < slotsJson.size(); ++s) {
             const json& js = slotsJson[s];
             std::string dtStr = js.value("dataType", std::string{"int32"});
@@ -6234,7 +6234,7 @@ void RegisterCoreHandlers() {
         const std::size_t perInstanceLeafCap = 256;
 
         // Raw scan every task (pure SafeReadBytes; no mono_* APIs).
-        std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
+        std::vector<OwnMemory::Vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
         bool rawTruncated = false;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
@@ -6256,7 +6256,7 @@ void RegisterCoreHandlers() {
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
         // Resolve each raw hit to (instance, field), tag with its slot.
-        std::vector<GroupScanHit> hits;
+        OwnMemory::Vector<GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;
@@ -9477,7 +9477,7 @@ void RegisterCoreHandlers() {
         IL2CPP::ReverseLookupIndex revIndex;
         bool revIndexOk = rawCandidates.size() >= kRevIndexMinCandidates && revIndex.Build(reuseIndexMs);
 
-        std::vector<ValueScan::Candidate> sessionCands;
+        OwnMemory::Vector<ValueScan::Candidate> sessionCands;
         sessionCands.reserve(std::min<std::size_t>(retainCap, 65536));
         std::size_t droppedNonManaged = 0, droppedDiversity = 0, droppedNoise = 0, arrayResolved = 0;
         std::unordered_map<std::uintptr_t, int> perInstanceCount;
@@ -9530,7 +9530,7 @@ void RegisterCoreHandlers() {
         std::size_t kept = 0, shown = 0;
         auto fmtHex = std::function<std::string(std::uintptr_t)>(formatHex);
         ValueScan::SessionManager::Instance().ViewWith(sessionId,
-            [&](Memory::ValueDataType d, const std::vector<ValueScan::Candidate>& cands) {
+            [&](Memory::ValueDataType d, const OwnMemory::Vector<ValueScan::Candidate>& cands) {
             kept  = cands.size();                       // RETAINED (for refine)
             shown = std::min(kept, emitLimit);          // DISPLAYED (sent to UI)
             for (std::size_t i = 0; i < shown; ++i)
@@ -9594,7 +9594,7 @@ void RegisterCoreHandlers() {
         // game stores it (the "I searched float but it's an int" case).
         struct ScanTask { int slotIdx; Memory::ValueDataType width; Memory::ValueScanRequest req; };
         std::vector<GroupScan::SlotSpec> slotSpecs(slotsJson.size());
-        std::vector<ScanTask> tasks;
+        OwnMemory::Vector<ScanTask> tasks;   // the searched values
         for (std::size_t s = 0; s < slotsJson.size(); ++s) {
             const json& js = slotsJson[s];
             std::string dtStr = js.value("dataType", std::string{"int32"});
@@ -9646,7 +9646,7 @@ void RegisterCoreHandlers() {
         const std::size_t perInstanceLeafCap = 256;
 
         // Raw scan every task (pure SafeReadBytes; no runtime APIs).
-        std::vector<std::vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
+        std::vector<OwnMemory::Vector<Memory::ValueScanCandidate>> rawPerTask(tasks.size());
         std::size_t totalRaw = 0, scannedBytesTotal = 0;
         bool rawTruncated = false;
         for (std::size_t t = 0; t < tasks.size(); ++t) {
@@ -9668,7 +9668,7 @@ void RegisterCoreHandlers() {
         bool revIndexOk = totalRaw >= kRevIndexMinCandidates && revIndex.Build(0);
 
         // Resolve each raw hit to (instance, field), tag with its slot.
-        std::vector<GroupScanHit> hits;
+        OwnMemory::Vector<GroupScanHit> hits;
         std::size_t droppedNonManaged = 0, droppedNoField = 0, droppedNoise = 0, droppedOtherType = 0;
         for (std::size_t t = 0; t < rawPerTask.size(); ++t) {
             if (ScanCancel::IsCancelRequested()) break;

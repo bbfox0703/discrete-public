@@ -212,6 +212,10 @@ constexpr std::size_t kScanWindowBytes = 64u * 1024u;
 // place.
 constexpr std::size_t kMaxWindowOverlap = 4096u;
 
+// The hits of one chunk, in memory that no scan looks at.
+template <typename ResultT>
+using ChunkHits = std::pmr::vector<ResultT>;
+
 // Compute a stride-aligned window advance step near `kScanWindowBytes`.
 inline std::size_t AlignedWindowStep(std::size_t stride) noexcept {
     if (stride == 0u) stride = 1u;
@@ -251,7 +255,7 @@ std::size_t ScanReadable(const std::uint8_t* addr, std::uint8_t* window, std::si
 // and tallied into `excludedMatches`.
 std::size_t ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
                           std::uintptr_t target,
-                          std::vector<const void*>& matches,
+                          ChunkHits<const void*>& matches,
                           std::size_t limit,
                           const std::function<bool(std::uintptr_t)>& reject,
                           std::size_t& excludedMatches) {
@@ -507,20 +511,24 @@ std::vector<ScanWorkItem> BuildScanChunks(
 // caller's inner loop for one chunk, appending matches to `localOut` (capped at
 // `cap`), returning the bytes it could not read. Results come back in
 // address-ascending order, truncated to `limit`. Throws when a worker failed.
-template <typename ResultT, typename ChunkScanFn>
-std::vector<ResultT> RunParallelScan(
+template <typename Results, typename ChunkScanFn>
+Results RunParallelScan(
     const std::vector<ScanWorkItem>& chunks,
     std::size_t                      limit,
     std::atomic<std::size_t>&        readFailureBytes,
     ChunkScanFn                      chunkScan) {
-    std::vector<ResultT> out;
+    using ResultT = typename Results::value_type;
+    Results out;
     if (chunks.empty() || limit == 0) return out;
 
     unsigned int nthreads = EffectiveScanThreads();
     if (nthreads > chunks.size()) nthreads = static_cast<unsigned int>(chunks.size());
     if (nthreads < 1) nthreads = 1;
 
-    std::vector<std::vector<ResultT>> perChunk(chunks.size());
+    OwnMemory::Arena scanMemory;   // goes back to the OS with this scan
+    std::vector<ChunkHits<ResultT>> perChunk;
+    perChunk.reserve(chunks.size());
+    for (std::size_t i = 0; i < chunks.size(); ++i) perChunk.emplace_back(&scanMemory);
     std::atomic<std::size_t> nextChunk{0};
     std::atomic<std::size_t> totalMatches{0};
 
@@ -648,11 +656,11 @@ std::vector<const void*> ScanForPointer(std::uintptr_t target, std::size_t limit
     auto chunks = BuildScanChunks(acc.regions, sizeof(std::uintptr_t), sizeof(std::uintptr_t));
 
     std::atomic<std::size_t> excludedMatches{0}, readFailureBytes{0};
-    auto matches = RunParallelScan<const void*>(
+    auto matches = RunParallelScan<std::vector<const void*>>(
         chunks, limit, readFailureBytes,
         [target, &reject, &excludedMatches](
             const std::uint8_t* base, std::size_t scanSize,
-            std::vector<const void*>& local, std::size_t cap) -> std::size_t {
+            ChunkHits<const void*>& local, std::size_t cap) -> std::size_t {
             std::size_t exc = 0;   // per-call (per-thread) — no shared-state race
             const std::size_t failed = ScanPointerChunkSafe(base, scanSize, target, local, cap,
                                                             reject, exc);
@@ -727,7 +735,7 @@ void ScanChunk(const std::uint8_t* buf,
                const std::uint8_t* origBase,
                std::size_t          size,
                const ValueScanRequest& req,
-               std::vector<ValueScanCandidate>& matches,
+               ChunkHits<ValueScanCandidate>& matches,
                std::size_t          limit) {
     const std::size_t stride = req.alignment ? req.alignment : sizeof(T);
     if (size < sizeof(T)) return;
@@ -758,7 +766,7 @@ void DispatchScanChunk(const std::uint8_t* buf,
                        const std::uint8_t* origBase,
                        std::size_t          size,
                        const ValueScanRequest& req,
-                       std::vector<ValueScanCandidate>& matches,
+                       ChunkHits<ValueScanCandidate>& matches,
                        std::size_t          limit) {
     const bool isRange = (req.scanType == ValueScanType::Range);
     switch (req.dataType) {
@@ -811,7 +819,7 @@ void DispatchScanChunk(const std::uint8_t* buf,
 std::size_t ScanValueChunkSafe(const std::uint8_t* base,
                         std::size_t          size,
                         const ValueScanRequest& req,
-                        std::vector<ValueScanCandidate>& matches,
+                        ChunkHits<ValueScanCandidate>& matches,
                         std::size_t          limit) {
     const std::size_t typeSize = ValueDataTypeSize(req.dataType);
     if (typeSize == 0u || size < typeSize) return 0;
@@ -837,8 +845,8 @@ std::size_t ScanValueChunkSafe(const std::uint8_t* base,
 
 }  // namespace
 
-std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
-                                              ValueScanStats*         stats) {
+OwnMemory::Vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
+                                                   ValueScanStats*         stats) {
     if (req.limit == 0) return {};
     const std::size_t typeSize = ValueDataTypeSize(req.dataType);
     if (typeSize == 0) return {};
@@ -859,10 +867,10 @@ std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
     auto chunks = BuildScanChunks(acc.regions, typeSize, stride);
 
     std::atomic<std::size_t> readFailureBytes{0};
-    auto matches = RunParallelScan<ValueScanCandidate>(
+    auto matches = RunParallelScan<OwnMemory::Vector<ValueScanCandidate>>(
         chunks, req.limit, readFailureBytes,
         [&req](const std::uint8_t* base, std::size_t scanSize,
-               std::vector<ValueScanCandidate>& local, std::size_t cap) -> std::size_t {
+               ChunkHits<ValueScanCandidate>& local, std::size_t cap) -> std::size_t {
             return ScanValueChunkSafe(base, scanSize, req, local, cap);
         });
     if (stats) stats->readFailureBytes = readFailureBytes.load();
@@ -877,11 +885,12 @@ std::vector<ValueScanCandidate> ScanForValue(const ValueScanRequest& req,
 
 namespace {
 
+template <typename Hits>
 bool ScanStringWindow(const std::uint8_t* buf, const std::uint8_t* origBase,
                       std::size_t size,
                       const std::uint8_t* needle, std::size_t needleSize,
                       std::size_t stride,
-                      std::vector<StringScanCandidate>& matches,
+                      Hits& matches,
                       std::size_t limit) {
     if (size < needleSize) return true;
     const std::size_t end = size - needleSize;
@@ -961,7 +970,7 @@ bool EqualsLiveMemory(const std::uint8_t* addr, const std::uint8_t* expected,
 std::size_t ScanStringChunkSafe(const std::uint8_t* base, std::size_t size,
                          const std::uint8_t* needle, std::size_t needleSize,
                          std::size_t stride,
-                         std::vector<StringScanCandidate>& matches,
+                         ChunkHits<StringScanCandidate>& matches,
                          std::size_t limit) {
     if (needleSize == 0u || size < needleSize) return 0;
     const std::size_t step      = AlignedWindowStep(stride);
@@ -1044,11 +1053,11 @@ std::vector<StringScanCandidate> ScanForString(const StringScanRequest& req,
     const std::uint8_t* needle     = req.needle.data();
     const std::size_t   needleSize = req.needle.size();
     std::atomic<std::size_t> readFailureBytes{0};
-    auto matches = RunParallelScan<StringScanCandidate>(
+    auto matches = RunParallelScan<std::vector<StringScanCandidate>>(
         chunks, req.limit, readFailureBytes,
         [needle, needleSize, stride](
             const std::uint8_t* base, std::size_t scanSize,
-            std::vector<StringScanCandidate>& local, std::size_t cap) -> std::size_t {
+            ChunkHits<StringScanCandidate>& local, std::size_t cap) -> std::size_t {
             return ScanStringChunkSafe(base, scanSize, needle, needleSize, stride, local, cap);
         });
     if (stats) stats->readFailureBytes = readFailureBytes.load();

@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1630**（2026-12-24，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
+| **Current build** | **#1632**（2026-12-24，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
 | **Current phase** | 2026-11-23 稽核已全數結案（118 筆 + 複檢殘留）。狀態看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
 | **Branches** | `dev` |
-| **Tests** | C# 1943、Rust 128（x64）/ 129（x86）、C++ 2460 / 2453、CE Lua 78 + 368、golden 1589 + 33（樣本在 private repo）|
+| **Tests** | C# 1943、Rust 128（x64）/ 129（x86）、C++ 2485 / 2478、CE Lua 78 + 368、golden 1589 + 33（樣本在 private repo）|
 | **Mid-flight** | 無。待實機項目見 control table；姊妹 repo 的對應清單見 [sibling-sync-2026-11-29.md](sibling-sync-2026-11-29.md)。 |
 
 **Last updated**: 2026-12-24
@@ -20,6 +20,7 @@
 > ✅ **`dist/` 已用對齊後的版本重建**(2026-08-16,`build.cmd publish` → build **#1417**):`libSkiaSharp` 12.25→**11.63 MB**、`libHarfBuzzSharp` 2.04→**1.82 MB**,即 Avalonia 12.1.0 實際依據的 SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3。使用者已用這份 build 實測 UI。
 
 **待 live-smoke(none blocking)**:
+- 🔢 **數值掃描不再找到自己留下的複本(2026-12-24,build #1632)** — 單元測試已過,還沒在執行中的遊戲裡驗。同一個值連續 First Scan 幾次(保留舊的 session),scan log 的 `raw=` / `non=` 不再一次比一次大;群組掃描的 `rawTotal=` 也一樣。
 - 🔎 **不再靜默漏掉或顯示錯的結果(2026-12-24,build #1630)** — 單元測試與三款遊戲的 IL2CPP runtime 測試宿主已過,還沒在執行中的遊戲、x64dbg、Ghidra 裡驗。① IL2CPP:對常見類別按 Find instances,數量不少於以前,抽幾列進 Inspector 欄位值合理。② 群組掃描:預設型別找兩個已知值,找得到物件;負數顯示正確,Next Scan 後還在。③ Value Search:numeric 找一個 float 值,Tol 0.5,Next Scan 後目標還在;掃到一半按 Cancel,已完成的寬度可以繼續 Next Scan。④ Inspector 展開 `Vector3[]` / `Color[]` / 列舉陣列,顯示數值而不是指標。⑤ Mono 開 Show inherited,對繼承來的方法取位址,得到宣告類別的方法。⑥ x64dbg 匯入 `.dd64`、Ghidra 跑 `ImportSymbolsScript.py`,標籤落在正確的函式上。
 - 🔁 **換遊戲後的 UI 狀態與 snapshot 保留(2026-12-24,build #1626)** — 單元測試已過,還沒在執行中的遊戲與視窗裡驗。① 用過 Scene Explorer 與 Teleport 後關掉遊戲、連到另一款(或重開同一款):Search 與 Set target 正常,遊戲不關閉。② 改過重力後連到另一款:重力以那一款自己的值為基準。③ 不存檔的 snapshot 在換遊戲後還在清單裡,存檔後會出現在原本那款遊戲的 DB。④ 擷取到一半按 Cancel:狀態是「Snapshot cancelled.」,清單沒有多一筆。⑤ SPC Query 全部用 Any 執行,視窗不卡住。
 - 🧱 **舊版 Mono 的方法編譯與 AOB 結尾(2026-12-23,build #1625)** — 已在測試宿主驗過,還沒在執行中的遊戲驗。Cities in Motion 2(x86,舊版 `mono.dll`):對 interface 方法、以及靜態建構式會失敗的類別的方法取位址,遊戲不關閉,只顯示原因。
