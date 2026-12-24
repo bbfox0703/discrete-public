@@ -2009,16 +2009,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// <see cref="LiveInspectionViewModel.SetTarget"/> + `FocusOnInstance`
     /// so the existing `walkInstance` cascade kicks off automatically.
     /// </summary>
-    private void OnSceneNavigateToInspector(string gameObjectAddress)
+    private void OnSceneNavigateToInspector(string gameObjectAddress, string engineAssembly)
     {
         if (string.IsNullOrEmpty(gameObjectAddress)) return;
         try
         {
-            Inspector.SetTarget(
-                assembly:  "UnityEngine.CoreModule",
-                @namespace: "UnityEngine",
-                name: "GameObject");
-            Inspector.FocusOnInstance(gameObjectAddress);
+            InspectGameObject(Inspector, gameObjectAddress, engineAssembly);
             SelectedDetailTabIndex = TabIndexInspector;
         }
         catch (Exception ex)
@@ -2027,6 +2023,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"OnSceneNavigateToInspector({gameObjectAddress}): {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    internal static void InspectGameObject(
+        LiveInspectionViewModel inspector, string gameObjectAddress, string engineAssembly)
+    {
+        inspector.SetTarget(engineAssembly, "UnityEngine", "GameObject");
+        inspector.FocusOnInstance(gameObjectAddress);
     }
 
     /// <summary>

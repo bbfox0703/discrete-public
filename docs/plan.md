@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1634**（2026-12-24，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
+| **Current build** | **#1635**（2026-12-24，`build.cmd publish`：AOT）；已發佈 release **v1613**（2026-12-13）|
 | **Current phase** | 2026-11-23 稽核已全數結案（118 筆 + 複檢殘留）。狀態看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
 | **Branches** | `dev` |
-| **Tests** | C# 2084、Rust 128（x64）/ 129（x86）、C++ 2571 / 2564、CE Lua 87 + 368、golden 1617 + 33（樣本在 private repo）|
+| **Tests** | C# 2099、Rust 128（x64）/ 129（x86）、C++ 2571 / 2564、CE Lua 87 + 378、golden 1617 + 33（樣本在 private repo）|
 | **Mid-flight** | 無。待實機項目見 control table；姊妹 repo 的對應清單見 [sibling-sync-2026-11-29.md](sibling-sync-2026-11-29.md)。 |
 
 **Last updated**: 2026-12-24
@@ -20,6 +20,7 @@
 > ✅ **`dist/` 已用對齊後的版本重建**(2026-08-16,`build.cmd publish` → build **#1417**):`libSkiaSharp` 12.25→**11.63 MB**、`libHarfBuzzSharp` 2.04→**1.82 MB**,即 Avalonia 12.1.0 實際依據的 SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3。使用者已用這份 build 實測 UI。
 
 **待 live-smoke(none blocking)**:
+- 🕹️ **單一 `UnityEngine.dll` 的遊戲(2026-12-24,build #1635)** — 單元測試已過,還沒在執行中的遊戲裡驗。用 Kingdom、LEAVES 或 Endless Legend(Unity 5.x):① Teleport 的 Set target 與 Refresh 有座標,Save / Recall 有效;② 遊戲速度與重力套用後有變化;③ Auto-detect 有候選;④ Scene 分頁的 Inspect 會開出欄位;⑤ CE Lua 的 `unityTeleportTo` 能移動物件。
 - 🧹 **低度問題收尾(2026-12-24,build #1634)** — 單元測試已過,還沒在執行中的遊戲與視窗裡驗。① 遊戲載入新 assembly 之後(換場景、載入 mod),不重新連線就能查到新類別的物件,Mono 與 IL2CPP 各一次。② Mono 遊戲做 snapshot:log 的 `staleInstances` 是小數字,不接近物件總數;IL2CPP 開 static values 時,enum 欄位是數字。③ Field across instances 視窗:Limit 欄位看得到,調小之後計數顯示 `N+ (limit reached)`。④ 按 Disconnect 與直接關閉遊戲各一次:Address Lookup、書籤、Value Search 結果都清空。⑤ 同時開兩個遊戲跑 `Test-Handshake.ps1`,要求指定 PID;`Inject-Dll.ps1` 正常注入。
 - 🎯 **Inspector 換目標、snapshot 查詢與巢狀匯出(2026-12-24,build #1633)** — 單元測試已過,還沒在執行中的遊戲與視窗裡驗。① Inspector:對 A 類別 Find instances 還在跑時改 Inspect B 類別,清單只有 B 的物件;開著 auto-refresh 換目標,數值繼續更新。② Find by value:找一個放在 struct 裡的整數,以及一個 float 的整數值(不填 tolerance),都找得到。③ 匯出 `.csx` 與結構模式 CE XML(深度 1 以上),巢狀類別有繼承來的欄位;Mono 遊戲的泛型基底欄位還在,IL2CPP 的泛型基底略過並列在報告裡。④ Teleport 的 Detect by movement 在大場景找得到角色。⑤ 舊版 `mono.dll` 遊戲(Endless Legend):搜尋方法與 snapshot 正常,遊戲不關閉。
 - 🔢 **數值掃描不再找到自己留下的複本(2026-12-24,build #1632)** — 單元測試已過,還沒在執行中的遊戲裡驗。同一個值連續 First Scan 幾次(保留舊的 session),scan log 的 `raw=` / `non=` 不再一次比一次大;群組掃描的 `rawTotal=` 也一樣。

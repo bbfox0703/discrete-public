@@ -12,6 +12,7 @@ Covers:
   2. callMethod arguments reach the wire exactly: int64 / uint64 at their limits,
      doubles at full precision, -0.0, and NaN / Infinity as the tagged strings.
      A non-finite number anywhere else raises instead of becoming null.
+     The teleport helpers find the engine classes in a split and in a single engine DLL.
   3. registerMethodSymbol counts only compiled matches when it decides whether a
      signature filter is ambiguous.
   4. The RPC wait polls at 1 ms first and backs off to 20 ms, in all three files.
@@ -167,6 +168,56 @@ setField("0x10", "uint64", 0xFFFFFFFFFFFFFFFF)
 check(sent[1]:find('"value":18446744073709551615', 1, true) ~= nil, "setField uint64 max")
 setField("0x10", "System.Double", 3.141592653589793)
 check(sent[2]:find('"value":3.1415926535897931', 1, true) ~= nil, "setField double")
+
+-- The engine is one UnityEngine.dll before Unity 2017.2, and split into modules after. The
+-- reply is the text the DLL uses, for the assembly that the request names.
+local realWriter = connectToPipe
+local function engineOf(images, result)
+  sent = {}
+  connectToPipe = function(name)
+    local p = realWriter(name)
+    local resp, pos = nil, 0
+    p.writeString = function(s)
+      sent[#sent + 1] = s
+      local asm = s:match('"assembly":"([^"]*)"')
+      resp = '{"id":1,"result":' .. (images[asm] and result or
+             ('{"error":"assembly not found: ' .. tostring(asm) .. '"}')) .. '}\n'
+      return #s
+    end
+    p.readByte = function() pos = pos + 1; return resp:byte(pos) end
+    return p
+  end
+end
+local function askedFor()
+  local t = {}
+  for i, s in ipairs(sent) do t[i] = s:match('"assembly":"([^"]*)"') end
+  return table.concat(t, " ")
+end
+local BOTH = "UnityEngine.CoreModule UnityEngine"
+local POSITION = '{"ok":true,"returnStructBytes":"0000803f0000004000004040"}'
+
+engineOf({ ["UnityEngine"] = true }, '{"ok":true,"returnValue":"0x2000"}')
+eq(unityResolveTransform("0x1000"), "0x2000", "one UnityEngine.dll: the transform")
+eq(askedFor(), BOTH, "after the module that is not there")
+engineOf({ ["UnityEngine"] = true }, POSITION)
+local px, py, pz = unityGetPosition("0x2000")
+eq(table.concat({ px, py, pz }, " "), "1.0 2.0 3.0", "one UnityEngine.dll: the position")
+engineOf({ ["UnityEngine"] = true }, '{"ok":true,"returnValue":"0x2000"}')
+eq(unityTeleportTo("0x1000", 1, 2, 3), true, "one UnityEngine.dll: the teleport")
+eq(askedFor(), BOTH .. " " .. BOTH, "resolves the transform, then moves it")
+check(sent[4]:find('"bytes":"0000803f0000004000004040"', 1, true) ~= nil, "to the position given")
+
+engineOf({ ["UnityEngine.CoreModule"] = true, ["UnityEngine"] = true }, POSITION)
+unityGetPosition("0x2000")
+eq(askedFor(), "UnityEngine.CoreModule", "a split engine answers the first time")
+engineOf({ ["UnityEngine.CoreModule"] = true, ["UnityEngine"] = true }, '{"error":"method_not_found"}')
+check(not pcall(unitySetPosition, "0x2000", 1, 2, 3), "another error raises")
+eq(askedFor(), "UnityEngine.CoreModule", "and is not asked again elsewhere")
+engineOf({}, POSITION)
+ok, r = pcall(unityResolveTransform, "0x1000")
+check(not ok and tostring(r):find("assembly not found: UnityEngine.CoreModule", 1, true) ~= nil,
+      "a missing module is reported by its name")
+connectToPipe = realWriter
 
 -- ---------------------------------------------------------------- 3. ambiguity
 dofile(dir .. "/unity_symbols.lua")

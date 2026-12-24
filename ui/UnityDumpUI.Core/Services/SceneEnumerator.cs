@@ -67,10 +67,10 @@ public sealed class SceneEnumerator
     private const string GameObjectTypeFqnCoreModule = "UnityEngine.GameObject, UnityEngine.CoreModule";
     private const string GameObjectTypeFqnMonolithic = "UnityEngine.GameObject, UnityEngine";
 
-    /// <summary>Currently-resolved engine assembly name for downstream calls.
+    /// <summary>The assembly that holds UnityEngine.GameObject in the connected game.
     /// Falls back to CoreModule before <see cref="ResolveGameObjectTypeAsync"/>
     /// has run — keeps tests + first-time callers on the historical default.</summary>
-    private string UnityEngineAssembly =>
+    public string UnityEngineAssembly =>
         Cache.Assembly ?? UnityCoreModuleAssembly;
 
     public SceneEnumerator(BackendAdapter backend, FileLogger logger)

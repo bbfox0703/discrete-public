@@ -25,6 +25,32 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1635) — Teleport, speed, gravity and player detection work on games with one UnityEngine.dll `[ONE-ENGINE-DLL-2026-12-24]`
+
+Found while the coverage of the tests was measured.
+
+- **What changes:**
+  - On a game older than Unity 2017.2 (Kingdom, LEAVES, Endless Legend) these find the engine classes: Teleport with its
+    CharacterController switch, game speed and gravity, Auto-detect and Detect by movement, and in CE Lua
+    `unityResolveTransform`, `unityGetPosition`, `unitySetPosition` and `unityTeleportTo`.
+  - Inspect on a row of the Scene tab opens the GameObject in the assembly that the game has it in.
+- **Why:** the callers try `UnityEngine.CoreModule`, then `UnityEngine`, but went on only after `class not found`. The DLL
+  answers `assembly not found: UnityEngine.CoreModule` when there is no such image, so the second name was never tried.
+  Player detection also kept the wrong assembly for the rest of the run. The Scene tab had `UnityEngine.CoreModule`
+  written in. The old test used the text that such a game does not send.
+- **One rule:** the three C# copies of the candidates and of the test are now `EngineAssemblies`. When no assembly has the
+  class, the error names the missing module, not the single DLL that a split engine may not have.
+- **Tests:** C# 2099 (was 2084), Rust 128 / 129, C++ 2571 / 2564, CE Lua 87 + 378 (was 368), all passed. The new
+  `MonolithicUnityTests` drive a fake game that has only `mscorlib`, `UnityEngine` and `Assembly-CSharp`, with the DLL's
+  own texts; one test fails when `ExportAPI.cpp` words them another way. The teleport, tweak, detection and Lua tests
+  failed before the fix.
+- **Sizes:** `DiscreteUI.exe` 60,506,624 bytes (AOT), sha256 `6776cba5fdc15fea…`; `Discrete-IL2CPP.dll` 2,197,504, `9514c444e47ac82d…`;
+  `Discrete-Mono.dll` 1,644,032, `d60682583f074afc…` (x86 1,482,240, `a18e37ca7932a29b…`); `metadata-cli.exe` 729,600,
+  `4d0af5971062ff88…`. The DLL sources did not change.
+- **Not verified:** a running game. The one line that connects the Scene tab to the main window has no test.
+- **Open:** `unityGetPosition` returns a fourth value, the read position of `string.unpack`. In
+  `unityTeleportTo(a, unityGetPosition(b))` it arrives as `opts` and raises an error.
+
 ## 2026-12-24 (build 1634) — Capped lists say so, assemblies loaded later are recognised, the test scripts pick the right game `[LOW-FINDINGS-2026-12-24]`
 
 Fourth and last batch of the review of the whole repository: the 37 findings that were left, all of low severity. One

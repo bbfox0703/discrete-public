@@ -465,9 +465,6 @@ public static class PlayerClassNameFilter
 /// </summary>
 public sealed class PlayerLocator
 {
-    private static readonly string[] EngineAssemblyCandidates =
-        { "UnityEngine.CoreModule", "UnityEngine" };
-
     private const string EngineNamespace = "UnityEngine";
     private const int    Vector3Bytes    = 12;
 
@@ -1836,7 +1833,7 @@ public sealed class PlayerLocator
         }
 
         CallMethodResult? last = null;
-        foreach (string asm in EngineAssemblyCandidates)
+        foreach (string asm in EngineAssemblies.Core)
         {
             CallMethodResult r = await _backend.CallMethodAsync(
                 asm, EngineNamespace, className, method, args,
@@ -1844,15 +1841,15 @@ public sealed class PlayerLocator
                 mainThread: true, mainThreadTimeoutMs: _mainThreadTimeoutMs,
                 returnStruct: wantStruct, returnStructSize: wantStruct ? Vector3Bytes : 0,
                 ct: ct).ConfigureAwait(false);
-            last = r;
             NoteDrainTimeout(r);
-            if (string.IsNullOrEmpty(r.Error) || !IsClassNotFound(r.Error))
+            if (!EngineAssemblies.IsNotHere(r.Error))
             {
-                // Any non-class-miss outcome means the assembly resolved the
-                // class — lock it in for the rest of the run.
+                // The assembly was not refused — lock it in for the rest of
+                // the run.
                 _resolvedEngineAssembly = asm;
                 return r;
             }
+            last = EngineAssemblies.ClearerMiss(last, r);
         }
         return last!;
     }
@@ -1865,10 +1862,6 @@ public sealed class PlayerLocator
             _drainTimeout = true;
         }
     }
-
-    private static bool IsClassNotFound(string error) =>
-        error.Contains("class not found", StringComparison.OrdinalIgnoreCase) ||
-        error.Contains("class_not_found", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsMethodNotFound(string? error) =>
         !string.IsNullOrEmpty(error)

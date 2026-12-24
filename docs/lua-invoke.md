@@ -221,7 +221,8 @@ then `decodeStructFloats(result, 3)`.
 | `il2cpp_runtime_invoke unbound` / `mono_runtime_invoke unbound` | Unity build missing the export | none — pre-Unity-2018? |
 | `il2cpp_string_new unbound` / `mono_string_new unbound` | runtime missing the string-alloc export, but a wire `type: string` arg was sent | drop the string arg, or pass an `address` you allocated yourself |
 | `il2cpp_string_new returned null` / `mono_string_new returned null` | string allocation failed inside the runtime | usually OOM or a corrupt domain; rare |
-| `class not found: …` | bad assembly / namespace / name | fix the triple |
+| `assembly not found: …` | no loaded assembly has that name. Before Unity 2017.2 every engine class is in `UnityEngine`; there is no `UnityEngine.CoreModule` | use the name `getAssemblies` lists |
+| `class not found: …` | no loaded assembly has that namespace + name | fix the names |
 | `method_not_found` | no overload matches name + signature | drop the `signatureMatch` filter or fix it |
 | `ambiguous_method` | >1 overload matches | tighten `signatureMatch` (use parens-bounded `(System.Int32)` form to dodge `Int32` ⊂ `UInt32` substring matches) |
 | `method_is_abstract` | method has no body to invoke | pick a concrete override; instance dispatch routes through the overload's actual native entry |

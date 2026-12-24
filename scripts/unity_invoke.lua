@@ -849,9 +849,14 @@ function decodeStructFloats(result, count)
 end
 
 -- UnityEngine engine types live in UnityEngine.CoreModule (modular Unity) or
--- the monolithic UnityEngine assembly. Try CoreModule first, fall back on
--- class-not-found.
+-- the monolithic UnityEngine assembly. Try CoreModule first, and the other one
+-- when the game has no such assembly or no such class in it.
 local ENGINE_ASMS = { "UnityEngine.CoreModule", "UnityEngine" }
+
+local function isNotHere(e)
+    e = tostring(e or "")
+    return e:find("assembly not found", 1, true) ~= nil or e:find("class not found", 1, true) ~= nil
+end
 
 local function callEngine(class, method, instance, args, o)
     o = o or {}
@@ -864,10 +869,9 @@ local function callEngine(class, method, instance, args, o)
             returnStruct     = o.returnStruct,
             returnStructSize = o.returnStructSize,
         })
-        last = r
-        if not (r.error and tostring(r.error):find("class not found")) then
-            return r
-        end
+        if not isNotHere(r.error) then return r end
+        -- A game without the module has no single DLL either: keep the miss that names the module.
+        if not (last and r.error:find("assembly not found", 1, true)) then last = r end
     end
     return last
 end

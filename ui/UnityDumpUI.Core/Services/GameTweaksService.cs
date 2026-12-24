@@ -30,14 +30,6 @@ namespace UnityDumpUI.Core.Services;
 /// </summary>
 public sealed class GameTweaksService
 {
-    // Time lives in UnityEngine.CoreModule (modular Unity) / monolithic UnityEngine.
-    private static readonly string[] EngineAssemblyCandidates =
-        { "UnityEngine.CoreModule", "UnityEngine" };
-
-    // Physics lives in UnityEngine.PhysicsModule (module-split) / monolithic UnityEngine.
-    private static readonly string[] PhysicsAssemblyCandidates =
-        { "UnityEngine.PhysicsModule", "UnityEngine" };
-
     private const string EngineNamespace = "UnityEngine";
     private const int    Vector3Bytes    = 12;   // 3 little-endian floats
 
@@ -64,7 +56,7 @@ public sealed class GameTweaksService
         CallMethodResult r = await CallEngineAsync(
             "Time", "set_timeScale", new[] { CallArgFactory.Float("float", scale) },
             wantStruct: false, structSize: 0, sigMatch: "(System.Single)",
-            assemblies: EngineAssemblyCandidates, ct).ConfigureAwait(false);
+            assemblies: EngineAssemblies.Core, ct).ConfigureAwait(false);
         Log($"set_timeScale({scale}) ok={r.Ok} err={r.Error ?? r.Exception ?? "-"}");
         return (r.Ok && string.IsNullOrEmpty(r.Error), r.Error ?? r.Exception);
     }
@@ -74,7 +66,7 @@ public sealed class GameTweaksService
     {
         CallMethodResult r = await CallEngineAsync(
             "Time", "get_timeScale", NoArgs, wantStruct: false, structSize: 0,
-            sigMatch: null, assemblies: EngineAssemblyCandidates, ct).ConfigureAwait(false);
+            sigMatch: null, assemblies: EngineAssemblies.Core, ct).ConfigureAwait(false);
         if (!r.Ok || !string.IsNullOrEmpty(r.Error)) return null;
         return r.ReturnValue.ValueKind == JsonValueKind.Number ? r.ReturnValue.GetSingle() : null;
     }
@@ -87,7 +79,7 @@ public sealed class GameTweaksService
         CallMethodResult r = await CallEngineAsync(
             "Physics", "set_gravity", new[] { CallArgFactory.Vector3(x, y, z) },
             wantStruct: false, structSize: 0, sigMatch: "(UnityEngine.Vector3)",
-            assemblies: PhysicsAssemblyCandidates, ct).ConfigureAwait(false);
+            assemblies: EngineAssemblies.Physics, ct).ConfigureAwait(false);
         Log($"set_gravity({x},{y},{z}) ok={r.Ok} err={r.Error ?? r.Exception ?? "-"}");
         return (r.Ok && string.IsNullOrEmpty(r.Error), r.Error ?? r.Exception);
     }
@@ -97,7 +89,7 @@ public sealed class GameTweaksService
     {
         CallMethodResult r = await CallEngineAsync(
             "Physics", "get_gravity", NoArgs, wantStruct: true, structSize: Vector3Bytes,
-            sigMatch: null, assemblies: PhysicsAssemblyCandidates, ct).ConfigureAwait(false);
+            sigMatch: null, assemblies: EngineAssemblies.Physics, ct).ConfigureAwait(false);
         if (!r.Ok || !string.IsNullOrEmpty(r.Error)) return null;
         float[] g = CallArgFactory.DecodeStructFloats(r.ReturnStructBytes, 3);
         return (g[0], g[1], g[2]);
@@ -121,14 +113,9 @@ public sealed class GameTweaksService
                 mainThread: true, mainThreadTimeoutMs: _mainThreadTimeoutMs,
                 returnStruct: wantStruct, returnStructSize: structSize,
                 ct: ct).ConfigureAwait(false);
-            last = r;
-            if (string.IsNullOrEmpty(r.Error) || !IsClassNotFound(r.Error))
-                return r;
+            if (!EngineAssemblies.IsNotHere(r.Error)) return r;
+            last = EngineAssemblies.ClearerMiss(last, r);
         }
         return last!;
     }
-
-    private static bool IsClassNotFound(string error) =>
-        error.Contains("class not found", StringComparison.OrdinalIgnoreCase) ||
-        error.Contains("class_not_found", StringComparison.OrdinalIgnoreCase);
 }

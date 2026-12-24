@@ -96,17 +96,6 @@ public sealed class MovementDriver
 /// </summary>
 public sealed class TeleportService
 {
-    // UnityEngine engine types live in UnityEngine.CoreModule on modular Unity
-    // (2017.2+) and in the monolithic UnityEngine assembly on older builds. Try
-    // CoreModule first; fall through to UnityEngine only on class-not-found.
-    private static readonly string[] EngineAssemblyCandidates =
-        { "UnityEngine.CoreModule", "UnityEngine" };
-
-    // Collider / CharacterController live in PhysicsModule (module-split) or the
-    // monolithic UnityEngine assembly (older builds).
-    private static readonly string[] PhysicsAssemblyCandidates =
-        { "UnityEngine.PhysicsModule", "UnityEngine" };
-
     private const string MscorlibAssembly = "mscorlib";
     private const string SystemNamespace  = "System";
     private const string EngineNamespace  = "UnityEngine";
@@ -480,12 +469,12 @@ public sealed class TeleportService
     // CharacterController.enabled is declared on Collider (PhysicsModule), but
     // which class name resolves the set_enabled method varies by build/backend,
     // so try the declaring class (Collider) then the runtime class
-    // (CharacterController). Fall through only on a resolution failure (class /
-    // method not found); a real invoke error is returned as-is.
+    // (CharacterController). Fall through only on a resolution failure (assembly /
+    // class / method not found); a real invoke error is returned as-is.
     private static readonly (string Class, string[] Asms)[] SetEnabledTargets =
     {
-        ("Collider",            PhysicsAssemblyCandidates),
-        ("CharacterController", PhysicsAssemblyCandidates),
+        ("Collider",            EngineAssemblies.Physics),
+        ("CharacterController", EngineAssemblies.Physics),
     };
 
     private async Task<CallMethodResult> SetCharacterControllerEnabledAsync(
@@ -508,7 +497,7 @@ public sealed class TeleportService
 
     private static bool IsResolutionFailure(string? error) =>
         !string.IsNullOrEmpty(error)
-        && (IsClassNotFound(error)
+        && (EngineAssemblies.IsNotHere(error)
             || error.Contains("method_not_found", StringComparison.OrdinalIgnoreCase)
             || error.Contains("method not found", StringComparison.OrdinalIgnoreCase));
 
@@ -523,7 +512,7 @@ public sealed class TeleportService
         string? sigMatch, CancellationToken ct, string[]? assemblies = null)
     {
         CallMethodResult? last = null;
-        foreach (string asm in assemblies ?? EngineAssemblyCandidates)
+        foreach (string asm in assemblies ?? EngineAssemblies.Core)
         {
             CallMethodResult r = await _adapter.CallMethodAsync(
                 asm, EngineNamespace, className, method, args,
@@ -531,18 +520,11 @@ public sealed class TeleportService
                 mainThread: true, mainThreadTimeoutMs: _mainThreadTimeoutMs,
                 returnStruct: wantStruct, returnStructSize: structSize,
                 ct: ct).ConfigureAwait(false);
-            last = r;
-            // Only fall through to the next candidate assembly on class-not-found;
-            // a real invoke error / exception is returned as-is.
-            if (string.IsNullOrEmpty(r.Error) || !IsClassNotFound(r.Error))
-                return r;
+            if (!EngineAssemblies.IsNotHere(r.Error)) return r;
+            last = EngineAssemblies.ClearerMiss(last, r);
         }
         return last!;
     }
-
-    private static bool IsClassNotFound(string error) =>
-        error.Contains("class not found", StringComparison.OrdinalIgnoreCase) ||
-        error.Contains("class_not_found", StringComparison.OrdinalIgnoreCase);
 
     // A managed reference return. Any all-zero pointer — short "0x0" OR the
     // full-width "0x0000000000000000" the DLL emits for a managed null (e.g.
