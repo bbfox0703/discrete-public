@@ -253,8 +253,18 @@ metadata-cli type "C:\...\global-metadata.dat" "MainGame" "PLY_WORK"
 }
 ```
 
-For enums, fields with `FieldDefaultValue` entries also include the
-typed default value.
+A field with a `FieldDefaultValue` entry (constants, enum members) also has
+these keys:
+
+| Key | When | Meaning |
+|---|---|---|
+| `has_default` | always | `true` |
+| `default_type` | with the binary | type of the default value: its name, or the tag number when it has none |
+| `default_string` | the type is `String` | the text |
+| `default_value` | another type that is known how to read | the number, or `true` / `false`; `null` beside `default_value_kind` |
+| `default_value_kind` | a float that is not an ordinary number | `infinity`, `-infinity` or `nan`, as `value_kind` in `il2cppGetMetadataTypeFields` |
+| `default_raw` | the value was not read | its first 16 bytes in hex. The file does not say where a value ends |
+| `default_string_guess` | without the binary | the text those bytes spell when read as a string. A number can look like one |
 
 `offset` / `is_static` / `attrs` / `type_tag` / `instance_size` do **not**
 come from `global-metadata.dat` — the file has no field offsets at all.

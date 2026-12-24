@@ -307,4 +307,50 @@ public class SnapshotValueLocatorEngineTests
             Snapshots = new[] { snap, snap }, SnapA = 0, SnapB = 0, Delta = 1,
         }));
     }
+
+    // ─── Struct components, and numbers written another way ────────────
+
+    private static SnapshotFieldEntry StructF(string name, params SnapshotFieldEntry[] members)
+        => new() { Name = name, Type = "Game.Vec", Fields = members.ToList() };
+
+    private static ValueLocatorResult Exact(string value, params SnapshotFieldEntry[] fields)
+        => SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots  = new[] { MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", fields), Inst("0x2", IntF("other", 1)))) },
+            ExactValue = value, IncludeArrayElements = true,
+        });
+
+    [Fact]
+    public void Exact_FindsAStructComponent()
+        => Assert.NotNull(Find(Exact("77", StructF("pos", IntF("x", 5), StructF("inner", IntF("deep", 77)))),
+                               "Game.Unit", "pos.inner.deep"));
+
+    [Fact]
+    public void Exact_FindsAStructComponent_OfAnArrayElement()
+        => Assert.NotNull(Find(Exact("77", RefArrayF("items", new[] { StructF("slot", IntF("count", 77)) })),
+                               "Game.Unit", "items[].slot.count"));
+
+    [Theory]
+    [InlineData("9410")]
+    [InlineData("9410.0")]
+    [InlineData("9,410")]
+    public void Exact_ANumberMatchesByValue(string typed)
+    {
+        ValueLocatorResult r = Exact(typed, FloatF("f", 9410.0), IntF("i", 9410), FloatF("near", 9410.5));
+        Assert.NotNull(Find(r, "Game.Unit", "f"));
+        Assert.NotNull(Find(r, "Game.Unit", "i"));
+        Assert.Null(Find(r, "Game.Unit", "near"));
+    }
+
+    [Fact]
+    public void Exact_ABigInteger_DoesNotMatchItsNeighbour()
+    {
+        SnapshotFieldEntry Long(string name, string v) => new()
+        {
+            Name = name, Type = "System.Int64", Value = JsonDocument.Parse(v).RootElement.Clone(),
+        };
+        ValueLocatorResult r = Exact("9007199254740993", Long("same", "9007199254740993"), Long("next", "9007199254740992"));
+        Assert.NotNull(Find(r, "Game.Unit", "same"));
+        Assert.Null(Find(r, "Game.Unit", "next"));
+    }
 }

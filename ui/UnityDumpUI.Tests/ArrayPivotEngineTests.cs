@@ -334,4 +334,25 @@ public class ArrayPivotEngineTests
         Assert.Equal("10", r.Values[0][0]);
         Assert.Equal("5",  r.Values[1][0]);
     }
+
+    // ─── Struct components ─────────────────────────────────────────────
+
+    [Fact]
+    public void AStructComponent_CanBeKeyAndValue_InTheOwnerAndTheElement()
+    {
+        static SnapshotFieldEntry Struct(string name, SnapshotFieldEntry member)
+            => new() { Name = name, Type = "Game.S", Fields = new List<SnapshotFieldEntry> { member } };
+        SnapshotEnvelope Env(string label, int hp) => MakeEnv(label, "s1", MakeClass("Game.Stat", Inst("0x1",
+            Struct("team", Field("no", "System.Int32", 3)),
+            RefArray("_data", "Game.Row", Elem("0xE1",
+                Struct("id", Field("raw", "System.Int32", 42)),
+                Struct("stat", Field("hp", "System.Int32", hp)))))));
+
+        List<PivotRow> rows = RunOn(new[] { "id.raw" }, new[] { "stat.hp" }, new[] { "team.no" },
+                                    snaps: new[] { Env("A", 10), Env("B", 20) });
+
+        PivotRow row = Row(rows, "3", "42");
+        Assert.Contains(row.Values.SelectMany(v => v), c => c is not null && c.Contains("10"));
+        Assert.Contains(row.Values.SelectMany(v => v), c => c is not null && c.Contains("20"));
+    }
 }

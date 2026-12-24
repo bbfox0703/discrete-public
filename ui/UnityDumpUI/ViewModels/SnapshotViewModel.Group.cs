@@ -129,13 +129,11 @@ public sealed partial class SnapshotViewModel
         _bulkLease = _bulkGate?.TryEnter("Snapshot group");
         GroupResults.Clear();
         _groupAll.Clear();
+        using SnapshotLease lease = LeaseEnvelopes(snaps);
         try
         {
-            foreach (var sn in snaps)
-            {
-                await EnsureLoadedAsync(sn).ConfigureAwait(true);
-                sn.EnsureFieldIndex();
-            }
+            // The active pair, so it stays loaded as it does after a Diff.
+            await lease.HydrateAsync(withIndex: true, keep: true).ConfigureAwait(true);
             bool staticsOnly = snaps.Count > 1
                 && !string.Equals(snaps[0].GameSessionId, snaps[1].GameSessionId, StringComparison.Ordinal);
 
@@ -150,6 +148,7 @@ public sealed partial class SnapshotViewModel
             var sw = Stopwatch.StartNew();
             var cands = await Task.Run(() => SnapshotGroupEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
+            EvictUnusedEnvelopes();
 
             _groupAll.Clear();
             foreach (var c in cands) _groupAll.Add(new GroupCandidateRow(c));

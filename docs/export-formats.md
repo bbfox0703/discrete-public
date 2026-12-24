@@ -654,6 +654,29 @@ cancellation; at the bound the render stops, closes what is open, and says `STOP
 the output limit`. The file loads and is not complete. It protects the UI's own memory
 (the builder, the string and the clipboard each hold the text); CE has no such limit.
 
+### Inherited fields in nested structures
+
+Structure mode of the CE XML and the `.csx` follows pointer fields and reference-array
+slots into other classes. Such a class always shows the fields of its base classes too,
+oldest base first; the root class shows them when *Show inherited members* is ticked. The
+walk up ends at the first engine or framework base (`MonoBehaviour`, `System.*`). A base
+whose class info cannot be read is named in the report above.
+
+A generic base (`Pooled<T>`) is known by its definition only:
+
+- IL2CPP gives a definition no offsets. Its fields are left out, the report names it, and
+  the walk goes on with its own bases.
+- On Mono the offsets of a definition are written. Where they depend on `T` (`layout_open`
+  in [`getClassInfo`](pipe-protocol.md#getclassinfo-both)) they hold when `T` is a class,
+  and the report names the base: with a value type for `T` they can be wrong.
+
+The same goes for the root class, in the SDK header too, and where the live export writes a
+layout from metadata (an empty reference).
+
+A base class is looked up by namespace and name, first in the assembly of the exported
+class, because `getClassInfo` does not say which assembly a parent is in. Where two
+assemblies have a class of the same full name, the one found can be the wrong one.
+
 ### Batch walks
 
 The live cheat-table export reads a list of siblings (an object's pointer and struct

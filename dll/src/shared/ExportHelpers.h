@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -15,8 +16,16 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 namespace Discrete::ExportHelpers {
+
+// Appends `name` unless it is empty or listed already. Assemblies are looked up by
+// name, so one listed twice would have its classes reported twice.
+inline void AddDistinct(std::vector<std::string>& names, const std::string& name) {
+    if (!name.empty() && std::find(names.begin(), names.end(), name) == names.end())
+        names.push_back(name);
+}
 
 // True for the parent of every CLR enum. The namespace is part of the test: a
 // game may well have a class of its own called Enum.

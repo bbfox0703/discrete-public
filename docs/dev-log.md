@@ -25,6 +25,51 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-24 (build 1633) — The Inspector keeps to the class on screen; searches and structure exports see struct members and inherited fields `[TARGET-AND-FIELDS-2026-12-24]`
+
+Third batch of the review of the whole repository: 16 findings.
+
+- **What changes (Inspector):**
+  - Inspect on another class ends the find, the walk and the expand of the old one. Its instances were listed under the
+    new class, and a click walked them with the wrong layout. The same holds for a bookmark recall that comes back late.
+  - Auto-refresh goes on for the new target. It stopped while the box still showed an interval.
+- **What changes (snapshots):**
+  - Find by value looks inside inline structs, in array elements too, and `9410` finds a float `9410.0` without a
+    tolerance.
+  - "Likely game-state" and the array pivot read struct members (`_id.raw`). Each instance or element got the key
+    `(missing)`, so they merged into one row.
+  - SPC group mode uses the options it shows. "Statics only" and the class filter of single mode went on there unseen.
+  - A query holds its snapshots until it ends, then drops what it loaded. The SPC group search kept them all, and Diff
+    and Pivot could unload each other's, which left a wrong diff.
+  - Open, prune, VACUUM and delete run off the UI thread. VACUUM of 240 MB held the window for 2.3 s.
+  - An assembly listed twice, or loaded twice, counts once. The snapshot could not be saved.
+- **What changes (exports):** nested classes in the `.csx` and in the structure mode of the CE XML show their inherited
+  fields. The report names a generic base: IL2CPP has no offsets for one, so its fields are left out; on Mono they are
+  written, and can be wrong when `T` is a value type.
+- **What changes (other):**
+  - Detect by movement picks its transforms from the first 4096. It took the first 600.
+  - Symbol Finder and the key scoring read `<Health>k__BackingField` as `Health`.
+  - `metadata-cli type` prints the value of a constant, typed from `GameAssembly.dll`. Numbers were printed as text.
+  - On an old `mono.dll` the type names are freed (`g_free`). The list of every instance that a value scan keeps for
+    the next width is given back when the client goes on to something else or leaves.
+- **Protocol:** [`getClassInfo`](pipe-protocol.md#getclassinfo-both) and `dumpClassInfo` mark a generic definition whose
+  offsets depend on `T` with `layout_open`. The UI still works with an older DLL.
+- **Review:** three looks at these changes gave 19, 4 and 5 findings. All are fixed, but for the limit in "Left as it
+  was". Among them: every generic base was left out at first, although Mono has correct offsets for a `Singleton<T>`.
+- **Tests:** C# 2005 (was 1943), Rust 128 / 129, C++ 2503 / 2496 (was 2485 / 2478), CE Lua 78 + 368, golden 1617 + 33, all
+  passed. With old behaviours put back in 13 files, 43 C# tests and 6 C++ checks on each architecture failed.
+- **Golden:** 245 `type` entries recorded again and 28 `type` entries with the binary added. Old and new output were
+  compared for each type of the seven samples: only the keys of the default value differ, and each text that is gone was
+  empty, of a constant with another type, or not valid text.
+- **Sizes:** `DiscreteUI.exe` 60,470,272 bytes (AOT), sha256 `8c41899e0065220f…`; `Discrete-IL2CPP.dll` 2,192,896,
+  `d36126abaff190a2…`; `Discrete-Mono.dll` 1,638,912, `ed445ac527783d82…` (x86 1,479,680, `9d2d39dc62f5d0d7…`);
+  `metadata-cli.exe` 729,600, `fa758264770f17fd…`.
+- **Not verified:** anything with a running game. No test covers a capture whose database is replaced while it streams,
+  nor `layout_open` on IL2CPP.
+- **Left as it was:** a base class is looked up by name, first in the assembly of the exported class. Where two
+  assemblies have a class of that name, the wrong one can be found. An older DLL does not send `layout_open`, so
+  the report does not name such a base on Mono.
+
 ## 2026-12-24 (build 1632) — A value scan no longer finds copies of its own hits `[OWN-HITS-2026-12-24]`
 
 - **What changes (Value Search, group scan):** the raw match count is the game's own again. Hits kept by an earlier scan,

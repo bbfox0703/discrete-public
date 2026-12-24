@@ -326,7 +326,9 @@ public class SnapshotStoreTests : IDisposable
         // Foreign key cascade actually fired — total bytes shrunk, and the
         // dropped snapshot's class rows are gone.
         Assert.True(await store.GetTotalPayloadBytesAsync(Ct) < sizeBefore);
-        Assert.Empty(await store.LoadClassesAsync(id2, Ct));
+        // An empty list would read as a snapshot without classes.
+        var gone = await Assert.ThrowsAsync<InvalidOperationException>(() => store.LoadClassesAsync(id2, Ct));
+        Assert.Contains("was deleted", gone.Message);
     }
 
     [Fact]

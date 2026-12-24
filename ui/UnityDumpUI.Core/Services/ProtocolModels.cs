@@ -173,6 +173,9 @@ public sealed class GetClassInfoResult
     /// <summary>Inline size of a value type as the runtime reports it; null when it
     /// is not one, or not known.</summary>
     [JsonPropertyName("value_size")] public int?                   ValueSize { get; set; }
+    /// <summary>A generic definition whose field offsets are not those of its objects.
+    /// An older DLL does not say it.</summary>
+    [JsonPropertyName("layout_open")] public bool                  LayoutOpen { get; set; }
     [JsonPropertyName("error")]     public string?                 Error     { get; set; }
 }
 

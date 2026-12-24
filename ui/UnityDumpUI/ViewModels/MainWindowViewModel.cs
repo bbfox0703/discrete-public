@@ -1739,7 +1739,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// `findInstances`. Wired to the "Inspect" button on the inspector tab and
     /// the right-click menu on the Classes list.
     /// </summary>
-    [RelayCommand]
+    [RelayCommand(AllowConcurrentExecutions = true)]   // the next class does not wait for the scan of this one
     private async Task InspectSelectedClassAsync()
     {
         if (Browser.SelectedAssembly is null || Browser.SelectedClass is null) return;
@@ -2062,7 +2062,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// silent no-op for users who picked a class but never used the
     /// right-click "Inspect" menu first.
     /// </summary>
-    [RelayCommand]
+    [RelayCommand(AllowConcurrentExecutions = true)]   // the Inspector ends the find in progress itself
     private async Task FindInspectorInstancesAsync()
     {
         if (!Inspector.HasTarget)

@@ -325,22 +325,10 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                                StringComparison.Ordinal));
             if (anySessionMismatch) StaticsOnly = true;
 
-            // Track which envelopes were already hydrated
-            // BEFORE this run so we can evict only the ones we ourselves
-            // loaded. Snap that the user had open via the Snapshot tab
-            // stays loaded after Run — feels less surprising. There is no
-            // per-key streaming (RAM grows with N); the advisory
-            // banner below warns when N grows.
-            var preloaded = new HashSet<SnapshotEnvelope>();
-            // Also track which snapshots already had a built
-            // FieldIndex, so post-run we only release the ones WE built for
-            // this query (and never the active diff A/B pair).
-            var hadIndexBefore = new HashSet<SnapshotEnvelope>();
-            foreach (var r in selected)
-            {
-                if (r.Snapshot.ClassesLoaded) preloaded.Add(r.Snapshot);
-                if (r.Snapshot.FieldIndexBuilt) hadIndexBefore.Add(r.Snapshot);
-            }
+            // What this run loads leaves memory with it; a snapshot that was loaded
+            // before stays. There is no per-key streaming (RAM grows with N); the
+            // advisory banner below warns when N grows.
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
             if (selected.Count > kLargeNAdvisory)
             {
                 long estPerSnap = selected[0].Snapshot.EstimatedMemoryBytes;
@@ -357,11 +345,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 
             // Hydrate all selected envelopes + build their FieldIndex
             // (SpcQueryEngine reads it, and it is lazy).
-            foreach (var r in selected)
-            {
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
-                r.Snapshot.EnsureFieldIndex();
-            }
+            await lease.HydrateAsync(withIndex: true).ConfigureAwait(true);
 
             // Refresh autocomplete pools now that more snapshots are
             // hydrated — picks up Type / Class names the user can then
@@ -390,38 +374,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             // again per added row hangs the window.
             Results.ReplaceAll(matches);
 
-            // Post-run eviction. Drop only envelopes that
-            // weren't loaded before we started — keeps "user already
-            // had it open" envelopes hot for re-diff, while not
-            // permanently bloating RAM with snapshots we just hydrated
-            // for this query.
-            int evicted = 0;
-            foreach (var r in selected)
-            {
-                var snap = r.Snapshot;
-                bool isActivePair = ReferenceEquals(snap, _snapshot.SelectedSnapshotA)
-                                 || ReferenceEquals(snap, _snapshot.SelectedSnapshotB);
-                if (preloaded.Contains(snap))
-                {
-                    // Already loaded before this query — keep Classes hot, but
-                    // drop a FieldIndex we built just for this run,
-                    // unless it's the active diff pair (Diff owns that).
-                    if (!hadIndexBefore.Contains(snap) && !isActivePair)
-                        snap.ReleaseFieldIndex();
-                    continue;
-                }
-                if (!snap.ClassesLoaded) continue;
-                if (snap.PersistedId is null)
-                {
-                    // Dirty, hydrated-for-query — can't unload (would lose
-                    // data); release the index we built unless it's A/B.
-                    if (!hadIndexBefore.Contains(snap) && !isActivePair)
-                        snap.ReleaseFieldIndex();
-                    continue;
-                }
-                snap.Unload();
-                evicted++;
-            }
+            int evicted = lease.Release();
             string evictionNote = evicted > 0
                 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)"
                 : string.Empty;

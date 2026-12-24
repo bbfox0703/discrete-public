@@ -580,6 +580,11 @@ ClassInfoResult ReadClassInfo(Il2CppClass* klass) {
         }
     }
 
+    // il2cpp lays no definition out: every offset of one is 0.
+    if (maybeOpenGeneric && r.class_is_generic != nullptr) {
+        result.info.layoutOpen = SehCall(r.class_is_generic, static_cast<const Il2CppClass*>(klass));
+    }
+
     if (!maybeOpenGeneric && !result.info.fields.empty()
         && r.class_is_valuetype != nullptr && r.class_value_size != nullptr
         && SehClassIsValueType(r.class_is_valuetype, klass) != 0) {

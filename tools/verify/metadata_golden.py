@@ -38,7 +38,8 @@ Coverage, per fixture:
                        its declaring chain, and none of them finds another type
   info / stats / types (with and without GameAssembly enrichment) /
   methods / images     the user-facing JSON commands
-  type <ns> <name>     well-known types + a deterministic sample of types
+  type <ns> <name>     well-known types + a deterministic sample of types, and a few
+                       types with their GameAssembly, which decodes the default values
   method <ns> <t> <m>  a deterministic sample of methods (parameters)
   symbols              the symbol pipeline: console output (output prefix
                        masked) and its three output files
@@ -84,6 +85,8 @@ WELL_KNOWN_TYPES = [
     ("System", "Int32"), ("System", "String"), ("System", "Single"),
     ("UnityEngine", "Vector3"), ("UnityEngine", "GameObject"), ("UnityEngine", "Mathf"),
 ]
+# Their default values: an enum's, and constants of several widths where the game keeps them.
+TYPES_WITH_BINARY = [("System", "DayOfWeek"), ("System", "Int32"), ("System", "Double"), ("System", "Math")]
 SYMBOL_EXTS = (".dd64", ".ghidra.txt", ".idc")
 
 
@@ -227,6 +230,8 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
              for t in json_lines(types_out) if t.get("field_count", 0) > 0]
     for i, (ns, name) in enumerate(WELL_KNOWN_TYPES + sample_evenly(types, TYPE_SAMPLES)):
         run(f"type[{i:03d}]", f"type {ns}.{name}", ["--no-binary", "type", spec, ns, name])
+    for i, (ns, name) in enumerate(TYPES_WITH_BINARY):
+        run(f"type-binary[{i:03d}]", f"type {ns}.{name} (with GameAssembly)", ["type", spec, ns, name])
 
     methods = [(m.get("declaring_namespace", ""), m.get("declaring_type", ""), m.get("name", ""))
                for m in json_lines(methods_out) if m.get("parameter_count", 0) > 0]

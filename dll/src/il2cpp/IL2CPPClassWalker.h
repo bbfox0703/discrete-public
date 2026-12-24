@@ -67,6 +67,7 @@ struct ClassInfo {
     ClassEntry               self;
     ClassEntry               parent;
     std::size_t              valueSize = 0;  // inline size of a value type; 0 = not one, or not known
+    bool                     layoutOpen = false;  // the field offsets need not be those of an object
     OwnMemory::Vector<FieldEntry> fields;
     std::vector<MethodEntry> methods;
 };

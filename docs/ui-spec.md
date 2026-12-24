@@ -498,7 +498,9 @@ Three responsibilities layered on one tab:
    Unsaved envelopes stay in the list when the game or the DB folder
    changes; one of another game is saved into that game's DB.
    Auto-eviction after Diff drops every persisted envelope NOT
-   currently in A/B back to lazy metadata-only. Auto-prune keeps
+   currently in A/B back to lazy metadata-only; one that a running
+   query in another tab still reads goes when that query ends.
+   Auto-prune keeps
    the DB under threshold (default 200 MB).
 
 ### SPC Query tab (Phase 29d)
@@ -531,9 +533,11 @@ Engine is `SpcQueryEngine.Run(SpcQuery)` in
 [SpcQueryEngine.cs](../ui/UnityDumpUI/ViewModels/SpcQueryEngine.cs).
 Pure CPU + heap; selected envelopes must already be hydrated via
 `SnapshotViewModel.EnsureLoadedAsync` (the VM does this in `RunAsync`
-before calling the engine). After the engine returns, the VM evicts
-any envelope it itself hydrated for the query, leaving "already
-loaded by user" envelopes untouched.
+before calling the engine). The VM holds the envelopes through a
+`SnapshotLease`: what a query loaded is dropped when the last query
+that reads it ends, whichever way it ends, and "already loaded by
+user" envelopes stay. Class Pivot, the group searches and Diff use
+the same lease.
 
 ### `avares://` URIs key off `AssemblyName`
 

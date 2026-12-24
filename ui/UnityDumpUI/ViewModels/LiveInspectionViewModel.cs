@@ -81,6 +81,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     // tests / single-VM use.
     private readonly BulkOperationGate? _bulkGate;
     private IDisposable? _bulkLease;
+    // Completes when the find or recall of this tab that is running has let go of
+    // the lane. Null when none runs.
+    private TaskCompletionSource? _findEnded;
 
     // Persistent per-game Inspector bookmarks (pin an instance, jump back later).
     private readonly BookmarkStore _bookmarkStore = new();
@@ -184,6 +187,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     internal bool IsAutoRefreshHeld => _autoRefreshHolds > 0;
+    internal bool IsAutoRefreshRunning => _autoRefreshCts is not null;
 
     /// <summary>
     /// Optional AOBMaker CE-plugin bridge. Wired from MainWindowViewModel
@@ -262,6 +266,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     {
         _autoRefreshGen++;   // invalidate any in-flight restart before we stop
         _ = StopAutoRefreshAsync();
+        CancelTargetWork();
         // When the inspected class actually changes, reset the per-class filters
         // (2026-06-08 user report): a stale Field filter JSON predicate or
         // walked-fields keyword from the previous class otherwise silently hides
@@ -274,11 +279,15 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         TargetAssembly  = assembly;
         TargetNamespace = @namespace ?? string.Empty;
         TargetName      = name;
+        ClassPointer    = null;
         Instances.Clear();
         SelectedInstance = null;
         Fields.Clear();
         ErrorMessage = null;
         WalkSummary  = string.Empty;
+        // The interval is the user's setting, not the target's: the toolbar goes on
+        // showing it, so the refresh goes on too.
+        if (AutoRefreshIntervalMs > 0) _ = RestartAutoRefreshAsync();
         if (classChanged)
         {
             FieldFilterJson = string.Empty;   // "Field filter" JSON predicate box
@@ -293,6 +302,22 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             FilterValue2 = string.Empty;
         }
     }
+
+    /// <summary>Tell what is running for the current target that nobody waits for
+    /// its result. The requests themselves end when the game answers; the checks
+    /// after them drop the answer.</summary>
+    private void CancelTargetWork()
+    {
+        _findCts?.Cancel();
+        _walkCts?.Cancel();
+        _relatedCts?.Cancel();
+        _targetCts.Cancel();
+        _targetCts = new CancellationTokenSource();
+        _pendingFocusFieldAddr = null;
+    }
+
+    /// <summary>Ends with the target. For work that has no newer run to replace it.</summary>
+    private CancellationTokenSource _targetCts = new();
 
     /// <summary>
     /// Cross-tab handoff to the Assembly Browser. Raised by
@@ -445,29 +470,21 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// <summary>Jump back to a bookmark: re-target its class and focus its
     /// instance. After a restart the saved address is stale, so we re-anchor the
     /// stable CLASS via findInstances (Unity has no universal root to re-walk).</summary>
-    [RelayCommand]
+    [RelayCommand(AllowConcurrentExecutions = true)]   // a second recall replaces a slow first one
     private async Task RecallBookmarkAsync(InstanceBookmark? bookmark)
     {
         if (bookmark is null) return;
         SetTarget(bookmark.Assembly, bookmark.Namespace, bookmark.Class);
 
-        // Take the lease into a LOCAL and only publish it to _bulkLease once it
-        // was actually granted. Assigning the field first meant a failed
-        // TryEnter overwrote a lease that a DIFFERENT command (Find instances)
-        // was still holding: its finally then ran _bulkLease?.Dispose() on null,
-        // the gate was never released, and every bulk command stayed dead until
-        // the app restarted. It also corrupted BulkBusyElsewhere, which reads
-        // `_bulkLease is null` to decide whose scan is running.
-        IDisposable? lease = _bulkGate?.TryEnter("Recall bookmark");
-        if (_bulkGate is not null && lease is null)
+        CancellationTokenSource cts = StartFind();
+        CancellationToken ct = cts.Token;
+        switch (await EnterFindLaneAsync("Recall bookmark", ct).ConfigureAwait(true))
         {
-            ErrorMessage = "Another bulk operation is running — try Recall again in a moment.";
-            return;
+            case FindLane.Superseded: return;
+            case FindLane.Busy:
+                ErrorMessage = "Another bulk operation is running — try Recall again in a moment.";
+                return;
         }
-        _bulkLease = lease;
-        _findCts?.Cancel();
-        _findCts = new CancellationTokenSource();
-        CancellationToken ct = _findCts.Token;
         try
         {
             FindInstancesResult r = await _backend.FindInstancesAsync(
@@ -494,12 +511,80 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         catch (OperationCanceledException) { /* superseded */ }
         catch (Exception ex)
         {
-            ErrorMessage = $"Recall failed: {ex.Message}";
+            if (!ct.IsCancellationRequested) ErrorMessage = $"Recall failed: {ex.Message}";
         }
         finally
         {
-            _bulkLease?.Dispose(); _bulkLease = null;
+            LeaveFindLane();
         }
+    }
+
+    private enum FindLane { Entered, Busy, Superseded }
+
+    /// <summary>Supersede the find or recall in progress, if there is one.</summary>
+    private CancellationTokenSource StartFind()
+    {
+        _findCts?.Cancel();
+        // The one that ends leaves the indicator alone, and a recall shows none.
+        IsLoadingInstances = false;
+        return _findCts = new CancellationTokenSource();
+    }
+
+    /// <summary>Take the bulk lane for a find. One of this tab that is still in the
+    /// game is told to stop and waited for, because the user asked for something
+    /// else; work of another tab is not. Pair with <see cref="LeaveFindLane"/> after
+    /// <see cref="FindLane.Entered"/>.</summary>
+    private async Task<FindLane> EnterFindLaneAsync(string operation, CancellationToken ct)
+    {
+        // A superseded wait leaves the loop: what runs by then can be its successor.
+        while (!ct.IsCancellationRequested)
+        {
+            // The game stops whatever it scans when a cancel arrives, so no find
+            // starts while one is still on its way.
+            if (!_cancelSent.IsCompleted) { await _cancelSent.ConfigureAwait(true); continue; }
+            if (_findEnded is not { } running) break;
+
+            // A find that is still queued behind the scan of another tab ends by its
+            // token alone; a cancel would stop that scan.
+            await Task.WhenAny(running.Task, Task.Delay(QueuedFindEndsMs, CancellationToken.None)).ConfigureAwait(true);
+            if (running.Task.IsCompleted || ct.IsCancellationRequested || !_cancelSent.IsCompleted) continue;
+
+            _cancelSent = SendCancelAsync(operation);
+            await _cancelSent.ConfigureAwait(true);
+            await running.Task.ConfigureAwait(true);
+        }
+        if (ct.IsCancellationRequested) return FindLane.Superseded;
+
+        // Published to _bulkLease after it was granted, not before: the field also
+        // tells BulkBusyElsewhere whose operation is running.
+        IDisposable? lease = _bulkGate?.TryEnter(operation);
+        if (_bulkGate is not null && lease is null) return FindLane.Busy;
+        _bulkLease = lease;
+        _findEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return FindLane.Entered;
+    }
+
+    private const int QueuedFindEndsMs = 50;
+    private Task _cancelSent = Task.CompletedTask;
+
+    private async Task SendCancelAsync(string operation)
+    {
+        try { await _backend.CancelScanAsync().ConfigureAwait(true); }
+        catch (Exception ex)
+        {
+            _logger.Write(Constants.LogCategoryView,
+                $"cancelScan before {operation} failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private void LeaveFindLane()
+    {
+        TaskCompletionSource? ended = _findEnded;
+        _findEnded = null;
+        IDisposable? lease = _bulkLease;
+        _bulkLease = null;
+        lease?.Dispose();
+        ended?.TrySetResult();
     }
 
     /// <summary>Remove a saved bookmark.</summary>
@@ -536,8 +621,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         }
         _relatedScene ??= new SceneEnumerator(_backend, _logger);
         _relatedCts?.Cancel();
-        _relatedCts = new CancellationTokenSource();
-        CancellationToken ct = _relatedCts.Token;
+        var cts = new CancellationTokenSource();
+        _relatedCts = cts;
+        CancellationToken ct = cts.Token;
         try
         {
             RelatedStatus = "Resolving related objects…";
@@ -551,7 +637,16 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 : $"{RelatedObjects.Count} related object(s) — double-click (or Go) to re-inspect.";
         }
         catch (OperationCanceledException) { /* superseded */ }
-        catch (Exception ex) { RelatedStatus = $"Related lookup failed: {ex.Message}"; }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested) RelatedStatus = $"Related lookup failed: {ex.Message}";
+        }
+        finally
+        {
+            // Cancelled by a change of target, with no newer lookup to report.
+            if (ct.IsCancellationRequested && ReferenceEquals(_relatedCts, cts))
+                RelatedStatus = "Select an instance first, then Show related.";
+        }
     }
 
     /// <summary>Re-inspect a related object — jump the Inspector to its address.</summary>
@@ -830,25 +925,24 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     {
         if (!HasTarget) return;
 
-        // Bulk lane: skip if a snapshot / value-scan holds it (also covers
-        // the auto-refresh timer path, which calls ExecuteAsync directly and
-        // bypasses CanExecute).
-        // Local first — see RecallBookmarkAsync: publishing a failed TryEnter
-        // into _bulkLease destroys a live lease held by the other command.
-        IDisposable? lease = _bulkGate?.TryEnter("Find instances");
-        if (_bulkGate is not null && lease is null) return;
-        _bulkLease = lease;
-
-        _findCts?.Cancel();
-        _findCts = new CancellationTokenSource();
-        CancellationToken ct = _findCts.Token;
+        CancellationTokenSource cts = StartFind();
+        CancellationToken ct = cts.Token;
 
         ErrorMessage = null;
         IsLoadingInstances = true;
-        Instances.Clear();
-        SelectedInstance = null;
+        FindLane lane = await EnterFindLaneAsync("Find instances", ct).ConfigureAwait(true);
+        if (lane != FindLane.Entered)
+        {
+            if (ReferenceEquals(_findCts, cts)) IsLoadingInstances = false;
+            // The callers that follow a class change run this without CanExecute.
+            if (lane == FindLane.Busy)
+                ErrorMessage = "Another bulk operation is running — try Find instances again in a moment.";
+            return;
+        }
         try
         {
+            Instances.Clear();
+            SelectedInstance = null;
             FindInstancesResult result = await _backend
                 .FindInstancesAsync(TargetAssembly!, TargetNamespace, TargetName!,
                                     InstanceLimit, AliveOnly,
@@ -878,14 +972,15 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         catch (OperationCanceledException) { /* superseded */ }
         catch (Exception ex)
         {
-            ErrorMessage = ex.Message;
+            if (!ct.IsCancellationRequested) ErrorMessage = ex.Message;
             _logger.Write(Constants.LogCategoryView,
                 $"findInstances({TargetLabel}) failed: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
-            IsLoadingInstances = false;
-            _bulkLease?.Dispose(); _bulkLease = null;
+            // A newer find has its own indicator to clear.
+            if (ReferenceEquals(_findCts, cts)) IsLoadingInstances = false;
+            LeaveFindLane();
         }
     }
 
@@ -965,6 +1060,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         // it re-arms a walk loop against the target Clear just wiped.
         _autoRefreshGen++;
         _ = StopAutoRefreshAsync();
+        CancelTargetWork();
         // Reset the interval too, or the toolbar keeps showing Fast/Slow while
         // nothing is refreshing: the loop is stopped here, and because the
         // property itself did not change, OnAutoRefreshIntervalMsChanged never
@@ -1020,8 +1116,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (!HasTarget) return true;
 
         _walkCts?.Cancel();
-        _walkCts = new CancellationTokenSource();
-        CancellationToken ct = _walkCts.Token;
+        var cts = new CancellationTokenSource();
+        _walkCts = cts;
+        CancellationToken ct = cts.Token;
 
         ErrorMessage = null;
         IsLoadingWalk = true;
@@ -1083,7 +1180,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                     // it converge, and the counter backstops a pathological loop.
                     int guard = 0;
                     bool progressed = true;
-                    while (progressed && guard++ < 20000)
+                    while (progressed && guard++ < 20000 && !ct.IsCancellationRequested)
                     {
                         progressed = false;
                         foreach (WalkedFieldNode n in Fields.ToArray())
@@ -1104,6 +1201,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 {
                     foreach (WalkedFieldNode n in Fields.ToArray())
                     {
+                        if (ct.IsCancellationRequested) break;
                         if (n.IndentLevel == 0 && expandedRoots.Contains(n.Name) && n.CanExpand)
                         {
                             await ToggleExpandAsync(n).ConfigureAwait(true);
@@ -1115,7 +1213,10 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             {
                 _refilterSuppressionDepth--;
             }
+            // Before the check: a newer walk that finished during the replay could
+            // not refilter while this one held the suppression.
             RefilterFields();
+            if (ct.IsCancellationRequested) return true;
             RebuildFilterFieldOptions();
 
             RestoreSelection(selectedKeys);
@@ -1137,14 +1238,16 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         catch (OperationCanceledException) { return true; /* superseded */ }
         catch (Exception ex)
         {
-            ErrorMessage = ex.Message;
             _logger.Write(Constants.LogCategoryView,
                 $"walkInstance({address}) failed: {ex.GetType().Name}: {ex.Message}");
+            if (ct.IsCancellationRequested) return true;
+            ErrorMessage = ex.Message;
             return false;
         }
         finally
         {
-            IsLoadingWalk = false;
+            // A newer walk has its own indicator to clear.
+            if (ReferenceEquals(_walkCts, cts)) IsLoadingWalk = false;
         }
     }
 
@@ -1262,14 +1365,16 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (!node.IsLoaded)
         {
             node.IsLoading = true;
+            CancellationToken ct = _targetCts.Token;
             try
             {
-                await LoadChildrenAsync(node, default).ConfigureAwait(true);
+                await LoadChildrenAsync(node, ct).ConfigureAwait(true);
+                if (ct.IsCancellationRequested) { node.IsLoading = false; return; }
                 node.IsLoaded = true;
             }
             catch (Exception ex)
             {
-                ErrorMessage = $"expand {node.Name}: {ex.Message}";
+                if (!ct.IsCancellationRequested) ErrorMessage = $"expand {node.Name}: {ex.Message}";
                 _logger.Write(Constants.LogCategoryView,
                     $"expand({node.Name}) failed: {ex.GetType().Name}: {ex.Message}");
                 node.IsLoading = false;
@@ -1400,6 +1505,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         }
         if (res is null || res.Fields is null)
         {
+            if (ct.IsCancellationRequested) return;
             // Surface the failure so the chevron-clicked-but-no-children
             // case isn't silent.
             ErrorMessage = $"expand {node.Name} ({node.Type}): "
@@ -2132,9 +2238,11 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 // on the UI thread — the PeriodicTimer continuation is on a pool
                 // thread, which previously tripped Avalonia's cross-thread guard
                 // ("calling thread cannot access this object…") every tick.
-                string addr = sel.Address;
+                // By the time it runs there the target can be another one.
                 bool ok = await Dispatcher.UIThread
-                    .InvokeAsync(() => WalkInstanceAsync(addr))
+                    .InvokeAsync(() => ct.IsCancellationRequested || !ReferenceEquals(SelectedInstance, sel)
+                        ? Task.FromResult(true)
+                        : WalkInstanceAsync(sel.Address))
                     .ConfigureAwait(true);
                 if (ct.IsCancellationRequested) break;
                 // A genuine walk failure (e.g. the instance was freed, or a

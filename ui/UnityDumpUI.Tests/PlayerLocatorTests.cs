@@ -387,6 +387,31 @@ public class PlayerLocatorTests
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
 
+    [Fact]
+    public async Task ACappedTransformSweep_SamplesTheWholeScene()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string elements = string.Join(",", Enumerable.Range(0, 5).Select(i => $"{{\"index\":{i},\"ptr\":\"0x{0x6000 + i * 0x10:X}\"}}"));
+        var fp = await TeleportFakePipe.StartAsync(new[]
+        {
+            AddrOk("System.Type", "0x5000"),
+            AddrOk("UnityEngine.Object[]", "0x5100"),
+            $"{{\"count\":5,\"length\":5,\"is_pointer\":true,\"elements\":[{elements}]}}",
+        }, ct);
+        try
+        {
+            var (picked, total, truncated) = await new PlayerLocator(fp.Adapter)
+                .EnumerateSceneTransformsAsync(2, ct).ConfigureAwait(true);
+
+            Assert.Equal(new[] { "0x6000", "0x6020" }, picked);
+            Assert.Equal(5, total);
+            Assert.True(truncated);
+            var reqs = await fp.ServerTask.ConfigureAwait(true);
+            Assert.Equal(4096, TeleportFakePipe.Params(reqs[2]).GetProperty("limit").GetInt32());
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
     // ------------------------------------------------------------------
     // Wire: well-known names (+ alias merge)
     // ------------------------------------------------------------------

@@ -1175,10 +1175,13 @@ public sealed class PlayerLocator
         return (parent, true);
     }
 
+    // The most elements the DLL returns from one walkArray.
+    private const int MaxArrayWindow = 4096;
+
     // FindObjectsByType(Transform) -> capped list of transform addresses, plus
     // the true scene total and whether we truncated. Same probe order as the
     // CharacterController sweep (Unity 2022+ ByType -> 2-arg OfType -> 1-arg).
-    private async Task<(IReadOnlyList<string> transforms, int total, bool truncated)>
+    internal async Task<(IReadOnlyList<string> transforms, int total, bool truncated)>
         EnumerateSceneTransformsAsync(int cap, CancellationToken ct)
     {
         string? typeAddr = null;
@@ -1224,13 +1227,12 @@ public sealed class PlayerLocator
         }
         if (arrayAddress is null) return (Array.Empty<string>(), 0, false);
 
-        // Fetch as wide a window as the DLL allows (hard cap 4096), then STRIDE
+        // Fetch as wide a window as the DLL allows, whatever `cap` is, then STRIDE
         // -select `cap` transforms evenly across it — sampling a contiguous
         // first-`cap` prefix would blind us to a player that sorts later in the
         // FindObjectsByType order. The header `length` is the true scene total
         // regardless of how many elements come back, so truncation is honest.
-        int fetch = Math.Min(4096, Math.Max(cap, 1));
-        WalkArrayResult array = await _backend.WalkArrayAsync(arrayAddress, limit: fetch, ct: ct)
+        WalkArrayResult array = await _backend.WalkArrayAsync(arrayAddress, limit: MaxArrayWindow, ct: ct)
                                               .ConfigureAwait(false);
         int total = array.Length > int.MaxValue ? int.MaxValue : (int)array.Length;
 

@@ -163,6 +163,24 @@ public static class CompilerNameDemangler
         return null;
     }
 
+    /// <summary>
+    /// The property an auto-property backing field belongs to, or null for any other
+    /// name. An explicitly implemented property (<c>&lt;IUnit.Health&gt;k__BackingField</c>)
+    /// is returned without its interface.
+    /// </summary>
+    public static string? PropertyOfBackingField(string? raw)
+    {
+        if (raw is null || raw.Length <= BackingFieldTail.Length + 2 || raw[0] != '<'
+            || !raw.EndsWith(BackingFieldTail, StringComparison.Ordinal)
+            || raw[raw.Length - BackingFieldTail.Length - 1] != '>')
+            return null;
+        string property = raw.Substring(1, raw.Length - BackingFieldTail.Length - 2);
+        string name = property[(property.LastIndexOf('.') + 1)..];
+        return name.Length > 0 ? name : null;
+    }
+
+    private const string BackingFieldTail = "k__BackingField";
+
     private static string? TryDemangleNamed(string inner, string tail)
     {
         // <Name>d__N — async / iterator state machine class

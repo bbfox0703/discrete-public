@@ -110,10 +110,10 @@ void DoResolve(Resolver& out) {
     tryBind("mono_type_get_name",          out.type_get_name);
     // mono_free: ideally we call it to free the char* mono_type_get_name
     // allocates, but Unity 5.3-era legacy mono.dll doesn't export it.
-    // Without mono_free, we leak a small string per type-name lookup —
-    // bounded, non-fatal. MonoTypeParser is already null-guarded at the
-    // call site. Demoting unblocks legacy Unity 5.x Mono targets.
+    // Its g_free is the same function. With neither, every type-name lookup
+    // leaks its string; MonoTypeParser is null-guarded at the call site.
     optBind("mono_free",                   out.free);
+    if (out.free == nullptr) optBind("g_free", out.free);
 
     // Segment 3: static-field address + JIT compile.
     tryBind("mono_class_vtable",                out.class_vtable);

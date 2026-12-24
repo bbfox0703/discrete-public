@@ -90,6 +90,10 @@ bool BuildClassRangeCache();
 // loaded assemblies (e.g. after a `scan` RPC).
 void InvalidateClassRangeCache();
 
+// Give back the instance list that ReverseLookupIndex::Build keeps for a run of
+// scans. Call it when the run is over; the next Build() walks the heap again.
+void ReleaseReverseIndexCache();
+
 ClassRangeStats GetClassRangeStats();
 
 // For Memory::ScanForPointer(target): refuses the metadata words that hold
@@ -190,7 +194,7 @@ public:
     // or ran out of memory (caller should fall back to WhatIsAt).
     //
     // reuseWindowMs > 0 opts into a process-wide cache of the sorted base list:
-    // if a previous Build() ran within the window, its bases are copied instead
+    // if a previous Build() that opted in ran within the window, its bases are copied instead
     // of re-walking the heap. For a fan-out of back-to-back scans whose
     // instance-base lists are identical. 0 (default) = always a fresh walk
     // (single / refine scans must stay fresh — a GC cycle between calls would

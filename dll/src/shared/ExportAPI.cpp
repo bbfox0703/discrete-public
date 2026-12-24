@@ -105,6 +105,7 @@ namespace {
 
 std::atomic<bool> g_initialized{false};
 
+using Discrete::ExportHelpers::AddDistinct;
 using Discrete::ExportHelpers::AddFieldShape;
 using Discrete::ExportHelpers::NormalizeFieldOffset;
 #if defined(DISCRETE_BACKEND_IL2CPP)
@@ -2080,6 +2081,21 @@ void TryInstallMainThreadHookAndReport(json& j) {
     j["main_thread"] = std::move(mt);
 }
 
+// The client whose run of value scans keeps the list of every instance between its
+// scans (`reuseIndexMs`); 0 is none.
+std::atomic<std::uint64_t> g_reuseIndexOwner{0};
+
+// Gives that list back when it is `clientId`'s: it has moved on to something else,
+// or left. The run of another client goes on with it.
+void ReleaseReuseIndexOf(std::uint64_t clientId) {
+    if (clientId == 0 || !g_reuseIndexOwner.compare_exchange_strong(clientId, 0)) return;
+#if defined(DISCRETE_BACKEND_MONO)
+    Discrete::Mono::ReleaseReverseIndexCache();
+#elif defined(DISCRETE_BACKEND_IL2CPP)
+    Discrete::IL2CPP::ReleaseReverseIndexCache();
+#endif
+}
+
 // Registers one backend's walkInstance under its single and its batch command. A
 // batch item runs the same handler, so it attaches its thread, validates and
 // traces exactly as a single walk does.
@@ -2183,6 +2199,7 @@ void RegisterCoreHandlers() {
     };
     PipeServer::RegisterHandler(MagicStrings::CmdRefineValueScan,
         [formatHexCore](const json& args) -> json {
+        ReleaseReuseIndexOf(PipeServer::CurrentClientId());
         if (!args.contains("sessionId")) return json{{"error", "missing 'sessionId'"}};
         std::uint64_t sessionId = 0;
         try {
@@ -3858,6 +3875,7 @@ void RegisterCoreHandlers() {
             {"methods",   std::move(methods)},
         };
         if (res.info.valueSize > 0) out["value_size"] = res.info.valueSize;
+        if (res.info.layoutOpen) out["layout_open"] = true;
         return out;
     });
 
@@ -3874,8 +3892,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
         }
         if (assemblyNames.empty()) {
@@ -3971,6 +3988,7 @@ void RegisterCoreHandlers() {
                 row["fields"]  = std::move(fields);
                 row["methods"] = std::move(methods);
                 if (res.info.valueSize > 0) row["value_size"] = res.info.valueSize;
+                if (res.info.layoutOpen) row["layout_open"] = true;
                 rows.push_back(std::move(row));
                 if (rows.size() >= effectiveCap) { truncated = true; break; }
             }
@@ -4004,6 +4022,7 @@ void RegisterCoreHandlers() {
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotBegin,
         [formatHex, decodeField, walkArrayElementsInline](const json& args) -> json {
+        ReleaseReuseIndexOf(PipeServer::CurrentClientId());
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
 
         // Parse args ----------------------------------------------------------
@@ -4080,8 +4099,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) requestedAssemblies.push_back(s);
+                AddDistinct(requestedAssemblies, a.get_ref<const std::string&>());
             }
             explicitScope = !requestedAssemblies.empty();
         }
@@ -4096,7 +4114,7 @@ void RegisterCoreHandlers() {
                     ++excludedSystemCount;
                     continue;
                 }
-                requestedAssemblies.push_back(a.name);
+                AddDistinct(requestedAssemblies, a.name);
             }
         }
         if (requestedAssemblies.empty()) {
@@ -4938,8 +4956,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
             if (assemblyNames.empty()) {
                 return json{{"error", "'assemblies' array is empty"}};
@@ -6064,6 +6081,7 @@ void RegisterCoreHandlers() {
         // identical per width). Single scans omit it → always a fresh walk.
         std::uint32_t reuseIndexMs =
             static_cast<std::uint32_t>(args.value("reuseIndexMs", 0));
+        if (reuseIndexMs > 0) g_reuseIndexOwner = PipeServer::CurrentClientId();
         Mono::ReverseLookupIndex revIndex;
         bool revIndexOk = rawCandidates.size() >= kRevIndexMinCandidates && revIndex.Build(reuseIndexMs);
 
@@ -7284,6 +7302,7 @@ void RegisterCoreHandlers() {
             {"fields", std::move(fields)}, {"methods", std::move(methods)},
         };
         if (res.info.valueSize > 0) out["value_size"] = res.info.valueSize;
+        if (res.info.layoutOpen) out["layout_open"] = true;
         return out;
     });
 
@@ -7307,8 +7326,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
             if (assemblyNames.empty()) {
                 return json{{"error", "'assemblies' array is empty"}};
@@ -7854,8 +7872,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
         }
         if (assemblyNames.empty()) {
@@ -7999,8 +8016,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) assemblyNames.push_back(s);
+                AddDistinct(assemblyNames, a.get_ref<const std::string&>());
             }
         }
         if (assemblyNames.empty()) {
@@ -8079,6 +8095,7 @@ void RegisterCoreHandlers() {
                 row["fields"]  = std::move(fields);
                 row["methods"] = std::move(methods);
                 if (res.info.valueSize > 0) row["value_size"] = res.info.valueSize;
+                if (res.info.layoutOpen) row["layout_open"] = true;
                 rows.push_back(std::move(row));
                 if (rows.size() >= effectiveCap) { truncated = true; break; }
             }
@@ -8106,6 +8123,7 @@ void RegisterCoreHandlers() {
     // ------------------------------------------------------------------------
     PipeServer::RegisterHandler(MagicStrings::CmdSnapshotBegin,
         [formatHex, decodeField, walkArrayElementsInline](const json& args) -> json {
+        ReleaseReuseIndexOf(PipeServer::CurrentClientId());
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
 
         // Hard caps mirror the Mono handler.
@@ -8178,8 +8196,7 @@ void RegisterCoreHandlers() {
         if (args.contains("assemblies") && args["assemblies"].is_array()) {
             for (const auto& a : args["assemblies"]) {
                 if (!a.is_string()) continue;
-                const auto& s = a.get_ref<const std::string&>();
-                if (!s.empty()) requestedAssemblies.push_back(s);
+                AddDistinct(requestedAssemblies, a.get_ref<const std::string&>());
             }
             explicitScope = !requestedAssemblies.empty();
         }
@@ -8190,7 +8207,7 @@ void RegisterCoreHandlers() {
                     ++excludedSystemCount;
                     continue;
                 }
-                requestedAssemblies.push_back(a.name);
+                AddDistinct(requestedAssemblies, a.name);
             }
         }
         if (requestedAssemblies.empty()) {
@@ -9474,6 +9491,7 @@ void RegisterCoreHandlers() {
         // one index build across its N back-to-back scans. Single scans omit it.
         std::uint32_t reuseIndexMs =
             static_cast<std::uint32_t>(args.value("reuseIndexMs", 0));
+        if (reuseIndexMs > 0) g_reuseIndexOwner = PipeServer::CurrentClientId();
         IL2CPP::ReverseLookupIndex revIndex;
         bool revIndexOk = rawCandidates.size() >= kRevIndexMinCandidates && revIndex.Build(reuseIndexMs);
 
@@ -10514,6 +10532,7 @@ int Discrete_Init() {
         Discrete::Snapshot::SessionManager::Instance().ExpireOldSessions();
         Discrete::ValueScan::SessionManager::Instance().ExpireOldSessions();
         Discrete::GroupScan::SessionManager::Instance().ExpireOldSessions();
+        ReleaseReuseIndexOf(cid);
         if (dSnap + dVal + dGrp > 0) {
             Discrete::Log::Write(Discrete::MagicStrings::LogCategoryPipe,
                 "client " + std::to_string(cid) + " disconnected — dropped sessions"

@@ -36,6 +36,7 @@
 #include "PipeSecurity.h"
 #include "InstanceClassCheck.h"
 #include "RefreshingNameMap.h"
+#include "ReuseCache.h"
 #include "il2cpp_runtime_test.h"
 #include "mono_compile_test.h"
 #include "RuntimeHealth.h"
@@ -3596,6 +3597,44 @@ static void Test_InstanceClassCheck() {
     CHECK(Discrete::Shared::ReadBoundedName(nullptr, readAll).empty());
 }
 
+static void Test_ReuseCache() {
+    using List = Discrete::OwnMemory::Vector<std::uint64_t>;
+    Discrete::Shared::ReuseCache<List> cache;
+    const List list(100000, 7u);
+    List out;
+
+    CHECK(!cache.TryCopy(out, 5000, 1000));
+    cache.Keep(list, 0, 1000);                      // nobody asked for reuse
+    CHECK(cache.KeptCapacity() == 0);
+
+    cache.Keep(list, 5000, 1000);
+    CHECK(cache.TryCopy(out, 5000, 6000) && out == list);
+    CHECK(cache.KeptCapacity() >= list.size());     // stays for the rest of the run
+
+    out.clear();
+    CHECK(!cache.TryCopy(out, 5000, 6001) && out.empty());
+    CHECK(cache.KeptCapacity() == 0);               // too old: given back, not only refused
+
+    cache.Keep(list, 5000, 0xFFFFFFF0u);            // the tick count wraps
+    CHECK(cache.TryCopy(out, 5000, 0x10));
+    CHECK(!cache.TryCopy(out, 0, 0x10));            // a caller that wants a fresh one
+    CHECK(cache.KeptCapacity() == 0);
+
+    const std::size_t before = Discrete::OwnMemory::GetUsage().bytes;
+    cache.Keep(list, 5000, 1000);
+    CHECK(Discrete::OwnMemory::GetUsage().bytes > before);
+    cache.Release();
+    CHECK(Discrete::OwnMemory::GetUsage().bytes == before);
+    CHECK(!cache.TryCopy(out, 5000, 1000));
+}
+
+static void Test_AddDistinct() {
+    std::vector<std::string> names;
+    for (const char* n : {"Assembly-CSharp", "", "UI", "Assembly-CSharp", "assembly-csharp", "UI"})
+        Discrete::ExportHelpers::AddDistinct(names, n);
+    CHECK((names == std::vector<std::string>{"Assembly-CSharp", "UI", "assembly-csharp"}));
+}
+
 static void Test_RefreshingNameMap() {
     using Map = Discrete::Shared::RefreshingNameMap<int>;
     Map::Map source{{"Assembly-CSharp", 1}, {"mscorlib", 2}};
@@ -3744,6 +3783,8 @@ int main(int argc, char** argv) {
     Test_MonoRuntimeSamplesPinWithV2Handles();
     Test_InstanceClassCheck();
     Test_RefreshingNameMap();
+    Test_ReuseCache();
+    Test_AddDistinct();
     RunIl2CppRuntimeSampleTests(g_checks, g_failures);
     RunPipeServerTests();
     RunMonoCompileTests(g_checks, g_failures);

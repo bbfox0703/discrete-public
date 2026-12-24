@@ -81,6 +81,7 @@ public static partial class CeXmlExporter
         var rs = new RenderState(options, lookup, assemblyName, report, progress, capacity: 4096);
         StringBuilder sb = rs.Sb;
         lookup = TemplateExportHelpers.Memoize(lookup);
+        ancestors = TemplateExportHelpers.WithKnownLayout(ancestors, rs.Report);
         var visited = new HashSet<string>();
 
         sb.Append("<CheatTable>\n");
@@ -94,17 +95,9 @@ public static partial class CeXmlExporter
                   varType: PointerVartype(options), showAsHex: true);
 
         // Inherited fields first, then self's declared fields.
-        List<FieldEntry> layout = TemplateExportHelpers.ChainFields(self, ancestors);
-        if (ancestors is { Count: > 0 })
-        {
-            foreach (GetClassInfoResult anc in ancestors)
-                await EmitFieldsAsync(sb, "      ", rs, anc, isInherited: true,
-                                      assemblyName, options, lookup, visited,
-                                      currentDepth: 0, ct, layout: layout).ConfigureAwait(false);
-        }
-        await EmitFieldsAsync(sb, "      ", rs, self, isInherited: false,
-                              assemblyName, options, lookup, visited,
-                              currentDepth: 0, ct, layout: layout).ConfigureAwait(false);
+        await EmitObjectFieldsAsync(sb, "      ", rs, self, ancestors,
+                                    assemblyName, options, lookup, visited,
+                                    currentDepth: 0, ct).ConfigureAwait(false);
 
         rs.Enums.PlaceOwners("      ");
         CloseGroup(sb, "    ");
@@ -354,6 +347,27 @@ public static partial class CeXmlExporter
 
     // ---------- Field emission -------------------------------------------
 
+    /// <summary>The fields of a whole object, inherited ones first.</summary>
+    private static async Task EmitObjectFieldsAsync(
+        StringBuilder sb, string indent, RenderState rs,
+        GetClassInfoResult info, IReadOnlyList<GetClassInfoResult>? ancestors,
+        string? assemblyName, ExportOptions options,
+        IClassInfoLookup? lookup, HashSet<string> visited,
+        int currentDepth, CancellationToken ct)
+    {
+        List<FieldEntry> layout = TemplateExportHelpers.ChainFields(info, ancestors);
+        if (ancestors is { Count: > 0 })
+        {
+            foreach (GetClassInfoResult anc in ancestors)
+                await EmitFieldsAsync(sb, indent, rs, anc, isInherited: true,
+                                      assemblyName, options, lookup, visited,
+                                      currentDepth, ct, layout: layout).ConfigureAwait(false);
+        }
+        await EmitFieldsAsync(sb, indent, rs, info, isInherited: false,
+                              assemblyName, options, lookup, visited,
+                              currentDepth, ct, layout: layout).ConfigureAwait(false);
+    }
+
     private static async Task EmitFieldsAsync(
         StringBuilder sb, string indent, RenderState rs,
         GetClassInfoResult info, bool isInherited,
@@ -525,10 +539,11 @@ public static partial class CeXmlExporter
         {
             try
             {
-                await EmitFieldsAsync(sb, indent + "  ", rs, tc.Info!,
-                                      isInherited: false, assemblyName,
-                                      options, lookup, visited,
-                                      currentDepth + 1, ct, offsetAdjust: 0).ConfigureAwait(false);
+                List<GetClassInfoResult> bases = await TemplateExportHelpers.ResolveAncestorsAsync(
+                    tc.Info!, TemplateExportHelpers.ResolverFor(lookup, assemblyName), rs.Report, ct).ConfigureAwait(false);
+                await EmitObjectFieldsAsync(sb, indent + "  ", rs, tc.Info!, bases, assemblyName,
+                                            options, lookup, visited,
+                                            currentDepth + 1, ct).ConfigureAwait(false);
             }
             finally { visited.Remove(tc.CycleKey!); }
         }
@@ -659,6 +674,8 @@ public static partial class CeXmlExporter
                     // each slot dereferenced with Offsets=[0].
                     try
                     {
+                        List<GetClassInfoResult> bases = await TemplateExportHelpers.ResolveAncestorsAsync(
+                            tc.Info!, TemplateExportHelpers.ResolverFor(lookup, assemblyName), rs.Report, ct).ConfigureAwait(false);
                         for (int i = 0; i < options.ArrayLimit; ++i)
                         {
                             ct.ThrowIfCancellationRequested();
@@ -669,10 +686,9 @@ public static partial class CeXmlExporter
                                       collapsed: options.CollapsePointerNodes,
                                       varType: null, showAsHex: true,
                                       color: RecordColorFor(options, i));
-                            await EmitFieldsAsync(sb, elemIndent + "  ", rs, tc.Info!,
-                                                  isInherited: false, assemblyName,
-                                                  options, lookup, visited,
-                                                  currentDepth + 1, ct, offsetAdjust: 0).ConfigureAwait(false);
+                            await EmitObjectFieldsAsync(sb, elemIndent + "  ", rs, tc.Info!, bases, assemblyName,
+                                                        options, lookup, visited,
+                                                        currentDepth + 1, ct).ConfigureAwait(false);
                             CloseGroup(sb, elemIndent);
                         }
                     }

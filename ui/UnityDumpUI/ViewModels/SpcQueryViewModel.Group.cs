@@ -120,21 +120,18 @@ public sealed partial class SpcQueryViewModel
         {
             bool anySessionMismatch = selected.Skip(1).Any(r =>
                 !string.Equals(r.Snapshot.GameSessionId, selected[0].Snapshot.GameSessionId, StringComparison.Ordinal));
-            if (anySessionMismatch) StaticsOnly = true;
 
-            foreach (var r in selected)
-            {
-                await _snapshot.EnsureLoadedAsync(r.Snapshot).ConfigureAwait(true);
-                r.Snapshot.EnsureFieldIndex();
-            }
+            using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
+            await lease.HydrateAsync(withIndex: true).ConfigureAwait(true);
 
             var query = new SpcGroupQuery
             {
                 Snapshots        = selected.Select(r => r.Snapshot).ToList(),
                 Slots            = slots,
-                StaticsOnly      = StaticsOnly,
-                ExcludeSynthetic = ExcludeSynthetic,
-                ClassFilter      = string.IsNullOrWhiteSpace(ClassFilter) ? null : ClassFilter.Trim(),
+                // The single query's filters are not shown in group mode, so a value
+                // left in one of them must not narrow this search.
+                StaticsOnly      = anySessionMismatch,
+                ExcludeSynthetic = true,
             };
 
             var sw = Stopwatch.StartNew();
@@ -147,7 +144,10 @@ public sealed partial class SpcQueryViewModel
 
             string filt = GroupResults.Count != _groupAll.Count
                 ? $" ({_groupAll.Count - GroupResults.Count} system hidden)" : string.Empty;
-            StatusMessage = $"SPC group: {GroupResults.Count} shown{filt} of {cands.Count} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms.";
+            string staticNote = anySessionMismatch ? " (statics-only — snapshots span sessions)" : string.Empty;
+            int evicted = lease.Release();
+            string evictionNote = evicted > 0 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)" : string.Empty;
+            StatusMessage = $"SPC group: {GroupResults.Count} shown{filt} of {cands.Count} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms{staticNote}{evictionNote}.";
         }
         catch (ArgumentException ax)
         {

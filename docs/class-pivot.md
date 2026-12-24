@@ -864,7 +864,11 @@ no Jaccard). Delta mode is two set builds + a membership test per field.
 - delta mode finds a field whose value set moved by Δ across the two
   snaps; ignores fields that didn't.
 - array-element hit (Layer A primitive + Layer B inner field).
-- numeric tolerance: float `9410.0` matches `"9410"` within ±0.5.
+- a number matches by value: float `9410.0` matches `"9410"` and `"9410.0"`;
+  with a tolerance, everything within ± of it. From 2^53 on the text decides,
+  because a double does not tell two neighbouring integers apart.
+- a struct component is found under its dotted name (`_position.x`), in an
+  array element too (`_items[].slot.count`).
 - cross-session snaps (mixed session_id) — engine is address-agnostic, so
   the hit is found regardless; the handoff address is the live-snap one.
 

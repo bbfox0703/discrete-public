@@ -121,4 +121,11 @@ public class KeywordTokenizerTests
     [InlineData("decoded",   0.00)]   // contains "code"
     public void NamePrior_TokenExact_NoSubstringFalsePositives(string name, double expected)
         => Assert.Equal(expected, KeyDiscoveryEngine.NamePrior(name), 3);
+
+    [Theory]
+    [InlineData("<MaxHealth>k__BackingField",    new[] { "max", "health" })]
+    [InlineData("<IUnit.Health>k__BackingField", new[] { "health" })]
+    [InlineData("k__BackingField",               new[] { "k", "backing", "field" })]
+    public void Tokenize_ABackingField_AsItsProperty(string input, string[] expected)
+        => Assert.Equal(expected, KeywordTokenizer.Tokenize(input));
 }

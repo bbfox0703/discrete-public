@@ -16,6 +16,7 @@ namespace UnityDumpUI.Core.Services.Export;
 public sealed class ExportReport
 {
     private readonly SortedSet<string> _unresolved = new(StringComparer.Ordinal);
+    private readonly SortedSet<string> _parameterLayouts = new(StringComparer.Ordinal);
     private int _depth;
     private int _arrayLimit;
 
@@ -64,6 +65,10 @@ public sealed class ExportReport
     /// <summary>Types nothing is known about, written as an opaque value.</summary>
     public IReadOnlyCollection<string> UnresolvedTypes => _unresolved;
 
+    /// <summary>Generic classes written with the offsets of their definition, which are those of
+    /// an object whose type argument is a class. For a value type they can differ.</summary>
+    public IReadOnlyCollection<string> ParameterLayouts => _parameterLayouts;
+
     internal void Begin(ExportOptions options)
     {
         _depth      = options.DrilldownDepth;
@@ -91,6 +96,8 @@ public sealed class ExportReport
     internal void Unresolved(string? type)
         => _unresolved.Add(string.IsNullOrEmpty(type) ? "?" : type);
 
+    internal void ParameterLayout(string type) => _parameterLayouts.Add(type);
+
     /// <summary>One compact line, or an empty string when nothing was left out.</summary>
     public string Summary
     {
@@ -116,7 +123,9 @@ public sealed class ExportReport
             if (Unreadable > 0)
                 parts.Add(Count(Unreadable, "object") + " not readable");
             if (_unresolved.Count > 0)
-                parts.Add($"{Count(_unresolved.Count, "type")} not resolved ({NameList()})");
+                parts.Add($"{Count(_unresolved.Count, "type")} not resolved ({NameList(_unresolved)})");
+            if (_parameterLayouts.Count > 0)
+                parts.Add($"exact offsets for value-type arguments of {Count(_parameterLayouts.Count, "generic type")} ({NameList(_parameterLayouts)})");
             if (EnumListsShortened > 0)
                 parts.Add(Count(EnumListsShortened, "enum list") + " shortened");
             if (EnumListsMissing > 0)
@@ -132,11 +141,11 @@ public sealed class ExportReport
         return s.Length == 0 ? done : $"{done} — left out: {s}";
     }
 
-    private string NameList()
+    private static string NameList(SortedSet<string> names)
     {
         const int kShown = 3;
         var shown = new List<string>(kShown + 1);
-        foreach (string t in _unresolved)
+        foreach (string t in names)
         {
             if (shown.Count == kShown) { shown.Add("…"); break; }
             shown.Add(t);
