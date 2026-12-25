@@ -1469,7 +1469,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     // / IDA". IL2CPP-only (Mono method addresses are dynamic JIT pages, not
     // module-relative; see docs/export-formats.md). Each command:
     //   1. Lists assemblies, drops the system / UnityEngine subset.
-    //   2. Calls dumpIl2cppSymbols for the user-assembly union.
+    //   2. Calls dumpIl2cppSymbols for the methods of the user-assembly union.
     //   3. Renders via SymbolExporter (one format per command).
     //   4. Writes via the View-supplied SaveFileAsync picker.
     // -----------------------------------------------------------------------
@@ -1583,7 +1583,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             DumpIl2cppSymbolsResult dump = await _backend
                 .DumpIl2cppSymbolsAsync(
                     userAssemblies,
-                    includeClasses: true,
+                    includeClasses: false,   // SymbolExporter writes methods only
                     includeMethods: true)
                 .ConfigureAwait(true);
 

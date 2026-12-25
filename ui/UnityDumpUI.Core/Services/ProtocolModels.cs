@@ -710,14 +710,14 @@ public sealed class SearchSymbolMatch
 }
 
 /// <summary>
-/// `dumpIl2cppSymbols` result — IL2CPP-only bulk dump of class metadata
-/// pointers (`Il2CppClass*` in GameAssembly.dll's .data) + AOT method
-/// entry points (in .text). Drives the debugger-symbol exporters (x64dbg
-/// .dd64 / Ghidra labels / IDA .idc).
+/// `dumpIl2cppSymbols` result — IL2CPP-only bulk dump of AOT method entry
+/// points (code inside GameAssembly.dll) and `Il2CppClass*` pointers
+/// (allocated by the runtime, outside the module). Drives the
+/// debugger-symbol exporters (x64dbg .dd64 / Ghidra labels / IDA .idc).
 /// </summary>
 public sealed class DumpIl2cppSymbolsResult
 {
-    /// <summary>The module that owns every address in <see cref="Rows"/>.
+    /// <summary>The module that owns the address of every method row.
     /// Always "GameAssembly.dll" for IL2CPP, or empty when the module
     /// can't be located (the backend then leaves <see cref="ModuleBase"/>
     /// at 0 too).</summary>
@@ -784,7 +784,8 @@ public sealed class SymbolDumpRow
     /// <summary>Method static flag (method rows only).</summary>
     [JsonPropertyName("static")]      public bool?   IsStatic    { get; set; }
     /// <summary>Absolute address, uppercase "0x..." hex. For class rows it's
-    /// the `Il2CppClass*`; for method rows it's the AOT methodPointer.</summary>
+    /// the `Il2CppClass*`, valid for this run of the game only; for method rows
+    /// it's the AOT methodPointer.</summary>
     [JsonPropertyName("address")]     public string  Address     { get; set; } = string.Empty;
     /// <summary>Overload-disambiguating suffix (method rows only) — same
     /// shape as <c>findMethodInstances</c>: "noargs" / "int" / "3float" /

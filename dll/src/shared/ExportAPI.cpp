@@ -7789,10 +7789,10 @@ void RegisterCoreHandlers() {
     });
 
     // Debugger symbol dump (IL2CPP only). Walks every requested assembly,
-    // emits one row per class (Il2CppClass* in .data) and/or per compiled
-    // method (AOT methodPointer in .text of GameAssembly.dll). The UI's
-    // SymbolExporter renders these into x64dbg .dd64 / Ghidra label /
-    // IDA .idc payloads.
+    // emits one row per class (Il2CppClass*, allocated by the runtime) and/or
+    // per compiled method (AOT methodPointer in .text of GameAssembly.dll).
+    // The UI's SymbolExporter renders the method rows into x64dbg .dd64 /
+    // Ghidra label / IDA .idc payloads.
     PipeServer::RegisterHandler(MagicStrings::CmdDumpIl2cppSymbols,
         [formatHex](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
@@ -7835,8 +7835,8 @@ void RegisterCoreHandlers() {
             ? kHardCap
             : std::min<std::size_t>(static_cast<std::size_t>(limit), kHardCap);
 
-        // GameAssembly.dll is the only candidate for IL2CPP — every AOT
-        // method pointer + every Il2CppClass* lives there.
+        // AOT method pointers are code in GameAssembly.dll. The Il2CppClass*
+        // of a class row is not inside it.
         std::string    moduleName;
         std::uintptr_t moduleBase = 0;
         std::size_t    moduleSize = 0;

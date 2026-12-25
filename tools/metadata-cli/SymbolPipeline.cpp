@@ -350,7 +350,7 @@ std::string RenderDd64(const PipelineResult& r,
 
 std::string RenderGhidra(const PipelineResult& r, std::uint64_t moduleBase) {
     // Mirror of SymbolExporter.cs::RenderGhidraSymbols. One symbol per line:
-    //   LABEL ABSOLUTE_HEX TYPE   (TYPE = 'f' for function, 'l' for label)
+    //   LABEL ABSOLUTE_HEX TYPE   (TYPE = 'f' for function)
     // The import script reads every line as a symbol, so there is no comment line.
     // Absolute address = moduleBase + RVA.
     std::ostringstream out;

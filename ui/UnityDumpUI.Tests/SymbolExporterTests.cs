@@ -2,7 +2,7 @@
 // (x64dbg .dd64 JSON, Ghidra label text, IDA .idc script). The exporters
 // are pure functions over SymbolDumpRow lists, so these tests pin the
 // label-naming contract + overload-collision behaviour + format-specific
-// quirks (module-relative addressing for x64dbg, function-vs-label tag
+// quirks (module-relative addressing for x64dbg, the function tag
 // for Ghidra, MakeName/MakeComm pairing for IDA) without touching the
 // pipe layer.
 
@@ -33,18 +33,6 @@ public class SymbolExporterTests
     }
 
     // ---- label naming -----------------------------------------------------
-
-    [Fact]
-    public void BuildLabel_ClassRow_PrefixesWithClass()
-    {
-        var row = new SymbolDumpRow
-        {
-            Kind = "class", Assembly = "Assembly-CSharp",
-            Namespace = "Game", Class = "Player",
-            Address = "0x00007FF6CAFEBABE",
-        };
-        Assert.Equal("Class_Game_Player", SymbolExporter.BuildLabel(row));
-    }
 
     [Fact]
     public void BuildLabel_MethodRow_IncludesHumanSuffixForOverloadDisambiguation()
@@ -81,6 +69,38 @@ public class SymbolExporterTests
             Address = "0x00007FF600000100",
         };
         Assert.Equal("Bootstrapper__Start_noargs", SymbolExporter.BuildLabel(row));
+    }
+
+    // ---- class rows -------------------------------------------------------
+
+    // The runtime allocates an Il2CppClass: its address is outside GameAssembly.dll, above
+    // it or below it, so no label file for that module can hold it.
+    [Theory]
+    [InlineData("0x000001F2C4990400")]
+    [InlineData("0x00007FFFC4990400")]
+    public void AClassRow_IsInNoFormat_AndItsMethodsStay(string classAddress)
+    {
+        const ulong baseAddr = 0x00007FF6_00000000ul;
+        var rows = new List<SymbolDumpRow>
+        {
+            new() { Kind = "class", Namespace = "Game", Class = "Player",
+                    Assembly = "Assembly-CSharp", Address = classAddress },
+            new() { Kind = "method", Namespace = "Game", Class = "Player",
+                    Name = "Update", HumanSuffix = "noargs",
+                    Assembly = "Assembly-CSharp", Address = "0x00007FF600001234" },
+        };
+
+        using var doc = JsonDocument.Parse(
+            SymbolExporter.RenderX64dbgDatabase(rows, "GameAssembly.dll", baseAddr));
+        JsonElement label = Assert.Single(doc.RootElement.GetProperty("labels").EnumerateArray());
+        Assert.Equal("Game_Player__Update_noargs", label.GetProperty("text").GetString());
+
+        Assert.Equal("Game_Player__Update_noargs 0x00007FF600001234 f",
+            SymbolExporter.RenderGhidraSymbols(rows).TrimEnd());
+
+        string idc = SymbolExporter.RenderIdaScript(rows);
+        Assert.DoesNotContain(classAddress, idc);
+        Assert.Contains("MakeName(0x00007FF600001234, \"Game_Player__Update_noargs\");", idc);
     }
 
     // ---- x64dbg .dd64 -----------------------------------------------------
@@ -143,7 +163,8 @@ public class SymbolExporterTests
         var rows = new List<SymbolDumpRow>
         {
             new() {
-                Kind = "class", Namespace = "Game", Class = "World",
+                Kind = "method", Namespace = "Game", Class = "World",
+                Name = "Load", HumanSuffix = "noargs",
                 Assembly = "Assembly-CSharp",
                 Address = "0x00007FF600005000",
             },
@@ -158,11 +179,12 @@ public class SymbolExporterTests
     // ---- Ghidra -----------------------------------------------------------
 
     [Fact]
-    public void RenderGhidraSymbols_EmitsFunctionTypeForMethodLabelForClass()
+    public void RenderGhidraSymbols_WritesOneFunctionPerLine()
     {
         var rows = new List<SymbolDumpRow>
         {
-            new() { Kind = "class",  Namespace = "Game", Class = "Player",
+            new() { Kind = "method", Namespace = "Game", Class = "Player",
+                    Name = "Stop", HumanSuffix = "noargs",
                     Assembly = "Assembly-CSharp",
                     Address = "0x00007FF6CAFEBABE" },
             new() { Kind = "method", Namespace = "Game", Class = "Player",
@@ -177,7 +199,7 @@ public class SymbolExporterTests
         Assert.Equal(
             new[]
             {
-                "Class_Game_Player 0x00007FF6CAFEBABE l",
+                "Game_Player__Stop_noargs 0x00007FF6CAFEBABE f",
                 "Game_Player__Move_Vector3 0x00007FF6DEADBEEF f",
             },
             text.TrimEnd().Split('\n').Select(l => l.TrimEnd('\r')));
