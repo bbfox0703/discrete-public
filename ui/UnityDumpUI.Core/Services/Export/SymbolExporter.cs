@@ -1,8 +1,11 @@
 // SymbolExporter.cs — render the IL2CPP symbol dump into label files that
 // debuggers (x64dbg, Ghidra, IDA) can ingest. Mirrors the UE5CEDumper
 // SymbolExportService surface but driven by Unity's
-// dumpIl2cppSymbols RPC (class metadata pointers + AOT method entry
-// points in GameAssembly.dll).
+// dumpIl2cppSymbols RPC.
+//
+// Method rows only: they are code inside GameAssembly.dll. A class row is an
+// Il2CppClass that the runtime allocated, so it has no place in the labels of
+// that module and is skipped.
 //
 // Format briefs:
 //
@@ -11,15 +14,14 @@
 //    relative HEX with a `0x` prefix (x64dbg reads any other form as 0).
 //
 //  - **Ghidra** — text, one symbol per line: `LABEL ADDRESS TYPE`
-//    (absolute hex with `0x`, type `f` for function / `l` for label).
+//    (absolute hex with `0x`, type `f` for function).
 //    Compatible with Ghidra's `ImportSymbolsScript.py`.
 //
 //  - **IDA `.idc`** — IDC script calling `MakeName(addr, name)` and
 //    optional `MakeComm(addr, comment)`. Addresses are absolute hex.
 //
 // Label naming convention (single source of truth for all three formats):
-//   class  rows → "Class_<Namespace>_<Class>"
-//   method rows → "<Namespace>_<Class>__<Method>[_<HumanSuffix>]"
+//   "<Namespace>_<Class>__<Method>[_<HumanSuffix>]"
 // All identifiers are sanitised to `[A-Za-z0-9_]`: spaces, generic
 // punctuation (`<>` / `` ` `` / `.` / `/`) collapse to `_`. The
 // `humanSuffix` is what keeps overloads from colliding ("noargs" /
@@ -56,6 +58,7 @@ public static class SymbolExporter
 
         foreach (var row in rows)
         {
+            if (row.Kind != MethodKind) continue;
             if (!TryParseHex(row.Address, out ulong absAddr)) continue;
             // When moduleBase is 0 (we couldn't locate the module) fall back
             // to absolute — the symbols still load, just without rebase support.
@@ -73,22 +76,18 @@ public static class SymbolExporter
                 ["text"]    = label,
             });
 
-            // Annotate non-class rows with the declaring class so a
-            // disassembly user can see "AActor::Tick (3float)" in context
-            // even though the label itself stays underscore-flat.
-            if (row.Kind == "method")
+            // The label is underscore-flat: the comment shows the declaring
+            // class as it is written.
+            string comment = BuildClassQualifier(row);
+            if (!string.IsNullOrEmpty(comment))
             {
-                string comment = BuildClassQualifier(row);
-                if (!string.IsNullOrEmpty(comment))
+                comments.Add((JsonNode)new JsonObject
                 {
-                    comments.Add((JsonNode)new JsonObject
-                    {
-                        ["module"]  = moduleName,
-                        ["address"] = relHex,
-                        ["manual"]  = true,
-                        ["text"]    = comment,
-                    });
-                }
+                    ["module"]  = moduleName,
+                    ["address"] = relHex,
+                    ["manual"]  = true,
+                    ["text"]    = comment,
+                });
             }
         }
 
@@ -105,8 +104,7 @@ public static class SymbolExporter
 
     /// <summary>
     /// Render a Ghidra-importable symbol text file. One symbol per line in
-    /// "LABEL ADDRESS TYPE" form — type is `f` for method rows (Ghidra
-    /// treats these as function symbols) and `l` for class rows.
+    /// "LABEL ADDRESS TYPE" form — type is `f`, a function symbol.
     /// Compatible with Ghidra's bundled `ImportSymbolsScript.py`, which reads
     /// every line as a symbol: the file has no comment line.
     /// </summary>
@@ -116,21 +114,18 @@ public static class SymbolExporter
         var sb = new StringBuilder(rows.Count * 80);
         foreach (var row in rows)
         {
-            if (string.IsNullOrEmpty(row.Address)) continue;
-            string label = BuildLabel(row);
-            string type  = row.Kind == "method" ? "f" : "l";
-            sb.Append(label);
+            if (row.Kind != MethodKind || string.IsNullOrEmpty(row.Address)) continue;
+            sb.Append(BuildLabel(row));
             sb.Append(' ');
             sb.Append(row.Address);   // absolute hex with 0x — Ghidra accepts that shape
-            sb.Append(' ');
-            sb.AppendLine(type);
+            sb.AppendLine(" f");
         }
         return sb.ToString();
     }
 
     /// <summary>
-    /// Render an IDA `.idc` script that names every symbol (and comments
-    /// the method rows with their declaring class). Run via IDA's
+    /// Render an IDA `.idc` script that names every method and comments it
+    /// with its declaring class. Run via IDA's
     /// "File → Script file…" once the GameAssembly.dll image is loaded.
     /// </summary>
     public static string RenderIdaScript(IReadOnlyList<SymbolDumpRow> rows)
@@ -143,7 +138,7 @@ public static class SymbolExporter
         sb.AppendLine("static main() {");
         foreach (var row in rows)
         {
-            if (string.IsNullOrEmpty(row.Address)) continue;
+            if (row.Kind != MethodKind || string.IsNullOrEmpty(row.Address)) continue;
             string addr  = row.Address;
             string label = BuildLabel(row);
             sb.Append("    MakeName(");
@@ -152,17 +147,14 @@ public static class SymbolExporter
             sb.Append(EscapeIdcString(label));
             sb.AppendLine("\");");
 
-            if (row.Kind == "method")
+            string comment = BuildClassQualifier(row);
+            if (!string.IsNullOrEmpty(comment))
             {
-                string comment = BuildClassQualifier(row);
-                if (!string.IsNullOrEmpty(comment))
-                {
-                    sb.Append("    MakeComm(");
-                    sb.Append(addr);
-                    sb.Append(", \"");
-                    sb.Append(EscapeIdcString(comment));
-                    sb.AppendLine("\");");
-                }
+                sb.Append("    MakeComm(");
+                sb.Append(addr);
+                sb.Append(", \"");
+                sb.Append(EscapeIdcString(comment));
+                sb.AppendLine("\");");
             }
         }
         sb.AppendLine("}");
@@ -171,9 +163,10 @@ public static class SymbolExporter
 
     // ---- helpers ----------------------------------------------------------
 
+    private const string MethodKind = "method";
+
     /// <summary>
-    /// Build a debugger-safe label from a symbol row. Class rows produce
-    /// "Class_<ns>_<name>"; method rows produce
+    /// Build a debugger-safe label from a method row:
     /// "<ns>_<class>__<method>[_<humanSuffix>]". All non-alnum/underscore
     /// characters collapse to '_'. Public for unit testing.
     /// </summary>
@@ -181,13 +174,6 @@ public static class SymbolExporter
     {
         ArgumentNullException.ThrowIfNull(row);
         var sb = new StringBuilder(64);
-        if (row.Kind == "class")
-        {
-            sb.Append("Class_");
-            AppendQualified(sb, row.Namespace, row.Class);
-            return SanitizeLabel(sb.ToString());
-        }
-        // method
         AppendQualified(sb, row.Namespace, row.Class);
         sb.Append("__");
         sb.Append(string.IsNullOrEmpty(row.Name) ? "Anon" : row.Name);

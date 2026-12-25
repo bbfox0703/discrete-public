@@ -8,19 +8,19 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1640**（2026-12-24，`build.cmd publish`：AOT）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1641**（2026-12-25，`build.cmd publish`：AOT）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核已全數結案（118 筆 + 複檢殘留）。狀態看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
 | **Branches** | `dev` |
-| **Tests** | C# 2156、Rust 128（x64）/ 129（x86）、C++ 2705 / 2694、CE Lua 87 + 475、golden 1617 + 33（樣本在 private repo）|
+| **Tests** | C# 2157、Rust 128（x64）/ 129（x86）、C++ 2705 / 2694、CE Lua 87 + 475、golden 1617 + 33（樣本在 private repo）|
 | **Mid-flight** | 無。待實機項目見 control table；姊妹 repo 的對應清單見 [sibling-sync-2026-11-29.md](sibling-sync-2026-11-29.md)。 |
 
-**Last updated**: 2026-12-24
+**Last updated**: 2026-12-25
 
 > ✅ **`dist/` 已用對齊後的版本重建**(2026-08-16,`build.cmd publish` → build **#1417**):`libSkiaSharp` 12.25→**11.63 MB**、`libHarfBuzzSharp` 2.04→**1.82 MB**,即 Avalonia 12.1.0 實際依據的 SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3。使用者已用這份 build 實測 UI。
 
 **待 live-smoke(none blocking)**:
-- 📋 **2026-12-24 實測總結** — 目標:Silksong(Mono x64)、Kingdom: Classic(舊版 Mono x86、單一 `UnityEngine.dll`)、SaGa Frontier 2(IL2CPP v29)、Farthest Frontier(IL2CPP v31 與 Mono)。各批的結果寫在下面各項的「已實測」。三個掃描問題已在 build #1640 修正並重測(SaGa Frontier 2 沒有重測),見 dev-log `[OBJECT-HEADERS-2026-12-24]`。Farthest Frontier 的 Mono 版要用 `winmm.dll` proxy,`version.dll` 是遊戲自帶的 MelonLoader。仍缺的目標:x64 舊版 `mono.dll`(例如 Endless Legend)。**未修的小問題**:① `dumpIl2cppSymbols` 的類別位址不在 `GameAssembly.dll` 內(Farthest Frontier 0/5012):文件已更正,但 `.dd64` / Ghidra / IDA 匯出仍會寫出類別標籤(只在這次執行有效,`.dd64` 的落點不對),程式與程式碼註解還沒改;② 連線後標題列的「not for distribution」與「AOBMaker App」重疊;③ 遊戲已因失焦暫停時才開 Keep Foreground,要先切回遊戲一次才會繼續跑;④ 沒有 `connectToPipe` 的舊 CE 在同一條連線送第二個請求會失敗;⑤ 某個單元測試可能把 `bookmarks.default.txt` 寫進真正的設定資料夾(未確認)。
+- 📋 **2026-12-24 實測總結** — 目標:Silksong(Mono x64)、Kingdom: Classic(舊版 Mono x86、單一 `UnityEngine.dll`)、SaGa Frontier 2(IL2CPP v29)、Farthest Frontier(IL2CPP v31 與 Mono)。各批的結果寫在下面各項的「已實測」。三個掃描問題已在 build #1640 修正並重測(SaGa Frontier 2 沒有重測),見 dev-log `[OBJECT-HEADERS-2026-12-24]`。Farthest Frontier 的 Mono 版要用 `winmm.dll` proxy,`version.dll` 是遊戲自帶的 MelonLoader。仍缺的目標:x64 舊版 `mono.dll`(例如 Endless Legend)。**未修的小問題**:① ~~`.dd64` / Ghidra / IDA 匯出寫出落點不對的類別標籤~~ 已在 build #1641 修正(只寫方法),還沒匯入除錯器驗過;② 連線後標題列的「not for distribution」與「AOBMaker App」重疊;③ 遊戲已因失焦暫停時才開 Keep Foreground,要先切回遊戲一次才會繼續跑;④ 沒有 `connectToPipe` 的舊 CE 在同一條連線送第二個請求會失敗;⑤ 某個單元測試可能把 `bookmarks.default.txt` 寫進真正的設定資料夾(未確認)。
 - 🧾 **錯的參數與換遊戲會明說,不再給錯的結果(2026-12-24,build #1636)** — **已實測**:①(在 CE 的 Lua VM 上,不是 CE 視窗)、⑤ 的 `List<T>` 數量;其餘待驗。① CE Lua:`unityTeleportTo(a, unityGetPosition(b))` 能移動物件。② Inspector 選過物件後換到另一款遊戲:匯出的 base address 回到自己填的值,Symbol Finder 是空的。③ 對有 static 欄位的類別複製 CE 欄位:static 不在表裡,狀態列點名。④ 某類別的物件數超過 limit 時 Recall 書籤:仍開啟原本那個物件;物件已銷毀時改選活著的。⑤ Go to 一個放在 struct 裡的值,會展開到成員;`List<T>` 顯示的數量等於實際元素數。⑥ Call method:巢狀 enum 有下拉清單;類別參數輸入 0 等於 null。⑦ 另一支程式開著 `settings.json` 時啟動 UI:設定仍在。
 - 🕹️ **單一 `UnityEngine.dll` 的遊戲(2026-12-24,build #1635)** — **已實測**(Kingdom: Classic):⑤,以及直接呼叫引擎設定遊戲速度、讀取重力;UI 的 ①②③④ 待驗。用 Kingdom、LEAVES 或 Endless Legend(Unity 5.x):① Teleport 的 Set target 與 Refresh 有座標,Save / Recall 有效;② 遊戲速度與重力套用後有變化;③ Auto-detect 有候選;④ Scene 分頁的 Inspect 會開出欄位;⑤ CE Lua 的 `unityTeleportTo` 能移動物件。
 - 🧹 **低度問題收尾(2026-12-24,build #1634)** — **已實測**:②、④ 的 Disconnect;①、③、④ 的關閉遊戲、⑤ 待驗。① 遊戲載入新 assembly 之後(換場景、載入 mod),不重新連線就能查到新類別的物件,Mono 與 IL2CPP 各一次。② Mono 遊戲做 snapshot:log 的 `staleInstances` 是小數字,不接近物件總數;IL2CPP 開 static values 時,enum 欄位是數字。③ Field across instances 視窗:Limit 欄位看得到,調小之後計數顯示 `N+ (limit reached)`。④ 按 Disconnect 與直接關閉遊戲各一次:Address Lookup、書籤、Value Search 結果都清空。⑤ 同時開兩個遊戲跑 `Test-Handshake.ps1`,要求指定 PID;`Inject-Dll.ps1` 正常注入。

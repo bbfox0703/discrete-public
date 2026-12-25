@@ -579,7 +579,8 @@ bit-for-bit).
 
 **Label naming** (matches the live `SymbolExporter.cs` convention):
 
-- Class labels: `Class_<Namespace>_<Class>` — sanitised to `[A-Za-z0-9_]`.
+- Labels are sanitised to `[A-Za-z0-9_]`. Only methods have one: an
+  `Il2CppClass` does not exist until the game runs.
 - Method labels: `<Namespace>_<Class>__<Method>_t<TokenHex>` — token
   suffix disambiguates overloads. (The live path also computes a
   human-readable `humanSuffix` from parameter types; the offline path

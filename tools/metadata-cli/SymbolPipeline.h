@@ -94,8 +94,7 @@ std::optional<PipelineResult> ResolveSymbols(const std::wstring& metadataPath,
 
 // Renderers — pure functions over a PipelineResult. Same label naming
 // convention as ui/UnityDumpUI.Core/Services/Export/SymbolExporter.cs:
-//   class  rows → "Class_<NS>_<Class>"
-//   method rows → "<NS>_<Class>__<Method>_t<token>"
+//   "<NS>_<Class>__<Method>_t<token>"
 // All non-alnum/underscore chars collapse to '_'. moduleName for .dd64
 // is "GameAssembly.dll".
 std::string RenderDd64    (const PipelineResult& r, const std::string& moduleName,
