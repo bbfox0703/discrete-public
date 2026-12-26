@@ -25,6 +25,16 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-26 (no build change) — Ara Fell (Unity 2019.2, 32-bit Mono) is in the test matrix `[ARA-FELL-SMOKE-2026-12-26]`
+
+- **What changes:** [test-matrix.md](test-matrix.md) has a row for Ara Fell, `2019.2.17f1`, Mono x86, run with the DLLs of build 1641.
+- **Why:** the table had no Unity 2019.2 target. The version is detected, and the read-only commands work.
+- **Tests:** a script on the pipe compared the answers with `ReadProcessMemory`; the counts are in the row. Its first run reported two
+  failures, both from the script: it read null strings through their pointer, and compared per-frame timers across two frames.
+- **Not verified:** DiscreteUI, Cheat Engine, writes, and a loaded save. No input was sent to the game.
+
+-----
+
 ## 2026-12-25 (build 1641) — Symbol exports label methods only, no class at a wrong address `[SYMBOL-METHODS-ONLY-2026-12-25]`
 
 - **What changes:** Export Symbols → x64dbg, Ghidra and IDA write the methods and no `Class_…` labels. The declaring class is
