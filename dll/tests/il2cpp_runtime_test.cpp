@@ -256,10 +256,21 @@ void CheckObjectHeaders(HMODULE ga) {
         CHILD_CHECK(missing(objects, scan(klass, true, stats)) == 0);
     }
 
-    // Classes no one can make an object of: every hit is metadata.
+    // Classes no one can make an object of: every hit is metadata, or a stray word of the process
+    // heap. There are enough classes here that a stray word or two stay far below the limit.
+    struct Static { const char* ns; const char* name; };
+    const Static statics[] = {
+        {"System", "Math"}, {"System", "Convert"}, {"System", "Environment"}, {"System", "BitConverter"},
+        {"System", "GC"}, {"System", "Buffer"}, {"System", "Console"}, {"System", "Activator"},
+        {"System", "Nullable"}, {"System.IO", "Path"}, {"System.IO", "File"}, {"System.IO", "Directory"},
+        {"System.Threading", "Monitor"}, {"System.Threading", "Interlocked"}, {"System.Threading", "Volatile"},
+        {"System.Threading", "ThreadPool"}, {"System.Threading", "Timeout"},
+        {"System.Runtime.InteropServices", "Marshal"}, {"System.Runtime.CompilerServices", "RuntimeHelpers"},
+        {"System.Diagnostics", "Debugger"},
+    };
     std::size_t raw = 0, kept = 0, asked = 0;
-    for (const char* name : {"Math", "Convert", "Environment", "BitConverter", "GC", "Buffer", "Console"}) {
-        IL2CPP::Il2CppClass* k = r.class_from_name(corlib, "System", name);
+    for (const Static& s : statics) {
+        IL2CPP::Il2CppClass* k = r.class_from_name(corlib, s.ns, s.name);
         if (k == nullptr) continue;
         ++asked;
         Discrete::Memory::ScanStats stats;
@@ -267,7 +278,7 @@ void CheckObjectHeaders(HMODULE ga) {
         kept += scan(k, true, stats).size();
         CHILD_CHECK(stats.excludedMatches > 0);
     }
-    CHILD_CHECK(asked > 0 && raw > asked);
+    CHILD_CHECK(asked >= 12 && raw >= 60);
     CHILD_CHECK(kept * 20 <= raw);
 
     // The sweep keeps the lowest addresses of a class up to its cap, and skips none of them.
@@ -283,17 +294,47 @@ void CheckObjectHeaders(HMODULE ga) {
         CHILD_CHECK(missing(below, std::unordered_set<std::uintptr_t>(it->second.begin(), it->second.end())) == 0);
     }
 
-    // The sweep and the lookup agree on what an object is.
-    std::size_t looked = 0, refused = 0;
-    for (const auto& [klass, found] : all.byClass) {
-        for (std::size_t i = 0; i < found.size() && i < 4; ++i) {
-            const auto at = IL2CPP::WhatIsAt(found[i], 8);
-            ++looked;
-            if (!at.found || at.instance != found[i]) ++refused;
+    // The sweep and the lookup agree on what an object is. The process heap holds words that
+    // pass for a header until the block they are in is used again, which can be between the
+    // two; so a refusal counts when a new sweep still reports the address and a second lookup
+    // still refuses it.
+    using Found = std::pair<IL2CPP::Il2CppClass*, std::uintptr_t>;
+    const auto refusedOf = [](const std::vector<Found>& asked) {
+        std::vector<Found> refused;
+        for (const Found& f : asked) {
+            const auto at = IL2CPP::WhatIsAt(f.second, 8);
+            if (!at.found || at.instance != f.second) refused.push_back(f);
         }
+        return refused;
+    };
+    std::vector<Found> looked;
+    for (const auto& [klass, found] : all.byClass) {
+        for (std::size_t i = 0; i < found.size() && i < 4; ++i) looked.emplace_back(klass, found[i]);
     }
-    CHILD_CHECK(looked >= 8);   // four of each class made above
-    CHILD_CHECK(refused == 0);
+    CHILD_CHECK(looked.size() >= 8);   // four of each class made above
+    std::vector<Found> refused = refusedOf(looked);
+    // The objects made above are pinned: nothing about them changes.
+    CHILD_CHECK(std::none_of(refused.begin(), refused.end(), [&](const Found& f) {
+        const auto it = made.find(f.first);
+        return it != made.end() && std::count(it->second.begin(), it->second.end(), f.second) != 0;
+    }));
+    if (!refused.empty()) {
+        const std::size_t before = refused.size();
+        const auto again = IL2CPP::FindAllInstances(1u << 20);
+        std::erase_if(refused, [&](const Found& f) {
+            const auto it = again.byClass.find(f.first);
+            return it == again.byClass.end() ||
+                   !std::binary_search(it->second.begin(), it->second.end(), f.second);
+        });
+        refused = refusedOf(refused);
+        std::printf("  object headers: %zu of %zu addresses changed after the sweep\n",
+                    before - refused.size(), looked.size());
+    }
+    for (const auto& [klass, at] : refused) {
+        std::fprintf(stderr, "  %s at %p: the sweep reports it, the lookup says %s\n", r.class_get_name(klass),
+                     reinterpret_cast<const void*>(at), IL2CPP::WhatIsAt(at, 8).reason.c_str());
+    }
+    CHILD_CHECK(refused.empty());
 
     const std::uintptr_t text = made[stringClass][90];
     const auto hit = IL2CPP::WhatIsAt(text + Discrete::ManagedLayout::kStringLengthOffset, 4096);

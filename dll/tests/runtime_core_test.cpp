@@ -917,6 +917,27 @@ void Test_AR15_OwnMemoryRegistry() {
     CHECK(!bad.load());
 }
 
+// A scan for the start of a region does not find the lists of regions it works from.
+void Test_ScanOmitsItsRegionLists() {
+    constexpr std::size_t kPage = 4096;
+    // The one page in use of a reservation, so that a region starts exactly there.
+    auto* reserved = static_cast<std::uint8_t*>(::VirtualAlloc(nullptr, 3 * kPage, MEM_RESERVE, PAGE_NOACCESS));
+    CHECK(reserved != nullptr);
+    if (reserved == nullptr) return;
+    void* page = ::VirtualAlloc(reserved + kPage, kPage, MEM_COMMIT, PAGE_READWRITE);
+    CHECK(page != nullptr && RegionListed(page));
+
+    const Discrete::Memory::RegionListScope scope;
+    const auto word = reinterpret_cast<std::uintptr_t>(page);
+    CHECK(Discrete::Memory::ScanForPointer(word, 4096u).empty());
+    if (page != nullptr) {
+        *static_cast<std::uintptr_t*>(page) = word;
+        const auto matches = Discrete::Memory::ScanForPointer(word, 4096u);
+        CHECK(matches.size() == 1u && matches.front() == page);
+    }
+    ::VirtualFree(reserved, 0, MEM_RELEASE);
+}
+
 void Test_RegionListScope() {
     using namespace Discrete::Memory;
     constexpr std::size_t kPage = 4096;
@@ -1166,6 +1187,7 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR10_PagedSweep();
     Test_BR12_LongKlassNames();
     Test_BR13_PublishOnce();
+    Test_ScanOmitsItsRegionLists();
     Test_RegionListScope();
     Test_BR14_SystemEnum();
     Test_AR15_OwnMemoryIsNotScanned();

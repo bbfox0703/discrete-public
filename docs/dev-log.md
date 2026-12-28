@@ -25,6 +25,37 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-28 (build 1643) — A scan no longer takes its own list of memory regions for objects `[OWN-REGION-LISTS-2026-12-28]`
+
+- **What changes:** snapshots, `findInstances`, value and pointer scans and the address index no longer report a slot of the scan's
+  own region list as an instance. It took a class struct that starts exactly where a memory region starts, so it was rare: one
+  such "instance" in 2 of 42 runs of a sample game's runtime.
+- **Why (product):** the lists of regions and of 1 MB chunks were on the process heap, which the scan reads too. An entry is
+  `{base, size}`: with a class at `base` it looks like an object header, class pointer first, and a size passes for a monitor
+  word. The lists are now in `OwnMemory`, which scans skip, like the other lists of a scan since `[OWN-HITS-2026-12-24]`.
+  `EnumerateCommittedRegions` reserves room before it takes the block registry, because growing would need the same lock.
+- **Why (test):** this began as the unstable x64 check `refused == 0` in `il2cpp_runtime_test.cpp`. For all 10 refused addresses
+  that were captured the lookup said `no_klass_in_range`, and most were in blocks of the process heap: a word that passed for a header
+  during the sweep, or the word behind it, had changed before the lookup. Two captures at the time of the sweep show a free heap block with
+  the heap's own list links, and a block whose class word stayed while the word behind it changed. The lookup was right each
+  time. The product fix removes one source of such words, not the heap's own.
+- **Tests, sweep against lookup:** a refusal counts when a new sweep still reports the address and a second lookup still refuses
+  it. The 40,000 pinned objects get no second chance. A failure now names class, address and reason.
+- **Tests, metadata filter:** `kept * 20 <= raw` failed once in 60 runs for the same reason: with 32 hits the limit was one stray word.
+  It asks 20 static classes now instead of 7 (105 to 174 hits); the limit is still 5%.
+- **Tests, new:** a scan for the start of a region finds nothing but what is stored there, on x64 and x86.
+- **Tests, negative control:** with the old lists the new test fails; with a lookup that refuses any monitor word, and with a
+  filter that only looks at the alignment, the two checks fail on all three samples.
+- **Tests, result:** the x64 test binary passed 24 of 24 runs, and 24 of 24 again after the change was moved onto build 1642. In 7 of
+  the 48, one address had changed after the sweep, which the old check would have failed. C# 2188, Rust 128 / 129, C++ 2709 / 2698
+  (was 2705 / 2694), CE Lua 87 + 475, golden 1617 + 33, all passed. `build.cmd dll` builds the DLLs as 1643.
+- **Not verified:** nothing was run in a game, and no publish was made: `dist\` in the main checkout is still build 1642.
+- **Seen, not changed:** the sweep also lists a few addresses for interfaces and abstract classes (`ICloneable`, `Array`), which
+  cannot have instances. They are probably words of the runtime's own tables, with a small number or a private pointer behind them; the sweep
+  and the lookup agree on them.
+
+-----
+
 ## 2026-12-28 (build 1642) — Send to CE keeps drop-down lists, locks and colors with AOBMaker v20261227 `[AOBMAKER-V20261227-2026-12-28]`
 
 - **What changes, Send to CE:** with the AOBMaker app and its CE plugin both at v20261227 or later, a table goes to CE with its enum

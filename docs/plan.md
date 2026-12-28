@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1642**（2026-12-28，`build.cmd publish`：AOT）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1643**（2026-12-28，只建 DLL：`build.cmd dll`；最近一次 publish 是 #1642）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核已全數結案（118 筆 + 複檢殘留）。狀態看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
 | **Branches** | `dev` |
-| **Tests** | C# 2188、Rust 128（x64）/ 129（x86）、C++ 2705 / 2694、CE Lua 87 + 475、golden 1617 + 33（樣本在 private repo）|
+| **Tests** | C# 2188、Rust 128（x64）/ 129（x86）、C++ 2709 / 2698、CE Lua 87 + 475、golden 1617 + 33（樣本在 private repo）|
 | **Mid-flight** | 無。待實機項目見 control table；姊妹 repo 的對應清單見 [sibling-sync-2026-12-28.md](sibling-sync-2026-12-28.md)（前一份：[2026-11-29](sibling-sync-2026-11-29.md)）。 |
 
 **Last updated**: 2026-12-28
