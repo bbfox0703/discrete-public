@@ -8,7 +8,7 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1643**（2026-12-28，只建 DLL：`build.cmd dll`；最近一次 publish 是 #1642）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1644**（2026-12-28，`build.cmd publish`，程式碼與 #1643 相同）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核已全數結案（118 筆 + 複檢殘留）。狀態看 [audit-2026-11-23-control.md](audit-2026-11-23-control.md)；經過看 [dev-log.md](dev-log.md)。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
 | **Branches** | `dev` |

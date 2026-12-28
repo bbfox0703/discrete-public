@@ -25,6 +25,17 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-28 (build 1644) — `dist\` is published again, with the region-list fix `[PUBLISH-1644-2026-12-28]`
+
+- **What changes:** `dist\` holds the code of build 1643 (`[OWN-REGION-LISTS-2026-12-28]`); it was still build 1642. No source changed.
+- **Tests:** `build.cmd publish` exit 0: C# 2188, Rust 128 / 129, C++ 2709 / 2698, CE Lua 87 + 475, golden 1617 + 33, all passed.
+- **Sizes:** `DiscreteUI.exe` 60,612,608 bytes (AOT), sha256 `30d8f6af4d27965b…`; `Discrete-IL2CPP.dll` 2,206,720, `c65bd47eda49be72…`;
+  `Discrete-Mono.dll` 1,654,784, `097bf07dc70b5024…` (x86 1,489,408, `c56d9a7a82cbd045…`); `metadata-cli.exe` 729,600,
+  `bdfdde98774f177a…`.
+- **Not verified:** the program was not started, and nothing was run in a game or in Cheat Engine.
+
+-----
+
 ## 2026-12-28 (build 1643) — A scan no longer takes its own list of memory regions for objects `[OWN-REGION-LISTS-2026-12-28]`
 
 - **What changes:** snapshots, `findInstances`, value and pointer scans and the address index no longer report a slot of the scan's
