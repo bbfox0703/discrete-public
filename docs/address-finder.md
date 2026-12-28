@@ -257,6 +257,9 @@ Estimated total: ~3.5 days for v1.
 
 ## Open questions
 
+Written before the feature shipped. Questions 3 and 5 are WORK-16 in [plan.md](plan.md#open-backlog--todo); the others
+are settled.
+
 1. **Class-pointer validation cost** — Mono / IL2CPP have no public "is this
    a valid class pointer?" API; we infer by reading the name and sanity-
    checking. SEH-protected. Need to benchmark whether the per-probe overhead

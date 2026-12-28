@@ -68,6 +68,8 @@ All three Unity games above show up in the picker output with backend, bitness, 
 
 ## Phase coverage gaps
 
+The open rows are LIVE-6, LIVE-8 and TEST-8 in [plan.md](plan.md#open-backlog--todo).
+
 These are the failure modes the test matrix doesn't cover *yet* — useful when scoping Phase 14c / 12d / future sub-phases.
 
 | Gap | Need a target with… | Owning phase |
@@ -121,7 +123,7 @@ regression would look like.
 
 Baseline: last dedicated leak/bug review before this batch was `f621837`
 (2026-06-02, build #990). The four fixes below landed in build #1235. See
-[plan.md → Recent batches (2026-07-01)](plan.md) for the full write-up.
+[the 2026-07-01 batch](archive/plan-batches-2026-06-to-2026-11.md) for the full write-up.
 
 #### #1 (HIGH) — `refineGroupScan` stale scan-cancel flag wipes the session
 

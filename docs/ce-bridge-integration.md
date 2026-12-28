@@ -32,7 +32,7 @@ polling); a plugin that is busy with another client counts as connected.
 > *second*, independent integration talks to the AOBMaker **standalone app**
 > (`\\.\pipe\AOBMaker` → `GenerateAob`) for **unique** AOBs; it has its own
 > **"AOBMaker App: connected/disconnected"** chip + ↻ refresh button. See
-> [AOBMaker app integration](#aobmaker-app-integration--unique-aob-via-generateaob)
+> [AOBMaker app integration](#aobmaker-app-integration-unique-aob-via-generateaob)
 > below. Either, both, or neither may be running.
 
 ### What each AOBMaker version gives
@@ -452,7 +452,7 @@ No bridge-loaded guard — this is pure AOB and works standalone. The first
 comment line after the `syntaxcheck` guard is an AOB-quality banner: a loud
 "NOT unique — verify/adjust" warning for the DLL method-prologue pattern, or a
 short "verified unique" note when the AOBMaker app produced the AOB (see
-[AOBMaker app integration](#aobmaker-app-integration--unique-aob-via-generateaob)).
+[AOBMaker app integration](#aobmaker-app-integration-unique-aob-via-generateaob)).
 When a unique AOB starts *before* the method entry (Mode D extended it
 backwards), the script scans into an `<sym>_aob` anchor and registers the real
 method-entry symbol at `anchor + injectionOffset` in a `{$lua}` block.
@@ -841,7 +841,7 @@ not an exact replica of the current inject set.)
 
 ## Architecture references
 
-- Phase 22 plan + sub-phases: [`plan.md` § Phase 22](plan.md#phase-22--live-ct-population-via-aobmaker)
+- Phase 22 plan + sub-phases: [Phase 22](archive/plan-archive-phases-17-28.md#phase-22--live-ct-population-via-aobmaker--shipped-2026-05-12)
 - AOBMaker plugin protocol: `D:\Github\AOBMaker\plugins\CEPlugin\src\protocol.h`
 - AOBMaker app `GenerateAob` pipe spec: `D:\Github\AOBMaker\docs\GenerateAob-Pipe-Command.md`
 - Discrete CE-plugin bridge client: [`AobMakerBridge.cs`](../ui/UnityDumpUI.Core/Services/AobMakerBridge.cs),

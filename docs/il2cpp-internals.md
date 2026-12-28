@@ -250,14 +250,12 @@ When adding a new version (v32, v38, …), the workflow is:
 
 ### `Il2CppMetadataRegistration` AOB scan
 
-Phase 5 segment 2d (partial / not-yet-completed). Goal: cross-link
-the on-disk metadata index ↔ runtime `Il2CppClass*` so non-enum
-const literals (`const int kFoo = 42`) in
-`il2cppGetMetadataTypeFields` can be type-aware-decoded. Today, only
-enum defaults are type-aware — non-enum constants get the catch-all
-`int32` decode. Half-day of work to finish; non-blocking.
-
-See [plan.md "Open Backlog / TODO"](plan.md#open-backlog--todo) for context.
+The DLL finds the runtime's `Il2CppMetadataRegistration` and reads its
+`types[]` table, so `il2cppGetMetadataTypeFields` decodes every const
+literal by its type tag, not only enum defaults. When the table is not
+found the reply says `registration_found: false` and gives raw bytes.
+`il2cppGetMetadataRegistration` reports what the scan found
+([pipe-protocol.md](pipe-protocol.md#il2cppgetmetadataregistration-il2cpp)).
 
 ---
 

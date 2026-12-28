@@ -1,6 +1,7 @@
 # Class-centric Key/Value Pivot — Phase 29e spec
 
-**Status**: design (not yet implemented). Owner: dev branch.
+**Status**: shipped (29e, 29f, 29i and the UI overhaul). The text below is the design as written; what is still open
+has an id in [plan.md](plan.md#open-backlog--todo) (WORK-12, WORK-13, IDEA-11).
 **Companion**: extends SPC tab (Phase 29d). Independent of DLL — pure UI feature.
 
 ---
@@ -33,7 +34,7 @@ If we pivot the data — **group by key field value, project value
 field across snapshots** — the cross-session and intra-session drift
 problems both disappear at once.
 
-This is what plan.md:296 calls the **Class-centric Key/Value pivot**.
+This is the **Class-centric Key/Value pivot**.
 Old-school: it is essentially the same shape as a Crystal Report
 group-by / SQL `SELECT V FROM C GROUP BY K JOIN snap_i…snap_n`.
 
@@ -387,7 +388,7 @@ drift. Value = element's inner value field(s) across snaps.
 `payload_gzip`. Old `.db` files stay compatible; their elements have no
 inner fields, so Layer B honestly shows nothing for them.
 
-See plan.md **Phase 29f** for the wave breakdown + acceptance criteria.
+See **Phase 29f** in [the phase archive](archive/plan-archive-phases-29-30.md) for the wave breakdown + acceptance criteria.
 
 ---
 
@@ -475,27 +476,27 @@ ViewModel-level integration tests:
 | **29e-3**  | Stage 0 class shortlisting DataGrid              | yes (replaces manual class picker) |
 | **29e-4**  | Stage 1 field auto-discovery + greedy compound-key | yes |
 | deferred   | Layer B reference array inner pivot — own Phase  | needs DLL change |
-| deferred   | Anomaly auto-surface (plan.md stretch goal)      | research |
+| deferred   | Anomaly auto-surface (WORK-13)                   | research |
 
-Each wave ends green on the full unit test suite and adds a plan.md "Recent batches" entry.
+Each wave ends green on the full unit test suite and adds a dev-log entry.
 
 ---
 
-## 12. Open questions (mark before implementation)
+## 12. Open questions of the design
 
-- [ ] `S_stable` Jaccard cost for very large value sets (N>10K) —
+- (IDEA-11) `S_stable` Jaccard cost for very large value sets (N>10K) —
       need to confirm worst-case isn't the bottleneck of Stage 1.
       Mitigation: cap at instance-count fraction; sample if huge.
-- [ ] Whether to expose `S_stable` / `S_cardinality` / `TypePrior` /
+- Whether to expose `S_stable` / `S_cardinality` / `TypePrior` /
       `NamePrior` as separate columns in Stage 1 DataGrid (transparent)
       vs collapse to a single `Score` (clean). Lean transparent —
       user can see WHY a field ranked high.
-- [ ] Stage 0 array-of-reference-type: do we count their fan-out
+- Stage 0 array-of-reference-type: do we count their fan-out
       potential into `ArrayFieldRatio` (no — Layer B not in this Phase)
       or surface a separate `RefArrayFieldRatio` hint that "this class
       would benefit when Layer B lands"? Lean: yes, surface hint.
 
-These are settled at implementation time, not blockers for starting.
+Only the one with an id is still open.
 
 ---
 
@@ -553,7 +554,7 @@ trajectory. Findings + resolutions:
   addresses are live. The trajectory across older snapshots remains
   valid regardless; only the address handoff needs the live session.
   A future polish could tag each snapshot with whether its session
-  is the live one and warn on Inspect — tracked but not yet built.
+  is the live one and warn on Inspect (WORK-12).
 
 ### Deferred to later 29e waves (confirmed with user)
 
@@ -571,7 +572,7 @@ trajectory. Findings + resolutions:
 
 # Phase 29i — Pivot usability & value-driven discovery
 
-**Status**: design (2026-06-01). Owner: dev branch. Pure-UI / engine work —
+**Status**: shipped 2026-06-01. Pure-UI / engine work —
 no DLL change (29i-1..-4 all read the existing gzipped snapshot blob).
 
 ## 29i.0 — Motivation
@@ -883,16 +884,16 @@ no Jaccard). Delta mode is two set builds + a membership test per field.
 | **29i-3** | Unsupervised ranking (`interestingness` + value-volatility) + lazy per-row preview | yes |
 | **29i-4** | `SnapshotValueLocatorEngine` + "Find by value" expander + auto-handoff to Stage 1/2 | yes (★ build first if optimizing for utility) |
 
-Each wave ends green on the full UI test suite and adds a plan.md "Recent
-batches" entry. Suggested order: **29i-1 → 29i-2 → 29i-4 → 29i-3** (1 unblocks the
+Each wave ends green on the full UI test suite and adds a dev-log
+entry. Suggested order: **29i-1 → 29i-2 → 29i-4 → 29i-3** (1 unblocks the
 pickers and is lowest-risk; 4 is the highest-utility payoff; 3 is the
 "no known value" fallback and the most heuristic, so last).
 
 ---
 
-## Class Pivot UI/UX overhaul (TODO — 大修, after Phase 31-5)
+## Class Pivot UI/UX overhaul
 
-**Status**: design backlog (2026-06-02). User feedback from live use on Core
+**Status**: shipped, waves A–D (2026-06-02). User feedback from live use on Core
 Keeper (Mono x64). The Class Pivot tab's ENGINE is solid (29i-1..4 all work +
 31-2 value-struct components now show as `.x/.y/.z` in pivot trajectories), but
 the **layout/interaction is poor** — every analysis mode is a stacked

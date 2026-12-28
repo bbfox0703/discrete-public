@@ -1,6 +1,6 @@
 # Lua-callable Unity methods
 
-> Phase 19 design spec. Companion to [plan.md](plan.md#phase-19--lua-callable-unity-methods-lua--managed-invocation).
+> Phase 19 design spec. Companion to [the phase plan](archive/plan-archive-phases-17-28.md#phase-19--lua-callable-unity-methods-lua--managed-invocation).
 > Implementation status: **19a (IL2CPP)** + **19b (Mono port)** + **19c
 > (instance dispatch + string in/out marshaling)** all landed end-to-end on
 > both backends. 19d adds the UI MethodCallDialog, 19e ships the
@@ -280,7 +280,7 @@ with `instance_methods_not_supported_in_19a` if non-null.
 
 ## Acceptance gates
 
-Per [plan.md](plan.md#phase-19--lua-callable-unity-methods-lua--managed-invocation):
+Per [the phase plan](archive/plan-archive-phases-17-28.md#phase-19--lua-callable-unity-methods-lua--managed-invocation):
 
 - **IL2CPP positive (19a)** — `callMethod("UnityEngine.CoreModule",
   "UnityEngine", "Mathf", "Abs", [{int32:-7}])` returns
@@ -393,7 +393,7 @@ the exception type alone (decoded via `il2cpp_object_get_class` +
 
 ## Future surface (informational — not implemented)
 
-These would slot in without breaking the v1 shape:
+These would slot in without breaking the v1 shape (WORK-15 in [plan.md](plan.md#open-backlog--todo)):
 - `args[i].byRef = true` flag for `ref`/`out` params; response gets an
   `outValues[]` array.
 - ✅ **IMPLEMENTED (teleport wave 1)** — `args[i].type = "value-struct"` with

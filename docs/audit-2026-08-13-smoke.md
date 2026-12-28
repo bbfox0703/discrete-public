@@ -474,7 +474,7 @@ teardown 確實得等那個卡住的 client,**但 6.41 秒就回來了**,而那�
 ## 這次 audit **之外**的既有 smoke backlog
 
 以下在 audit #4 之前就待驗,與本清單無關,但如果剛好開著遊戲可以順手一起做 ——
-詳見 [plan.md](plan.md) 開頭的「待 live-smoke」區塊:
+現況以 [plan.md](plan.md#open-backlog--todo) 的編號為準(LIVE-5、14–16、20、32、37):
 
 - 🎮 **UE5-port wave**(2026-07-12)— Keep-Foreground、通用變速 / 低重力
 - 🧭 **Teleport wave 1**(2026-07-02)+ **Auto-detect player** wave A/B

@@ -80,7 +80,7 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
 | G7 | `SpcGroupEngine` + 7 xUnit + **SPC Single/Group `ToggleSwitch`**(`SpcQueryViewModel.Group.cs`:重用 SelectionRows snapshot picker、per-slot compact chain = absolute first + relative rest、master-detail 結果) | ✅ 803 tests green、AOT publish 0-warning | ✅ done |
 
 > **整個 group-scan 功能(G1-G7)完成 + AOT-verified。** live Value Search 已實機 live-smoke PASS(兩 backend)+ 三項回報修正;Snapshot/SPC group 為純 C#(本機驗證),UI read-only master-detail(無 handoff,結構發現即價值;位址跨 session 可能 stale)。
-| G8(可選) | Deep:array-element / 容器 leaf(IL2CPP 再 Mono) | live-smoke | ⬜ deferred |
+| G8(可選) | Deep:array-element / 容器 leaf(IL2CPP 再 Mono) | live-smoke | ⬜ deferred(WORK-7) |
 
 ## 5. 風險 / delta(UE GObjects vs Unity Mono/IL2CPP)
 
@@ -144,5 +144,5 @@ leaf。
 - `ExportAPI.cpp` beginGroupScan Phase-3(Mono + IL2CPP):resolve 欄位後,
   `if (lookup.field.size != 0 && vSize > lookup.field.size) { droppedOverrun++; continue; }`
   —— 丟棄讀超出欄位儲存的 wide-probe 命中。log 加 `overrun=` 計數。
-- 殘留(未修,非本症狀):**窄 probe 命中寬欄位子片段**的鏡像 false-positive;它顯示的是子片段
+- 殘留(BUG-9,非本症狀):**窄 probe 命中寬欄位子片段**的鏡像 false-positive;它顯示的是子片段
   值而非錯誤的 20,不產生本症狀,故暫不處理。

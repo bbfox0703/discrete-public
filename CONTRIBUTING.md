@@ -186,9 +186,9 @@ short version:
   against the injected DLL — useful for headless verification without
   launching the UI.
 - **Manual click-through** for UI / live-runtime workflows. Recorded
-  in [docs/plan.md](docs/plan.md) "Recent batches" (recent) or
-  [docs/archive/status-history.md](docs/archive/status-history.md)
-  (older), under each batch's "live-verified" / "live-smoke" notes.
+  in [docs/dev-log.md](docs/dev-log.md). What still needs a running game
+  has a `LIVE-n` id in
+  [docs/plan.md](docs/plan.md#open-backlog--todo).
 
 ### When you need to add a test
 
@@ -203,19 +203,16 @@ short version:
   VM with a mocked `IBackendAdapter` (the `BackendAdapter` interface
   is the seam — no need to spin up a real pipe).
 - **CE Lua bridge change**: add the verification recipe as a new entry
-  in plan.md "Recent batches" once you've clicked through it (older
-  entries flow into archive/status-history.md over time).
+  in [docs/dev-log.md](docs/dev-log.md) once you've clicked through it.
 
 ### What we don't have (yet)
 
 - **Committed MetadataParser fixtures** per IL2CPP version — today the
   parser is checked against games installed on the dev box (fixture
   list above); game files cannot be committed.
-- **CE-XML live-mode rendering against a deterministic fixture**.
-  Same drip-feed.
-- **AobMakerBridge happy + sad path** with a fake pipe server. Same.
 
-PRs adding any of the above are welcome.
+The other known gaps are the `TEST-n` rows in
+[docs/plan.md](docs/plan.md#open-backlog--todo). PRs are welcome.
 
 ---
 

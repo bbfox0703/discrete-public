@@ -25,6 +25,27 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-29 (no build change) — Open work is one numbered list in plan.md, and the docs record when they were last gone through `[DOC-TIDY-2026-12-29]`
+
+- **What changes:** every open item has an id (`BUG-`, `TEST-`, `LIVE-`, `WORK-`, `IDEA-`) in [plan.md](plan.md#open-backlog--todo). Live
+  checks are grouped by the kind of game they need. Other documents name the id instead of keeping a list of their own.
+- **What changes (record):** plan.md has a table with the date and the commit up to which the docs were read. The next pass reads
+  only what changed since that commit.
+- **Moved unchanged:** the old state notes, backlog and phase table to
+  [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md), and "Recent batches" to
+  [archive/plan-batches-2026-06-to-2026-11.md](archive/plan-batches-2026-06-to-2026-11.md). Only relative links were adjusted.
+- **Why:** plan.md was 201 KB, most of it finished work, and open items were also in about 20 other documents, in the
+  "Not verified" lines of this log and in the audit's control table. Finding what is open meant reading all of them.
+- **Dropped as done, after a look at the code:** retired Lua files in `dist\`; the `C4244` warning on x86; type-aware const
+  literals; 32-bit Mono; hotkey rebinding; the fake AOBMaker pipe and the live CE XML fixture; `metadata-cli` for v31–v39 and methods.
+- **Confirmed while checking (BUG-4):** a unit test writes `bookmarks.default.txt` into the real settings folder. Not fixed here.
+- **Also:** links and section anchors that led nowhere in the current documents. The older archives keep links to deleted files.
+- **Tests:** a throwaway script found no missing file, anchor, id or tag in the current documents, and the moved
+  sections line for line in the archives. The header, the document map and the cross-PC steps of plan.md were rewritten. `check_all.py` passes.
+- **Not verified:** whether a live check listed as open was done by hand and never written down.
+
+-----
+
 ## 2026-12-28 (build 1644) — `dist\` is published again, with the region-list fix `[PUBLISH-1644-2026-12-28]`
 
 - **What changes:** `dist\` holds the code of build 1643 (`[OWN-REGION-LISTS-2026-12-28]`); it was still build 1642. No source changed.

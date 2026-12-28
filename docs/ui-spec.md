@@ -579,7 +579,7 @@ Manages the named-pipe connection lifecycle:
   while the server isn't ready yet.
 - `SendAsync<TReq, TResp>(envelope, ct)` — write JSON + read newline
   + parse — **uncancellable past commit** (see
-  [lessons-learned.md](lessons-learned.md#pipeclient-write--read-is-intentionally-uncancellable-past-commit)).
+  [lessons-learned.md](lessons-learned.md#pipeclient-writeread-is-intentionally-uncancellable-past-commit)).
 - `DisposeAsync` — closes the pipe.
 
 Auto-disconnect: when the host process dies, the next read fails

@@ -193,7 +193,7 @@ Verified 2026-11-14 (build #1440–1443):
 | proxy DLLs | do **not** contain the Rust core (checked) |
 
 Live: the `Rust core: discrete_core …` banner line appeared in an IL2CPP x64
-game's `init` log and a Mono x64 game's (2026-11-14). x86 not yet run live.
+game's `init` log and a Mono x64 game's (2026-11-14). x86 has not run live (LIVE-30 in [plan.md](plan.md#open-backlog--todo)).
 
 Unrelated finding while testing: x64 **Debug** `Discrete-IL2CPP.dll` failed with
 `C2712` in `IL2CPPAddressFinder.cpp` — broken since before the Rust work.

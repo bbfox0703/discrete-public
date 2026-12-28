@@ -355,7 +355,7 @@ story:
   results, AND the Class Pivot trajectory — values match the parent summary
   tuple `(x, 0, z)` and move per-axis across snapshots. So the generic recursion
   + `member.offset − 2*ptrSize` formula are confirmed on Mono x64.
-- **Still wants live-smoke** for completeness: Mono **x86** (4-byte header strip)
+- **Still wants live-smoke** (LIVE-32 in [plan.md](plan.md#open-backlog--todo)): Mono **x86** (4-byte header strip)
   and **IL2CPP x64** (same convention, not yet byte-verified on IL2CPP).
 
 **Shipped 2026-06-01**: 31-1 (Phase A) + 31-3 + 31-4 — covers snapshot / SPC /
@@ -367,7 +367,7 @@ in walkInstance + snapshot on both backends. **Live-verified Mono x64** (Core
 Keeper `<WorldPosition>k__BackingField` .x/.y/.z in diff/SPC/pivot).
 **Shipped 2026-06-02 (build #965)**: 31-5 — the reverse-lookup / address-finder
 now names the struct component (`_position.y`) on an interior value-struct hit
-(DLL-only, both backends). **Pending live-smoke** (value-scan a Vec3 component →
+(DLL-only, both backends). **Pending live-smoke** (LIVE-20; value-scan a Vec3 component →
 reverse-lookup shows `Class.field.component`).
 **New 31-6**: the live-smoke exposed two pre-existing bugs in the live
 Inspector's ValueStruct expansion — (a) +0x10 header double-count (shows the

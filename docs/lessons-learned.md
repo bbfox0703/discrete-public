@@ -785,7 +785,8 @@ button** (`RunInBackgroundUnavailable` gates the command's `CanExecute`)
 so the user stops re-clicking a doomed action. Reset on each Connect /
 Disconnect. The genuine fix for keeping the loop running on such a target
 is writing the **native** runInBackground flag directly (not the stripped
-managed accessor) — not yet implemented.
+managed accessor). Keep-foreground ([teleport.md](teleport.md)) covers the need
+with a window hook instead.
 
 **Note on what runInBackground would even buy**: R-Type's own pause path
 is `LibPbx.PRenderDevice2D.OnApplicationPause(bool)` +

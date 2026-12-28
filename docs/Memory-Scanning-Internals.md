@@ -572,6 +572,8 @@ ConcurrentBag<ulong> results;                                   // 115 — lock-
 
 ### 16.3 加速 roadmap（建議順序）
 
+> 本章各節的「待辦」「pending」是當時的紀錄；還開著的是 [plan.md](plan.md#open-backlog--todo) 的 WORK-2、WORK-5～7、IDEA-2、IDEA-3。
+
 > **狀態（2026-05-30）**：P1 兩項皆 **已實作**（build #751，§16.5）。**P2 interval-tree
 > 候選反查 — IL2CPP（build #814）+ Mono port（build #823）皆已實作（§16.5b）**；
 > **P2 SIMD 內層 — 已實作（build #839，§16.5c）**；Mono `FindAllInstances` 平行化、P3 仍 pending。
