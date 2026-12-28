@@ -364,9 +364,11 @@ public sealed partial class AddressLookupViewModel : ObservableObject
             else
             {
                 SendStatus = sent.DescribeCreated(payload.ParentDescription, autoActivate: false);
-                if (ReferenceEquals(sent, tree) && !string.IsNullOrWhiteSpace(_aobMaker.PushFolder))
+                if (ReferenceEquals(sent, tree) && sent.Folder is null && !string.IsNullOrWhiteSpace(_aobMaker.PushFolder))
                     SendStatus += $" It is at the root of CE's address list, not in '{_aobMaker.PushFolder}': "
-                                + "AOBMaker cannot put a record tree into a folder.";
+                                + (sent.FolderUnsupported
+                                    ? $"AOBMaker's CE plugin puts a record tree into a folder from {AobMakerResult.DropDownVersion} on."
+                                    : "AOBMaker could not find that folder, or could not say whether it is there.");
                 _logger.Write(Constants.LogCategoryView,
                     $"AddressLookupViewModel: sent '{payload.ParentDescription}' to CE ({payload.ChildRecords.Count} child record(s))");
             }

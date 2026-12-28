@@ -41,8 +41,8 @@ The repo ships one pre-commit hook at [`.githooks/pre-commit`](.githooks/pre-com
 It runs the identity guard over the staged content and rejects any staged `*.lua` whose working-tree state contains
 CRLF. The check exists because the UnityDumpUI.Core build embeds the
 working-tree lua bytes as `<EmbeddedResource>`s, and the Phase 22a
-AOBMaker CE-side `InjectTableFile` verification trips on CRLF (one
-byte per CRLF pair lost in CE's `StringStream` normalisation). The
+AOBMaker CE-side `InjectTableFile` verification trips on CRLF with plugins
+older than v20261224 (Lua reads a CRLF inside a long bracket as LF). The
 hook fires only on commits that stage a `*.lua`; everything else is
 unaffected.
 

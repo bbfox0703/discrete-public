@@ -98,12 +98,27 @@ public sealed record CeTableImportResult
     }
 }
 
+/// <summary>Whether an import keeps drop-down lists: the lock of a string record, and the
+/// names of an enum's values.</summary>
+public enum CeListSupport
+{
+    /// <summary>AOBMaker was not asked, or could not say.</summary>
+    Unknown,
+    AppTooOld,
+    PluginTooOld,
+    /// <summary>The app and the plugin both build them, and colors and code pages too.</summary>
+    Full,
+    /// <summary>As <see cref="Full"/>, for a table that is over the message limit with its
+    /// enum lists.</summary>
+    LocksOnly,
+}
+
 /// <summary>The table as it is sent, and what is known about it beforehand.</summary>
 public sealed class CeTableImportPlan
 {
     /// <summary>CE writes a typed text whole, whatever the record's length, and a
-    /// managed string has no spare room behind it. The lock against that does not
-    /// survive the import, so the row itself says it.</summary>
+    /// managed string has no spare room behind it. Where the lock against that does not
+    /// survive, the row itself says it.</summary>
     internal const string StringWriteWarning =
         "  [view only: CE writes a longer text past the end of the string]";
 
@@ -123,23 +138,35 @@ public sealed class CeTableImportPlan
         "BitStart", "BitLength", "ByteLength", "CustomType",
     };
 
+    private static readonly HashSet<string> s_carriedWithLists = new(StringComparer.Ordinal)
+    {
+        "DropDownList", "DropDownListLink", "Color", "CodePage",
+    };
+
     public required string Xml { get; init; }
     public required int Records { get; init; }
 
-    /// <summary>What an AOBMaker of <see cref="AobMakerResult.ImportDroppedVersion"/> does
-    /// not carry, counted here for the builds that do not say.</summary>
+    public required CeListSupport Lists { get; init; }
+
+    /// <summary>What this AOBMaker does not carry, counted here for the builds that do not say.</summary>
     public required IReadOnlyList<CeTableDropped> NotCarried { get; init; }
 
     /// <summary>String records whose lock against typing a value does not survive.</summary>
     public required int UnlockedStrings { get; init; }
 
+    /// <summary>String records sent with their lock.</summary>
+    public required int LockedStrings { get; init; }
+
     /// <summary>Enum records whose drop-down list is not sent.</summary>
     public required int EnumLists { get; init; }
 
-    /// <summary>The table without its enum drop-downs: the import carries none, so the rows
-    /// that hold the shared lists would be empty rows, and an older plugin may refuse a
-    /// table for them. Returns how many records had one.</summary>
-    private static int RemoveEnumLists(XDocument doc)
+    /// <summary>Enum records sent with their drop-down list.</summary>
+    public required int EnumListsSent { get; init; }
+
+    /// <summary>How many records have an enum drop-down. With <paramref name="remove"/> the
+    /// table loses them: the rows that hold the shared lists would be empty rows in an import
+    /// without lists, and an older plugin may refuse a table for them.</summary>
+    private static int EnumListRecords(XDocument doc, bool remove)
     {
         var links = doc.Descendants("DropDownListLink").ToList();
         var lists = doc.Descendants("DropDownList")
@@ -148,6 +175,7 @@ public sealed class CeTableImportPlan
         var owners = lists.Select(l => l.Parent!).Where(e => e.Element("Address") is null
             && e.Element("GroupHeader")?.Value == "1" && e.Element("CheatEntries") is null).ToList();
         int records = links.Count + lists.Count - owners.Count;
+        if (!remove) return records;
         foreach (XElement l in links.Concat(lists))
         {
             if (l.PreviousNode is XText gap && string.IsNullOrWhiteSpace(gap.Value)) gap.Remove();
@@ -164,17 +192,22 @@ public sealed class CeTableImportPlan
         return records;
     }
 
-    /// <summary>Characters the enum drop-downs of a table may take, which are not sent; a table
+    /// <summary>Whether the table holds anything that <see cref="CeListSupport"/> decides.</summary>
+    public static bool HasListsOrColors(string xml)
+        => xml.Contains("<DropDownList", StringComparison.Ordinal) || xml.Contains("<Color>", StringComparison.Ordinal);
+
+    /// <summary>Characters the enum drop-downs of a table may take, which can be left out; a table
     /// larger than that plus <see cref="MaxBytes"/> is too large whatever they are.</summary>
     public static int MaxEnumListChars(string xml)
         => xml.Contains("<DropDownList", StringComparison.Ordinal) ? MaxBytes : 0;
 
     /// <exception cref="XmlException">Not a table.</exception>
-    public static CeTableImportPlan Build(string xml)
+    public static CeTableImportPlan Build(string xml, CeListSupport lists)
     {
+        bool locks = lists is CeListSupport.Full or CeListSupport.LocksOnly, enums = lists == CeListSupport.Full;
         XDocument doc = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
-        int enumLists = RemoveEnumLists(doc);
-        int records = 0, unlocked = 0;
+        int enumLists = EnumListRecords(doc, remove: !enums);
+        int records = 0, lockable = 0;
         var lost = new Dictionary<string, (int Records, string First)>(StringComparer.Ordinal);
         var order = new List<string>();
 
@@ -187,7 +220,7 @@ public sealed class CeTableImportPlan
             {
                 string name = child.Name.LocalName;
                 string value = child.Value.Trim();
-                if (s_carried.Contains(name)
+                if (s_carried.Contains(name) || (locks && s_carriedWithLists.Contains(name))
                     || (s_ceDefaults.TryGetValue(name, out string? standard) && value == standard)
                     || (!child.HasElements && !child.HasAttributes && value.Length == 0))
                     continue;
@@ -205,8 +238,8 @@ public sealed class CeTableImportPlan
             if (entry.Element("VariableType")?.Value == "String"
                 && entry.Element("DropDownList")?.Attribute("ReadOnly")?.Value == "1")
             {
-                ++unlocked;
-                if (description is not null && !description.Value.Contains("[view only", StringComparison.Ordinal))
+                ++lockable;
+                if (!locks && description is not null && !description.Value.Contains("[view only", StringComparison.Ordinal))
                     description.Value = description.Value.EndsWith('"')
                         ? description.Value[..^1] + StringWriteWarning + "\""
                         : description.Value + StringWriteWarning;
@@ -215,11 +248,15 @@ public sealed class CeTableImportPlan
 
         return new CeTableImportPlan
         {
-            Xml             = unlocked == 0 && enumLists == 0 ? xml : doc.ToString(SaveOptions.DisableFormatting),
-            EnumLists       = enumLists,
+            Xml             = (locks || lockable == 0) && (enums || enumLists == 0)
+                ? xml : doc.ToString(SaveOptions.DisableFormatting),
+            Lists           = lists,
+            EnumLists       = enums ? 0 : enumLists,
+            EnumListsSent   = enums ? enumLists : 0,
             Records         = records,
             NotCarried      = order.Select(n => new CeTableDropped(n, lost[n].Records, lost[n].First)).ToList(),
-            UnlockedStrings = unlocked,
+            UnlockedStrings = locks ? 0 : lockable,
+            LockedStrings   = locks ? lockable : 0,
         };
     }
 
@@ -234,21 +271,40 @@ public sealed class CeTableImportPlan
 
         if (result.Dropped is { Count: > 0 } dropped)
             sb.Append(" AOBMaker left out: ").Append(List(dropped)).Append('.');
-        else if (NotCarried.Count > 0)
+        else if (NotCarried.Count > 0 && Lists is not (CeListSupport.Full or CeListSupport.LocksOnly))
             sb.Append(" AOBMaker did not say what it left out (before ").Append(AobMakerResult.ImportDroppedVersion)
               .Append(" it never does). The table has: ").Append(List(NotCarried))
               .Append("; check those records in CE.");
-        if (UnlockedStrings > 0)
-            sb.Append(' ').Append(UnlockedStrings.ToString("N0"))
-              .Append(" string record(s) are not locked in CE: a longer text typed there overwrites what follows the "
-                      + "string in the game. Their descriptions say so; a pasted copy keeps the lock.");
-        if (EnumLists > 0)
-            sb.Append(' ').Append(EnumLists.ToString("N0"))
-              .Append(" enum record(s) show plain numbers: an import carries no drop-down lists. A pasted copy has them.");
+
+        // What the reply says goes before what was expected.
+        bool lostLists = result.Dropped?.Any(d => d.Element is "DropDownList" or "DropDownListLink") == true;
+        int unlocked = UnlockedStrings + (lostLists ? LockedStrings : 0);
+        int numbers  = EnumLists + (lostLists ? EnumListsSent : 0);
+        if (unlocked > 0)
+            sb.Append(' ').Append(unlocked.ToString("N0"))
+              .Append(Lists == CeListSupport.Unknown && !lostLists ? " string record(s) may not be" : " string record(s) are not")
+              .Append(" locked in CE: a longer text typed there overwrites what follows the "
+                      + "string in the game. ")
+              .Append(UnlockedStrings > 0 ? "Their descriptions say so; a" : "A").Append(" pasted copy keeps the lock.");
+        if (numbers > 0)
+            sb.Append(' ').Append(numbers.ToString("N0"))
+              .Append(" enum record(s) show plain numbers; a pasted copy has the names.");
+        bool lostColors = (result.Dropped ?? NotCarried).Any(d => d.Element is "Color" or "CodePage");
+        if (unlocked > 0 || numbers > 0 || lostColors) sb.Append(WhyLeftOut(lostLists));
         if (result.Message?.Contains("warning(s)", StringComparison.Ordinal) == true)
             sb.Append(" AOBMaker noted warnings; its log has them.");
         return sb.ToString();
     }
+
+    private string WhyLeftOut(bool lostLists) => Lists switch
+    {
+        CeListSupport.AppTooOld    => $" This AOBMaker app is older than {AobMakerResult.DropDownVersion} and carries no drop-down lists, colors or code pages.",
+        CeListSupport.PluginTooOld => $" AOBMaker's CE plugin is older than {AobMakerResult.DropDownVersion} and builds no drop-down lists, colors or code pages.",
+        CeListSupport.LocksOnly when !lostLists && EnumLists > 0 => " With its enum lists the table is over AOBMaker's size limit.",
+        CeListSupport.Unknown      => $" Drop-down lists, colors and code pages need {AobMakerResult.DropDownVersion} or later, the AOBMaker app and its CE "
+                                      + "plugin, and DiscreteUI could not tell which ones run.",
+        _                          => string.Empty,
+    };
 
     private static string List(IEnumerable<CeTableDropped> items) =>
         string.Join(", ", items.Select(i =>

@@ -2700,14 +2700,16 @@ specific lua file is
 while every other file in the same batch succeeds. The byte gap is
 suspiciously close to the file's line count.
 
-**Root cause**: CE's `createStringStream(content)` +
-`Stream.copyFrom(ss, 0)` path in the plugin's
-`HandleInjectTableFile` (see `D:\Github\AOBMaker\plugins\CEPlugin\src\pipe_server.cpp`
-line ~1354) **silently normalises CRLF → LF** when writing into the
-TableFile's underlying store. The plugin computes `expectedSize` from
-the pre-normalisation byte count and verifies post-write
-`Stream.Size` against it; any CRLF in the input mismatches by exactly
-one byte per pair.
+**Root cause**: the plugin put the content into its Lua chunk as a long
+bracket (`[==[ … ]==]`), and **Lua reads CRLF and CR inside a long bracket
+as LF** and drops a leading line break. CE's streams change nothing. The
+plugin compared `Stream.Size` with the byte count it had received, so each
+CRLF pair was one byte short.
+
+**Fixed upstream** in AOBMaker v20261224 (the content is a quoted literal, so
+it arrives byte for byte). The rule below stays for older plugins. The same
+trap waits in any Lua we generate: text that has to survive goes through
+`LuaText.Quoted`, never into a long bracket.
 
 In Phase 22 live smoke (2026-05-12) this surfaced on
 `scripts/unity_scene.lua` — 860 CRLF pairs in the working copy of
@@ -2743,11 +2745,6 @@ $lf = ([System.Text.Encoding]::UTF8.GetString($bytes)) -replace "`r`n", "`n"
 `git ls-files --eol scripts/*.lua` is the diagnostic of choice — it
 shows `i/<eol>` (index) and `w/<eol>` (working tree) per file. Both
 must be `lf` for `*.lua` patterns.
-
-A future `Phase 22.x` could push the fix upstream to the AOBMaker
-plugin (compute `expectedSize` *after* the same normalisation lua
-applies on the way in), but the source-side fix is sufficient and
-doesn't depend on the plugin shipping a patch.
 
 ### Generated Lua AA scripts: never write `''` for an apostrophe inside a single-quoted string
 

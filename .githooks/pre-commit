@@ -7,10 +7,9 @@
 # Why check (1) exists: .gitattributes (`*.lua text eol=lf`) keeps the *index*
 # LF-only, but the UnityDumpUI.Core build embeds bytes from the working-
 # tree files (not from the index) as <EmbeddedResource>s. The Phase 22a
-# AOBMaker CE-side InjectTableFile pipeline verifies the post-write
-# StringStream.Size against the pre-normalisation working-tree byte
-# count; CRLF anywhere in those bytes drops one byte per CRLF pair in
-# CE's normalisation and aborts the bridge inject. So a Windows editor
+# InjectTableFile of an AOBMaker CE plugin older than v20261224 verifies
+# Stream.Size against the byte count it was sent, but Lua reads each CRLF
+# of the content as LF, one byte less, which aborts the bridge inject. So a Windows editor
 # that silently rewrites a lua file with CRLF on save can ship a
 # broken bridge even though git's index looks fine.
 #

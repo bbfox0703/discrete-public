@@ -2129,6 +2129,6 @@ public static partial class CeXmlExporter
     /// <para>CE still writes the record from a multi-record edit begun on another record, a parent
     /// that passes its value to its children, a hotkey, a freeze, or Lua's <c>memrec.Value</c>.</para>
     /// </summary>
-    private const string StringRecordReadOnlyList =
+    internal const string StringRecordReadOnlyList =
         "*:read-only -- CE would write a typed string whole, past the buffer the game allocated";
 }

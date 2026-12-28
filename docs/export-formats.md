@@ -194,9 +194,11 @@ members come from `getEnumValues`, asked once per enum and export.
   does not (an older DLL, a `List<T>`), the type name is looked up in its likely
   spellings; a name shared by two assemblies is then the one the exported class's own
   assembly finds first.
-- **Send to CE** leaves the lists out: an import carries none, and the rows that hold
-  them would be empty. The status line says how many records show plain numbers. The
-  clipboard copy of a table that could not be sent keeps them.
+- **Send to CE** carries the lists when the AOBMaker app and its CE plugin are both
+  v20261227 or later. With an older one they are left out, because the rows that hold them
+  would be empty; so are they when the table is over AOBMaker's size limit with them. The
+  status line says how many records show plain numbers. The clipboard copy of a table that
+  could not be sent keeps them.
 - **Bounds**: 512 members per list, 256 enums and 1 Mi characters of lists per export.
   A shortened or missing list is in the [report](#what-was-left-out), and a shortened
   shared list says so in its description. An enum whose members cannot be read (stripped

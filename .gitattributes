@@ -1,10 +1,10 @@
 # Discrete repo — line-ending normalisation rules.
 #
 # Why: Phase 22 live smoke (2026-05-12) caught a real failure on
-# unity_scene.lua. AOBMaker plugin's CE-side InjectTableFile path
-# normalises CRLF→LF inside CE's StringStream / TableFile, but
-# verifies the post-write Stream.Size against the pre-normalisation
-# byte count. A CRLF-having file mismatches by exactly one byte per
+# unity_scene.lua. An AOBMaker CE plugin older than v20261224 carries
+# the content of InjectTableFile in a Lua long bracket, where Lua reads
+# CRLF as LF, and verifies Stream.Size against the byte count it was
+# sent. A CRLF-having file mismatches by exactly one byte per
 # line ending, fails verification, and the whole bridge-inject
 # pipeline aborts.
 #

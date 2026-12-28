@@ -88,16 +88,32 @@ public sealed class GenerateAobResult
     public bool FailureIsAboutTheApp =>
         Failure is not (GenerateAobFailure.None or GenerateAobFailure.NotCode or GenerateAobFailure.Failed);
 
+    private const string WarningMarker = "Warning:";
+
+    /// <summary>The app's doubt about its own pattern, which it adds to the message of a
+    /// success: the code at the address changed or looks patched. Null when there is none.</summary>
+    public string? Warning
+    {
+        get
+        {
+            int at = Success && Message is not null ? Message.IndexOf(WarningMarker, StringComparison.Ordinal) : -1;
+            string text = at < 0 ? string.Empty : Message![(at + WarningMarker.Length)..].Trim();
+            return text.Length == 0 ? null : text;
+        }
+    }
+
     /// <summary>True when the reply itself says the pattern occurs once, in
-    /// <paramref name="methodModule"/>.</summary>
+    /// <paramref name="methodModule"/>, and has no doubt about it.</summary>
     public bool IsUniqueIn(string methodModule) =>
-        Success && !string.IsNullOrEmpty(Aob) && MatchCount == 1 && SameModule(Module, methodModule);
+        Success && !string.IsNullOrEmpty(Aob) && MatchCount == 1 && SameModule(Module, methodModule) && Warning is null;
 
     /// <summary>What a successful reply lacks for <see cref="IsUniqueIn"/>.</summary>
     public string DescribeNotUnique(string methodModule) =>
         string.IsNullOrEmpty(Module) ? "the AOBMaker app's reply does not name the module it scanned."
         : !SameModule(Module, methodModule) ? $"the AOBMaker app's pattern is for {Module}, and the method is in {methodModule}."
         : MatchCount == 0 ? $"the AOBMaker app's reply does not say how often its pattern occurs in {Module}."
+        : MatchCount == 1 && Warning is { } doubt
+            ? $"the AOBMaker app warns about its own pattern, which is not used: {doubt.TrimEnd('.')}."
         : $"the AOBMaker app's pattern occurs {MatchCount} times in {Module}.";
 
     private static bool SameModule(string? a, string b) =>
@@ -149,6 +165,10 @@ public interface IAobMakerAppClient
                                              string? processName = null,
                                              CancellationToken ct = default);
 
+    /// <summary>The app's build number, read from its program file; null when it is not
+    /// running or cannot be told. Sends no request.</summary>
+    Task<int?> GetBuildNumberAsync(CancellationToken ct = default);
+
     /// <summary>
     /// Have the app build a <c>&lt;CheatTable&gt;</c> in CE, at the root of the address
     /// list, unticked. Takes up to minutes; a cancelled or timed-out import may go on
@@ -158,7 +178,7 @@ public interface IAobMakerAppClient
                                                        CancellationToken ct = default);
 }
 
-/// <summary>What the app's replies say about its age. There is no version to read.</summary>
+/// <summary>What the app's replies say about its age. No reply carries a version.</summary>
 public enum AobMakerAppBuild
 {
     Unknown,
@@ -193,6 +213,7 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
     private readonly int          _generateTimeoutMs;
     private readonly int          _importTimeoutMs;
     private readonly int          _probeTimeoutMs;
+    private readonly Func<uint, Version?> _fileVersionOf;
     private int                   _build;
 
     /// <summary>What the replies said so far; forgotten when the pipe goes away.</summary>
@@ -204,7 +225,9 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
     public bool IsAvailable => _pipe.IsAvailable;
     public event EventHandler<bool>? AvailabilityChanged;
 
-    public AobMakerAppClient(FileLogger? logger = null) : this(logger, PipeName) { }
+    /// <param name="fileVersionOf">The file version of a process's program; null when unknown.</param>
+    public AobMakerAppClient(FileLogger? logger = null, Func<uint, Version?>? fileVersionOf = null)
+        : this(logger, PipeName, fileVersionOf: fileVersionOf) { }
 
     /// <summary>Test seam, as on <see cref="AobMakerBridge"/>.</summary>
     internal AobMakerAppClient(FileLogger? logger, string pipeNameOverride,
@@ -212,8 +235,10 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
                                int connectTimeoutMs = AobMakerPipe.DefaultConnectTimeoutMs,
                                Func<string, bool>? pipeExists = null,
                                int importTimeoutMs = ImportTimeoutMs,
-                               int probeTimeoutMs = ProbeTimeoutMs)
+                               int probeTimeoutMs = ProbeTimeoutMs,
+                               Func<uint, Version?>? fileVersionOf = null)
     {
+        _fileVersionOf     = fileVersionOf ?? (_ => null);
         _logger            = logger;
         _generateTimeoutMs = generateTimeoutMs;
         _importTimeoutMs   = importTimeoutMs;
@@ -270,6 +295,21 @@ public sealed class AobMakerAppClient : IAobMakerAppClient, IDisposable
                 ? $"ok (matchCount={result.MatchCount}, injectionOffset={result.InjectionOffset})"
                 : $"{result.Failure} ({result.Message ?? "no message"})"));
         return result;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>AOBMaker stamps its files year.month.day.build.</remarks>
+    public async Task<int?> GetBuildNumberAsync(CancellationToken ct = default)
+    {
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        if (lease is null) return null;
+        // The connect alone waits its whole deadline for a pipe that is not there.
+        if (!_pipe.IsAvailable && !await Task.Run(() => _pipe.Exists, CancellationToken.None).ConfigureAwait(false))
+            return null;
+        Version? version = await lease.ServerProcessIdAsync(ct).ConfigureAwait(false) is { } pid
+            ? await Task.Run(() => _fileVersionOf(pid), CancellationToken.None).ConfigureAwait(false) : null;
+        Log($"AobMakerApp file version: {version?.ToString() ?? "unknown"}");
+        return version is { Major: >= 2026, Revision: > 0 } ? version.Revision : null;
     }
 
     /// <inheritdoc/>

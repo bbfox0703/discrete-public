@@ -131,7 +131,9 @@ public static partial class CeXmlExporter
         var rs = new RenderState(options, live, assemblyName, report, progress, capacity: 8192);
         StringBuilder sb = rs.Sb;
         live = TemplateExportHelpers.Memoize(live);
-        var visited = new HashSet<string>();
+        // The root is on the page already: a pointer back to it is a cycle like any other.
+        // The key is the DLL's own spelling of a pointer.
+        var visited = new HashSet<string> { $"0x{baseAbs:X16}" };
 
         sb.Append("<CheatTable>\n");
         sb.Append("  <CheatEntries>\n");

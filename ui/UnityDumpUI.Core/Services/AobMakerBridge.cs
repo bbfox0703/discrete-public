@@ -13,6 +13,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -101,7 +102,7 @@ public sealed class AaScriptChildRecord
 /// One record of <see cref="IAobMakerBridge.CreateRecordTreeAsync"/>: either an
 /// Auto Assembler script (<see cref="Script"/> set) or a value record.
 /// </summary>
-public sealed class CeRecordNode
+public sealed record CeRecordNode
 {
     public required string Description { get; init; }
 
@@ -134,6 +135,19 @@ public sealed class CeRecordNode
 
     /// <summary>Hide the children, and deactivate them with the record.</summary>
     public bool Collapsed { get; init; }
+
+    /// <summary>A plain folder: no address, no value.</summary>
+    public bool Group { get; init; }
+
+    /// <summary>Drop-down list, one <c>value:text</c> per line.</summary>
+    public string? DropDown { get; init; }
+
+    /// <summary>CE takes only a listed value from the user.</summary>
+    public bool DropDownReadOnly { get; init; }
+
+    /// <summary>Goes behind the description where the plugin cannot build
+    /// <see cref="DropDown"/>: what the user has to know without it.</summary>
+    public string? NoteWithoutDropDown { get; init; }
 }
 
 /// <summary>The process Cheat Engine has open; <see cref="ProcessId"/> 0 = none.</summary>
@@ -141,7 +155,9 @@ public sealed class CeRecordNode
 /// API, so a name outside the code page arrives garbled.</param>
 public readonly record struct CeAttachedProcess(uint ProcessId, string ProcessName);
 
-/// <summary>What the plugin's replies say about its age. There is no version command.</summary>
+/// <summary>What the plugin's replies say about its age. A plugin before
+/// <see cref="AobMakerResult.DropDownVersion"/> has no command that names its build;
+/// what a newer one can do is asked by feature name.</summary>
 public enum AobMakerPluginBuild
 {
     Unknown,
@@ -183,14 +199,19 @@ public interface IAobMakerBridge
     /// the root of the address list. The plugin reuses a group header of that name at
     /// the root, or makes one; a plugin before
     /// <see cref="AobMakerResult.GroupAtRootVersion"/> takes the first such record at
-    /// any depth, so the name has to be one nobody else uses. A record tree has no
-    /// folder: the plugin parents its records only to each other.
+    /// any depth, so the name has to be one nobody else uses. A record tree goes there
+    /// too with a plugin of <see cref="AobMakerResult.DropDownVersion"/> or later, and to
+    /// the root with an older one; <see cref="AobMakerResult.Folder"/> says which.
     /// </summary>
     string? PushFolder { get; set; }
 
     /// <summary>Which process CE has open. Null when the plugin cannot say: not
     /// there, busy, too slow, or it does not know the command.</summary>
     Task<CeAttachedProcess?> GetAttachedProcessAsync(CancellationToken ct = default);
+
+    /// <summary>The names of what the plugin can do. Empty for a plugin too old to be
+    /// asked; null when it did not answer.</summary>
+    Task<IReadOnlyList<string>?> GetFeaturesAsync(CancellationToken ct = default);
 
     /// <summary>
     /// Run <paramref name="work"/> while no request of this bridge uses the plugin's
@@ -276,8 +297,13 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
 {
     private const string PipeName = "AOBMakerCEBridge";
 
+    /// <summary>In <see cref="GetFeaturesAsync"/>: records can have a drop-down list.</summary>
+    public const string FeatureDropDown = "bulk.dropDown";
+
     internal const string FeatureScriptVerbatim = "bulk.scriptVerbatim";
     internal const string FeatureByteLength     = "bulk.byteLength";
+    internal const string FeatureParentId       = "bulk.parentId";
+    internal const string FeaturePlainGroup     = "bulk.plainGroupHeader";
 
     private const string TypeNavigateHexView           = "NavigateHexView";
     private const string TypeNavigateDisassembler      = "NavigateDisassembler";
@@ -289,6 +315,8 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
     private const string TypeCreateRecordTreeEnd       = "CreateRecordTreeEnd";
     private const string TypeInjectTableFile           = "InjectTableFile";
     private const string TypeGetAttachedProcess        = "GetAttachedProcess";
+    private const string TypeGetCapabilities           = "GetCapabilities";
+    private const string TypeFindRecords               = "FindRecords";
     private const string TypeError                     = "Error";
     private const string UnknownTypeMessage            = "Unknown type";
 
@@ -390,6 +418,24 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
             : null;
     }
 
+    public async Task<IReadOnlyList<string>?> GetFeaturesAsync(CancellationToken ct = default)
+    {
+        using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
+        if (lease is null) return null;
+        // The connect alone waits its whole deadline for a pipe that is not there.
+        if (!_pipe.IsAvailable && !await Task.Run(() => _pipe.Exists, CancellationToken.None).ConfigureAwait(false))
+            return null;
+        return await AskFeaturesAsync(lease, ct).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<string>?> AskFeaturesAsync(AobMakerPipe.Lease lease, CancellationToken ct)
+    {
+        var (reply, result) = await RoundTripAsync(lease, new AobMakerMessage { Type = TypeGetCapabilities },
+            _timeouts.Attach, changesTable: false, TypeGetCapabilities, ct).ConfigureAwait(false);
+        if (result.Outcome == AobMakerOutcome.NotSupported) return Array.Empty<string>();
+        return result.Ok ? reply!.Features ?? new List<string>() : null;
+    }
+
     public async Task<T> RunExclusiveAsync<T>(Func<Task<T>> work, CancellationToken ct = default)
     {
         using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
@@ -466,7 +512,8 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
     }
 
     /// <inheritdoc/>
-    /// <remarks>Three connections under one lease. The End request goes out once on
+    /// <remarks>All connections under one lease, the search for the folder included: two
+    /// pushes would otherwise both find none and make two. The End request goes out once on
     /// every path after a successful Begin, cancellation included: it is what frees the
     /// batch in CE. Nothing is retried, because the plugin does not roll records back.</remarks>
     public async Task<AobMakerResult> CreateRecordTreeAsync(string description, IReadOnlyList<CeRecordNode> nodes,
@@ -478,13 +525,34 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         using AobMakerPipe.Lease? lease = await _pipe.EnterAsync(ct).ConfigureAwait(false);
         if (lease is null) return new AobMakerResult(AobMakerOutcome.Cancelled);
 
-        var (begin, beginResult) = await RoundTripAsync(lease, new AobMakerMessage
+        string? folder = FolderOrNull();
+        int? parentId = null;
+        bool tooOld = false;
+        if (folder is not null)
         {
-            Type        = TypeCreateRecordTreeBegin,
-            Description = description,
-            TotalNodes  = nodes.Count,
-            Schema      = 1,
-        }, _timeouts.Short, changesTable: false, tag + " begin", ct).ConfigureAwait(false);
+            (parentId, bool make, tooOld) = await FindFolderAsync(lease, folder, ct).ConfigureAwait(false);
+            if (make) nodes = InNewFolder(folder, nodes);
+            else if (parentId is null) folder = null;
+        }
+
+        Task<(AobMakerMessage? Reply, AobMakerResult Result)> BeginAsync() => RoundTripAsync(lease, new AobMakerMessage
+        {
+            Type              = TypeCreateRecordTreeBegin,
+            Description       = description,
+            TotalNodes        = nodes.Count,
+            Schema            = 1,
+            ParentId          = parentId,
+            ParentDescription = parentId is null ? null : folder,
+        }, _timeouts.Short, changesTable: false, tag + " begin", ct);
+
+        var (begin, beginResult) = await BeginAsync().ConfigureAwait(false);
+        if (parentId is not null && beginResult.Outcome == AobMakerOutcome.Refused)
+        {
+            // The folder is gone or was renamed; a refused Begin created nothing.
+            parentId = null;
+            folder   = null;
+            (begin, beginResult) = await BeginAsync().ConfigureAwait(false);
+        }
         if (beginResult.Outcome == AobMakerOutcome.NotSupported) NoteBuild(AobMakerPluginBuild.BeforeV20260813);
         if (!beginResult.Ok) return beginResult;
         if (string.IsNullOrEmpty(begin!.BatchId))
@@ -493,12 +561,16 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         bool verbatim    = begin.Features?.Contains(FeatureScriptVerbatim) == true;
         NoteBuild(verbatim ? AobMakerPluginBuild.V20260930OrLater : AobMakerPluginBuild.BeforeV20260930);
         bool byteLengths = begin.Features?.Contains(FeatureByteLength) == true;
+        bool dropDowns   = begin.Features?.Contains(FeatureDropDown) == true;
+        // A plugin that does not list the feature ignored the parent.
+        if (parentId is not null && begin.Features?.Contains(FeatureParentId) != true)
+            (folder, tooOld) = (null, true);
         var (chunk, chunkResult) = await RoundTripAsync(lease, new AobMakerMessage
         {
             Type    = TypeCreateRecordTreeChunk,
             BatchId = begin.BatchId,
             Seq     = 0,
-            Nodes   = MapNodes(nodes, verbatim, byteLengths),
+            Nodes   = MapNodes(nodes, verbatim, byteLengths, dropDowns),
         }, _timeouts.Create, changesTable: true, tag + " chunk", ct).ConfigureAwait(false);
 
         var (end, endResult) = await RoundTripAsync(lease, new AobMakerMessage
@@ -517,7 +589,7 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         switch (chunkResult.Outcome)
         {
             case AobMakerOutcome.Ok when created >= nodes.Count:
-                return chunkResult;
+                return chunkResult with { Folder = folder, FolderUnsupported = tooOld };
             case AobMakerOutcome.Ok:
             case AobMakerOutcome.Refused:
                 string why = !chunkResult.Ok ? chunkResult.Message ?? "no reason given"
@@ -535,6 +607,31 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
     }
 
     // ---------- Internals -----------------------------------------------
+
+    /// <summary>Where a record tree finds its folder: the ID of the group header at the root,
+    /// or that one has to be made. Neither = the plugin cannot place a tree (too old), or
+    /// cannot say whether the folder is there.</summary>
+    private async Task<(int? Id, bool Make, bool TooOld)> FindFolderAsync(AobMakerPipe.Lease lease, string folder, CancellationToken ct)
+    {
+        IReadOnlyList<string>? features = await AskFeaturesAsync(lease, ct).ConfigureAwait(false);
+        if (features is null) return default;
+        if (!features.Contains(FeatureParentId) || !features.Contains(FeaturePlainGroup)) return (null, false, true);
+        var (reply, result) = await RoundTripAsync(lease, new AobMakerMessage
+        {
+            Type        = TypeFindRecords,
+            Description = string.Empty,
+            Group       = folder,
+            Limit       = 1,
+        }, _timeouts.Short, changesTable: false, $"{TypeFindRecords} → folder '{folder}'", ct).ConfigureAwait(false);
+        return !result.Ok ? default : (reply!.GroupId, reply.GroupFound == false, false);
+    }
+
+    private static List<CeRecordNode> InNewFolder(string folder, IReadOnlyList<CeRecordNode> nodes)
+    {
+        var list = new List<CeRecordNode>(nodes.Count + 1) { new() { Description = folder, Group = true } };
+        foreach (CeRecordNode n in nodes) list.Add(n with { Parent = n.Parent is { } p ? p + 1 : 0 });
+        return list;
+    }
 
     private Task<AobMakerResult> NavigateAsync(string type, string hexAddress, CancellationToken ct)
     {
@@ -652,6 +749,7 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         static string? Ct(string? s) => s is null ? null : Export.TemplateExportHelpers.CtStorableText(s);
         msg.Description = Ct(msg.Description);
         msg.Group       = Ct(msg.Group);
+        msg.ParentDescription = Ct(msg.ParentDescription);
         msg.Script      = Ct(msg.Script);
         msg.Address     = Ct(msg.Address);
         if (msg.Records is { } records)
@@ -663,13 +761,15 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
         if (msg.Nodes is { } nodes)
             foreach (CeRecordNodeWire n in nodes)
             {
-                n.Desc   = Ct(n.Desc)!;
-                n.Addr   = Ct(n.Addr)!;
-                n.Script = Ct(n.Script);
+                n.Desc     = Ct(n.Desc)!;
+                n.Addr     = Ct(n.Addr)!;
+                n.Script   = Ct(n.Script);
+                n.DropDown = Ct(n.DropDown);
             }
     }
 
-    private static List<CeRecordNodeWire> MapNodes(IReadOnlyList<CeRecordNode> nodes, bool scriptVerbatim, bool byteLengths)
+    private static List<CeRecordNodeWire> MapNodes(IReadOnlyList<CeRecordNode> nodes, bool scriptVerbatim,
+                                                   bool byteLengths, bool dropDowns)
     {
         var list = new List<CeRecordNodeWire>(nodes.Count);
         for (int i = 0; i < nodes.Count; ++i)
@@ -680,9 +780,12 @@ public sealed class AobMakerBridge : IAobMakerBridge, IDisposable
             {
                 Id        = i,
                 Parent    = n.Parent,
-                Desc      = n.Description,
+                Desc      = n.DropDown is not null && !dropDowns ? n.Description + n.NoteWithoutDropDown : n.Description,
                 Addr      = n.Address,
-                Type      = n.Script is not null ? null : scalar ? n.ScalarType : n.Type,
+                Group     = n.Group,
+                Type      = n.Script is not null ? null : n.Group ? "Byte" : scalar ? n.ScalarType : n.Type,
+                DropDown  = dropDowns ? n.DropDown : null,
+                DropDownReadOnly = dropDowns && n.DropDown is not null && n.DropDownReadOnly,
                 Hex       = n.ByteLength is not null,
                 ByteLength = scalar ? null : n.ByteLength,
                 Signed    = n.IsSigned,
@@ -823,6 +926,25 @@ internal sealed class AobMakerMessage
     [JsonPropertyName("totalCreated")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int?    TotalCreated { get; set; }
+    [JsonPropertyName("parentId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    ParentId { get; set; }
+    [JsonPropertyName("parentDescription")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ParentDescription { get; set; }
+
+    // FindRecords
+    [JsonPropertyName("limit")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    Limit { get; set; }
+    [JsonPropertyName("groupFound")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool?   GroupFound { get; set; }
+    [JsonPropertyName("groupId")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int?    GroupId { get; set; }
+
+    // CreateRecordTreeBegin and GetCapabilities replies
     [JsonPropertyName("features")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Features { get; set; }
@@ -904,6 +1026,15 @@ internal sealed class CeRecordNodeWire
     [JsonPropertyName("collapsed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Collapsed { get; set; }
+    [JsonPropertyName("group")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Group { get; set; }
+    [JsonPropertyName("dropDown")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DropDown { get; set; }
+    [JsonPropertyName("dropDownReadOnly")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DropDownReadOnly { get; set; }
     [JsonPropertyName("offsets")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<int>? Offsets { get; set; }

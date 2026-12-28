@@ -25,6 +25,36 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-28 (build 1642) — Send to CE keeps drop-down lists, locks and colors with AOBMaker v20261227 `[AOBMAKER-V20261227-2026-12-28]`
+
+- **What changes, Send to CE:** with the AOBMaker app and its CE plugin both at v20261227 or later, a table goes to CE with its enum
+  drop-downs, the locks of its string records, colors and code pages. DiscreteUI asks both first: the app by the file version of
+  the program that serves its pipe, the plugin by `GetCapabilities`. With an older one it works as before, and the status names the
+  part that is too old. A table that is over the 10 MiB limit only because of its enum lists is sent without them, with its locks.
+- **What changes, Address Lookup:** a string record sent to CE is locked. An entry with a string or a struct goes into the
+  push folder like the scripts do. Both need plugin v20261227; the status says when the entry is at the root, and why.
+- **What changes, unique AOB:** a pattern that the AOBMaker app itself warns about (the code changed or looks patched) is no
+  longer marked as verified unique; the prologue pattern is used, with the reason.
+- **What changes, CE XML:** a pointer back to the exported object is one row and no longer expands the object a second time. The
+  Find entry selects its hit after CE has handled the click, which used to put the selection back on the entry, and recomputes
+  the groups' addresses first, so a list the game has reallocated is searched at its new address. An older Find entry in the
+  same table keeps working.
+- **Why:** AOBMaker and UE5CEDumper moved on; the list is [sibling-sync-2026-12-28.md](sibling-sync-2026-12-28.md) (SYNC-42–49).
+- **Docs:** the root cause recorded for `Stream size mismatch` was wrong: Lua reads a CRLF inside a long bracket as LF; CE's streams
+  change nothing. `<Color>` is blue-first, not `RRGGBB`.
+- **Review:** four reviewers and four verifiers on the diff; five findings held (status wording, a doc heading, and an untick
+  check that could no longer fail), all fixed.
+- **Tests:** C# 2188 (was 2157), Rust 128 / 129, C++ 2705 / 2694, CE Lua 87 + 475, golden 1617 + 33, all passed in the last run, after
+  the publish. In the publish run one C# test still expected an old sentence; only the test changed after it. One C++ x64 check on a
+  runtime sample (`il2cpp_runtime_test.cpp`, `refused == 0`) failed in 5 of 10 runs on the same, unchanged C++ code: it is unstable, and open.
+- **Sizes:** `DiscreteUI.exe` 60,612,608 bytes (AOT), sha256 `b8cd9bfb753f9938…`; `Discrete-IL2CPP.dll` 2,206,208, `9bf3e34c9dee1bb4…`;
+  `Discrete-Mono.dll` 1,654,784, `c1352e219216cb02…` (x86 1,488,896, `836db83819045951…`); `metadata-cli.exe` 729,600,
+  `fbed90d11410cb0f…`. The C++ code is the one of build 1641.
+- **Not verified:** nothing was run in Cheat Engine. The AOBMaker app and plugin on the PC are build 190, too old for the new path,
+  so lists, locks and folders were tested against fake pipes and AOBMaker's source.
+
+-----
+
 ## 2026-12-26 (no build change) — Ara Fell (Unity 2019.2, 32-bit Mono) is in the test matrix `[ARA-FELL-SMOKE-2026-12-26]`
 
 - **What changes:** [test-matrix.md](test-matrix.md) has a row for Ara Fell, `2019.2.17f1`, Mono x86, run with the DLLs of build 1641.

@@ -1275,8 +1275,8 @@ enum):
 - `<Address>`: **uppercase hex, no `0x` prefix**. Module form:
   `"module.exe"+1C912F` (the `+` is unquoted, the module name is
   literal-quoted inside the XML value).
-- `<Color>`: **`RRGGBB` hex, no `0x`, no `#`** (6 chars), e.g.
-  `FF8080`.
+- `<Color>`: **`BBGGRR` hex, no `0x`, no `#`** (a Delphi `TColor`: blue first), e.g.
+  `FF8080` is a light blue.
 - `<Offsets>` order: CE serializes last-to-first when walking pointer
   chains. **Verify against a CE-saved exemplar** before shipping —
   there's an off-by-one risk here.

@@ -38,8 +38,8 @@ polling); a plugin that is busy with another client counts as connected.
 ### What each AOBMaker version gives
 
 The CE plugin DLL and the standalone app are separate files; update both.
-**Recommended: v20260930 or later for both** (v20261125 for the app, so that an
-import says what it leaves out).
+**Recommended: v20261227 or later for both.** v20260930 is enough for everything
+except the rows below that name a later one.
 
 | Needs | Minimum | With an older one |
 |---|---|---|
@@ -53,13 +53,20 @@ import says what it leaves out).
 | The folder looked for at the root only | CE plugin **v20260930** | The first record of that name that is not a script, at any depth, becomes the parent; a failed push can leave an empty folder |
 | **Send to CE** for CE XML | app **v20260930** and a CE plugin of the same build | An older app is not asked (it drops bits, options and symbolic offsets without a word): the table goes to the clipboard. An older plugin makes the app refuse the table, and it goes to the clipboard too |
 | The list of what an import left out (`dropped`) | app **v20261125** | DiscreteUI lists what it knows is not carried, and says that the app did not |
+| Drop-down lists (the lock of a string record, enum value names), colors and code pages in **Send to CE** | app **and** CE plugin **v20261227** (build 201, `bulk.dropDown`) | Enum lists are taken out, a string record says *view only* in its description, and the status names the part that is too old |
+| The lock of a string record in an Address Lookup | CE plugin **v20261227** (`bulk.dropDown`) | The description says *view only* |
+| An Address Lookup with a string or a struct in the folder for pushed scripts | CE plugin **v20261227** (`bulk.parentId`) | It lands at the root |
+| `GenerateAob` warning that the code at the address changed or looks patched | app **v20261223** | The pattern is used without that check |
 
 From **v20260910** the app answers `GenerateAob` only for a caller at its own
 integrity level or higher, under the same Windows user. The same check applies
 to `ImportCheatTableXml`.
 
-**How DiscreteUI tells the age.** Neither side has a version command. It goes by
-what replies carry:
+**How DiscreteUI tells the age.** The plugin has a command for it from v20261227 on
+(`GetCapabilities`: build number and feature names); it is asked before an import that
+has lists or colors and before a record tree goes into a folder. The app has none: its
+build number is the last part of the file version of the program that serves the pipe.
+For older parts it goes by what replies carry:
 
 | Seen | Means |
 |---|---|
@@ -104,10 +111,15 @@ At the root, always:
 
 - **Load Discrete Bridge**: the entries that use the bridge need it ticked
   first, and deleting the folder must not take the loader with it.
-- What AOBMaker builds as a record tree: an Address Lookup with a string or a
-  struct as bytes, and CE XML. The protocol has no folder for a tree (its records
-  can only be parents of each other), so a folder node would make a second folder
-  of the same name with every push. The status line says where it is.
+- CE XML: the app's import has no folder.
+- With a plugin older than v20261227, an Address Lookup with a string or a struct as
+  bytes, which goes as a record tree. The status line says where it is.
+
+A newer plugin puts such a tree into the folder: DiscreteUI looks the folder up
+(`FindRecords`), names it as the parent (`parentId` with `parentDescription`), and sends
+it as the first record of the tree when there is none. When the plugin cannot say whether
+the folder is there, or the folder is gone by then, the tree goes to the root, so that no
+second folder of the same name appears; the status line says that too.
 
 ### What a push reports
 
@@ -528,10 +540,10 @@ dealloc(DiscreteAt_PLY_WORK_000002201761E3D0)
 one shows nothing, so a table with a string goes through
 `CreateRecordTreeBegin` / `Chunk` / `End` (parent script + child, one chunk,
 `End` sent once on every path). A plugin that answers `Unknown type` gets no
-request after that; the same table goes to the clipboard as CE XML. The record
-tree has no read-only form, so the row's description warns that CE writes a
-longer typed text past the end of the string; the CE XML form carries a locked
-drop-down list instead, which leaves CE's value editor nothing to write.
+request after that; the same table goes to the clipboard as CE XML. The string
+record carries a locked drop-down list, which leaves CE's value editor nothing to
+write: CE writes a longer typed text past the end of the string. A plugin whose Begin
+reply does not list `bulk.dropDown` gets the warning in the row's description instead.
 
 ---
 
@@ -574,13 +586,14 @@ probed once at startup; click ↻ after starting `AOBMaker.exe` to re-check.
   Expect a **few seconds** per overload (Mode D scans the whole module). On
   success the AA carries the unique AOB and the front banner becomes the
   *"verified unique via AOBMaker app"* note. Success means that the reply itself
-  says `matchCount` 1 in the method's own module; a reply that names another
-  module, another count, or neither counts as a failure and says which.
+  says `matchCount` 1 in the method's own module, without a `Warning:` in its message;
+  a reply that names another module, another count, or neither, or that warns about its
+  own pattern, counts as a failure and says which.
 - When **disconnected**, it uses the DLL prologue pattern + the loud "NOT unique
   — verify/adjust" warning. Mono-JIT overloads always keep the bridge-resolve
   path (no module to AOB-scan).
 - When a request **fails** (refused caller, `Not code:`, game unreadable, no
-  unique pattern, busy, timed out), the prologue pattern is used as well, and
+  unique pattern, a pattern the app warns about, busy, timed out), the prologue pattern is used as well, and
   both the status line and one `// WARNING: no unique AOB for …` line per
   overload above `[ENABLE]` say why. A failure of the app itself is not asked
   for again for the remaining overloads.
@@ -605,10 +618,15 @@ through its plugin. The copy commands stay.
   the root of the address list, unticked. While an import runs (up to minutes),
   DiscreteUI's own requests to the plugin wait, because the plugin serves one
   client at a time.
-- **What is not carried**: drop-down lists (the lock of a string record among
-  them; enum drop-downs are taken out before sending), colors, hotkeys and code pages. The status line names each with its
-  record count. A string record that loses its lock gets *view only* in its
-  description: a longer text typed in CE overwrites what follows the string.
+- **Drop-down lists, colors and code pages** need v20261227 for the app and the plugin.
+  Both are asked before the table is sent. With both, the table goes as it is, and the
+  status warns only when the reply names a list as left out. Otherwise enum drop-downs are taken
+  out before sending, and a string record that loses its lock gets *view only* in its
+  description: a longer text typed in CE overwrites what follows the string. The status
+  says which part is too old, or that it could not tell.
+- **A table over the limit** only because of its enum lists is sent again without them,
+  with the locks of its string records. The status says so.
+- **Never carried**: hotkeys. The status line names what was left out with its record count.
 - **Nothing is rolled back.** A status that counts records already in CE, or says
   that some may be, has to be cleaned up in CE before another try.
 - **Clipboard.** Only when CE certainly got nothing (app not running, busy,
@@ -742,15 +760,14 @@ Lookup button is wired by `MainWindowViewModel` at construction. If
 the button is hidden in either place, file an issue with a log capture
 (see below) — it likely means the wiring drifted.
 
-### A bridge call shows `Stream size mismatch: wrote N, stream has 0`
+### A bridge call shows `Stream size mismatch: wrote N, stream has M`
 
-AOBMaker plugin–side bug from before the upstream fix that switched
-`InjectTableFile` from `Stream.write(string)` to
-`createStringStream + copyFrom`. Update the AOBMaker DLL — see
-[AOBMaker repo CHANGELOG](https://github.com/) for the relevant patch
-date. Discrete's wire payload is the same shape regardless of plugin
-version; you'll know you're hitting this if and only if the message
-text matches verbatim.
+The CE plugin is an old one; update it.
+
+- **M is 0**: a plugin older than v20260813, whose way of writing never reached the table
+  file. Every file fails.
+- **M is a little less than N**: the file has CRLF line ends or a leading line break, which
+  plugins before v20261224 lose. DiscreteUI's own files are LF only and do not cause this.
 
 ### A game restart unticks everything
 

@@ -52,8 +52,9 @@ public static class BootstrapAaScriptGenerator
     /// <summary>
     /// CE memory-record description for the bootstrap entry, passed
     /// to <c>AobMakerBridge.CreateAAScriptAsync</c>.
-    /// Stable string — duplicate-detection downstream (when AOBMaker
-    /// gains it) will key on this.
+    /// Stable string: AOBMaker's own duplicate check compares nothing but the
+    /// description, so it cannot tell an outdated script from a current one and is
+    /// not asked for here.
     /// </summary>
     public const string EntryDescription = "Load Discrete Bridge";
 
