@@ -25,6 +25,21 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-29 (no build change) — Farthest Frontier's IL2CPP build is a sample too, beside its Mono build `[TEST-SAMPLES-FF-2026-12-29]`
+
+- **What changes:** Farthest Frontier (Unity 2022.3.62f3, metadata v31) is a golden sample (231 metadata checks, four `r2` entries) and an
+  IL2CPP runtime sample (85 assemblies, with `baselib.dll`). The private repository grows by 22 MB.
+- **Why:** the game ships both backends from one Unity version, and its Mono runtime is a sample already. It is the only such pair.
+- **Proof:** the legacy parser rebuilt from `5748299` gives the same 444,416 `dump-parser` records except 21 string defaults. Of the
+  other checks that differ, 46 `type` checks differ in the `default_*` fields alone and four are the `symbols*` ones. `rip` and
+  `inst` match the kernels of that commit; `aob` and `chain` were changed on purpose later.
+- **R-Type Dimensions EX, completed:** all its 54 differing `type` checks were compared the same way: the `default_*` fields alone.
+- **Tests:** `build.ps1 -Target Test`: C# 2235, Rust 128 / 129, C++ 2994 / 2978, CE Lua 87 + 480, golden 2076 (9 games) + 41, none
+  failed or skipped.
+- **Not verified:** no test compares the two backends of the game with each other. Nothing ran in the game.
+
+-----
+
 ## 2026-12-29 (no build change) — Tests read the private samples only, never an installed game `[TEST-SAMPLES-2026-12-29]`
 
 - **What changes:** `metadata_golden.py`, `r2_golden.py`, the Rust real-file test and `build.cmd` take their games from the private

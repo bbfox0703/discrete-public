@@ -12,7 +12,7 @@
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 2235、Rust 128（x64）/ 129（x86）、C++ 2993 / 2978、CE Lua 87 + 480、golden 1845 + 37（遊戲檔只從 private repo 讀）|
+| **Tests** | C# 2235、Rust 128（x64）/ 129（x86）、C++ 2994 / 2978、CE Lua 87 + 480、golden 2076 + 41（遊戲檔只從 private repo 讀）|
 | **Mid-flight** | 無 |
 
 **Last updated**: 2026-12-29

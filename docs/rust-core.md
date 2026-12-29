@@ -219,6 +219,7 @@ the hardened harness.
 | FINAL FANTASY VI PR | v24 (v24.2–5 stride) | 11,438 | 11,537 |
 | SaGa Frontier Remastered | v24 (v24.2–5 stride) | 7,514 | 15,182 |
 | SaGa Frontier 2 Remastered | v29 | 10,001 | 11,392 |
+| Farthest Frontier (IL2CPP) | v31 | 15,877 | 20,812 |
 | Heroes of Might and Magic: Olden Era | v31 | 25,551 | 15,895 |
 | Utawarerumono: Past and Present Rediscovered | v31 | 22,160 | 19,327 |
 | Iron Nest: Heavy Turret Simulator | v39 | 19,504 | 21,692 |
