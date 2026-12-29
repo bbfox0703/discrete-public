@@ -8,9 +8,9 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1644**（2026-12-28，`build.cmd publish`，程式碼與 #1643 相同）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1645**（2026-12-29，`build.cmd publish`，NuGet 更新）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
-| **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.0（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.3 |
+| **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
 | **Tests** | C# 2188、Rust 128（x64）/ 129（x86）、C++ 2709 / 2698、CE Lua 87 + 475、golden 1617 + 33（樣本在 private repo）|
 | **Mid-flight** | 無 |

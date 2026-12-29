@@ -25,6 +25,25 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-29 (build 1645) — NuGet packages updated: Avalonia 12.2.2, SQLite 3.55.0 `[NUGET-2026-12-29]`
+
+- **What changes:** Avalonia 12.2.0 → 12.2.2, `SourceGear.sqlite3` 3.53.4 → 3.55.0, `Microsoft.Data.Sqlite.Core` 10.0.11 → 10.0.16.
+  Tests only: xunit.v3 4.0.3 → 4.0.4, `xunit.runner.visualstudio` 4.0.1 → 4.0.2, `Microsoft.NET.Test.Sdk` 18.12.0 → 18.13.0,
+  `Microsoft.Bcl.AsyncInterfaces` 10.0.11 → 10.0.16. No source changed.
+- **Not taken:** SkiaSharp 4 and HarfBuzzSharp 15, because Avalonia 12.2.2 still asks for 3.119.4 / 8.3.1.3; the 11.0 line of the
+  Microsoft packages, because the program targets net10.0. The SDK pin stays 10.0.404. No package has a known vulnerability.
+- **Tests:** C# 2188, Rust 128 / 129, C++ 2709 / 2698, CE Lua 87 + 475 and `r2_golden` passed. `metadata_golden`: 9 matched, 1 skipped
+  (the installed SaGa Frontier Remastered is a build without a golden entry; its golden sample passed). Locked restore passes for both lock files.
+- **How they ran:** `build.cmd publish` wrote `dist\` but ended with exit 1. `fixtures.local.txt` on this machine lists four games that
+  are no longer installed, and the Rust fixture test fails on a listed file that is missing. The Rust tests and `metadata_golden` were
+  run again with the ten files that exist, which include the golden samples of those four games.
+- **Sizes:** `DiscreteUI.exe` 60,709,888 bytes (AOT), sha256 `6ed10d8e944a7e4c…`; `Discrete-IL2CPP.dll` 2,206,720, `9633a509fed35efb…`;
+  `Discrete-Mono.dll` 1,654,784, `06048c3095822fac…` (x86 1,489,408, `f9d4a9ea31cebafd…`); `metadata-cli.exe` 729,600, `22cbd28d9c4207e9…`.
+- **Not verified:** the Rust tests under the shipping profile (release, static CRT) did not run for this build. The program was not
+  started, so rendering and opening an existing snapshot database with SQLite 3.55.0 were not looked at.
+
+-----
+
 ## 2026-12-29 (no build change) — Open work is one numbered list in plan.md, and the docs record when they were last gone through `[DOC-TIDY-2026-12-29]`
 
 - **What changes:** every open item has an id (`BUG-`, `TEST-`, `LIVE-`, `WORK-`, `IDEA-`) in [plan.md](plan.md#open-backlog--todo). Live
