@@ -12,7 +12,7 @@
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 2235、Rust 128（x64）/ 129（x86）、C++ 2967 / 2956、CE Lua 87 + 480、golden 1617 + 33（樣本在 private repo）|
+| **Tests** | C# 2235、Rust 128（x64）/ 129（x86）、C++ 2993 / 2978、CE Lua 87 + 480、golden 1845 + 37（遊戲檔只從 private repo 讀）|
 | **Mid-flight** | 無 |
 
 **Last updated**: 2026-12-29
@@ -47,8 +47,8 @@
 | TEST-2 | `MainWindowViewModel`：斷線時清空各分頁、Scene 分頁的接線、Export Symbols 送出的請求、C-R4 的兩個檢查 | `[UI-STATE-2026-12-24]`、`[ONE-ENGINE-DLL-2026-12-24]`、`[SYMBOL-METHODS-ONLY-2026-12-25]`、`[AUDIT-RESIDUAL-C-2026-11-29]` |
 | TEST-3 | 串流擷取途中 snapshot 資料庫被換掉；IL2CPP 的 `layout_open` | `[TARGET-AND-FIELDS-2026-12-24]` |
 | TEST-4 | enum 陣列的 Find 項目 | `[FIND-SKIP-FLAT-2026-12-13]` |
-| TEST-5 | 在真的 runtime 上擷取 Dictionary；x86 的 Mono runtime 樣本 | `[COUNT-RECORDS-2026-12-13]`、`[GCHANDLE-V2-2026-12-13]` |
-| TEST-6 | metadata 的 golden 缺 v24.0 / v24.1（R-Type Dimensions EX）、v27（Townscaper、廖添丁）、v35–37。裝到這些遊戲時錄 | [rust-core.md](rust-core.md) R1 gate；舊清單「Rust core」 |
+| TEST-5 | 在真的 runtime 上擷取 Dictionary | `[COUNT-RECORDS-2026-12-13]`、`[GCHANDLE-V2-2026-12-13]` |
+| TEST-6 | metadata 的 golden 缺 v24.1、v27（Townscaper、廖添丁）、v35–37。五個 Steam library 都沒有這些版本（2026-12-29 掃過）；裝到時用 `golden_samples.py add` 收進 private repo 再錄 | [rust-core.md](rust-core.md) R1 gate；舊清單「Rust core」 |
 | TEST-7 | v38 的 metadata 檔（列數 255 / 256、65535 / 65536）：沒有檔案 | `D-M3` |
 | TEST-8 | 被混淆或部分 strip 的遊戲（Beebyte、Eazfuscator）：確認警告橫幅與 `getMetadataStats` 的 `partial_strip` | [test-matrix.md](test-matrix.md#phase-coverage-gaps) |
 | TEST-9 | x86 的 proxy pre-CRT 測試：本機沒有 32-bit Python 直譯器 | [proxy-dlls.md](proxy-dlls.md)；`A-R11` |

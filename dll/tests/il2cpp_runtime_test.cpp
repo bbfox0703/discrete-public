@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -202,19 +203,20 @@ void CheckTypeInfoTokens(const std::string& assembly, std::int32_t metadataVersi
     const auto& r = IL2CPP::GetResolver();
     const auto types = IL2CPP::MetadataRegistration::TypesArray();
     CHILD_CHECK(types != nullptr);
-    CHILD_CHECK(r.image_get_class_count != nullptr && r.image_get_class != nullptr &&
-                r.class_from_il2cpp_type != nullptr);
-    if (types == nullptr || r.image_get_class_count == nullptr || r.image_get_class == nullptr ||
-        r.class_from_il2cpp_type == nullptr) return;
+    CHILD_CHECK(r.class_from_il2cpp_type != nullptr);
+    if (types == nullptr || r.class_from_il2cpp_type == nullptr) return;
+    // Unity 2018.1 exports no class list; the backend then reads one from global-metadata.dat.
+    const bool listed = r.image_get_class_count != nullptr && r.image_get_class != nullptr;
 
     int asked = 0, without = 0, wrong = 0, waiting = 0;
     for (const auto& name : {std::string("mscorlib"), assembly}) {
         const IL2CPP::Il2CppImage* image = IL2CPP::FindImageByName(name);
         CHILD_CHECK(image != nullptr);
         if (image == nullptr) return;
-        const std::size_t count = r.image_get_class_count(image);
+        const auto walked = listed ? decltype(IL2CPP::EnumerateClasses(image)){} : IL2CPP::EnumerateClasses(image);
+        const std::size_t count = listed ? r.image_get_class_count(image) : walked.size();
         for (std::size_t i = 1; i < count; i += count / 100 + 1) {
-            auto* klass = const_cast<IL2CPP::Il2CppClass*>(r.image_get_class(image, i));
+            auto* klass = const_cast<IL2CPP::Il2CppClass*>(listed ? r.image_get_class(image, i) : walked[i].klass);
             if (klass == nullptr) continue;
             ++asked;
             const auto tokens = IL2CPP::TypeInfoTokensOf(klass);
@@ -236,7 +238,8 @@ void CheckTypeInfoTokens(const std::string& assembly, std::int32_t metadataVersi
 
     // Any class works as the source of the offset, and the walk needs none.
     const std::size_t sfo = IL2CPP::GetStaticFieldsOffsetInClass();
-    CHILD_CHECK(sfo != 0);
+    // It is measured through this export, which Unity 2018.1 does not have.
+    CHILD_CHECK((sfo != 0) == (r.class_get_static_data != nullptr));
 
     IL2CPP::Il2CppClass* stringClass = r.class_from_name(IL2CPP::FindImageByName("mscorlib"), "System", "String");
     CHILD_CHECK(stringClass != nullptr);
@@ -387,13 +390,19 @@ void CheckArrayElements(HMODULE ga) {
     CHILD_CHECK(corlib != nullptr && arrayNew != nullptr);
     if (corlib == nullptr || arrayNew == nullptr) return;
 
+    // One 64-bit word, or a TimeSpan and a DateTimeKind in the older class library.
+    IL2CPP::Il2CppClass* dateTime = r.class_from_name(corlib, "System", "DateTime");
+    const bool twoFieldDateTime = dateTime != nullptr && r.class_value_size != nullptr &&
+                                  r.class_value_size(dateTime, nullptr) == 16;
+
     struct Row { const char* ns; const char* name; bool valueType; std::size_t size; const char* underlying; const char* scalar; };
     const Row rows[] = {
         {"System", "Int32", true, 4, "", "System.Int32"},
         {"System", "Byte", true, 1, "", "System.Byte"},
         {"System", "Double", true, 8, "", "System.Double"},
         {"System", "DayOfWeek", true, 4, "System.Int32", "System.Int32"},
-        {"System", "DateTime", true, 8, "", "System.UInt64"},
+        {"System", "DateTime", true, twoFieldDateTime ? 16u : 8u, "",
+         twoFieldDateTime ? "System.Int64" : "System.UInt64"},
         {"System", "IntPtr", true, 8, "", ""},
         {"System", "String", false, 0, "", ""},
         {"System", "Object", false, 0, "", ""},
@@ -424,7 +433,7 @@ void CheckArrayElements(HMODULE ga) {
                                       starts.empty() ? "" : starts[0].c_str());
         if (stride > 1) {
             IL2CPP::AddressLookup inside;
-            IL2CPP::ResolveInstanceLookup(second + stride / 2, at,
+            IL2CPP::ResolveInstanceLookup(second + 1, at,
                                           reinterpret_cast<std::uintptr_t>(r.object_get_class(arr)), inside);
             CHILD_CHECK(inside.field.present && inside.field.scalarTypes.empty());
         }
@@ -464,6 +473,34 @@ std::string DialogOf(DWORD pid) {
     }
     return text;
 }
+
+// The test program stands where a game's would: the backend looks for the metadata under
+// <program>_Data beside the program, so the sample's is there while its child runs.
+class GameDataFolder {
+public:
+    GameDataFolder(const std::wstring& program, const std::wstring& runFolder)
+        : root_(std::filesystem::path(program).replace_extension().wstring() + L"_Data") {
+        const auto from = std::filesystem::path(runFolder) / "il2cpp_data" / "Metadata" / "global-metadata.dat";
+        const auto to = root_ / "il2cpp_data" / "Metadata" / "global-metadata.dat";
+        std::error_code ec;
+        std::filesystem::remove_all(root_, ec);
+        std::filesystem::create_directories(to.parent_path(), ec);
+        std::filesystem::create_hard_link(from, to, ec);
+        if (ec) std::filesystem::copy_file(from, to, ec);   // another volume, or no hard links
+        ready_ = !ec;
+    }
+    ~GameDataFolder() {
+        std::error_code ec;
+        std::filesystem::remove_all(root_, ec);
+    }
+    GameDataFolder(const GameDataFolder&) = delete;
+    GameDataFolder& operator=(const GameDataFolder&) = delete;
+    bool Ready() const { return ready_; }
+
+private:
+    std::filesystem::path root_;
+    bool ready_ = false;
+};
 
 }  // namespace
 
@@ -540,7 +577,13 @@ void RunIl2CppRuntimeSampleTests(std::atomic<int>& checks, std::atomic<int>& fai
         si.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
         PROCESS_INFORMATION pi{};
         std::fflush(stdout);
+        const GameDataFolder data(self, root + L"\\" + fd.cFileName);
         ++checks;
+        if (!data.Ready()) {
+            ++failures;
+            std::fprintf(stderr, "  FAIL: no metadata beside the test program for %ls\n", fd.cFileName);
+            continue;
+        }
         if (!::CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) {
             ++failures;
             std::fprintf(stderr, "  FAIL: could not start the IL2CPP runtime child (error %lu)\n", ::GetLastError());

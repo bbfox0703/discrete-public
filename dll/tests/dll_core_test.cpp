@@ -62,6 +62,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <new>
 #include <set>
@@ -72,6 +73,8 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "pipe_server_test.h"
 
@@ -4218,8 +4221,9 @@ static void Test_RefreshingNameMap() {
 
 // The resolver against the Mono runtimes games ship, which tools/verify/mono_runtime_samples.py
 // unpacks under out/ (where there is no private repository there are none, and nothing is checked).
-// Each is mapped without running it, so only its export table takes part.
-static void Test_MonoRuntimeSamplesPinWithV2Handles() {
+// Each is mapped without running it, so only its export table takes part. The sample.json beside it
+// says which DLL it is and whether it has the v2 gchandle pair.
+static void Test_MonoRuntimeSamplesBind() {
     using Discrete::Shared::MonoGcHandleApi;
     using Discrete::Shared::PickMonoGcHandleApi;
     const std::wstring root = std::wstring(L"" DISCRETE_REPO_ROOT) + L"/out/mono-runtime-samples";
@@ -4232,7 +4236,15 @@ static void Test_MonoRuntimeSamplesPinWithV2Handles() {
     int bound = 0, otherArch = 0;
     do {
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || fd.cFileName[0] == L'.') continue;
-        const std::wstring dll = root + L"/" + fd.cFileName + L"/mono-2.0-bdwgc.dll";
+        const std::wstring dir = root + L"/" + fd.cFileName + L"/";
+        std::ifstream in(dir + L"sample.json");
+        const nlohmann::json sample = nlohmann::json::parse(in, nullptr, false);
+        CHECK(sample.is_object());
+        if (!sample.is_object()) continue;
+        const std::string name = sample.value("dll", std::string{});
+        const bool hasV2 = sample.value("gchandle_v2", false);
+        const std::wstring dllName(name.begin(), name.end());
+        const std::wstring dll = dir + dllName;
         HMODULE mod = ::LoadLibraryExW(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
         if (mod == nullptr) {
             if (::GetLastError() == ERROR_BAD_EXE_FORMAT) { ++otherArch; continue; }
@@ -4241,11 +4253,12 @@ static void Test_MonoRuntimeSamplesPinWithV2Handles() {
         }
         const Discrete::Mono::Resolver r = Discrete::Mono::ResolveNow();
         CHECK(r.resolved);
-        CHECK(r.gchandle_new_v2 != nullptr);
-        CHECK(r.gchandle_free_v2 != nullptr);
+        CHECK(r.moduleName == dllName);
+        CHECK((r.gchandle_new_v2 != nullptr) == hasV2);
+        CHECK((r.gchandle_free_v2 != nullptr) == hasV2);
         CHECK(PickMonoGcHandleApi(r.gchandle_new_v2 != nullptr, r.gchandle_free_v2 != nullptr,
                                   r.gchandle_new != nullptr, r.gchandle_free != nullptr)
-              == MonoGcHandleApi::V2);
+              == (hasV2 ? MonoGcHandleApi::V2 : MonoGcHandleApi::Legacy));
         ::FreeLibrary(mod);
         ++bound;
     } while (::FindNextFileW(find, &fd));
@@ -4295,7 +4308,7 @@ int main(int argc, char** argv) {
     Test_DR1_AobAddressOperands();
     Test_DR5_MetadataLoadGate();
     Test_ProxyHostFilter();
-    Test_MonoRuntimeSamplesPinWithV2Handles();
+    Test_MonoRuntimeSamplesBind();
     Test_InstanceClassCheck();
     Test_RefreshingNameMap();
     Test_ReuseCache();

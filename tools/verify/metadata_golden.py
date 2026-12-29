@@ -6,16 +6,14 @@ and compares exit code, stdout and stderr (or the files it wrote), as SHA-256,
 with metadata_golden.json next to this file. How the recorded output was proven
 is in docs/rust-core.md ("Fallback / removal").
 
-    uv run python -I tools/verify/metadata_golden.py                    # fixtures from the list below
+    uv run python -I tools/verify/metadata_golden.py                    # every golden sample
     uv run python -I tools/verify/metadata_golden.py <global-metadata.dat> [...]
     uv run python -I tools/verify/metadata_golden.py --cli-dir build/cli-debug/bin -j 7
     uv run python -I tools/verify/metadata_golden.py --record           # add missing entries (see below)
 
-Fixtures: DISCRETE_METADATA_FIXTURES (';'-separated global-metadata.dat paths)
-or, when that is unset, the git-ignored tools/verify/fixtures.local.txt (one
-path per line; template fixtures.example.txt) and the golden samples of the
-private repository (golden_samples.py), which keep an entry testable after the
-game itself has updated. Build metadata-cli first with
+Fixtures: the golden samples of the private repository (golden_samples.py),
+which keep an entry testable after the game itself has updated or is gone. An
+installed game is read only when its path is given. Build metadata-cli first with
 `build.cmd cli` (build/cli-release/bin/); `build.cmd test` builds it itself.
 
 Entries are keyed by the SHA-256 of the global-metadata.dat file plus the
@@ -42,7 +40,8 @@ Coverage, per fixture:
                        types with their GameAssembly, which decodes the default values
   method <ns> <t> <m>  a deterministic sample of methods (parameters)
   symbols              the symbol pipeline: console output (output prefix
-                       masked) and its three output files
+                       masked) and its three output files; for v24.0 / v24.1,
+                       which have no codeGenModules, the refusal and no files
 
 --record adds the entries (and the `not_recorded` checks) that have no hash yet
 and refuses to touch a recorded one; --record --rebaseline overwrites those too
@@ -71,7 +70,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))   # `python -I` leaves the script's own folder out
-from golden_samples import load_fixtures  # noqa: E402
+from golden_samples import unpacked_fixtures  # noqa: E402
 
 REPO = HERE.parents[1]
 GOLDEN = HERE / "metadata_golden.json"
@@ -88,6 +87,8 @@ WELL_KNOWN_TYPES = [
 # Their default values: an enum's, and constants of several widths where the game keeps them.
 TYPES_WITH_BINARY = [("System", "DayOfWeek"), ("System", "Int32"), ("System", "Double"), ("System", "Math")]
 SYMBOL_EXTS = (".dd64", ".ghidra.txt", ".idc")
+# metadata-cli's sub-version labels without codeGenModules, which the symbol pipeline needs.
+NO_SYMBOLS = ("v24.0", "v24.1")
 
 
 @dataclass
@@ -219,7 +220,8 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
     p = subprocess.run([str(exe), "check-identity", spec], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if p.returncode != 0:
         res.errors.append(f"check-identity: exit code {p.returncode}: {p.stdout[:300]!r} {p.stderr[:300]!r}")
-    run("info", "info", ["info", spec], must_succeed=True)
+    info = json_lines(run("info", "info", ["info", spec], must_succeed=True))
+    refuses_symbols = bool(info) and info[0].get("v24_sub_version") in NO_SYMBOLS
     run("stats", "stats", ["stats", spec])
     run("types-no-binary", "types --no-binary", ["--no-binary", "types", spec])
     types_out = run("types", "types", ["types", spec])
@@ -244,13 +246,18 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
         Path(str(prefix) + ext).unlink(missing_ok=True)
     p = subprocess.run([str(exe), "symbols", spec, str(prefix)],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    if p.returncode != 0:
-        res.errors.append(f"symbols: expected success, exit code {p.returncode}: {p.stderr[:300]!r}")
+    if refuses_symbols != (p.returncode != 0):
+        res.errors.append(f"symbols: expected {'a refusal' if refuses_symbols else 'success'}, exit code "
+                          f"{p.returncode}: {p.stderr[-300:]!r}")
     res.checks.append(Check("symbols-console", "symbols (console)",
                             run_digest(p.returncode, apply_masks(p.stdout, masks),
                                        apply_masks(p.stderr, masks))))
     for ext in SYMBOL_EXTS:
         out = Path(str(prefix) + ext)
+        if refuses_symbols:
+            if out.exists():
+                res.errors.append(f"symbols {ext}: written although the pipeline refused")
+            continue
         if not out.exists():
             res.errors.append(f"symbols {ext}: missing output")
             continue
@@ -287,7 +294,7 @@ def judge(res: Result, golden: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("fixtures", nargs="*", help="global-metadata.dat paths (default: the fixture list)")
+    ap.add_argument("fixtures", nargs="*", help="global-metadata.dat paths (default: the golden samples)")
     ap.add_argument("--cli-dir", default=str(REPO / "build" / "cli-release" / "bin"),
                     help="directory holding metadata-cli.exe")
     ap.add_argument("--exe", help="check this binary instead (skips the Rust-marker guard; not with --record)")
@@ -312,10 +319,10 @@ def main() -> int:
     if not args.exe and RUST_MARKER not in exe.read_bytes():
         print(f"{exe} does not contain the Rust parser (marker {RUST_MARKER!r} missing)", file=sys.stderr)
         return 2
-    fixtures = args.fixtures or load_fixtures()
+    fixtures = args.fixtures or unpacked_fixtures()
     if not fixtures:
-        print("no fixtures: pass global-metadata.dat paths, set DISCRETE_METADATA_FIXTURES, "
-              "list them in tools/verify/fixtures.local.txt, or check out the private repository (golden_samples.py)", file=sys.stderr)
+        print("no fixtures: check out the private repository (golden_samples.py) or pass global-metadata.dat paths",
+              file=sys.stderr)
         return 2
     missing = [f for f in fixtures if not Path(f).is_file()]
     if missing:

@@ -13,7 +13,7 @@ output was proven is in docs/rust-core.md ("R2 gate", "Fallback / removal").
     anywhere; an image without a recorded entry is reported as SKIP (not a
     failure).
 
-    uv run python -I tools/verify/r2_golden.py                    # images from DISCRETE_METADATA_FIXTURES
+    uv run python -I tools/verify/r2_golden.py                    # every golden sample
     uv run python -I tools/verify/r2_golden.py <GameAssembly.dll> [...]
     uv run python -I tools/verify/r2_golden.py --no-images        # generated cases only
     uv run python -I tools/verify/r2_golden.py --cli-dir build/cli-debug/bin -j 7
@@ -30,10 +30,9 @@ changes are re-proven against Zydis with tools/zydis-oracle.
 
 Build both tools first with `build.cmd cli` (build/cli-release/bin/);
 `build.cmd test` builds them itself. Images
-default to <root>/GameAssembly.dll for every <root>/<X>_Data/il2cpp_data/
-Metadata/global-metadata.dat in DISCRETE_METADATA_FIXTURES (';'-separated) or,
-when that is unset, the git-ignored tools/verify/fixtures.local.txt (one path
-per line; template fixtures.example.txt) -- the same list the R1 harness uses. Every run must exit 0 and end with the
+default to the GameAssembly.dll of every golden sample in the private repository
+(golden_samples.py), the same games metadata_golden.py uses; an installed game is
+read only when its path is given. Every run must exit 0 and end with the
 {"rec":"end"} record; the usage error and an unmappable image must fail with
 exit codes 1 and 2. Subcommand coverage is described in tools/r2-diff/r2_dump.cpp
 and tools/r2-diff/xref_dump.cpp.
@@ -58,7 +57,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))   # `python -I` leaves the script's own folder out
-from golden_samples import load_fixtures  # noqa: E402
+from golden_samples import unpacked_fixtures  # noqa: E402
 
 REPO = HERE.parents[1]
 GOLDEN = HERE / "r2_golden.json"
@@ -191,7 +190,7 @@ def derive_images(fixtures: list[str]) -> tuple[list[Path], list[str]]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("images", nargs="*",
-                    help="GameAssembly.dll paths (default: derived from $DISCRETE_METADATA_FIXTURES)")
+                    help="GameAssembly.dll paths (default: the golden samples')")
     ap.add_argument("--cli-dir", default=str(REPO / "build" / "cli-release" / "bin"),
                     help="directory holding r2-dump.exe and xref-dump.exe")
     ap.add_argument("-j", "--jobs", type=int, default=max(1, min(4, os.cpu_count() or 1)))
@@ -239,8 +238,7 @@ def main() -> int:
                 print("missing image(s):\n  " + "\n  ".join(missing), file=sys.stderr)
                 return 2
         else:
-            fixtures = load_fixtures()
-            images, notes = derive_images(fixtures)
+            images, notes = derive_images(unpacked_fixtures())
             for n in notes:
                 print(f"note: {n}")
         # r2-dump finds the mapped module by GetModuleHandleW(L"GameAssembly.dll");
@@ -257,8 +255,7 @@ def main() -> int:
                 unique.append(p.resolve())
         images = unique
         if not images:
-            print("no GameAssembly.dll: pass paths, set DISCRETE_METADATA_FIXTURES or "
-                  "tools/verify/fixtures.local.txt, "
+            print("no GameAssembly.dll: check out the private repository (golden_samples.py), pass paths, "
                   "or use --no-images for the generated cases only", file=sys.stderr)
             return 2
 

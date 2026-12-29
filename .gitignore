@@ -458,7 +458,7 @@ tools/diag/*.json
 # build/<dir>/rust-target/ instead.
 /dll/rust/target/
 
-# Local fixture list for tools/verify (machine-specific game paths)
+# A list of installed games that no tool reads any more; ignored so an old copy is never committed
 tools/verify/fixtures.local.txt
 
 # Python environment created by uv from uv.lock

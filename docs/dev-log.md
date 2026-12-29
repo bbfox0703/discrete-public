@@ -25,6 +25,32 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-29 (no build change) — Tests read the private samples only, never an installed game `[TEST-SAMPLES-2026-12-29]`
+
+- **What changes:** `metadata_golden.py`, `r2_golden.py`, the Rust real-file test and `build.cmd` take their games from the private
+  repository and nowhere else. `fixtures.local.txt` is not read any more, its template is gone, and `build.cmd` replaces a
+  `DISCRETE_METADATA_FIXTURES` from the shell. An installed game is read only when its path is given to a harness.
+- **Why:** the list of installed games was used beside the samples. Builds 1645 and 1646 had to leave out four games that were no
+  longer where the list said, and a game that had updated was reported as skipped.
+- **New golden sample:** R-Type Dimensions EX (Unity 2018.1.9f2, metadata v24.0), 228 metadata checks and four `r2` entries. Its symbol
+  export is refused, as documented for anything before v24.2; the harness now checks the refusal and that no file is left.
+- **New IL2CPP runtimes:** R-Type Dimensions EX (v24.0), SaGa Frontier 2 Remastered (v29), Songs of Silence (v39). They ran v24 and v31 before.
+- **New Mono runtimes:** six, one per set of exports the resolver meets: x86, `mono.dll`, and runtimes without the v2 gchandle pair.
+  There was one x64 runtime before. 13 MB in all.
+- **Runtime tests:** the sample's metadata now lies where a game's would, `<program>_Data` beside the program, so the class list
+  read from `global-metadata.dat` on Unity 2018 is under test. Three checks assumed a newer runtime: the class-list exports,
+  `il2cpp_class_get_static_field_data`, and a `DateTime` of 8 bytes (16 in the older class library).
+- **Proof for R-Type:** the legacy parser rebuilt from `5748299` gives the same 89,666 `dump-parser` records except 362 string
+  defaults, which it is known to misread. 173 of 228 checks are identical; the others looked at show those defaults and the
+  `default_raw` field added since. `rip` and `inst` match the kernels of that commit; `aob` and `chain` differ, as they do on two
+  older samples checked the same way, because those outputs were changed on purpose later.
+- **Tests:** `build.ps1 -Target Test` with a `fixtures.local.txt` and a variable that both name a missing game: C# 2235, Rust 128 / 129,
+  C++ 2993 / 2978, CE Lua 87 + 480, golden 1845 (8 games) + 37, none failed or skipped.
+- **Not verified:** a whole build without the private repository was not run (the three sample tools were: they list nothing and say SKIPPED). v24.1, v27 and v35 to v38 still have no file (TEST-6, TEST-7).
+  The CE Lua tests still use the installed Cheat Engine's Lua VM.
+
+-----
+
 ## 2026-12-29 (build 1646) — Closing asks about unsaved snapshots, and values that are not strings no longer read as text `[BUG-FIXES-2026-12-29]`
 
 - **Closing with unsaved snapshots (BUG-5):** the program asks "Save and close / Close without saving / Cancel", lists the snapshots,

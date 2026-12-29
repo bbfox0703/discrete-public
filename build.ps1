@@ -394,22 +394,22 @@ function Get-RepoPython {
 }
 
 function Resolve-MetadataFixtures {
-    # fixtures.local.txt plus the private repository's golden samples, which the
-    # first run unpacks into out\golden-samples.
-    if (-not $env:DISCRETE_METADATA_FIXTURES) {
-        $py = Get-RepoPython
-        if ($py.Count -eq 0) { return @() }
-        $pyArgs = @($py | Select-Object -Skip 1) + @('-I', (Join-Path $RepoRoot 'tools\verify\golden_samples.py'), 'fixtures')
-        $prevEnc = [Console]::OutputEncoding
-        try {
-            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-            $list = @(& $py[0] @pyArgs | Where-Object { $_ })
-        } finally { [Console]::OutputEncoding = $prevEnc }
-        if ($LASTEXITCODE -ne 0) { throw 'golden_samples.py fixtures failed (above)' }
-        if ($list.Count -gt 0) { $env:DISCRETE_METADATA_FIXTURES = ($list -join ';') }
-    }
-    if (-not $env:DISCRETE_METADATA_FIXTURES) { return @() }
-    return @($env:DISCRETE_METADATA_FIXTURES -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    # The private repository's golden samples, which the first run unpacks into
+    # out\golden-samples, and nothing else: a test must give the same answer
+    # whatever games are installed. The Rust test reads the variable, so a value
+    # inherited from the shell is replaced, or cleared when there are no samples.
+    $env:DISCRETE_METADATA_FIXTURES = $null
+    $py = Get-RepoPython
+    if ($py.Count -eq 0) { return @() }
+    $pyArgs = @($py | Select-Object -Skip 1) + @('-I', (Join-Path $RepoRoot 'tools\verify\golden_samples.py'), 'list')
+    $prevEnc = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+        $list = @(& $py[0] @pyArgs | Where-Object { $_ })
+    } finally { [Console]::OutputEncoding = $prevEnc }
+    if ($LASTEXITCODE -ne 0) { throw 'golden_samples.py list failed (above)' }
+    if ($list.Count -gt 0) { $env:DISCRETE_METADATA_FIXTURES = ($list -join ';') }
+    return $list
 }
 
 $script:FixturesSummary = $null
@@ -818,10 +818,8 @@ function Run-CppTests {
 
 # The Rust core's unit tests, for both shipping architectures. The
 # i686 test exe runs natively under WOW64, so this exercises 32-bit codegen and
-# panic unwinding without a 32-bit game. DISCRETE_METADATA_FIXTURES
-# (semicolon-separated global-metadata.dat paths) -- or, when it is unset, the
-# git-ignored tools\verify\fixtures.local.txt (one path per line) -- also runs
-# the real-file parser test; it is a no-op without either.
+# panic unwinding without a 32-bit game. The real-file parser test runs over the
+# golden samples and is a no-op without the private repository.
 function Run-RustTests {
     Write-Banner 'Rust core tests  |  cargo test (x64 + x86)'
     $manifest = Join-Path $RepoRoot 'dll\rust\Cargo.toml'
@@ -830,8 +828,8 @@ function Run-RustTests {
         Write-Info "Metadata fixtures configured: $($fixtures.Count)"
         $script:FixturesSummary = "$($fixtures.Count) configured"
     } else {
-        Write-Info 'real_metadata_fixtures: SKIPPED (no DISCRETE_METADATA_FIXTURES, fixtures.local.txt or golden samples)'
-        $script:FixturesSummary = 'SKIPPED (no DISCRETE_METADATA_FIXTURES, fixtures.local.txt or golden samples)'
+        Write-Info 'real_metadata_fixtures: SKIPPED (no private repository with golden samples)'
+        $script:FixturesSummary = 'SKIPPED (no private repository with golden samples)'
     }
     foreach ($triple in @('x86_64-pc-windows-msvc', 'i686-pc-windows-msvc')) {
         Write-Step "cargo test --target $triple"
@@ -907,7 +905,7 @@ function Run-LuaTests {
 
 # Golden-hash regression gate (metadata_golden.py + r2_golden.py).
 # Exit 0 = PASS, exit 1 = FAIL (fails build), exit 2 = WARN (no matching fixtures).
-# When no game fixtures are configured (e.g. CI), metadata_golden is skipped with a
+# Without the golden samples (e.g. CI), metadata_golden is skipped with a
 # warning and r2_golden still runs its deterministic --no-images synthetic suite.
 # The harness binaries are built from the current sources first: an older
 # harness would pass a change it does not contain, or fail an updated golden file.
@@ -967,7 +965,7 @@ function Run-GoldenTests {
         if (-not (& $runOne 'metadata_golden' 'tools\verify\metadata_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
         if (-not (& $runOne 'r2_golden' 'tools\verify\r2_golden.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
     } else {
-        Write-Warning 'metadata_golden: SKIPPED (no DISCRETE_METADATA_FIXTURES, fixtures.local.txt or golden samples)'
+        Write-Warning 'metadata_golden: SKIPPED (no private repository with golden samples)'
         $notes.Add('metadata_golden: SKIPPED (no fixtures)')
         if (-not (& $runOne 'r2_golden (synthetic)' 'tools\verify\r2_golden.py' @('--no-images', '--cli-dir', $cliBinDir))) { $allOk = $false }
     }
