@@ -80,7 +80,7 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
 | G7 | `SpcGroupEngine` + 7 xUnit + **SPC Single/Group `ToggleSwitch`**(`SpcQueryViewModel.Group.cs`:重用 SelectionRows snapshot picker、per-slot compact chain = absolute first + relative rest、master-detail 結果) | ✅ 803 tests green、AOT publish 0-warning | ✅ done |
 
 > **整個 group-scan 功能(G1-G7)完成 + AOT-verified。** live Value Search 已實機 live-smoke PASS(兩 backend)+ 三項回報修正;Snapshot/SPC group 為純 C#(本機驗證),UI read-only master-detail(無 handoff,結構發現即價值;位址跨 session 可能 stale)。
-| G8(可選) | Deep:array-element / 容器 leaf(IL2CPP 再 Mono) | live-smoke | ⬜ deferred |
+| G8(可選) | Deep:array-element / 容器 leaf(IL2CPP 再 Mono) | live-smoke | ⬜ deferred(WORK-7) |
 
 ## 5. 風險 / delta(UE GObjects vs Unity Mono/IL2CPP)
 
@@ -114,9 +114,9 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
 
 ## 7. 備註
 
-discrete **無 C++ 測試框架**(不像 UE5 有 `dll_helpers_test`)。SDR 演算法正確性由 C# 雙生
-`GroupMatchTests` 覆蓋(同演算法),C++ matcher 由 DLL build + live-smoke 驗證 —— 對齊
-discrete 既有「xUnit + live-smoke」慣例。
+不依賴 runtime 的 C++ 邏輯由 `dll/tests` 的 `discrete_dll_test` 覆蓋(`build.cmd test` 在 x64 與 x86 各跑
+一次):probe 規則是 `Test_GroupProbeRule`,候選物件的組成是 `Test_GroupCandidates`。SDR 演算法另有 C# 雙生
+`GroupMatchTests`(同演算法)。`ExportAPI.cpp` 裡的 handler 不在測試執行檔內(TEST-1),仍靠 live-smoke 驗證。
 
 ## 8. Fix log — wide-probe cross-field false match(2026-07-07)
 
@@ -143,6 +143,7 @@ leaf。
   (對齊既有 IL2CPP `!= ce.klass` idiom)。
 - `ExportAPI.cpp` beginGroupScan Phase-3(Mono + IL2CPP):resolve 欄位後,
   `if (lookup.field.size != 0 && vSize > lookup.field.size) { droppedOverrun++; continue; }`
-  —— 丟棄讀超出欄位儲存的 wide-probe 命中。log 加 `overrun=` 計數。
-- 殘留(未修,非本症狀):**窄 probe 命中寬欄位子片段**的鏡像 false-positive;它顯示的是子片段
-  值而非錯誤的 20,不產生本症狀,故暫不處理。
+  —— 丟棄讀超出欄位儲存的 wide-probe 命中。log 加 `overrun=` 計數。這個檢查與計數後來由下一項的規則取代。
+- 鏡像問題(**窄 probe 命中寬欄位子片段**)由 `GroupProbeRule.h` 解決 [SILENT-RESULTS-2026-12-24]:命中必須從
+  一個純量欄位的起點開始,大小、浮點/整數種類都要與欄位相同,正負號也要相同(最高位元為 0 時除外)。不符的命中
+  計入 log 的 `otherType=`。

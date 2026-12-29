@@ -4,11 +4,11 @@
     "net10.0-windows7.0": {
       "Microsoft.Data.Sqlite.Core": {
         "type": "Direct",
-        "requested": "[10.0.11, )",
-        "resolved": "10.0.11",
-        "contentHash": "hubA20AGenQ4Sx0ElWaPpB8DISjXpdx463+1zOGRslsT0e/t/06ITv+pHsop8CcJ0d8PZLfgnT7juCDVD79Dkw==",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "urQtOA8DwfmcgTXWWyXznvk1UkVkYDz8it3AT/6G6EZ5CREjBnPUFnX0OTB43qVeLRYau5ns1CZy5xsi9VA5zw==",
         "dependencies": {
-          "SQLitePCLRaw.core": "2.1.12"
+          "SQLitePCLRaw.core": "2.1.14"
         }
       },
       "Microsoft.DotNet.ILCompiler": {
@@ -25,9 +25,9 @@
       },
       "SourceGear.sqlite3": {
         "type": "Direct",
-        "requested": "[3.53.4, )",
-        "resolved": "3.53.4",
-        "contentHash": "aXPX39R0Vgivhi95Z82TRenG56bSOs+Hnt8h1GV0nmfuRaANObd3LC44eoZwszmQqALjaV3ZnBQRej8m5E0L4Q=="
+        "requested": "[3.55.0, )",
+        "resolved": "3.55.0",
+        "contentHash": "IAW6MixhmskC1GHkyFkZ5Glbm5cLyJMMjOJ0CbWYVKIdpQtcq1Pr/gxM6RgFjPy5ISF1zBRAWBYKOJH9rY4oyA=="
       },
       "SQLitePCLRaw.bundle_e_sqlite3": {
         "type": "Direct",
@@ -78,9 +78,9 @@
       },
       "SourceGear.sqlite3": {
         "type": "Direct",
-        "requested": "[3.53.4, )",
-        "resolved": "3.53.4",
-        "contentHash": "aXPX39R0Vgivhi95Z82TRenG56bSOs+Hnt8h1GV0nmfuRaANObd3LC44eoZwszmQqALjaV3ZnBQRej8m5E0L4Q=="
+        "requested": "[3.55.0, )",
+        "resolved": "3.55.0",
+        "contentHash": "IAW6MixhmskC1GHkyFkZ5Glbm5cLyJMMjOJ0CbWYVKIdpQtcq1Pr/gxM6RgFjPy5ISF1zBRAWBYKOJH9rY4oyA=="
       },
       "runtime.win-x64.Microsoft.DotNet.ILCompiler": {
         "type": "Transitive",

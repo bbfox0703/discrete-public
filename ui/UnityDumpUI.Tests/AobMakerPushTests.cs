@@ -405,6 +405,199 @@ public class AobMakerPushTests : IDisposable
         Assert.False(pipe.Adapter.CanWalkInstances);
     }
 
+    [Theory]
+    [InlineData("Unique AOB found in GameAssembly.dll (+1000)", null)]
+    [InlineData("Unique AOB found in GameAssembly.dll (+1000). Warning: the bytes changed. Copy again.", "the bytes changed. Copy again.")]
+    [InlineData("Unique AOB found in GameAssembly.dll (+1000). Warning:  ", null)]
+    [InlineData(null, null)]
+    public void APatternTheAppDoubts_IsNotTakenAsUnique(string? message, string? warning)
+    {
+        var r = new GenerateAobResult
+        {
+            Success = true, Aob = "AA", MatchCount = 1, Module = "GameAssembly.dll", Message = message,
+        };
+        Assert.Equal(warning, r.Warning);
+        Assert.Equal(warning is null, r.IsUniqueIn("GameAssembly.dll"));
+        if (warning is not null)
+            Assert.EndsWith("which is not used: the bytes changed. Copy again.", r.DescribeNotUnique("GameAssembly.dll"));
+        Assert.Null(GenerateAobResult.Fail(GenerateAobFailure.Failed, message).Warning);
+    }
+
+    [Theory]
+    [InlineData("2026.12.27.201", 201)]
+    [InlineData("1.0.0.0", null)]      // not AOBMaker's own stamp
+    [InlineData("2026.12.27.0", null)]
+    [InlineData(null, null)]
+    public async Task TheAppsBuildNumber_ComesFromTheFileOfTheProcessOnThePipe(string? version, int? build)
+    {
+        await using var server = RawPipeServer.Replying(Ok);
+        uint asked = 0;
+        using var app = new AobMakerAppClient(null, server.Name,
+            fileVersionOf: pid => { asked = pid; return version is null ? null : Version.Parse(version); });
+
+        Assert.Equal(build, await app.GetBuildNumberAsync(Ct));
+
+        Assert.Equal(Me, asked);
+        Assert.Empty(server.Requests);
+        using var absent = new AobMakerAppClient(null, $"AobMakerTest_{Guid.NewGuid():N}",
+            fileVersionOf: _ => throw new InvalidOperationException("nobody to ask about"));
+        Assert.Null(await absent.GetBuildNumberAsync(Ct));
+    }
+
+    [Fact]
+    public void TheFileVersionOfAProcess_IsRead()
+    {
+        System.Diagnostics.FileVersionInfo mine =
+            System.Diagnostics.FileVersionInfo.GetVersionInfo(Environment.ProcessPath!);
+        Assert.Equal(new Version(mine.FileMajorPart, mine.FileMinorPart, mine.FileBuildPart, mine.FilePrivatePart),
+                     UnityDumpUI.Platform.WindowsProcessFileVersion.Of(Me));
+        Assert.Null(UnityDumpUI.Platform.WindowsProcessFileVersion.Of(3));   // never a process id
+    }
+
+    private const string Capabilities201 =
+        "{\"type\":\"GetCapabilitiesResult\",\"success\":true,\"build\":201,\"commands\":[\"FindRecords\"],"
+        + "\"features\":[\"bulk.plainGroupHeader\",\"bulk.parentId\",\"bulk.dropDown\"]}";
+
+    [Theory]
+    [InlineData(Capabilities201, 3)]
+    [InlineData(UnknownType, 0)]
+    [InlineData(null, -1)]
+    public async Task ThePluginsFeatures_AreAskedByName(string? reply, int count)
+    {
+        await using var server = RawPipeServer.Replying(reply);
+        using AobMakerBridge bridge = Bridge(server);
+        IReadOnlyList<string>? features = await bridge.GetFeaturesAsync(Ct);
+        Assert.Equal(count, features?.Count ?? -1);
+        Assert.Equal("{\"type\":\"GetCapabilities\"}", Assert.Single(server.Requests));
+    }
+
+    // ---------- drop-down lists, with an AOBMaker that builds them or not ----
+
+    private static readonly string[] ListPlugin = { AobMakerBridge.FeatureDropDown };
+
+    [Fact]
+    public async Task AnAobMakerWithLists_GetsTheTableAsItIs_AndTheStatusHasNoWarning()
+    {
+        foreach (string xml in new[] { EnumTable, LockedString })
+        {
+            var app = new FakeAobMakerApp { BuildNumber = AobMakerResult.DropDownBuild, ImportResult = new() { Created = 3 } };
+            CeXmlSender sender = Sender(app, new FakeAobMakerBridge { Features = ListPlugin });
+            await sender.SendAsync(xml, "what", _ => throw new InvalidOperationException("must not copy"), Ct);
+            Assert.Equal(xml, Assert.Single(app.Imports));
+            Assert.DoesNotContain("not locked", sender.Status);
+            Assert.DoesNotContain("plain numbers", sender.Status);
+            Assert.DoesNotContain("left out", sender.Status);
+        }
+    }
+
+    [Theory]
+    [InlineData(200, true, "AOBMaker app is older than v20261227")]
+    [InlineData(201, false, "CE plugin is older than v20261227")]
+    [InlineData(null, true, "could not tell")]
+    [InlineData(201, null, "could not tell")]
+    public async Task AnAobMakerWithoutLists_GetsMarkedRows_AndTheStatusSaysWhichPartIsOld(
+        int? appBuild, bool? plugin, string why)
+    {
+        var app = new FakeAobMakerApp { BuildNumber = appBuild };
+        var bridge = new FakeAobMakerBridge
+        {
+            Features = plugin switch { true => ListPlugin, false => Array.Empty<string>(), null => null },
+        };
+        CeXmlSender sender = Sender(app, bridge);
+
+        await sender.SendAsync(LockedString, "what", null, Ct);
+        Assert.Contains("view only", app.Imports[0]);
+        // Not asked successfully is not the same as lost: an AOBMaker that does build the lock may have answered late.
+        Assert.Contains(why == "could not tell" ? "1 string record(s) may not be locked" : "1 string record(s) are not locked", sender.Status);
+        Assert.Contains("Their descriptions say so", sender.Status);
+        Assert.Contains(why, sender.Status);
+
+        await sender.SendAsync(EnumTable, "what", null, Ct);
+        Assert.DoesNotContain("DropDown", app.Imports[1]);
+        Assert.Contains("3 enum record(s) show plain numbers", sender.Status);
+        Assert.Contains(why, sender.Status);
+    }
+
+    [Theory]
+    [InlineData(200, "AOBMaker app is older than v20261227")]
+    [InlineData(null, "could not tell")]
+    [InlineData(201, null)]
+    public async Task ALostColor_IsExplainedToo(int? appBuild, string? why)
+    {
+        string xml = Plain.Replace("<VariableType>", "<Color>FF8080</Color><VariableType>", StringComparison.Ordinal);
+        Assert.NotEqual(Plain, xml);
+        var app = new FakeAobMakerApp { BuildNumber = appBuild };
+        if (why is not null)
+            app.ImportResult = new() { Created = 1, Dropped = new[] { new CeTableDropped("Color", 1, "a") } };
+        CeXmlSender sender = Sender(app, new FakeAobMakerBridge { Features = ListPlugin });
+        await sender.SendAsync(xml, "what", null, Ct);
+        if (why is null) Assert.DoesNotContain("v2026", sender.Status);
+        else Assert.Contains(why, sender.Status);
+    }
+
+    [Fact]
+    public async Task ATableWithoutListsOrColors_AsksNothing()
+    {
+        var app = new FakeAobMakerApp { BuildNumber = 201 };
+        await Sender(app, new FakeAobMakerBridge()).SendAsync(Plain, "what", null, Ct);
+        Assert.Equal(0, app.BuildQuestions);
+        Assert.Same(Plain, Assert.Single(app.Imports));
+    }
+
+    [Fact]
+    public void AReplyThatDroppedTheLists_OverrulesWhatWasExpected()
+    {
+        var dropped = new CeTableImportResult { Created = 3, Dropped = new[] { new CeTableDropped("DropDownList", 2, "chars") } };
+        string locks = CeTableImportPlan.Build(LockedString, CeListSupport.Full).DescribeImported(dropped);
+        Assert.Contains("left out: DropDownList (2 record(s)", locks);
+        Assert.Contains("1 string record(s) are not locked", locks);
+        Assert.DoesNotContain("Their descriptions say so", locks);   // they do not: the rows went out unmarked
+
+        string enums = CeTableImportPlan.Build(EnumTable, CeListSupport.Full).DescribeImported(dropped);
+        Assert.Contains("3 enum record(s) show plain numbers", enums);
+    }
+
+    [Fact]
+    public async Task ATableOverTheLimit_LosesItsEnumLists_AndKeepsItsLocks()
+    {
+        string both = EnumTable.Replace("      <CheatEntry><ID>3</ID>",
+            "      <CheatEntry><ID>9</ID><Description>\"s\"</Description><VariableType>String</VariableType>"
+            + "<DropDownList ReadOnly=\"1\">*:x</DropDownList><Address>+20</Address></CheatEntry>\n      <CheatEntry><ID>3</ID>",
+            StringComparison.Ordinal);
+        string big = both.Replace("1:Run", "1:" + new string('r', CeTableImportPlan.MaxBytes), StringComparison.Ordinal);
+        CeTableImportResult ok = new() { Created = 5 };
+        // Over the limit by its own length, and only as the request the client builds.
+        foreach ((string xml, int sent) in new[] { (big, 1), (both, 2) })
+        {
+            var app = new FakeAobMakerApp { BuildNumber = 201 };
+            app.OnImport = _ => app.Imports.Count < sent ? CeTableImportResult.Nothing(CeTableImportFailure.TooLarge, "x") : ok;
+            CeXmlSender sender = Sender(app, new FakeAobMakerBridge { Features = ListPlugin });
+            await sender.SendAsync(xml, "what", _ => throw new InvalidOperationException("must not copy"), Ct);
+
+            Assert.Equal(sent, app.Imports.Count);
+            Assert.Contains("ReadOnly=\"1\"", app.Imports[^1]);
+            Assert.DoesNotContain("DisplayValueAsItem", app.Imports[^1]);
+            Assert.DoesNotContain("view only", app.Imports[^1]);
+            Assert.Contains("over AOBMaker's size limit", sender.Status);
+            Assert.DoesNotContain("not locked", sender.Status);
+        }
+
+        // Any other failure is final, and so is a table that is too large without its lists.
+        foreach (var failure in new[]
+                 {
+                     CeTableImportResult.Nothing(CeTableImportFailure.Failed, "x"),
+                     new CeTableImportResult { Failure = CeTableImportFailure.TimedOut },
+                 })
+        {
+            var app = new FakeAobMakerApp { BuildNumber = 201, ImportResult = failure };
+            await Sender(app, new FakeAobMakerBridge { Features = ListPlugin }).SendAsync(both, "what", null, Ct);
+            Assert.Single(app.Imports);
+        }
+        var never = new FakeAobMakerApp { BuildNumber = 201, ImportResult = CeTableImportResult.Nothing(CeTableImportFailure.TooLarge, "x") };
+        await Sender(never, new FakeAobMakerBridge { Features = ListPlugin }).SendAsync(both, "what", null, Ct);
+        Assert.Equal(2, never.Imports.Count);
+    }
+
     // ---------- enum drop-downs do not travel ---------------------------
 
     private const string EnumTable =
@@ -424,7 +617,7 @@ public class AobMakerPushTests : IDisposable
     [Fact]
     public void AnImport_IsSentWithoutEnumLists_AndTheRowsThatOnlyHoldThem()
     {
-        CeTableImportPlan plan = CeTableImportPlan.Build(EnumTable);
+        CeTableImportPlan plan = CeTableImportPlan.Build(EnumTable, CeListSupport.Unknown);
         Assert.Equal(4, plan.Records);
         Assert.Equal(3, plan.EnumLists);
         Assert.DoesNotContain("DropDown", plan.Xml);
@@ -440,7 +633,7 @@ public class AobMakerPushTests : IDisposable
     [Fact]
     public void ALockedString_IsNotAnEnumList()
     {
-        CeTableImportPlan plan = CeTableImportPlan.Build(LockedString);
+        CeTableImportPlan plan = CeTableImportPlan.Build(LockedString, CeListSupport.Unknown);
         Assert.Equal(0, plan.EnumLists);
         Assert.Equal(1, plan.UnlockedStrings);
     }
@@ -604,6 +797,12 @@ public class AobMakerPushTests : IDisposable
         Assert.Single(bridge.Trees);
         Assert.Contains("at the root of CE's address list, not in 'F'", vm.SendStatus);
 
+        bridge.TreeResult = new AobMakerResult(AobMakerOutcome.Ok, Folder: "F");
+        await vm.SendToCeTableCommand.ExecuteAsync(null);
+        Assert.Contains("folder 'F'", vm.SendStatus);
+        Assert.DoesNotContain("root", vm.SendStatus);
+
+        bridge.TreeResult = new AobMakerResult(AobMakerOutcome.Ok);
         bridge.PushFolder = null;
         await vm.SendToCeTableCommand.ExecuteAsync(null);
         Assert.DoesNotContain("root", vm.SendStatus);
@@ -613,6 +812,109 @@ public class AobMakerPushTests : IDisposable
         await scalar.SendToCeTableCommand.ExecuteAsync(null);
         Assert.Equal("F", bridge.Folders.Last());
         Assert.DoesNotContain("root", scalar.SendStatus);
+    }
+
+    private const string BatchBegin =
+        "{\"type\":\"R\",\"success\":true,\"batchId\":\"b\",\"features\":[\"bulk.parentId\",\"bulk.dropDown\"]}";
+    private const string BatchBeginOld = "{\"type\":\"R\",\"success\":true,\"batchId\":\"b\",\"features\":[]}";
+
+    private static readonly CeRecordNode[] Tree =
+    {
+        new() { Description = "script", Script = "[ENABLE]" },
+        new()
+        {
+            Parent = 0, Description = "name", Address = "Sym", Type = "String", Length = 64, Unicode = true,
+            DropDown = "*:x\u0001", DropDownReadOnly = true, NoteWithoutDropDown = " [note]",
+        },
+    };
+
+    /// <summary>A plugin that knows folders; <paramref name="find"/> answers the search for one.</summary>
+    private static RawPipeServer FolderPlugin(string? capabilities, string find, Func<string, string>? begin = null) =>
+        new((request, _) => Task.FromResult(
+            request.Contains("GetCapabilities") ? capabilities
+            : request.Contains("FindRecords") ? find
+            : request.Contains("TreeBegin") ? begin?.Invoke(request) ?? BatchBegin
+            : request.Contains("TreeEnd") ? "{\"type\":\"R\",\"success\":true,\"totalCreated\":"
+                + (request.Length > 0 ? "9" : "0") + "}"
+            : "{\"type\":\"R\",\"success\":true,\"created\":9}"));
+
+    [Fact]
+    public async Task ARecordTree_GoesUnderTheFolderThatIsThere()
+    {
+        await using var server = FolderPlugin(Capabilities201, "{\"type\":\"R\",\"success\":true,\"groupFound\":true,\"groupId\":42}");
+        using AobMakerBridge bridge = Bridge(server);
+        bridge.PushFolder = " F ";
+
+        AobMakerResult r = await bridge.CreateRecordTreeAsync("t", Tree, Ct);
+
+        Assert.True(r.Ok);
+        Assert.Equal("F", r.Folder);
+        JsonElement find = Json(server.Requests[1]), begin = Json(server.Requests[2]), nodes = Json(server.Requests[3]).GetProperty("nodes");
+        Assert.Equal("F", find.GetProperty("group").GetString());
+        Assert.Equal("", find.GetProperty("description").GetString());
+        Assert.Equal(42, begin.GetProperty("parentId").GetInt32());
+        Assert.Equal("F", begin.GetProperty("parentDescription").GetString());
+        Assert.Equal(2, nodes.GetArrayLength());
+        Assert.False(nodes[0].TryGetProperty("parent", out _));
+        Assert.Equal("name", nodes[1].GetProperty("desc").GetString());
+        Assert.True(nodes[1].GetProperty("dropDownReadOnly").GetBoolean());
+        Assert.DoesNotContain('\u0001', nodes[1].GetProperty("dropDown").GetString()!);   // a .CT cannot hold it
+    }
+
+    [Fact]
+    public async Task ARecordTree_BringsTheFolderThatIsMissing()
+    {
+        await using var server = FolderPlugin(Capabilities201, "{\"type\":\"R\",\"success\":true,\"groupFound\":false}");
+        using AobMakerBridge bridge = Bridge(server);
+        bridge.PushFolder = "F";
+
+        Assert.Equal("F", (await bridge.CreateRecordTreeAsync("t", Tree, Ct)).Folder);
+
+        JsonElement begin = Json(server.Requests[2]), nodes = Json(server.Requests[3]).GetProperty("nodes");
+        Assert.False(begin.TryGetProperty("parentId", out _));
+        Assert.Equal(3, begin.GetProperty("totalNodes").GetInt32());
+        Assert.Equal(("F", true, ""), (nodes[0].GetProperty("desc").GetString(), nodes[0].GetProperty("group").GetBoolean(),
+                                       nodes[0].GetProperty("addr").GetString()));
+        Assert.Equal(0, nodes[1].GetProperty("parent").GetInt32());
+        Assert.Equal(1, nodes[2].GetProperty("parent").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(UnknownType, "", 4, true)]                                                 // an older plugin: no search
+    [InlineData(null, "", 4, false)]
+    [InlineData(Capabilities201, "{\"type\":\"R\",\"success\":false,\"message\":\"too many\"}", 5, false)]
+    [InlineData(Capabilities201, "{\"type\":\"R\",\"success\":true,\"groupFound\":true}", 5, false)]   // no id: never a second folder
+    public async Task ARecordTree_GoesToTheRoot_WhenTheFolderCannotBeTold(string? capabilities, string find, int requests, bool tooOld)
+    {
+        await using var server = FolderPlugin(capabilities, find, _ => BatchBeginOld);
+        using AobMakerBridge bridge = Bridge(server);
+        bridge.PushFolder = "F";
+
+        AobMakerResult r = await bridge.CreateRecordTreeAsync("t", Tree, Ct);
+
+        Assert.True(r.Ok);
+        Assert.Null(r.Folder);
+        Assert.Equal(tooOld, r.FolderUnsupported);
+        Assert.Equal(requests, server.Requests.Count);
+        JsonElement nodes = Json(server.Requests[^2]).GetProperty("nodes");
+        Assert.Equal(2, nodes.GetArrayLength());
+        Assert.Equal("name [note]", nodes[1].GetProperty("desc").GetString());   // no list, so the row says it
+        Assert.False(nodes[1].TryGetProperty("dropDown", out _));
+        Assert.False(nodes[1].TryGetProperty("dropDownReadOnly", out _));
+    }
+
+    [Fact]
+    public async Task AFolderThatWentAwayMeanwhile_LeavesTheTreeAtTheRoot()
+    {
+        await using var server = FolderPlugin(Capabilities201, "{\"type\":\"R\",\"success\":true,\"groupFound\":true,\"groupId\":42}",
+            request => request.Contains("parentId") ? "{\"type\":\"R\",\"success\":false,\"message\":\"no record 42\"}" : BatchBegin);
+        using AobMakerBridge bridge = Bridge(server);
+        bridge.PushFolder = "F";
+        AobMakerResult r = await bridge.CreateRecordTreeAsync("t", Tree, Ct);
+        Assert.True(r.Ok);
+        Assert.Null(r.Folder);
+        Assert.False(r.FolderUnsupported);
+        Assert.Single(server.Requests, q => q.Contains("TreeChunk"));
     }
 
     [Fact]
@@ -654,7 +956,7 @@ public class AobMakerPushTests : IDisposable
     [Fact]
     public void Sync36_APlan_CountsWhatIsLost_AndMarksStringsThatLoseTheirLock()
     {
-        CeTableImportPlan plan = CeTableImportPlan.Build(LockedString);
+        CeTableImportPlan plan = CeTableImportPlan.Build(LockedString, CeListSupport.Unknown);
 
         Assert.Equal(3, plan.Records);
         Assert.Equal(1, plan.UnlockedStrings);
@@ -665,14 +967,14 @@ public class AobMakerPushTests : IDisposable
         Assert.Equal("\"kind\"", entries[2].Element("Description")!.Value);
 
         // A row that already says so is not marked twice, and other text is sent as it is.
-        Assert.Equal(1, CeTableImportPlan.Build(plan.Xml).Xml.Split("view only").Length - 1);
-        Assert.Same(Plain, CeTableImportPlan.Build(Plain).Xml);
+        Assert.Equal(1, CeTableImportPlan.Build(plan.Xml, CeListSupport.Unknown).Xml.Split("view only").Length - 1);
+        Assert.Same(Plain, CeTableImportPlan.Build(Plain, CeListSupport.Unknown).Xml);
     }
 
     [Fact]
     public void Sync36_TheReport_ListsWhatWasDropped_OrWhatMustHaveBeen()
     {
-        CeTableImportPlan plan = CeTableImportPlan.Build(LockedString);
+        CeTableImportPlan plan = CeTableImportPlan.Build(LockedString, CeListSupport.Unknown);
 
         string told = plan.DescribeImported(new CeTableImportResult
         {
@@ -680,14 +982,14 @@ public class AobMakerPushTests : IDisposable
         });
         Assert.Contains("3 record(s)", told);
         Assert.Contains("left out: Hotkeys (2 record(s), first 'kind')", told);
-        Assert.Contains("1 string record(s) are not locked", told);
+        Assert.Contains("1 string record(s) may not be locked", told);
 
         string silent = plan.DescribeImported(new CeTableImportResult { Created = 2 });
         Assert.Contains("2 of 3 record(s)", silent);
         Assert.Contains("did not say", silent);
         Assert.Contains("DropDownList (2 record(s)", silent);
 
-        string clean = CeTableImportPlan.Build(Plain).DescribeImported(new CeTableImportResult { Created = 1 });
+        string clean = CeTableImportPlan.Build(Plain, CeListSupport.Unknown).DescribeImported(new CeTableImportResult { Created = 1 });
         Assert.DoesNotContain("left out", clean);
         Assert.DoesNotContain("locked", clean);
     }

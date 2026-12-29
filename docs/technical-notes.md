@@ -217,18 +217,11 @@ scope for this repo today).
 Documented in [CONTRIBUTING.md §"Testing"](../CONTRIBUTING.md#testing).
 Big known gaps:
 
-- **Inspector classifier kind-routing** — the logic that decides
-  whether a field is scalar / pointer / array / value-struct /
-  string. Pure function; cheap test win when someone gets to it.
-- **End-to-end `MetadataParser` round-trips per version** — would
-  need a deterministic `global-metadata.dat` fixture per supported
-  version (v24, v27, v29, v31). Big test asset; medium-effort.
-- **CE-XML live-mode rendering** against a deterministic walked-
-  instance tree. Same scaffolding need as above.
-- **AobMakerBridge happy + sad path** with a fake pipe server. The
-  bridge is fail-soft so most paths are silent — a fake server
-  catches regressions where we'd start throwing on a benign
-  no-AOBMaker scenario.
+- **End-to-end `MetadataParser` round-trips per version** need a
+  `global-metadata.dat` that can be committed (TEST-10); today the
+  golden hashes are checked against samples in the private repo.
+- The rest are the `TEST-n` rows in
+  [plan.md](plan.md#open-backlog--todo).
 
 PRs adding any of the above are welcome.
 
@@ -236,18 +229,13 @@ PRs adding any of the above are welcome.
 
 ## Out-of-scope features (drip-feed)
 
-Tracked in [plan.md](plan.md) §"Open Backlog / TODO", but worth
-calling out here for visibility:
+The list is [plan.md](plan.md#open-backlog--todo); worth calling out here for
+visibility:
 
-- **Phase 5 segment 2d** — full `Il2CppMetadataRegistration` AOB
-  scan in `GameAssembly.dll` so non-enum const literals can be
-  type-aware-decoded. ~½ day of work; non-blocking.
-- **Phase 12d** — 32-bit Mono support. Multi-day project; no user
-  has asked yet (no 32-bit Unity game in the test matrix).
-- **Phase 17e** — Strategy B address finder (cached heap walk +
+- **WORK-16 (Phase 17e)** — Strategy B address finder (cached heap walk +
   interval tree). Skip until requested — Strategy A (backward scan +
   class-pointer cache) is fast enough for interactive use.
-- **CSX live mode** — design dead-end as scoped (CSX is offset-
+- **IDEA-12, CSX live mode** — design dead-end as scoped (CSX is offset-
   relative; "live" only makes sense as snapshot-derived layout).
   CE XML already provides true absolute-address live mode.
 - ~~**Highlight matching substring**~~ ✅ shipped 2026-05-08 in

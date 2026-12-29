@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+namespace Discrete::ManagedString { class StringIdentity; }
+
 namespace Discrete::Mono {
 
 struct ClassEntry {
@@ -77,6 +79,10 @@ std::vector<ClassEntry> EnumerateClasses(MonoImage* image);
 // Looks up a class by namespace + name (use "" namespace for top-level types).
 // Returns nullptr if not found.
 MonoClass* FindClass(MonoImage* image, const std::string& ns, const std::string& name);
+
+// The runtime's System.String, for telling a string object from anything else. Looks the class up on the
+// first calls, attaching the thread for it. Any thread.
+ManagedString::StringIdentity& RuntimeString();
 
 // Reads parent + fields + methods of a class. Returns std::nullopt when the
 // class is null or runtime is unavailable (callers should map to pipe error).

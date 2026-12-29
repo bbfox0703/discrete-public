@@ -168,7 +168,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         // shape as the CE-plugin bridge above but a separate process / pipe:
         // when it's up, "Copy: aobscan" / "Push aobscan to CE" ask it for a
         // UNIQUE AOB instead of the DLL method-prologue pattern.
-        _aobMakerApp = new AobMakerAppClient(_logger);
+        _aobMakerApp = new AobMakerAppClient(_logger, UnityDumpUI.Platform.WindowsProcessFileVersion.Of);
         _aobMakerApp.AvailabilityChanged += OnAobMakerAppAvailabilityChanged;
 
         _aobMaker.PushFolder = _settings.EffectivePushFolder;

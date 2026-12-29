@@ -74,6 +74,7 @@ set(DLL_SHARED_SOURCES
     src/shared/ForegroundHook.cpp
     src/shared/ForegroundHook.h
     src/shared/LateImages.h
+    src/shared/ManagedString.h
     src/shared/Logger.cpp
     src/shared/Logger.h
     src/shared/MagicStrings.h

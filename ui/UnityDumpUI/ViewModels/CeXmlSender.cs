@@ -6,6 +6,7 @@
 // copy.
 
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
@@ -57,12 +58,20 @@ public sealed partial class CeXmlSender : ObservableObject
         {
             try
             {
-                plan = await Task.Run(() => CeTableImportPlan.Build(xml), ct).ConfigureAwait(true);
-                // The app drives the CE plugin while it imports, and the plugin serves one client at a time.
-                result = plan.Xml.Length > CeTableImportPlan.MaxBytes
-                    ? TooLarge(plan.Xml.Length)
-                    : await _bridge.RunExclusiveAsync(
-                        () => _app.ImportCheatTableXmlAsync(plan.Xml, description, ct), ct).ConfigureAwait(true);
+                CeListSupport lists = await ListSupportAsync(xml, ct).ConfigureAwait(true);
+                while (true)
+                {
+                    plan = await Task.Run(() => CeTableImportPlan.Build(xml, lists), ct).ConfigureAwait(true);
+                    string sent = plan.Xml;
+                    // The app drives the CE plugin while it imports, and the plugin serves one client at a time.
+                    result = sent.Length > CeTableImportPlan.MaxBytes
+                        ? TooLarge(sent.Length)
+                        : await _bridge.RunExclusiveAsync(
+                            () => _app.ImportCheatTableXmlAsync(sent, description, ct), ct).ConfigureAwait(true);
+                    if (result.Failure != CeTableImportFailure.TooLarge || !result.NothingCreated || plan.EnumListsSent == 0)
+                        break;
+                    lists = CeListSupport.LocksOnly;
+                }
             }
             catch (XmlException ex)
             {
@@ -91,5 +100,17 @@ public sealed partial class CeXmlSender : ObservableObject
                + (copied ? "The table is on the clipboard instead: paste it into CE's address list."
                          : ClipboardCopy.FailedText);
         return copied ? "copied, not sent" : "not sent";
+    }
+
+    /// <summary>Whether the app and the plugin keep the table's drop-down lists. An older one
+    /// drops them, the locks of string records included, and need not say so.</summary>
+    private async Task<CeListSupport> ListSupportAsync(string xml, CancellationToken ct)
+    {
+        if (!CeTableImportPlan.HasListsOrColors(xml)) return CeListSupport.Unknown;
+        int? app = await _app.GetBuildNumberAsync(ct).ConfigureAwait(true);
+        if (app < AobMakerResult.DropDownBuild) return CeListSupport.AppTooOld;
+        var features = await _bridge.GetFeaturesAsync(ct).ConfigureAwait(true);
+        if (features is not null && !features.Contains(AobMakerBridge.FeatureDropDown)) return CeListSupport.PluginTooOld;
+        return app is null || features is null ? CeListSupport.Unknown : CeListSupport.Full;
     }
 }

@@ -65,7 +65,7 @@ public sealed partial class AobMakerUpdateHint : ObservableObject
         if (!_appDone && _app == AobMakerAppBuild.BeforeV20260930
             && (_appDone = true) && FirstTime("app"))
             parts.Add($"The AOBMaker app is older than {AobMakerResult.MinimumVersion}: \"Send to CE\" for CE XML needs that version "
-                    + $"({AobMakerResult.ImportDroppedVersion} also says what an import leaves out).");
+                    + $"({AobMakerResult.DropDownVersion}, app and CE plugin, also keeps drop-down lists and the locks of string records).");
         if (parts.Count > 0) Text = string.Join("  ", Text is null ? parts : parts.Prepend(Text));
     }
 

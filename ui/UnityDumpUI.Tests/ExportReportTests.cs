@@ -136,6 +136,27 @@ public class ExportReportTests
     }
 
     [Fact]
+    public async Task Live_APointerBackToTheRoot_IsNotExpandedAgain()
+    {
+        FakeLive live = LiveOf(
+            I("hp", 0x10),
+            P("self", "Game.Hero", 0x18, 0xB900),
+            P("child", "Game.Node", 0x20, 0x700000),
+            P("nodes", "Game.Hero[]", 0x28, 0x500000));
+        live.Objects["0x0000000000700000"] = new WalkInstanceResult { Fields = new() { P("owner", "Game.Hero", 0x10, 0xB900) } };
+        live.Arrays["0x0000000000500000"] = new WalkArrayResult
+        {
+            Length = 1, Count = 1, ElementSize = 8, IsPointer = true, ElementClassName = "Hero",
+            Elements = new() { new() { Index = 0, Ptr = Base } },
+        };
+
+        (string xml, ExportReport r) = await Live(live, ExportOptions.Defaults with { DrilldownDepth = 4 });
+
+        Assert.Equal(3, r.Cycles);
+        Assert.Single(XDocument.Parse(xml).Descendants("Description"), d => d.Value.Contains("hp"));
+    }
+
+    [Fact]
     public async Task Live_DepthStops_CountSlotsStructsAndCollections()
     {
         FakeLive live = LiveOf(
@@ -302,7 +323,8 @@ public class ExportReportTests
     [InlineData("Game.Node[]")]
     [InlineData("Game.Rec[]")]
     [InlineData("Game.State[]")]
-    [InlineData("Unknown.Thing[]")]
+    [InlineData("UnityEngine.Transform[]")]
+    [InlineData("Game.Node[][]")]
     [InlineData("UnityEngine.Vector3[]")]
     public async Task EveryTemplateElementLoop_StopsAtTheBound_AndOnCancel(string arrayType)
     {

@@ -257,7 +257,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // Keep StatusMessage for capture/diff feedback.
             StatusMessage = kept == 0
                 ? "Open “📸 New snapshot…” to capture; pick A and B to diff."
-                : $"Kept {kept:N0} unsaved snapshot(s) in memory. Save or drop them; they are lost when the app closes.";
+                : $"Kept {kept:N0} unsaved snapshot(s) in memory. Save or drop them; the program asks about them when it closes.";
             _logger.Write(SnapshotStore.LogCategory,
                 $"opened per-game DB {fileName} for buildId={gameBuildId} ({rows.Count} saved, {kept} unsaved kept)");
         }
@@ -455,13 +455,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
         string? overridePath = _settings.SnapshotDbDirectory;
         if (!string.IsNullOrWhiteSpace(overridePath))
             return overridePath;
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        // Same parent root as the logger so user finds them together.
-        string sub = Constants.LogRootSubpath;
-        int slash = sub.IndexOf('\\');
-        string appRoot = slash > 0 ? sub[..slash] : sub;
-        return System.IO.Path.Combine(local, appRoot, "snapshots");
+        return DefaultSnapshotDbDirectory();
     }
+
+    /// <summary>Where the per-game DBs are while no other folder is set.</summary>
+    internal static string DefaultSnapshotDbDirectory() =>
+        System.IO.Path.Combine(AppDataPaths.AppFolder, "snapshots");
 
     private async Task AutoPruneAndMaybeVacuumAsync(CancellationToken ct)
     {
@@ -472,6 +471,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         catch (Exception) when (!ReferenceEquals(store, _store)) { return; }   // closed meanwhile
         if (result.Removed > 0 && ReferenceEquals(store, _store))
         {
+            _prunedRowIds.UnionWith(result.RemovedIds);
             // Drop pruned snapshots from the in-memory list too.
             var removedIds = new HashSet<long>(result.RemovedIds);
             for (int i = Snapshots.Count - 1; i >= 0; i--)
@@ -1947,15 +1947,78 @@ public sealed partial class SnapshotViewModel : ObservableObject
         return list;
     }
 
+    /// <summary>Save everything <see cref="GetUnsavedDirtySnapshots"/> lists. One that
+    /// fails does not stop the others: it can belong in another DB.</summary>
+    /// <returns>Null when all of them are on disk now, else what the user has to know.</returns>
+    public async Task<string?> SaveAllUnsavedAsync()
+    {
+        SnapshotStore? store = _store;
+        _prunedRowIds.Clear();
+        var saved = new List<SnapshotEnvelope>();
+        string? problem = null;
+        foreach (SnapshotEnvelope env in GetUnsavedDirtySnapshots())
+        {
+            if (!Snapshots.Contains(env)) continue;   // dropped meanwhile
+            ErrorMessage = null;
+            await SaveSnapshotAsync(env).ConfigureAwait(true);
+            // The save reports through ErrorMessage and does not throw.
+            if (env.IsDirty) problem ??= ErrorMessage ?? "A snapshot could not be saved.";
+            else saved.Add(env);
+        }
+        if (problem is null && GetUnsavedDirtySnapshots().Count > 0)
+            problem = "Another snapshot was captured meanwhile.";
+
+        // A save also enforces the size limit, which takes the oldest snapshots first.
+        // Row ids belong to one DB, so they say nothing after a switch to another.
+        if (ReferenceEquals(store, _store))
+        {
+            string removed = string.Join(", ", saved
+                .Where(e => e.PersistedId is long id && _prunedRowIds.Contains(id))
+                .Select(e => e.ShortLabel));
+            if (removed.Length > 0)
+            {
+                string note = $"The size limit in Settings ({FormatMemory(_settings.AutoPruneThresholdBytes)}) "
+                    + $"removed what was just saved: {removed}.";
+                problem = problem is null ? note : $"{problem} {note}";
+            }
+        }
+        return problem;
+    }
+
+    // Rows the size limit has removed since SaveAllUnsavedAsync began. The list cannot
+    // tell: Clear All empties it and leaves the rows alone.
+    private readonly HashSet<long> _prunedRowIds = new();
+
+    /// <summary>Saves under way, keyed by envelope; see <see cref="SaveSnapshotAsync"/>.</summary>
+    private readonly Dictionary<SnapshotEnvelope, Task> _savesInFlight = new();
+
     /// <summary>Persist a single envelope. Idempotent — if already saved
     /// (<see cref="SnapshotEnvelope.PersistedId"/> != null), no-op.
     /// Triggers prune + vacuum heuristic after success. A snapshot of another
-    /// game goes into that game's DB and leaves the list.</summary>
+    /// game goes into that game's DB and leaves the list. A failure is reported in
+    /// <see cref="ErrorMessage"/>, and the envelope stays dirty.</summary>
     [RelayCommand]
-    public async Task SaveSnapshotAsync(SnapshotEnvelope env)
+    public Task SaveSnapshotAsync(SnapshotEnvelope env)
     {
-        if (env is null) return;
-        if (env.PersistedId is not null) return;
+        if (env is null || env.PersistedId is not null) return Task.CompletedTask;
+        // The row id is set after the write, so a second caller joins the first one: a
+        // second write would be a second row.
+        lock (_savesInFlight)
+        {
+            if (_savesInFlight.TryGetValue(env, out Task? pending)) return pending;
+            Task run = SaveSnapshotCoreAsync(env);
+            _savesInFlight[env] = run;
+            _ = run.ContinueWith(_ =>
+            {
+                lock (_savesInFlight) _savesInFlight.Remove(env);
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
+               TaskScheduler.Default);
+            return run;
+        }
+    }
+
+    private async Task SaveSnapshotCoreAsync(SnapshotEnvelope env)
+    {
         string? activeBuildId = _store?.GameBuildId ?? _currentGameBuildId;
         bool ofAnotherGame = env.GameBuildId.Length > 0 && activeBuildId is not null
             && !string.Equals(env.GameBuildId, activeBuildId, StringComparison.Ordinal);

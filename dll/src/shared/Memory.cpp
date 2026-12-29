@@ -70,10 +70,10 @@ bool RegionHasProtect(const void* addr, std::size_t size, DWORD requiredAny, DWO
 // The committed regions of the process, merged where they touch.
 struct RegionList {
     struct Range { std::uintptr_t lo, hi; };   // [lo, hi)
-    std::vector<Range> readable;
-    std::vector<Range> files;
+    OwnMemory::Vector<Range> readable;
+    OwnMemory::Vector<Range> files;
 
-    static bool Covers(const std::vector<Range>& ranges, std::uintptr_t p, std::size_t size) noexcept {
+    static bool Covers(const OwnMemory::Vector<Range>& ranges, std::uintptr_t p, std::size_t size) noexcept {
         if (ranges.empty() || p >= ranges.back().hi) return false;
         auto it = std::upper_bound(ranges.begin(), ranges.end(), p,
                                    [](std::uintptr_t v, const Range& r) { return v < r.lo; });
@@ -81,7 +81,7 @@ struct RegionList {
         --it;
         return p < it->hi && it->hi - p >= size;
     }
-    static void Add(std::vector<Range>& ranges, std::uintptr_t lo, std::uintptr_t hi) {
+    static void Add(OwnMemory::Vector<Range>& ranges, std::uintptr_t lo, std::uintptr_t hi) {
         if (!ranges.empty() && ranges.back().hi == lo) ranges.back().hi = hi;
         else ranges.push_back({lo, hi});
     }
@@ -190,8 +190,12 @@ bool SafeWriteBytes(void* addr, const void* src, std::size_t size) noexcept {
     return WriteSeh(addr, src, size);
 }
 
-std::vector<CommittedRegion> EnumerateCommittedRegions() {
-    std::vector<CommittedRegion> out;
+namespace {
+
+// Fills `out` up to the capacity it has and returns how many regions there are:
+// growing it would allocate from OwnMemory, whose registry this walk holds.
+std::size_t ListCommittedRegions(OwnMemory::Vector<CommittedRegion>& out) {
+    std::size_t found = 0;
     const OwnMemory::RegistrySnapshot own;
     SYSTEM_INFO si{};
     ::GetSystemInfo(&si);
@@ -215,13 +219,28 @@ std::vector<CommittedRegion> EnumerateCommittedRegions() {
             r.size    = static_cast<std::size_t>(mbi.RegionSize);
             r.protect = mbi.Protect;
             r.type    = mbi.Type;
-            out.push_back(r);
+            ++found;
+            if (out.size() < out.capacity()) out.push_back(r);
         }
 
         if (regionEnd <= p) break;
         p = regionEnd;
     }
-    return out;
+    return found;
+}
+
+}  // namespace
+
+OwnMemory::Vector<CommittedRegion> EnumerateCommittedRegions() {
+    OwnMemory::Vector<CommittedRegion> out;
+    std::size_t room = 4096u;
+    for (;;) {
+        out.reserve(room);
+        const std::size_t found = ListCommittedRegions(out);
+        if (found <= out.capacity()) return out;
+        out.clear();
+        room = found + found / 4u;   // regions can appear before the next walk
+    }
 }
 
 RegionListScope::RegionListScope() {
@@ -541,10 +560,10 @@ constexpr std::size_t kScanWorkChunk = 1u * 1024u * 1024u;   // 1 MB
 // Split filtered regions into a stride-aligned chunk worklist.
 //   elemSize = bytes read per candidate position (sizeof(T) / needle len / 8)
 //   stride   = position step (alignment); chunk boundaries are multiples of it
-std::vector<ScanWorkItem> BuildScanChunks(
-    const std::vector<std::pair<const std::uint8_t*, std::size_t>>& regions,
+OwnMemory::Vector<ScanWorkItem> BuildScanChunks(
+    const OwnMemory::Vector<std::pair<const std::uint8_t*, std::size_t>>& regions,
     std::size_t elemSize, std::size_t stride) {
-    std::vector<ScanWorkItem> chunks;
+    OwnMemory::Vector<ScanWorkItem> chunks;
     if (elemSize == 0) return chunks;
     if (stride == 0) stride = 1;
     // Round the chunk granularity down to a multiple of stride so chunk start
@@ -572,7 +591,7 @@ std::vector<ScanWorkItem> BuildScanChunks(
 // address-ascending order, truncated to `limit`. Throws when a worker failed.
 template <typename Results, typename ChunkScanFn>
 Results RunParallelScan(
-    const std::vector<ScanWorkItem>& chunks,
+    const OwnMemory::Vector<ScanWorkItem>& chunks,
     std::size_t                      limit,
     std::atomic<std::size_t>&        readFailureBytes,
     ChunkScanFn                      chunkScan) {
@@ -620,7 +639,7 @@ Results RunParallelScan(
 // Serial region filter shared by the three scanners. Builds the accepted
 // [base,size) region list and the region-level stat counters in one pass.
 struct AcceptedRegions {
-    std::vector<std::pair<const std::uint8_t*, std::size_t>> regions;
+    OwnMemory::Vector<std::pair<const std::uint8_t*, std::size_t>> regions;
     std::size_t regionsTotal   = 0;
     std::size_t regionsScanned = 0;
     std::size_t skipImage      = 0;

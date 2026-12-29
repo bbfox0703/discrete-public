@@ -25,6 +25,165 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-29 (build 1646) — Closing asks about unsaved snapshots, and values that are not strings no longer read as text `[BUG-FIXES-2026-12-29]`
+
+- **Closing with unsaved snapshots (BUG-5):** the program asks "Save and close / Close without saving / Cancel", lists the snapshots,
+  shows progress, and stays open with the reason when one cannot be saved or when the size limit removed one that was just saved.
+  Before, they were dropped without a word. Two saves of one snapshot at the same time now write one row.
+- **Strings (BUG-8):** a `System.String` field, dictionary key or value, or array slot that points at an object of another class shows
+  `not a System.String object` and the pointer. The decoder judged only the characters; it now compares the object's header with the
+  runtime's String class. The check starts once a first real string has carried that class, so a wrong lookup cannot turn strings into errors.
+- **`walkArray`:** slots of a `string[]` carry their text or error beside `ptr`, at most 1048576 characters in one reply. The Inspector
+  no longer reads those strings itself; with an older DLL it shows the pointer. An array string over 65536 characters says
+  `implausible length`, as a field does. `fieldFilter` `empty` / `null` also match a pointer to a non-string.
+- **Arrays of an unknown element type (BUG-7):** CE XML and CSX no longer write slots at pointer distance when the element may be a struct
+  of unknown size; the array stays and the type is named as not resolved. The Inspector lists such slots, marked, but does not open or copy
+  them. Open generic definitions (`T[]`) change most. **Cost:** a template array of an unresolved class that is a reference loses its rows.
+  The stride of a struct or `Nullable<T>` with an unresolved member and no reported size is still an estimate.
+- **Keep Foreground (BUG-2, not closed):** switched on while the game is in the background, it posts `WM_ACTIVATEAPP` and `WM_SETFOCUS`
+  so a paused game can go on. `WM_ACTIVATE` is left out: `DefWindowProc` answers it with `SetFocus`, which could take the foreground.
+- **Top bar (BUG-1):** the "Dev tool" reminder has its own column and shortens, down to nothing in a narrow window, instead of being
+  drawn over the AOBMaker App status.
+- **CE Lua (BUG-3):** the `io.open` fallback repositions the stream before each request, so a second request on one connection goes
+  through. No Cheat Engine 7.5+ takes that path.
+- **Unit tests (BUG-4):** they no longer write to `%LOCALAPPDATA%\discrete`. `AppDataPaths` is the one place that asks Windows for the
+  folder, the test run redirects it, and a test fails when another file asks. The path of every shipped file is unchanged.
+- **Already fixed, only the backlog was stale:** BUG-9 since build 1630 (`GroupProbeRule.h`), BUG-10 since build 1633 (`g_free`; seen on
+  x86). Both got more test cover. **BUG-6** is left alone: a full fix takes every method address away from such a game.
+- **Tests:** C# 2235, Rust 128 / 129 (also under the shipping profile), C++ 2967 / 2956, CE Lua 87 + 480, golden 2079 (metadata, 1 of 10 files skipped: no golden entry) + 45 (r2), all passed. After the
+  C# run the real `bookmarks.default.txt` kept its time stamp. On eight x64 Mono runtimes hosted without a game, and on the IL2CPP
+  samples, the String class found by name is the one real strings carry. A review of the change found eight defects, all fixed.
+- **How it was built:** `build.ps1 -Mode Publish` per target, side by side, then the test suites side by side; the fixtures of four
+  uninstalled games were left out, as for build 1645.
+- **Sizes:** `DiscreteUI.exe` 60,744,192 bytes (AOT), sha256 `a6c19fe78d450f33…`; `Discrete-IL2CPP.dll` 2,211,840, `9d566a4ddeeafb7d…`;
+  `Discrete-Mono.dll` 1,660,928, `cfb7e0faf6804ae5…` (x86 1,495,040, `293b14b3d3d447b2…`); `metadata-cli.exe` 729,600, `2c3331c2200bb3b8…`.
+- **Not verified:** nothing ran in a game or in Cheat Engine, and the program was not started. String identity on 32-bit Mono, whether
+  Unity goes on after the two messages, and the close question and top bar on screen are LIVE-43 to LIVE-45.
+
+-----
+
+## 2026-12-29 (build 1645) — NuGet packages updated: Avalonia 12.2.2, SQLite 3.55.0 `[NUGET-2026-12-29]`
+
+- **What changes:** Avalonia 12.2.0 → 12.2.2, `SourceGear.sqlite3` 3.53.4 → 3.55.0, `Microsoft.Data.Sqlite.Core` 10.0.11 → 10.0.16.
+  Tests only: xunit.v3 4.0.3 → 4.0.4, `xunit.runner.visualstudio` 4.0.1 → 4.0.2, `Microsoft.NET.Test.Sdk` 18.12.0 → 18.13.0,
+  `Microsoft.Bcl.AsyncInterfaces` 10.0.11 → 10.0.16. No source changed.
+- **Not taken:** SkiaSharp 4 and HarfBuzzSharp 15, because Avalonia 12.2.2 still asks for 3.119.4 / 8.3.1.3; the 11.0 line of the
+  Microsoft packages, because the program targets net10.0. The SDK pin stays 10.0.404. No package has a known vulnerability.
+- **Tests:** C# 2188, Rust 128 / 129, C++ 2709 / 2698, CE Lua 87 + 475 and `r2_golden` passed. `metadata_golden`: 9 matched, 1 skipped
+  (the installed SaGa Frontier Remastered is a build without a golden entry; its golden sample passed). Locked restore passes for both lock files.
+- **How they ran:** `build.cmd publish` wrote `dist\` but ended with exit 1. `fixtures.local.txt` on this machine lists four games that
+  are no longer installed, and the Rust fixture test fails on a listed file that is missing. The Rust tests and `metadata_golden` were
+  run again with the ten files that exist, which include the golden samples of those four games.
+- **Sizes:** `DiscreteUI.exe` 60,709,888 bytes (AOT), sha256 `6ed10d8e944a7e4c…`; `Discrete-IL2CPP.dll` 2,206,720, `9633a509fed35efb…`;
+  `Discrete-Mono.dll` 1,654,784, `06048c3095822fac…` (x86 1,489,408, `f9d4a9ea31cebafd…`); `metadata-cli.exe` 729,600, `22cbd28d9c4207e9…`.
+- **Not verified:** the Rust tests under the shipping profile (release, static CRT) did not run for this build. The program was not
+  started, so rendering and opening an existing snapshot database with SQLite 3.55.0 were not looked at.
+
+-----
+
+## 2026-12-29 (no build change) — Open work is one numbered list in plan.md, and the docs record when they were last gone through `[DOC-TIDY-2026-12-29]`
+
+- **What changes:** every open item has an id (`BUG-`, `TEST-`, `LIVE-`, `WORK-`, `IDEA-`) in [plan.md](plan.md#open-backlog--todo). Live
+  checks are grouped by the kind of game they need. Other documents name the id instead of keeping a list of their own.
+- **What changes (record):** plan.md has a table with the date and the commit up to which the docs were read. The next pass reads
+  only what changed since that commit.
+- **Moved unchanged:** the old state notes, backlog and phase table to
+  [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md), and "Recent batches" to
+  [archive/plan-batches-2026-06-to-2026-11.md](archive/plan-batches-2026-06-to-2026-11.md). Only relative links were adjusted.
+- **Why:** plan.md was 201 KB, most of it finished work, and open items were also in about 20 other documents, in the
+  "Not verified" lines of this log and in the audit's control table. Finding what is open meant reading all of them.
+- **Dropped as done, after a look at the code:** retired Lua files in `dist\`; the `C4244` warning on x86; type-aware const
+  literals; 32-bit Mono; hotkey rebinding; the fake AOBMaker pipe and the live CE XML fixture; `metadata-cli` for v31–v39 and methods.
+- **Confirmed while checking (BUG-4):** a unit test writes `bookmarks.default.txt` into the real settings folder. Not fixed here.
+- **Also:** links and section anchors that led nowhere in the current documents. The older archives keep links to deleted files.
+- **Tests:** a throwaway script found no missing file, anchor, id or tag in the current documents, and the moved
+  sections line for line in the archives. The header, the document map and the cross-PC steps of plan.md were rewritten. `check_all.py` passes.
+- **Not verified:** whether a live check listed as open was done by hand and never written down.
+
+-----
+
+## 2026-12-28 (build 1644) — `dist\` is published again, with the region-list fix `[PUBLISH-1644-2026-12-28]`
+
+- **What changes:** `dist\` holds the code of build 1643 (`[OWN-REGION-LISTS-2026-12-28]`); it was still build 1642. No source changed.
+- **Tests:** `build.cmd publish` exit 0: C# 2188, Rust 128 / 129, C++ 2709 / 2698, CE Lua 87 + 475, golden 1617 + 33, all passed.
+- **Sizes:** `DiscreteUI.exe` 60,612,608 bytes (AOT), sha256 `30d8f6af4d27965b…`; `Discrete-IL2CPP.dll` 2,206,720, `c65bd47eda49be72…`;
+  `Discrete-Mono.dll` 1,654,784, `097bf07dc70b5024…` (x86 1,489,408, `c56d9a7a82cbd045…`); `metadata-cli.exe` 729,600,
+  `bdfdde98774f177a…`.
+- **Not verified:** the program was not started, and nothing was run in a game or in Cheat Engine.
+
+-----
+
+## 2026-12-28 (build 1643) — A scan no longer takes its own list of memory regions for objects `[OWN-REGION-LISTS-2026-12-28]`
+
+- **What changes:** snapshots, `findInstances`, value and pointer scans and the address index no longer report a slot of the scan's
+  own region list as an instance. It took a class struct that starts exactly where a memory region starts, so it was rare: one
+  such "instance" in 2 of 42 runs of a sample game's runtime.
+- **Why (product):** the lists of regions and of 1 MB chunks were on the process heap, which the scan reads too. An entry is
+  `{base, size}`: with a class at `base` it looks like an object header, class pointer first, and a size passes for a monitor
+  word. The lists are now in `OwnMemory`, which scans skip, like the other lists of a scan since `[OWN-HITS-2026-12-24]`.
+  `EnumerateCommittedRegions` reserves room before it takes the block registry, because growing would need the same lock.
+- **Why (test):** this began as the unstable x64 check `refused == 0` in `il2cpp_runtime_test.cpp`. For all 10 refused addresses
+  that were captured the lookup said `no_klass_in_range`, and most were in blocks of the process heap: a word that passed for a header
+  during the sweep, or the word behind it, had changed before the lookup. Two captures at the time of the sweep show a free heap block with
+  the heap's own list links, and a block whose class word stayed while the word behind it changed. The lookup was right each
+  time. The product fix removes one source of such words, not the heap's own.
+- **Tests, sweep against lookup:** a refusal counts when a new sweep still reports the address and a second lookup still refuses
+  it. The 40,000 pinned objects get no second chance. A failure now names class, address and reason.
+- **Tests, metadata filter:** `kept * 20 <= raw` failed once in 60 runs for the same reason: with 32 hits the limit was one stray word.
+  It asks 20 static classes now instead of 7 (105 to 174 hits); the limit is still 5%.
+- **Tests, new:** a scan for the start of a region finds nothing but what is stored there, on x64 and x86.
+- **Tests, negative control:** with the old lists the new test fails; with a lookup that refuses any monitor word, and with a
+  filter that only looks at the alignment, the two checks fail on all three samples.
+- **Tests, result:** the x64 test binary passed 24 of 24 runs, and 24 of 24 again after the change was moved onto build 1642. In 7 of
+  the 48, one address had changed after the sweep, which the old check would have failed. C# 2188, Rust 128 / 129, C++ 2709 / 2698
+  (was 2705 / 2694), CE Lua 87 + 475, golden 1617 + 33, all passed. `build.cmd dll` builds the DLLs as 1643.
+- **Not verified:** nothing was run in a game, and no publish was made: `dist\` in the main checkout is still build 1642.
+- **Seen, not changed:** the sweep also lists a few addresses for interfaces and abstract classes (`ICloneable`, `Array`), which
+  cannot have instances. They are probably words of the runtime's own tables, with a small number or a private pointer behind them; the sweep
+  and the lookup agree on them.
+
+-----
+
+## 2026-12-28 (build 1642) — Send to CE keeps drop-down lists, locks and colors with AOBMaker v20261227 `[AOBMAKER-V20261227-2026-12-28]`
+
+- **What changes, Send to CE:** with the AOBMaker app and its CE plugin both at v20261227 or later, a table goes to CE with its enum
+  drop-downs, the locks of its string records, colors and code pages. DiscreteUI asks both first: the app by the file version of
+  the program that serves its pipe, the plugin by `GetCapabilities`. With an older one it works as before, and the status names the
+  part that is too old. A table that is over the 10 MiB limit only because of its enum lists is sent without them, with its locks.
+- **What changes, Address Lookup:** a string record sent to CE is locked. An entry with a string or a struct goes into the
+  push folder like the scripts do. Both need plugin v20261227; the status says when the entry is at the root, and why.
+- **What changes, unique AOB:** a pattern that the AOBMaker app itself warns about (the code changed or looks patched) is no
+  longer marked as verified unique; the prologue pattern is used, with the reason.
+- **What changes, CE XML:** a pointer back to the exported object is one row and no longer expands the object a second time. The
+  Find entry selects its hit after CE has handled the click, which used to put the selection back on the entry, and recomputes
+  the groups' addresses first, so a list the game has reallocated is searched at its new address. An older Find entry in the
+  same table keeps working.
+- **Why:** AOBMaker and UE5CEDumper moved on; the list is [sibling-sync-2026-12-28.md](sibling-sync-2026-12-28.md) (SYNC-42–49).
+- **Docs:** the root cause recorded for `Stream size mismatch` was wrong: Lua reads a CRLF inside a long bracket as LF; CE's streams
+  change nothing. `<Color>` is blue-first, not `RRGGBB`.
+- **Review:** four reviewers and four verifiers on the diff; five findings held (status wording, a doc heading, and an untick
+  check that could no longer fail), all fixed.
+- **Tests:** C# 2188 (was 2157), Rust 128 / 129, C++ 2705 / 2694, CE Lua 87 + 475, golden 1617 + 33, all passed in the last run, after
+  the publish. In the publish run one C# test still expected an old sentence; only the test changed after it. One C++ x64 check on a
+  runtime sample (`il2cpp_runtime_test.cpp`, `refused == 0`) failed in 5 of 10 runs on the same, unchanged C++ code: it is unstable, and open.
+- **Sizes:** `DiscreteUI.exe` 60,612,608 bytes (AOT), sha256 `b8cd9bfb753f9938…`; `Discrete-IL2CPP.dll` 2,206,208, `9bf3e34c9dee1bb4…`;
+  `Discrete-Mono.dll` 1,654,784, `c1352e219216cb02…` (x86 1,488,896, `836db83819045951…`); `metadata-cli.exe` 729,600,
+  `fbed90d11410cb0f…`. The C++ code is the one of build 1641.
+- **Not verified:** nothing was run in Cheat Engine. The AOBMaker app and plugin on the PC are build 190, too old for the new path,
+  so lists, locks and folders were tested against fake pipes and AOBMaker's source.
+
+-----
+
+## 2026-12-26 (no build change) — Ara Fell (Unity 2019.2, 32-bit Mono) is in the test matrix `[ARA-FELL-SMOKE-2026-12-26]`
+
+- **What changes:** [test-matrix.md](test-matrix.md) has a row for Ara Fell, `2019.2.17f1`, Mono x86, run with the DLLs of build 1641.
+- **Why:** the table had no Unity 2019.2 target. The version is detected, and the read-only commands work.
+- **Tests:** a script on the pipe compared the answers with `ReadProcessMemory`; the counts are in the row. Its first run reported two
+  failures, both from the script: it read null strings through their pointer, and compared per-frame timers across two frames.
+- **Not verified:** DiscreteUI, Cheat Engine, writes, and a loaded save. No input was sent to the game.
+
+-----
+
 ## 2026-12-25 (build 1641) — Symbol exports label methods only, no class at a wrong address `[SYMBOL-METHODS-ONLY-2026-12-25]`
 
 - **What changes:** Export Symbols → x64dbg, Ghidra and IDA write the methods and no `Class_…` labels. The declaring class is

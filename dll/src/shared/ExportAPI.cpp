@@ -11,6 +11,7 @@
 #include "MagicStrings.h"
 #include "MainThreadDispatcher.h"
 #include "ManagedLayout.h"
+#include "ManagedString.h"
 #include "Memory.h"
 #include "ModuleHelper.h"
 #include "ModuleLifecycle.h"
@@ -172,6 +173,22 @@ constexpr std::uint64_t kSnapshotDefaultHeadroomBytes = 4ULL * 1024 * 1024 * 102
 constexpr double        kSnapshotAvailPhysFraction     = 0.60;
 // How often (in decoded instances) to re-sample process memory during decode.
 constexpr std::size_t   kSnapshotMemCheckInterval       = 2048;
+
+// The System.String of this DLL's backend. A game whose strings never carry the
+// class that was looked up is decoded on the bytes alone, and the log says so once.
+Discrete::ManagedString::StringIdentity& RuntimeStringIdentity() {
+#if defined(DISCRETE_BACKEND_IL2CPP)
+    Discrete::ManagedString::StringIdentity& identity = Discrete::IL2CPP::RuntimeString();
+#else
+    Discrete::ManagedString::StringIdentity& identity = Discrete::Mono::RuntimeString();
+#endif
+    if (identity.TakeDoubt()) {
+        Discrete::Log::Write(Discrete::MagicStrings::LogCategoryWalk,
+            "WARN strings: no String slot led to an object of the runtime's System.String so far; "
+            "their object class is not checked");
+    }
+    return identity;
+}
 
 // ---------------------------------------------------------------------------
 // Generic value-type struct member capture.
@@ -2506,9 +2523,8 @@ void RegisterCoreHandlers() {
     // Returns a JSON object whose keys are merged into the per-field entry by
     // the caller. On unreadable memory, returns {"error": "unreadable"}.
     //
-    // The .NET String layout is identical between Mono (Unity bdwgc) and IL2CPP
-    // — header is 16 bytes (vtable + sync), then int32 length at +0x10, then
-    // UTF-16 chars at +0x14. So this decoder is backend-agnostic.
+    // Backend-agnostic: the layouts are the same, and what an object header points
+    // to is RuntimeStringIdentity's business.
     auto decodeField = [formatHex, bytesToHex](const std::string& typeName,
                                                std::uintptr_t addr) -> json {
         json out;
@@ -2557,38 +2573,7 @@ void RegisterCoreHandlers() {
             std::uintptr_t v = 0;
             if (rd(addr, &v, sizeof(std::uintptr_t))) out["ptr"] = formatHex(v); else out["error"] = "unreadable";
         } else if (typeName == "System.String") {
-            // Reference to MonoString / Il2CppString. Follow the pointer if non-null
-            // and decode the inline UTF-16 buffer to UTF-8.
-            std::uintptr_t sptr = 0;
-            if (!rd(addr, &sptr, sizeof(std::uintptr_t))) { out["error"] = "unreadable"; return out; }
-            out["ptr"] = formatHex(sptr);
-            if (sptr == 0) { out["string"] = nullptr; return out; }
-            std::int32_t len = 0;
-            if (!rd(sptr + ManagedLayout::kStringLengthOffset, &len, 4)) { out["string_error"] = "header unreadable"; return out; }
-            if (len < 0 || len > 65536)    { out["string_error"] = "implausible length"; out["string_length"] = len; return out; }
-            std::vector<std::uint16_t> chars(static_cast<std::size_t>(len));
-            if (len > 0 && !rd(sptr + ManagedLayout::kStringCharsOffset, chars.data(),
-                               static_cast<std::size_t>(len) * 2u)) {
-                out["string_error"] = "chars unreadable";
-                return out;
-            }
-            // When a "String" field's pointer actually points at a non-string object
-            // (a mis-typed/stale reference), the bytes decode to noise, so we flag it
-            // instead of dumping a wall of mojibake. CJK-safe: ordinary CJK code
-            // points are >= 0x20 and not surrogates.
-            Discrete::ExportHelpers::Utf16Text text =
-                Discrete::ExportHelpers::DecodeUtf16(chars.data(), chars.size());
-            // "Not text" guard — see the comment above. Embedded NUL is a hard
-            // signal; otherwise require >= 25% control/lone-surrogate chars on
-            // a string long enough to judge.
-            std::size_t suspicious = text.ctrlCount + text.replCount;
-            if (len >= 2 && (text.nulCount > 0 || suspicious * 4 >= static_cast<std::size_t>(len))) {
-                out["string_error"]  = "not text (pointer is not a real string)";
-                out["string_length"] = len;
-                return out;
-            }
-            out["string"] = std::move(text.utf8);
-            out["string_length"] = len;
+            return Discrete::ManagedString::DecodeStringSlot(addr, RuntimeStringIdentity(), rd);
         } else {
             // Known Unity math value-structs are plain N-float / N-byte blobs
             // stored inline (the field storage IS the value; no header, no deref).
@@ -2870,9 +2855,8 @@ void RegisterCoreHandlers() {
     // ------------------------------------------------------------------------
     // walkArray (Both backends).
     // Reads a Mono / IL2CPP managed array (T[]) header and returns up to
-    // `limit` element addresses. Decodes primitive elements inline; for
-    // reference-type arrays returns the dereferenced object pointer per slot so
-    // callers can chain into walkInstance.
+    // `limit` element addresses. Decodes primitive and string elements inline; a
+    // slot of any other reference type gives the object pointer, for walkInstance.
     //
     // Array layout (identical between Mono bdwgc and IL2CPP, x64):
     //   +0x00 vtable*   |   +0x10 bounds*    (NULL for SZARRAY)
@@ -2928,6 +2912,8 @@ void RegisterCoreHandlers() {
         // A caller-supplied stride is refused rather than clamped when implausible:
         // a smaller stride would put every element after the first at a wrong address.
         constexpr std::uint64_t kMaxCallerElementSize = 1u << 20;
+        // String characters one reply carries, whatever the number of slots.
+        constexpr std::size_t kMaxReplyStringChars = std::size_t{1} << 20;
         // Cap on the raw bytes dumped per element, independent of the stride.
         constexpr std::size_t kMaxElementHexBytes = 4096u;
         const bool hasCallerElemSize =
@@ -2969,6 +2955,7 @@ void RegisterCoreHandlers() {
         std::uintptr_t dataAddr = addr + ManagedLayout::kArrayDataOffset;
         std::size_t    n = (length < limit) ? static_cast<std::size_t>(length) : limit;
 
+        ManagedString::CharBudget textBudget(kMaxReplyStringChars);
         json elements = json::array();
         for (std::size_t i = 0; i < n; ++i) {
             std::uintptr_t slotAddr = dataAddr + i * elemSize;
@@ -2976,14 +2963,16 @@ void RegisterCoreHandlers() {
                 {"index",   i},
                 {"address", formatHex(slotAddr)},
             };
-            if (isPointer) {
+            if (!slots.decodeType.empty()) {
+                json decoded = slots.decodeType == "System.String"
+                    ? ManagedString::DecodeStringSlot(slotAddr, RuntimeStringIdentity(), rd, &textBudget)
+                    : decodeField(slots.decodeType, slotAddr);
+                for (auto kv = decoded.begin(); kv != decoded.end(); ++kv)
+                    e[kv.key()] = kv.value();
+            } else if (isPointer) {
                 std::uintptr_t v = 0;
                 if (rd(slotAddr, &v, sizeof(std::uintptr_t))) e["ptr"] = formatHex(v);
                 else                                          e["error"] = "unreadable";
-            } else if (!slots.decodeType.empty()) {
-                json decoded = decodeField(slots.decodeType, slotAddr);
-                for (auto kv = decoded.begin(); kv != decoded.end(); ++kv)
-                    e[kv.key()] = kv.value();
             } else {
                 // A struct no decoder knows: its raw bytes.
                 OwnMemory::Vector<std::uint8_t> buf(std::min(elemSize, kMaxElementHexBytes));
@@ -3486,22 +3475,8 @@ void RegisterCoreHandlers() {
 
         // --- managed string: ==, !=, contains, nonempty/empty ---------------
         if (type == "string" || type == "System.String") {
-            std::uintptr_t sptr = 0;
-            if (!rd(addr, &sptr, sizeof(sptr))) return false;
-            std::string s; bool decoded = false;
-            if (sptr != 0) {
-                std::int32_t len = 0;
-                if (rd(sptr + ManagedLayout::kStringLengthOffset, &len, 4) && len >= 0 && len <= 65536) {
-                    std::vector<std::uint16_t> chars(static_cast<std::size_t>(len));
-                    if (len == 0 || rd(sptr + ManagedLayout::kStringCharsOffset, chars.data(),
-                                       static_cast<std::size_t>(len) * 2u)) {
-                        decoded = true;
-                        s = Discrete::ExportHelpers::DecodeUtf16(chars.data(), chars.size()).utf8;
-                    }
-                }
-            }
             const std::string want = hasVal && p["value"].is_string() ? p["value"].get<std::string>() : std::string{};
-            return Discrete::ExportHelpers::EvalStringFieldPredicate(op, decoded, s, want);
+            return Discrete::ManagedString::EvalStringSlotPredicate(addr, RuntimeStringIdentity(), rd, op, want);
         }
 
         // --- pointer / reference: nonnull/null, ==, != ----------------------

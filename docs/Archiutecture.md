@@ -17,13 +17,13 @@ for the user-facing list, [plan.md](plan.md) for the phase ledger):
 - **Find method instances by signature** — closed as Phase 18
   (`findMethodInstances` + `getMethodAobPattern` wire commands +
   UI overload picker + AOB AA-script generator + AOBMaker
-  `CreateAAScript` direct push). See [plan.md §Phase 18](plan.md#phase-18--find-method-instances).
+  `CreateAAScript` direct push). See [Phase 18](archive/plan-archive-phases-17-28.md#phase-18--find-method-instances).
 - Jump-to-disassembly via the AOBMaker bridge.
 - CE Auto-Assembler scaffolding for overload-correct injection
   (Phase 18 `aobscanmodule(name, MODULE, AOB)` script generator).
 - **Lua-callable Unity methods** (Mono JIT / IL2CPP AOT) — closed as
   Phase 19 (all five sub-phases) with marshaled primitive + string args
-  + boxed return values + managed exception capture. Plan in [plan.md §Phase 19](plan.md#phase-19--lua-callable-unity-methods-lua--managed-invocation).
+  + boxed return values + managed exception capture. Plan in [Phase 19](archive/plan-archive-phases-17-28.md#phase-19--lua-callable-unity-methods-lua--managed-invocation).
 - **Address finder (reverse lookup)** — closed as Phase 17. Given any
   CE-scanned address, identifies the containing managed instance +
   class + field. Inverse of `findInstances`. Design spec:

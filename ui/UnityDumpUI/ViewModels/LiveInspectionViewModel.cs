@@ -1636,8 +1636,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             // bytes on x64 / 4 on x86. Hardcoding +0x10 / 8-byte read picked
             // up _version (an int) on 32-bit Mono and walkArray'd the garbage,
             // surfacing the bogus "header unreadable" (活俠傳 Mono x86,
-            // StatConvertCollectionData._list). Mirror the StringFieldOffsets
-            // bitness handling already used for managed-string decode.
+            // StatConvertCollectionData._list).
             int ptrSize  = GamePointerSize == 4 ? 4 : 8;
             int itemsOff = 2 * ptrSize;
             // _size follows it; the array behind _items is as long as the list's capacity.
@@ -1689,135 +1688,23 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 : $"{result.ElementClassNamespace}.{result.ElementClassName}")
             : elementType;
         ulong length = listCount is { } n && (ulong)n <= result.Length ? (ulong)n : result.Length;
+        bool guessed = await CeXmlExporter.ArePointerSlotsAGuessAsync(
+            result, elementType, TargetAssembly, GamePointerSize == 4 ? 4 : 8, _backend, ct).ConfigureAwait(true);
         node.LoadHint = $"[{length} of {elemLabel}, showing {result.Count}]"
-            + (result.ElementLayout == "assumed" ? " (element size unknown, read as pointers)" : string.Empty);
+            + (guessed ? " (element size unknown, read as pointers)" : string.Empty);
 
         if (result.Elements is null) return;
-
-        // String-element fallback. The DLL's array-element path
-        // (walkArrayElementsInline / CmdWalkArray) treats System.String as a
-        // generic reference slot — it returns each slot's raw pointer without
-        // the decoded `str` payload (the slot shows "0x…" instead of the
-        // text), unlike walkInstance's decodeField which decodes strings
-        // inline. When the element type is System.String, decode any slot that
-        // came back with a non-null pointer but no string by reading the
-        // managed String object directly — same layout the DLL uses for
-        // walkInstance (length @ +0x10, UTF-16 payload @ +0x14; 64-bit object
-        // header). No-op when the slot already has a decoded string, so a
-        // future DLL fix costs nothing here.
-        if (string.Equals(elementType, "System.String", StringComparison.Ordinal))
-        {
-            foreach (WalkedArrayElement e in result.Elements)
-            {
-                if (e.String is not null || !string.IsNullOrEmpty(e.StringError)) continue;
-                if (InstanceFieldClassifier.IsNullPointer(e.Ptr)) continue;
-                (string text, int len)? decoded =
-                    await ReadManagedStringAsync(e.Ptr!, ct).ConfigureAwait(true);
-                if (decoded is { } d)
-                {
-                    e.String       = d.text;
-                    e.StringLength = d.len;
-                }
-            }
-        }
 
         foreach (WalkedArrayElement e in result.Elements)
         {
             WalkedFieldNode child = WalkedFieldNode.FromArrayElement(
                 e, elementType, result.IsPointer,
                 indent: node.IndentLevel + 1, actions: _actions, elementSize: result.ElementSize,
-                isEnum: result.ElementIsEnum, underlyingType: result.ElementUnderlyingType);
+                isEnum: result.ElementIsEnum, underlyingType: result.ElementUnderlyingType,
+                isGuess: guessed);
             child.Parent = node;
             node.Children.Add(child);
         }
-    }
-
-    /// <summary>
-    /// Read + decode a managed <c>System.String</c> object at
-    /// <paramref name="strObjPtr"/> via two <c>readMemory</c> RPCs. Mirrors the
-    /// DLL's string decode: the object header is <c>2 × pointerSize</c> bytes,
-    /// then an int32 length, then <c>length</c> UTF-16 code units. So on x64
-    /// length sits at +0x10 / chars at +0x14, and on x86 at +0x8 / +0xC.
-    /// Returns null on any read failure / implausible length so the caller
-    /// falls back to showing the pointer.
-    /// </summary>
-    private async Task<(string text, int len)?> ReadManagedStringAsync(
-        string strObjPtr, CancellationToken ct)
-    {
-        // 0 (not yet connected) → assume x64, the common case.
-        int ptrSize = GamePointerSize == 4 ? 4 : 8;
-        (int lenOff, int charsOff) = StringFieldOffsets(ptrSize);
-        try
-        {
-            ReadMemoryResult lenMem = await _backend
-                .ReadMemoryAsync(HexAdd(strObjPtr, lenOff), 4, ct).ConfigureAwait(true);
-            if (!string.IsNullOrEmpty(lenMem.Error) || string.IsNullOrEmpty(lenMem.Hex))
-                return null;
-            if (!TryParseLeInt32(lenMem.Hex!, out int len)) return null;
-            if (len < 0 || len > 0x100000) return null;     // implausible — bail
-            if (len == 0) return (string.Empty, 0);
-
-            ReadMemoryResult chMem = await _backend
-                .ReadMemoryAsync(HexAdd(strObjPtr, charsOff), len * 2, ct).ConfigureAwait(true);
-            if (!string.IsNullOrEmpty(chMem.Error) || string.IsNullOrEmpty(chMem.Hex))
-                return null;
-            string? text = DecodeUtf16LeHex(chMem.Hex!, len);
-            return text is null ? null : (text, len);
-        }
-        catch (OperationCanceledException) { return null; }
-        catch { return null; }
-    }
-
-    /// <summary>
-    /// Managed <c>System.String</c> field offsets for a given pointer size:
-    /// header is <c>2 × pointerSize</c>, then int32 length, then UTF-16 chars.
-    /// x64 (8) → (0x10, 0x14); x86 (4) → (0x8, 0xC). Pure — unit-tested.
-    /// </summary>
-    public static (int lengthOffset, int charsOffset) StringFieldOffsets(int pointerSize)
-    {
-        int header = 2 * (pointerSize == 4 ? 4 : 8);
-        return (header, header + 4);
-    }
-
-    /// <summary>
-    /// Parse the first 4 bytes of a contiguous little-endian hex blob (2 hex
-    /// chars per byte, as <c>readMemory</c> returns) into an int32. Returns
-    /// false when the blob is too short or contains non-hex.
-    /// </summary>
-    public static bool TryParseLeInt32(string hex, out int value)
-    {
-        value = 0;
-        if (hex is null || hex.Length < 8) return false;
-        if (!byte.TryParse(hex.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b0) ||
-            !byte.TryParse(hex.AsSpan(2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b1) ||
-            !byte.TryParse(hex.AsSpan(4, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b2) ||
-            !byte.TryParse(hex.AsSpan(6, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte b3))
-            return false;
-        value = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-        return true;
-    }
-
-    /// <summary>
-    /// Decode <paramref name="charCount"/> UTF-16 code units from a contiguous
-    /// little-endian hex blob (2 hex chars per byte, 4 per code unit). Returns
-    /// null when the blob is shorter than <c>charCount*4</c> hex chars or has
-    /// non-hex content.
-    /// </summary>
-    public static string? DecodeUtf16LeHex(string hex, int charCount)
-    {
-        if (charCount < 0) return null;
-        if (charCount == 0) return string.Empty;
-        if (hex is null || hex.Length < charCount * 4) return null;
-        var sb = new System.Text.StringBuilder(charCount);
-        for (int i = 0; i < charCount; ++i)
-        {
-            int off = i * 4;
-            if (!byte.TryParse(hex.AsSpan(off, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte lo) ||
-                !byte.TryParse(hex.AsSpan(off + 2, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte hi))
-                return null;
-            sb.Append((char)(lo | (hi << 8)));
-        }
-        return sb.ToString();
     }
 
     /// <summary>
@@ -2059,11 +1946,12 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     private bool CanCopyInstance() => SelectedInstance is not null && HasTarget;
 
-    private async Task SendToCeAsync(string xml, string what, ExportReport report, CancellationTokenSource myCts)
+    private async Task SendToCeAsync(string xml, string what, ExportReport report, CancellationTokenSource myCts,
+                                     string leftOut = "")
     {
         CopyCeXmlProgress = "sending to CE…";
         string outcome = await CeSender!.SendAsync(xml, what, CopyToClipboardAsync, myCts.Token).ConfigureAwait(true);
-        if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome);
+        if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = report.Status(outcome) + leftOut;
         _logger.Write(Constants.LogCategoryView, $"send CE XML {what} ({xml.Length} bytes): {CeSender.Status}");
     }
 
@@ -2099,28 +1987,35 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
         var built = new List<(WalkedField field, string absoluteAddress)>(nodes.Count);
         WalkedFieldNode? firstBuilt = null;
+        int guessed = 0;
         foreach (WalkedFieldNode n in nodes)
         {
+            if (n.IsGuessedSlot) { guessed++; continue; }
             string? rootAddr = NodeRootAddress(n);
             if (string.IsNullOrEmpty(rootAddr)) continue;
             firstBuilt ??= n;
             built.Add((n.ToWalkedField(), rootAddr!));
         }
+        string leftOut = guessed == 0 ? string.Empty
+            : $"; left out {(guessed == 1 ? "1 array slot" : $"{guessed} array slots")} of unknown element size";
         if (built.Count == 0)
         {
             CopyCeXmlProgress = nodes.Count == 0
                 ? "nothing selected"
-                : "nothing exported: the selected rows have no address";
+                : guessed == nodes.Count
+                    ? "nothing exported" + leftOut
+                    : "nothing exported: the selected rows have no address" + leftOut;
             return Task.CompletedTask;
         }
         string summary = built.Count == 1
             ? $"{firstBuilt!.Name} @ {(rootAsOffset ? "+" + firstBuilt.Offset.ToString("X") : built[0].absoluteAddress)}"
             : $"{built.Count} nodes";
-        return ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, TargetAssembly);
+        return ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, TargetAssembly, leftOut);
     }
 
     private async Task ExportCeFieldNodesAsync(bool toCe, bool rootAsOffset,
-        List<(WalkedField field, string absoluteAddress)> built, string summary, string? targetAssembly, bool anyway = false)
+        List<(WalkedField field, string absoluteAddress)> built, string summary, string? targetAssembly,
+        string leftOut, bool anyway = false)
     {
         CancellationTokenSource? prev = _exportCts;
         var myCts = new CancellationTokenSource();
@@ -2131,7 +2026,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         try
         {
             if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
-                    () => ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, targetAssembly, anyway: true),
+                    () => ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, targetAssembly, leftOut, anyway: true),
                     () => IsExporting, ct).ConfigureAwait(true))
             {
                 if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
@@ -2153,7 +2048,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             if (!ReferenceEquals(_exportCts, myCts)) return;
             if (toCe)
             {
-                await SendToCeAsync(xml, summary, report, myCts).ConfigureAwait(true);
+                await SendToCeAsync(xml, summary, report, myCts, leftOut).ConfigureAwait(true);
                 return;
             }
             bool copied = await ClipboardCopy.ReportAsync(
@@ -2164,7 +2059,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 CopyCeXmlProgress = "copy failed";
                 return;
             }
-            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines");
+            CopyCeXmlProgress = report.Status($"copied {CountLines(xml):N0} lines") + leftOut;
             _logger.Write(Constants.LogCategoryView,
                 $"copy CE field node {summary} ({xml.Length} bytes, depth={options.DrilldownDepth}, relRoot={rootAsOffset})");
         }
@@ -2581,6 +2476,11 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     public int     IndentLevel  { get; }
     public WalkedFieldKind Kind { get; }
 
+    /// <summary>A slot of an array whose element size is not known: its address and its pointer
+    /// are what the row would have if the elements were references. Such a row is shown, but
+    /// neither expanded nor exported.</summary>
+    public bool IsGuessedSlot { get; init; }
+
     /// <summary>
     /// Address used as the root for child loads + Copy CE XML. For pointer
     /// fields this is the dereferenced object pointer (Ptr); for arrays
@@ -2747,12 +2647,18 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     public static WalkedFieldNode FromArrayElement(
         WalkedArrayElement e, string elementType, bool isPointerArray,
         int indent, WalkedFieldActions actions, int elementSize = 0,
-        bool isEnum = false, string? underlyingType = null)
+        bool isEnum = false, string? underlyingType = null, bool isGuess = false)
     {
         string display = FormatArrayElement(e);
         WalkedFieldKind kind;
         string? effective;
-        if (isPointerArray)
+        if (isGuess)
+        {
+            // The pointer may be struct data, which must not be walked as an object.
+            kind      = WalkedFieldKind.ArraySlotLeaf;
+            effective = e.Address;
+        }
+        else if (isPointerArray)
         {
             // The slot stores a pointer to the element object; expand that
             // pointer (recursive walkInstance) using elementType's class. A null
@@ -2813,7 +2719,10 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             kind:        kind,
             effectiveAddress: effective,
             actions:     actions,
-            source:      slotSource);
+            source:      slotSource)
+        {
+            IsGuessedSlot = isGuess,
+        };
     }
 
     // ClassifyInstanceField moved to UnityDumpUI.Core.Services.InstanceFieldClassifier.Classify
@@ -2863,7 +2772,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     private static string FormatArrayElement(WalkedArrayElement e)
     {
         if (!string.IsNullOrEmpty(e.Error))       return $"<error: {e.Error}>";
-        if (!string.IsNullOrEmpty(e.StringError)) return $"<string_error: {e.StringError}>";
+        if (!string.IsNullOrEmpty(e.StringError)) return $"<string_error: {e.StringError}> {e.Ptr}";
         if (e.String is not null)
         {
             string len = e.StringLength is int sl ? $" (len {sl})" : string.Empty;

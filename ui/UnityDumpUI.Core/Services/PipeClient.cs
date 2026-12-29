@@ -97,21 +97,25 @@ public sealed class PipeClient : IAsyncDisposable
     /// </summary>
     public bool TryGetServerProcessId(out uint pid)
     {
-        pid = 0;
-        var pipe = _pipe;
-        if (pipe is null || !pipe.IsConnected) return false;
+        pid = _pipe is { } pipe && ServerProcessId(pipe) is { } id ? id : 0;
+        return pid != 0;
+    }
+
+    /// <summary>The process at the server end of a connected pipe; null when it cannot be told.</summary>
+    internal static uint? ServerProcessId(NamedPipeClientStream pipe)
+    {
+        if (!pipe.IsConnected) return null;
         try
         {
             var handle = pipe.SafePipeHandle;
-            if (handle is null || handle.IsInvalid || handle.IsClosed) return false;
-            return GetNamedPipeServerProcessId(handle, out pid) && pid != 0;
+            if (handle is null || handle.IsInvalid || handle.IsClosed) return null;
+            return GetNamedPipeServerProcessId(handle, out uint pid) && pid != 0 ? pid : null;
         }
         catch
         {
             // SafePipeHandle access can throw if the pipe tore down between the
             // IsConnected check and here — treat as "unknown PID".
-            pid = 0;
-            return false;
+            return null;
         }
     }
 

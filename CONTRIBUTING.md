@@ -41,8 +41,8 @@ The repo ships one pre-commit hook at [`.githooks/pre-commit`](.githooks/pre-com
 It runs the identity guard over the staged content and rejects any staged `*.lua` whose working-tree state contains
 CRLF. The check exists because the UnityDumpUI.Core build embeds the
 working-tree lua bytes as `<EmbeddedResource>`s, and the Phase 22a
-AOBMaker CE-side `InjectTableFile` verification trips on CRLF (one
-byte per CRLF pair lost in CE's `StringStream` normalisation). The
+AOBMaker CE-side `InjectTableFile` verification trips on CRLF with plugins
+older than v20261224 (Lua reads a CRLF inside a long bracket as LF). The
 hook fires only on commits that stage a `*.lua`; everything else is
 unaffected.
 
@@ -186,9 +186,9 @@ short version:
   against the injected DLL — useful for headless verification without
   launching the UI.
 - **Manual click-through** for UI / live-runtime workflows. Recorded
-  in [docs/plan.md](docs/plan.md) "Recent batches" (recent) or
-  [docs/archive/status-history.md](docs/archive/status-history.md)
-  (older), under each batch's "live-verified" / "live-smoke" notes.
+  in [docs/dev-log.md](docs/dev-log.md). What still needs a running game
+  has a `LIVE-n` id in
+  [docs/plan.md](docs/plan.md#open-backlog--todo).
 
 ### When you need to add a test
 
@@ -202,20 +202,21 @@ short version:
 - **UI feature touching ViewModels**: add a unit test that drives the
   VM with a mocked `IBackendAdapter` (the `BackendAdapter` interface
   is the seam — no need to spin up a real pipe).
+- **A new per-user file**: take its folder from `AppDataPaths`, never from
+  `Environment.GetFolderPath`. The test run puts a temp folder in its place
+  (`TestAppData`), which all tests share: one that reads a default store uses
+  a game key of its own.
 - **CE Lua bridge change**: add the verification recipe as a new entry
-  in plan.md "Recent batches" once you've clicked through it (older
-  entries flow into archive/status-history.md over time).
+  in [docs/dev-log.md](docs/dev-log.md) once you've clicked through it.
 
 ### What we don't have (yet)
 
 - **Committed MetadataParser fixtures** per IL2CPP version — today the
   parser is checked against games installed on the dev box (fixture
   list above); game files cannot be committed.
-- **CE-XML live-mode rendering against a deterministic fixture**.
-  Same drip-feed.
-- **AobMakerBridge happy + sad path** with a fake pipe server. Same.
 
-PRs adding any of the above are welcome.
+The other known gaps are the `TEST-n` rows in
+[docs/plan.md](docs/plan.md#open-backlog--todo). PRs are welcome.
 
 ---
 

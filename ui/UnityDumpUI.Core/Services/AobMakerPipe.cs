@@ -158,6 +158,19 @@ internal sealed class AobMakerPipe : IDisposable
             return failure;
         }
 
+        /// <summary>The process that serves the pipe; null when it cannot be told.
+        /// Connects and sends nothing.</summary>
+        internal async Task<uint?> ServerProcessIdAsync(CancellationToken ct)
+        {
+            AobMakerPipe owner = Owner;
+            using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(ct, owner._shutdown.Token);
+            await using var pipe = owner.NewStream();
+            var (failure, _) = await owner.ConnectAsync(pipe, giveUp.Token).ConfigureAwait(false);
+            if (failure != AobMakerPipeFailure.None) return null;
+            owner.SetAvailable(true);
+            return PipeClient.ServerProcessId(pipe);
+        }
+
         /// <param name="timeoutMs">Deadline for sending the request and reading the
         /// reply together; the connect has its own.</param>
         internal async Task<AobMakerPipeReply> ExchangeAsync(byte[] payload, int timeoutMs, CancellationToken ct)

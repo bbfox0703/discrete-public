@@ -11,6 +11,7 @@
 //   * ScanForValue / ScanForString non-noexcept + RunWorkerPool spawn-failure & worker-exception safety
 //     + live ScanForValue / ScanForString over VirtualAlloc RW pages
 //   * CanBeIl2CppObjectHeader, the group-scan leaf rule, ScanForPointer's reject and skipDenormals
+//   * ManagedString: a String object told by its header, the fields of a String slot, the text limit of a reply
 //   * MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
 
 #include "AddressBounds.h"
@@ -24,6 +25,7 @@
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "ManagedLayout.h"
+#include "ManagedString.h"
 #include "Memory.h"
 #include "../il2cpp/MetadataLoadGate.h"
 #include "../proxy/HostFilter.h"
@@ -39,6 +41,7 @@
 #include "InstanceClassCheck.h"
 #include "RefreshingNameMap.h"
 #include "ReuseCache.h"
+#include "foreground_hook_test.h"
 #include "il2cpp_runtime_test.h"
 #include "mono_compile_test.h"
 #include "RuntimeHealth.h"
@@ -55,6 +58,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -63,6 +67,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <type_traits>
@@ -239,6 +244,22 @@ void Test_GroupProbeRule() {
     CHECK(ProbeReadsScalar(DT::UInt16, high, "System.UInt16", leaf));
     CHECK(!ProbeReadsScalar(DT::UInt16, high, "System.Int16", leaf));
     CHECK(ProbeReadsScalar(DT::Float, ones, "System.Single", leaf));
+
+    // A number read at any other size, or as the other kind, is never the field's.
+    const struct { DT width; const char* name; } scalars[] = {
+        {DT::Int8, "System.SByte"},   {DT::UInt8, "System.Byte"},    {DT::UInt8, "System.Boolean"},
+        {DT::Int16, "System.Int16"},  {DT::UInt16, "System.UInt16"}, {DT::UInt16, "System.Char"},
+        {DT::Int32, "System.Int32"},  {DT::UInt32, "System.UInt32"}, {DT::Float, "System.Single"},
+        {DT::Int64, "System.Int64"},  {DT::UInt64, "System.UInt64"}, {DT::Double, "System.Double"},
+    };
+    for (const auto& probe : scalars) {
+        for (const auto& field : scalars) {
+            const bool alike = Discrete::Memory::ValueDataTypeSize(probe.width) ==
+                                   Discrete::Memory::ValueDataTypeSize(field.width) &&
+                               IsFloatWidth(probe.width) == IsFloatWidth(field.width);
+            CHECK(ProbeReadsScalar(probe.width, seven, field.name, leaf) == alike && leaf == field.width);
+        }
+    }
 
     // Overlapping members: one that fits is enough.
     CHECK(ProbeReadsAnyScalar(DT::Float, seven, {"System.Int32", "System.Single"}, leaf) && leaf == DT::Float);
@@ -482,6 +503,21 @@ void Test_CH2_PlanArraySlots() {
             CHECK(std::string(p.source) == "runtime");
         }
     }
+
+    // A string is a pointer slot that is read as text, whether the array or the caller says so.
+    const auto text = cls("System", "String", false, 0);
+    for (std::size_t ptr : {std::size_t{8}, std::size_t{4}}) {
+        auto p = PlanArraySlots("", &text, "runtime", 64, ptr);
+        CHECK(p.isPointer && p.elemSize == ptr && p.decodeType == "System.String");
+        CHECK(std::string(p.source) == "runtime");
+        p = PlanArraySlots("System.String", nullptr, "", 64, ptr);
+        CHECK(p.isPointer && p.elemSize == ptr && p.decodeType == "System.String");
+        CHECK(std::string(p.source) == "name");
+    }
+    CHECK(PlanArraySlots("System.IntPtr", &text, "runtime", 0, 8).decodeType == "System.IntPtr");
+    CHECK(PlanArraySlots("System.String", &user, "runtime", 0, 8).decodeType.empty());
+    const auto object = cls("System", "Object", false, 0);
+    CHECK(PlanArraySlots("System.String", &object, "runtime", 0, 8).decodeType.empty());
 
     // An enum is read as its own integer type, at that type's width.
     const auto tiny = cls("UnityEngine", "Tiny", true, 1, "System.Byte");
@@ -3775,6 +3811,194 @@ static void Test_ReadRangeByPage() {
     CHECK(wrong == 0u);
 }
 
+// ============================================================================
+// System.String objects: what their header says, and the reply fields of a slot
+// ============================================================================
+namespace {
+
+// As both runtimes lay it out, at either pointer width.
+struct StringObject {
+    std::uintptr_t header = 0;
+    std::uintptr_t sync   = 0;
+    std::int32_t   length = 0;
+    char16_t       chars[30] = {};
+
+    StringObject(std::uintptr_t headerWord, std::u16string_view text)
+        : header(headerWord), length(static_cast<std::int32_t>(text.size())) {
+        std::copy(text.begin(), text.end(), chars);
+    }
+    std::uintptr_t At() const { return reinterpret_cast<std::uintptr_t>(this); }
+};
+static_assert(offsetof(StringObject, length) == Discrete::ManagedLayout::kStringLengthOffset);
+static_assert(offsetof(StringObject, chars) == Discrete::ManagedLayout::kStringCharsOffset);
+
+// A String class, another one, and two vtables of the first as two domains have them.
+struct HeaderWords {
+    explicit HeaderWords(Discrete::ManagedString::HeaderWord word) {
+        const bool direct = word == Discrete::ManagedString::HeaderWord::Class;
+        string  = direct ? StringClass() : reinterpret_cast<std::uintptr_t>(stringVTable);
+        string2 = direct ? StringClass() : reinterpret_cast<std::uintptr_t>(stringVTable2);
+        other   = direct ? OtherClass() : reinterpret_cast<std::uintptr_t>(otherVTable);
+        stringVTable[0] = stringVTable2[0] = StringClass();
+        otherVTable[0]  = OtherClass();
+    }
+    HeaderWords(const HeaderWords&)            = delete;
+    HeaderWords& operator=(const HeaderWords&) = delete;
+    std::uintptr_t StringClass() const { return reinterpret_cast<std::uintptr_t>(&classes[0]); }
+    std::uintptr_t OtherClass() const { return reinterpret_cast<std::uintptr_t>(&classes[1]); }
+
+    std::uintptr_t classes[2] = {};
+    std::uintptr_t stringVTable[2] = {}, stringVTable2[2] = {}, otherVTable[2] = {};
+    std::uintptr_t string = 0, string2 = 0, other = 0;   // as an object's first word
+};
+
+}  // namespace
+
+static void Test_StringIdentity() {
+    using namespace Discrete::ManagedString;
+    for (const HeaderWord word : {HeaderWord::Class, HeaderWord::VTable}) {
+        const HeaderWords words(word);
+        int reads = 0;
+        const auto rd = [&reads](std::uintptr_t from, void* dst, std::size_t n) {
+            ++reads;
+            return GuardedRead(from, dst, n);
+        };
+        const auto now = [] { return std::uint64_t{1000}; };
+        const StringObject hello(words.string, u"Hello"), again(words.string, u"World"),
+            cjk(words.string2, u"\u6E2C\u8A66"), impostor(words.other, u"Hello"), oneChar(words.other, u"H"),
+            noHeader(0, u"Hello"), wildHeader(0x10, u"Hello");
+
+        StringIdentity id(word);
+        const auto state = [&](const StringObject& o) { return ReadManagedString(o.At(), id, rd).state; };
+
+        // Without a class, and before any object has carried it, the characters alone decide.
+        CHECK(state(hello) == StringState::Text && state(impostor) == StringState::Text);
+        CHECK(!id.Confirmed());
+        id.Resolve(now, [&] { return words.StringClass(); });
+        CHECK(id.Class() == words.StringClass());
+        CHECK(state(impostor) == StringState::Text && !id.Confirmed());
+
+        reads = 0;
+        const StringRead first = ReadManagedString(hello.At(), id, rd);
+        CHECK(first.state == StringState::Text && first.length == 5 && first.text.utf8 == "Hello");
+        CHECK(id.Confirmed());
+        CHECK(reads == (word == HeaderWord::VTable ? 3 : 2));
+        reads = 0;
+        CHECK(state(again) == StringState::Text);
+        CHECK(reads == 2);                                 // a known vtable is not read again
+        CHECK(ReadManagedString(cjk.At(), id, rd).text.utf8 == "\xE6\xB8\xAC\xE8\xA9\xA6");
+        CHECK(state(hello) == StringState::Text);
+
+        // From here on the header decides, however readable the characters are.
+        for (const StringObject* o : {&impostor, &oneChar, &noHeader, &wildHeader}) {
+            const StringRead s = ReadManagedString(o->At(), id, rd);
+            CHECK(s.state == StringState::OtherClass && s.text.utf8.empty());
+        }
+
+        // A String whose contents cannot be right.
+        CHECK(state(StringObject(words.string, u"")) == StringState::Text);
+        CHECK(state(StringObject(words.string, std::u16string_view(u"a\0b", 3))) == StringState::NotText);
+        CHECK(state(StringObject(words.string, u"ab\x01\xD800")) == StringState::NotText);
+        StringObject odd(words.string, u"");
+        for (const std::int32_t length : {-1, kMaxStringChars + 1}) {
+            odd.length = length;
+            const StringRead s = ReadManagedString(odd.At(), id, rd);
+            CHECK(s.state == StringState::BadLength && s.length == length);
+        }
+        CHECK(ReadManagedString(0x10, id, rd).state == StringState::HeaderUnreadable);
+
+        const LoneReadablePage mem;
+        CHECK(mem.page != nullptr);
+        if (mem.page == nullptr) return;
+        const StringObject cut(words.string, u"Hello");    // its last characters lie in the next page
+        const std::size_t inside = Discrete::ManagedLayout::kStringCharsOffset + 4u;
+        std::memcpy(mem.page + mem.kPage - inside, &cut, inside);
+        CHECK(ReadManagedString(reinterpret_cast<std::uintptr_t>(mem.page) + mem.kPage - inside, id, rd).state ==
+              StringState::CharsUnreadable);
+
+        // The wrong class never turns a real string into an error, and is reported once.
+        StringIdentity wrong(word);
+        wrong.Resolve(now, [&] { return reinterpret_cast<std::uintptr_t>(&reads); });
+        std::uint32_t texts = 0;
+        bool early = false;
+        for (std::uint32_t i = 0; i < StringIdentity::kDoubtAfter; ++i) {
+            early = wrong.TakeDoubt() || early;
+            if (ReadManagedString(hello.At(), wrong, rd).state == StringState::Text) ++texts;
+        }
+        CHECK(texts == StringIdentity::kDoubtAfter && !wrong.Confirmed() && !early);
+        CHECK(wrong.TakeDoubt() && !wrong.TakeDoubt());
+        CHECK(!id.TakeDoubt());
+    }
+
+    // The class is asked for until there is one, and no more than once an interval.
+    StringIdentity id(HeaderWord::Class);
+    std::uint64_t  tick = 1000;
+    std::uintptr_t answer = 0;
+    int asked = 0;
+    const auto resolve = [&] { id.Resolve([&] { return tick; }, [&] { ++asked; return answer; }); };
+    resolve();
+    resolve();
+    CHECK(asked == 1 && id.Class() == 0);
+    answer = 0x1234;
+    tick += Discrete::RetryPolicy::kDefaultRetryIntervalMs - 1u;
+    resolve();
+    CHECK(asked == 1);
+    ++tick;
+    resolve();
+    CHECK(asked == 2 && id.Class() == 0x1234);
+    tick += 100000;
+    resolve();
+    CHECK(asked == 2);
+}
+
+static void Test_StringSlots() {
+    using namespace Discrete::ManagedString;
+    using nlohmann::json;
+    const HeaderWords words(HeaderWord::VTable);
+    const StringObject sword(words.string, u"Sword"), axe(words.string, u"Axe"), empty(words.string, u""),
+        impostor(words.other, u"Sword"), noise(words.string, std::u16string_view(u"a\0b", 3));
+    StringIdentity id(HeaderWord::VTable);
+    id.Resolve([] { return std::uint64_t{1}; }, [&] { return words.StringClass(); });
+    const auto hex = [](std::uintptr_t v) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "0x%016llX", static_cast<unsigned long long>(v));
+        return std::string(buf);
+    };
+    const auto slot = [&](std::uintptr_t object, CharBudget* budget = nullptr) {
+        return DecodeStringSlot(reinterpret_cast<std::uintptr_t>(&object), id, GuardedRead, budget);
+    };
+
+    CHECK(slot(sword.At()) == (json{{"ptr", hex(sword.At())}, {"string", "Sword"}, {"string_length", 5}}));
+    CHECK(slot(0) == (json{{"ptr", hex(0)}, {"string", nullptr}}));
+    CHECK(slot(empty.At()) == (json{{"ptr", hex(empty.At())}, {"string", ""}, {"string_length", 0}}));
+    CHECK(slot(impostor.At()) ==
+          (json{{"ptr", hex(impostor.At())}, {"string_error", "not a System.String object"}}));
+    CHECK(slot(noise.At()) == (json{{"ptr", hex(noise.At())}, {"string_length", 3},
+                                    {"string_error", "not text (pointer is not a real string)"}}));
+    CHECK(slot(0x10) == (json{{"ptr", hex(0x10)}, {"string_error", "header unreadable"}}));
+    CHECK(DecodeStringSlot(0x10, id, GuardedRead) == (json{{"error", "unreadable"}}));
+
+    // A string that goes past what a reply may carry is named, not read; a shorter one after it still fits.
+    CharBudget budget(9);
+    CHECK(slot(sword.At(), &budget).contains("string"));
+    CHECK(slot(sword.At(), &budget) == (json{{"ptr", hex(sword.At())}, {"string_length", 5},
+                                             {"string_error", "not read (reply limit)"}}));
+    CHECK(slot(axe.At(), &budget)["string"] == "Axe");
+    CHECK(slot(impostor.At(), &budget)["string_error"] == "not a System.String object");
+    CHECK(slot(axe.At(), &budget)["string_error"] == "not read (reply limit)");
+    CHECK(slot(empty.At(), &budget)["string"] == "");
+
+    // fieldFilter: the text of another object is none.
+    const auto holds = [&](std::uintptr_t object, const char* op, const char* want) {
+        return EvalStringSlotPredicate(reinterpret_cast<std::uintptr_t>(&object), id, GuardedRead, op, want);
+    };
+    CHECK(holds(sword.At(), "contains", "wor") && holds(sword.At(), "==", "Sword"));
+    CHECK(!holds(impostor.At(), "contains", "wor") && !holds(impostor.At(), "==", "Sword"));
+    CHECK(holds(sword.At(), "nonempty", "") && !holds(impostor.At(), "nonempty", ""));
+    CHECK(holds(impostor.At(), "empty", "") && holds(0, "null", "") && !holds(sword.At(), "empty", ""));
+    CHECK(!EvalStringSlotPredicate(0x10, id, GuardedRead, "empty", ""));
+}
+
 // The assemblies that load after the class sets were built.
 static void Test_LateImages() {
     using Discrete::Shared::kImageRecheckMs;
@@ -4078,8 +4302,11 @@ int main(int argc, char** argv) {
     Test_AddDistinct();
     Test_ReadRangeByPage();
     Test_LateImages();
+    Test_StringIdentity();
+    Test_StringSlots();
     Test_MonoInstanceCheck();
     Test_GroupCandidates();
+    RunForegroundHookTests();
     RunIl2CppRuntimeSampleTests(g_checks, g_failures);
     RunPipeServerTests();
     RunMonoCompileTests(g_checks, g_failures);

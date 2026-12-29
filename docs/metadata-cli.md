@@ -898,12 +898,11 @@ Mismatch indicates one of:
 
 ## Caveats
 
-- **Versions supported for type-table parsing**: v24, v27, v29, v31.
-  Other versions in the [16, 31] range load (string heap works) but
-  return `type_definition_count: 0`. v32+ uses a section-based header
-  format documented in
-  [il2cpp-metadata-crosscheck.md](il2cpp-metadata-crosscheck.md);
-  not yet shipped.
+- **Versions supported for type-table parsing**: v24, v27, v29, v31–v39.
+  Other versions from v16 on load (string heap works) but return
+  `type_definition_count: 0`. The section-based header of v38+ and the
+  layouts are in
+  [il2cpp-metadata-crosscheck.md](il2cpp-metadata-crosscheck.md).
 - **Encrypted metadata** (some commercial protectors): the CLI parses
   the on-disk bytes literally. If they're encrypted, parse fails
   with `sanity_mismatch`. Use the live DLL path (which sees the
@@ -913,11 +912,10 @@ Mismatch indicates one of:
   [Still index-only](#still-index-only). Field offsets / `is_static` /
   `instance_size` **are** available — see
   [Field offsets](#field-offsets).
-- **No method bodies**. The CLI parses TypeDefinitions, FieldDefinitions,
-  StringLiterals, FieldDefaults. MethodDefinitions are deferred (no
-  current consumer). For method information, use the live DLL with
-  `findMethodInstances` — it reads from the runtime `Il2CppClass*`
-  tables, not metadata.dat.
+- **No method bodies**. `methods` / `method` list declarations and
+  parameters; `symbols` gives their addresses in `GameAssembly.dll`.
+  Parameter default values are not decoded (WORK-17 in
+  [plan.md](plan.md#open-backlog--todo)).
 - **No console truncation**. The `types` subcommand can emit tens of
   thousands of lines for large games. Pipe to a file or `jq`.
 

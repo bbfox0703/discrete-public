@@ -275,6 +275,6 @@ property surface). `FieldExtras`/`ElementExtras` are internal storage, never
 registered in the source-gen context. **UI/Core only; no DLL / wire / SQLite
 schema change.** 712 UI tests green (incl. new
 [SnapshotFieldCompactionTests.cs](../ui/UnityDumpUI.Tests/SnapshotFieldCompactionTests.cs)),
-AOT publish 0 warnings. **Live memory re-measure still pending** (the 2026-05-28
+AOT publish 0 warnings. **Live memory re-measure still pending** (LIVE-38 in [plan.md](plan.md#open-backlog--todo)) (the 2026-05-28
 dotnet-dump baseline predates 30a-2 — re-capture on the current build to quantify
 the actual GB delta).

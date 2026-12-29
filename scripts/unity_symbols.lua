@@ -220,6 +220,9 @@ local function _connectStdIo(name)
     local conn = {}
     function conn.close() pcall(function() f:close() end) end
     function conn.request(payload)
+        -- C stdio takes a write after a read once the stream is repositioned; a flush does
+        -- not count. No answer is lost: each is one line, read whole.
+        f:seek("set")
         local okW, why = f:write(payload)
         if not okW then return nil, "pipe write failed: " .. tostring(why) end
         f:flush()

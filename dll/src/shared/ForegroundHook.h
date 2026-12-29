@@ -1,7 +1,7 @@
 // ForegroundHook.h — native "keep the game running when unfocused".
 //
-// Ported from UE5CEDumper's Grausam. Three Win32 illusions, all gated by one
-// atomic so the game never learns it lost focus:
+// Ported from UE5CEDumper's Grausam. Three Win32 illusions, gated by one atomic,
+// keep the game from learning that it lost focus:
 //   1. MinHook user32!GetForegroundWindow → report the game's own window as
 //      foreground (defeats poll-based idle / Application.HasFocus-style checks).
 //   2. Subclass every top-level game window's WndProc and rewrite the
@@ -12,6 +12,10 @@
 //      the mouse isn't trapped across the whole desktop; pass through untouched
 //      when the game is genuinely foreground so in-game mouse-look is unaffected.
 //
+// A game that is in the background already when the lock goes on may have paused.
+// It is posted the messages of a return to the front (WM_ACTIVATEAPP, WM_SETFOCUS),
+// while the real foreground window stays as it is. A minimized game is left alone.
+//
 // Why native, and not only the managed UnityEngine.Application.set_runInBackground
 // path: IL2CPP STRIPS set_runInBackground on real shipping games, so the managed
 // setter can be method-not-found. This hook is pure Win32 / user32: it works
@@ -21,7 +25,9 @@
 
 namespace Discrete::ForegroundHook {
 
-// Enable/disable the foreground illusion. Idempotent. Returns:
+// Enable/disable the foreground illusion. Repeating a call changes nothing, except
+// that each enable while the game is in the background tells it again that it is
+// active. Returns:
 //   1  = enabled (hooks active)
 //   0  = disabled (soft; hooks left installed but pass through)
 //  <0  = error installing the hook (GetForegroundWindow hook is fatal-on-fail)

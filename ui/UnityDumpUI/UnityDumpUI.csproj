@@ -124,7 +124,7 @@
     <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="$(SkiaSharpVersion)" />
     <PackageReference Include="SkiaSharp.NativeAssets.WebAssembly" Version="$(SkiaSharpVersion)" />
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="$(SkiaSharpVersion)" />
-    <PackageReference Include="SourceGear.sqlite3" Version="3.53.4" />
+    <PackageReference Include="SourceGear.sqlite3" Version="3.55.0" />
   </ItemGroup>
 
   <ItemGroup>

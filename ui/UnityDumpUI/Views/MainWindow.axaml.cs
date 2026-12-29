@@ -52,6 +52,19 @@ public partial class MainWindow : Window
         vm.Teleport.LoadHotkeys();
         vm.ShowProxyDeploy                    = ShowProxyDeployWindow;
         DataContext = vm;
+        _closeGate = new UnsavedCloseGate(
+            hasUnsaved: () => vm.Snapshot.GetUnsavedDirtySnapshots().Count > 0,
+            ask:        () => AskAboutUnsavedSnapshotsAsync(vm.Snapshot),
+            close:      Close,
+            report:     ex =>
+            {
+                vm.Logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
+                    $"unsaved-snapshots question FAILED: {ex}");
+                string text = $"Could not ask about unsaved snapshots: {ex.Message} "
+                    + "Closing the program again discards them; save them in the Snapshot tab first.";
+                vm.ErrorMessage          = text;
+                vm.Snapshot.ErrorMessage = text;
+            });
 
         // Teleport hotkey rebinding: capture the key press while a row is in
         // "Press keys…" mode BEFORE any focused child (e.g. a TextBox) consumes
@@ -281,6 +294,28 @@ public partial class MainWindow : Window
         _pendingPosition = pos;
         _pendingWidth    = _defaultWidth;
         _pendingHeight   = _defaultHeight;
+    }
+
+    private readonly UnsavedCloseGate _closeGate;
+
+    /// <summary>Refuse the close while unsaved snapshots need an answer. The base call
+    /// raises <c>Closing</c>, so the placement is saved by the close that goes through.</summary>
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (_closeGate.OnClosing())
+        {
+            e.Cancel = true;
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    private async Task<bool> AskAboutUnsavedSnapshotsAsync(SnapshotViewModel snapshots)
+    {
+        // Windows hides the dialogs of a minimized owner.
+        if (WindowState == WindowState.Minimized) WindowState = _lastNonMinimizedState;
+        Activate();
+        return await new UnsavedSnapshotsWindow(snapshots).ShowDialog<bool>(this);
     }
 
     /// <summary>Persist the current placement on close (geometry still valid).</summary>

@@ -116,6 +116,9 @@ public sealed class AddressLookupAaPayload
             {
                 Parent      = 0,
                 Description = c.Description,
+                NoteWithoutDropDown = StringNote(c),
+                DropDown            = c.StringLength is null ? null : CeXmlExporter.StringRecordReadOnlyList,
+                DropDownReadOnly    = c.StringLength is not null,
                 Address     = c.Address,
                 Offsets     = c.Offsets,
                 IsSigned    = c.IsSigned,
@@ -146,12 +149,15 @@ public sealed class AddressLookupAaPayload
         return sb.ToString();
     }
 
+    private static string? StringNote(AaScriptChildRecord c) =>
+        c.StringLength is null ? null : CeTableImportPlan.StringWriteWarning;
+
     private static void AppendChild(StringBuilder sb, AaScriptChildRecord c, int id)
     {
         const string pad = "          ";
         sb.Append("        <CheatEntry>\n");
         Element(sb, pad, "ID", id.ToString(CultureInfo.InvariantCulture));
-        Element(sb, pad, "Description", "\"" + c.Description + "\"");
+        Element(sb, pad, "Description", "\"" + c.Description + StringNote(c) + "\"");
         if (c.ByteLength is not null) Element(sb, pad, "ShowAsHex", "1");
         Element(sb, pad, "ShowAsSigned", c.IsSigned ? "1" : "0");
         if (c.StringLength is { } chars)
@@ -165,7 +171,7 @@ public sealed class AddressLookupAaPayload
             // says, and a managed string has no spare room behind it. A locked list
             // whose one entry is CE's "*" leaves the value editor nothing to write.
             sb.Append(pad).Append("<DropDownList ReadOnly=\"1\">")
-              .Append("*:read-only -- CE would write past the end of the string")
+              .Append(TemplateExportHelpers.XmlEscape(CeXmlExporter.StringRecordReadOnlyList))
               .Append("</DropDownList>\n");
         }
         else if (c.ByteLength is { } bytes)
@@ -209,10 +215,6 @@ public static class AddressLookupAaScriptGenerator
     /// <summary>Characters a string record reads. The lookup does not read the
     /// string, so its own length is not known; CE stops at the terminator.</summary>
     internal const int StringRecordLength = 64;
-
-    /// <summary>The record tree has no read-only form, so the row says it.</summary>
-    private const string StringWriteWarning =
-        "  [view only: CE writes a longer text past the end of the string]";
 
     public static AddressLookupAaPayload Build(AddressLookupRequest req)
     {
@@ -302,7 +304,7 @@ public static class AddressLookupAaScriptGenerator
 
         return new AaScriptChildRecord
         {
-            Description  = isManagedString ? desc + StringWriteWarning : desc,
+            Description  = desc,
             Address      = parentSymbol,
             ValueType    = ce,
             IsSigned     = signed,

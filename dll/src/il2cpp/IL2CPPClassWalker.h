@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+namespace Discrete::ManagedString { class StringIdentity; }
+
 namespace Discrete::IL2CPP {
 
 struct ClassEntry {
@@ -80,6 +82,11 @@ struct ClassInfoResult {
 OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image);
 Il2CppClass*            FindClass(const Il2CppImage* image,
                                   const std::string& ns, const std::string& name);
+
+// The runtime's System.String, for telling a string object from anything else. Looks the class up on the
+// first calls, attaching the thread for it. Any thread.
+ManagedString::StringIdentity& RuntimeString();
+
 ClassInfoResult         ReadClassInfo(Il2CppClass* klass);
 
 // What singles `klass` out in global-metadata.dat. False when it is not a class.

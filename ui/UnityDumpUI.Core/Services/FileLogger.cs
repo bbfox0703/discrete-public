@@ -140,18 +140,12 @@ public sealed class FileLogger : IDisposable
     /// toolbar button opens this so the user can reach both. The directory is NOT
     /// created here; the caller lazy-creates it before opening.
     /// </summary>
-    public static string LogRootDirectory()
-    {
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(local, Constants.LogRootSubpath);
-    }
+    public static string LogRootDirectory() =>
+        Path.Combine(AppDataPaths.LocalAppData, Constants.LogRootSubpath);
 
     /// <summary>The pre-2026-11 log root, <c>%LOCALAPPDATA%\Discrete_Dumper\Logs</c>.</summary>
-    public static string LegacyLogRootDirectory()
-    {
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(local, Constants.LegacyAppDataFolderName, "Logs");
-    }
+    public static string LegacyLogRootDirectory() =>
+        Path.Combine(AppDataPaths.LocalAppData, Constants.LegacyAppDataFolderName, "Logs");
 
     /// <summary>
     /// Age-based retention over the whole log root. Run once at UI startup,

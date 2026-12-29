@@ -143,6 +143,15 @@
   <!-- Snapshot capture window (capture config moved off the tab). -->
   <sys:String x:Key="Capture.Title">New snapshot — capture configuration</sys:String>
 
+  <!-- Asked when the program closes over unsaved snapshots. -->
+  <sys:String x:Key="Unsaved.Title">Unsaved snapshots</sys:String>
+  <sys:String x:Key="Unsaved.Lead">These snapshots are only in memory and are lost when the program closes. Saving them keeps to the size limit in Settings: when the saved snapshots of a game are over it, the oldest ones are removed.</sys:String>
+  <sys:String x:Key="Unsaved.Save">Save and close</sys:String>
+  <sys:String x:Key="Unsaved.Discard">Close without saving</sys:String>
+  <sys:String x:Key="Unsaved.Cancel">Cancel</sys:String>
+  <sys:String x:Key="Unsaved.Close">Close</sys:String>
+  <sys:String x:Key="Unsaved.Saving">Saving… a large snapshot takes a while.</sys:String>
+
   <!-- Field write modal. -->
   <sys:String x:Key="FieldWrite.Title">Write field value</sys:String>
   <sys:String x:Key="FieldWrite.FieldLabel">Field</sys:String>
@@ -292,13 +301,13 @@
   <sys:String x:Key="Tools.PushFolderButtonTooltip">Where pushed entries land in CE's address list</sys:String>
   <sys:String x:Key="Tools.PushFolderEnabled">Put pushed scripts into one CE folder</sys:String>
   <sys:String x:Key="Tools.PushFolderDefault">Discrete (pushed)</sys:String>
-  <sys:String x:Key="Tools.PushFolderNote">The folder is a group header at the root of the address list; it is made when it is not there. Give it a name nothing else in the table has: an AOBMaker plugin older than v20260930 takes the first entry of that name anywhere. "Load Discrete Bridge", "Send to CE" tables and Address Lookup records with a string or a struct stay at the root.</sys:String>
+  <sys:String x:Key="Tools.PushFolderNote">The folder is a group header at the root of the address list; it is made when it is not there. Give it a name nothing else in the table has: an AOBMaker plugin older than v20260930 takes the first entry of that name anywhere. "Load Discrete Bridge" and "Send to CE" tables stay at the root, and so do Address Lookup records with a string or a struct when the plugin is older than v20261227.</sys:String>
   <!-- A push held because CE is on another process, and what a push left to read. -->
   <sys:String x:Key="Push.Anyway">Push anyway</sys:String>
   <sys:String x:Key="Push.AnywayTooltip">Send it as it is. CE keeps the entry, but it acts on the process CE has open.</sys:String>
   <sys:String x:Key="Push.Drop">Don't push</sys:String>
   <sys:String x:Key="Push.HideTooltip">Hide this line</sys:String>
-  <sys:String x:Key="Push.SendCeXmlTooltip">Build the table straight in Cheat Engine, through the AOBMaker app (v20260930 or later, at least as elevated as it is, 10 MiB at most). It lands at the root of the address list, unticked. Drop-down lists and colors are not carried, and the status line lists them. When nothing can be sent, the table goes to the clipboard instead and the status line says so.</sys:String>
+  <sys:String x:Key="Push.SendCeXmlTooltip">Build the table straight in Cheat Engine, through the AOBMaker app (v20260930 or later, at least as elevated as it is, 10 MiB at most). It lands at the root of the address list, unticked. Drop-down lists (the names of enum values, the lock of a string record) and colors need v20261227 or later for both the app and its CE plugin; the status line says what was left out. When nothing can be sent, the table goes to the clipboard instead and the status line says so.</sys:String>
   <!-- AOBMaker standalone-app pipe (\\.\pipe\AOBMaker → GenerateAob): the
        app turns module+address into a UNIQUE AOB (Mode D). Distinct from the
        CE-plugin DLL above; either, both, or neither may be running. -->

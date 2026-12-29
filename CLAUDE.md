@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 >
 > **What shipped, when and why**: [docs/dev-log.md](docs/dev-log.md) — append-only, newest first; every batch adds an entry in the format its header gives. Audit status: [docs/audit-2026-11-23-control.md](docs/audit-2026-11-23-control.md).
 >
-> **進度與待辦 (start here)**: [docs/plan.md](docs/plan.md) — 單一窗口:current state / open backlog / phase ledger / recent batches。完成 phase 的長篇寫作在 [docs/archive/](docs/archive/);舊批次摘要在 [docs/archive/status-history.md](docs/archive/status-history.md)。
+> **進度與待辦 (start here)**: [docs/plan.md](docs/plan.md) — 單一窗口:current state / open backlog(編號 `BUG-` `TEST-` `LIVE-` `WORK-` `IDEA-`)/ 文件整理紀錄 / phase ledger。**找待辦只讀這份,不重掃其他文件**;新的待辦也只寫在這裡,別處寫編號。舊紀錄在 [docs/archive/](docs/archive/)。
 
 ## Code Changes
 - A rename, refactor, or restructure request means changing the code itself (files, imports, class names), not only the docs that describe it.

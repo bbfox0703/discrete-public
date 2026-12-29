@@ -12,6 +12,7 @@
 //   * Auto-prune kicks in after Save when threshold exceeded
 //   * ApplySettingsAsync persists to disk + reopens DB on dir change
 //   * Unsaved snapshots survive a store switch and reach their own game's DB
+//   * SaveAllUnsavedAsync saves each one once and says what is not kept
 //   * A cancelled capture leaves no DLL session and no DB row
 //
 // Most tests construct SnapshotViewModel with a BackendAdapter that never
@@ -669,6 +670,117 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         Assert.Contains(vm.Snapshots, s => s.Label == "from A");
         Assert.Null(vm.ErrorMessage);
     }
+
+    // ─── Save all (asked when the program closes) ──────────────────────
+
+    [Fact]
+    public Task SaveSnapshotAsync_CalledTwiceAtOnce_WritesOneRow() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out _, out _);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct).ConfigureAwait(true);
+        var env = MakeFreshEnvelope("build1", "s1", "tag");
+        vm.Snapshots.Add(env);
+
+        await Task.WhenAll(vm.SaveSnapshotAsync(env), vm.SaveSnapshotAsync(env)).ConfigureAwait(true);
+
+        Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct).ConfigureAwait(true));
+        Assert.False(env.IsDirty);
+    });
+
+    // A folder where the DB file of a game should be: that DB does not open.
+    private static string BlockDb(UserSettings settings, string gameModule, string buildId)
+    {
+        string path = Path.Combine(settings.SnapshotDbDirectory!, SnapshotStore.ResolveDatabaseFileName(gameModule, buildId));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    [Fact]
+    public Task SaveSnapshotAsync_AfterAFailedSave_CanBeRetried() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out var settings, out _);
+        await vm.OnGameDbContextAsync("build_A", "GameA.exe", Ct).ConfigureAwait(true);
+        var env = MakeFreshEnvelope("other_B", "s1", "from B", gameModule: "GameB.exe");
+        vm.Snapshots.Add(env);
+        string blocked = BlockDb(settings, "GameB.exe", "other_B");
+        await vm.SaveSnapshotAsync(env).ConfigureAwait(true);
+        Assert.True(env.IsDirty);
+        Assert.Contains("Save failed", vm.ErrorMessage);
+
+        Directory.Delete(blocked);
+        await vm.SaveSnapshotAsync(env).ConfigureAwait(true);
+
+        Assert.False(env.IsDirty);
+        Assert.Empty(vm.Snapshots);
+    });
+
+    [Fact]
+    public Task SaveAllUnsaved_SavesEveryOne_EachInItsGamesDb() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out _, out _);
+        Assert.Null(await vm.SaveAllUnsavedAsync().ConfigureAwait(true));   // nothing to save
+        await vm.OnGameDbContextAsync("build_A", "GameA.exe", Ct).ConfigureAwait(true);
+        vm.Snapshots.Add(MakeFreshEnvelope("build_A", "s1", "from A", gameModule: "GameA.exe"));
+        await vm.OnGameDbContextAsync("other_B", "GameB.exe", Ct).ConfigureAwait(true);
+        vm.Snapshots.Add(MakeFreshEnvelope("other_B", "s2", "B one", gameModule: "GameB.exe"));
+        vm.Snapshots.Add(MakeFreshEnvelope("other_B", "s2", "B two", gameModule: "GameB.exe"));
+
+        Assert.Null(await vm.SaveAllUnsavedAsync().ConfigureAwait(true));
+
+        Assert.Empty(vm.GetUnsavedDirtySnapshots());
+        Assert.Equal(2, (await vm.Store!.ListSnapshotsAsync(Ct).ConfigureAwait(true)).Count);
+        await vm.OnGameDbContextAsync("build_A", "GameA.exe", Ct).ConfigureAwait(true);
+        Assert.Equal("from A", Assert.Single(vm.Snapshots).Label);
+    });
+
+    [Fact]
+    public Task SaveAllUnsaved_WhenOneCannotBeSaved_SavesTheRestAndSaysWhy() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out var settings, out _);
+        await vm.OnGameDbContextAsync("build_A", "GameA.exe", Ct).ConfigureAwait(true);
+        var fails = MakeFreshEnvelope("other_B", "s1", "from B", gameModule: "GameB.exe");
+        var works = MakeFreshEnvelope("build_A", "s2", "from A", gameModule: "GameA.exe");
+        vm.Snapshots.Add(fails);
+        vm.Snapshots.Add(works);
+        BlockDb(settings, "GameB.exe", "other_B");
+
+        Assert.Contains("Save failed", await vm.SaveAllUnsavedAsync().ConfigureAwait(true));
+
+        Assert.Same(fails, Assert.Single(vm.GetUnsavedDirtySnapshots()));
+        Assert.NotNull(works.PersistedId);
+    });
+
+    // The program must not close as if all was kept.
+    [Fact]
+    public Task SaveAllUnsaved_WhenTheSizeLimitRemovesOne_SaysSo() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out var settings, out _);
+        settings.AutoPruneThresholdBytes = 1;
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct).ConfigureAwait(true);
+        DateTime now = DateTime.Now;
+        vm.Snapshots.Add(MakeFreshEnvelope("build1", "s1", "older", capturedAtLocal: now.AddMinutes(-1)));
+        vm.Snapshots.Add(MakeFreshEnvelope("build1", "s1", "newer", capturedAtLocal: now));
+
+        string? problem = await vm.SaveAllUnsavedAsync().ConfigureAwait(true);
+
+        Assert.Contains("\"older\"", problem);
+        Assert.DoesNotContain("\"newer\"", problem);
+        Assert.Equal("newer", Assert.Single(vm.Snapshots).Label);
+        Assert.Null(await vm.SaveAllUnsavedAsync().ConfigureAwait(true));   // said once, then it may close
+    });
+
+    [Fact]
+    public Task SaveAllUnsaved_WhenTheListIsClearedMeanwhile_DoesNotBlameTheSizeLimit() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out _, out _);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct).ConfigureAwait(true);
+        vm.Snapshots.Add(MakeFreshEnvelope("build1", "s1", "kept on disk"));
+
+        Task<string?> save = vm.SaveAllUnsavedAsync();
+        vm.Snapshots.Clear();
+
+        Assert.Null(await save.ConfigureAwait(true));
+    });
 
     // ─── Capture ───────────────────────────────────────────────────────
 

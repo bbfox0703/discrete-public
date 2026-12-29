@@ -20,6 +20,8 @@ set_target_properties(discrete_pin_probe PROPERTIES
 
 add_executable(discrete_dll_test
     dll_core_test.cpp
+    foreground_hook_test.cpp     # includes ForegroundHook.cpp
+    foreground_hook_test.h
     il2cpp_runtime_test.cpp
     il2cpp_runtime_test.h
     mono_compile_test.cpp
@@ -70,7 +72,7 @@ target_compile_definitions(discrete_dll_test PRIVATE
     DISCRETE_MONO_RESOLVER_TESTING
 )
 
-target_link_libraries(discrete_dll_test PRIVATE advapi32 discrete_core)
+target_link_libraries(discrete_dll_test PRIVATE advapi32 user32 minhook discrete_core)
 
 # The gate test walks the command table of the header itself; the runtime tests read the samples
 # tools/verify/mono_runtime_samples.py and il2cpp_runtime_samples.py unpack under out/.

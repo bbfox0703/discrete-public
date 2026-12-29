@@ -272,6 +272,10 @@ public class AobMakerCallerTests : IDisposable
         Assert.Equal("String", nodes[1].Type);
         Assert.Equal(AddressLookupAaScriptGenerator.StringRecordLength, nodes[1].Length);
         Assert.True(nodes[1].Unicode);
+        Assert.StartsWith("*", nodes[1].DropDown);
+        Assert.True(nodes[1].DropDownReadOnly);
+        Assert.DoesNotContain("view only", nodes[1].Description);
+        Assert.Contains("view only", nodes[1].NoteWithoutDropDown);
         Assert.Equal(new[] { 0x14, 0x28 }, nodes[1].Offsets);
         Assert.Contains("Created", vm.SendStatus);
         Assert.Null(vm.ErrorMessage);

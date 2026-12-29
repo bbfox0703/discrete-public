@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using UnityDumpUI.Core;
+using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.Services;
 
@@ -43,16 +43,7 @@ public sealed class WindowStateStore
     /// root with <see cref="UnityDumpUI.Core.Services.UserSettingsStore"/> and the
     /// FileLogger so a user inspecting one finds the others.
     /// </summary>
-    public static string DefaultPath()
-    {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        // Constants.LogRootSubpath is "discrete\Logs"; strip the "Logs"
-        // tail to share the parent folder.
-        string subRoot = Constants.LogRootSubpath;
-        int slash = subRoot.IndexOf('\\');
-        string appRoot = slash > 0 ? subRoot[..slash] : subRoot;
-        return System.IO.Path.Combine(localAppData, appRoot, FileName);
-    }
+    public static string DefaultPath() => System.IO.Path.Combine(AppDataPaths.AppFolder, FileName);
 
     /// <summary>Load the saved placement, or null if absent / unreadable / corrupt.</summary>
     public WindowStateRecord? Load()

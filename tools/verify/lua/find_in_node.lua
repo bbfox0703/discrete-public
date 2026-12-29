@@ -55,13 +55,14 @@ local objects, nextObject = {}, 0x1000
 userDataToInteger = function(u) return objects[u] end
 
 local timers = {}
+local pump
 createTimer = function(_, enabled)
   local t = { Enabled = enabled ~= false, Interval = 1000 }
   t.destroy = function() t.dead = true end
   timers[#timers + 1] = t
   return t
 end
-local function pump()
+pump = function()
   for _, t in ipairs({ table.unpack(timers) }) do
     if not t.dead and t.Enabled and t.OnTimer then t.OnTimer(t) end
   end
@@ -127,14 +128,22 @@ add(s2, leaf("Name", "??"))
 
 local function reset()
   printed, engineClosed, messages, selected, shownNode, queried = {}, 0, {}, nil, nil, 0
+  timers = {}
   for _, r in ipairs(all) do r.Active, r.Collapsed = false, true end
 end
 
+-- A tick with the mouse: CE runs the script inside the mouse-down, and the tree view then
+-- selects the clicked row. Timers run after that. `selected` is nil when the click's own
+-- selection is still the last one.
 local function run(answer, self)
   reset()
   answers = { answer }
   local ok, why = pcall(chunk, false, self or find)
   check(ok, "the script raised: " .. tostring(why))
+  selected, shownNode = self or find, nil
+  selected.Active = true
+  pump()
+  if selected == (self or find) then selected = nil end
 end
 
 -- ---------------------------------------------------------------- cases
@@ -178,6 +187,39 @@ eq(#messages, 0, "and says nothing")
 run("")
 eq(selected, nil, "nor does an empty text")
 
+-- The game reallocated the list. CE has each group's address as it last computed it, and
+-- reading CurrentAddress computes it from the parent's.
+do
+  local fresh = {}
+  local path = { outer, root, items, s0 }
+  for i, r in ipairs(path) do
+    getmetatable(r).__index = function(t, k)
+      if k == "Count" then return #rawget(t, "kids") end
+      if k == "CurrentAddress" then
+        if i == 1 or fresh[path[i - 1]] then fresh[r] = true end
+        return 0
+      end
+    end
+  end
+  rawset(s0name, "Value", nil)
+  getmetatable(s0name).__index = function(t, k)
+    if k == "Count" then return 0 end
+    if k == "Value" then return fresh[s0] and "Moss Grotto" or "Bonetown" end
+  end
+  run("grotto")
+  eq(selected, s0name, "every group on the way is recomputed, from the top, before its values are read")
+  rawset(s0name, "Value", "Bonetown")
+end
+
+-- The record is deleted before the timer runs.
+do
+  local set = list.setSelectedRecord
+  list.setSelectedRecord = function() error("access violation") end
+  run("bone")
+  eq(engineClosed, 1, "a hit that is gone by then is no error")
+  list.setSelectedRecord = set
+end
+
 -- Moved out of every collection.
 local loose = record("Find", { Type = vtAutoAssembler, Script = text })
 run("bone", loose)
@@ -198,10 +240,8 @@ check(_G.DiscreteFindAfter ~= mine, "by the entry's own")
 
 -- The entry unticks itself so it can be ticked again.
 find.Active = true
-timers = {}
 run("bone")
-find.Active = true
-pump()
 eq(find.Active, false, "the entry unticks itself")
+for _, t in ipairs(timers) do check(t.dead, "no timer is left behind") end
 
 out("OK: " .. passed .. " checks")

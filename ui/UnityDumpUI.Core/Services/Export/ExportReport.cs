@@ -62,7 +62,8 @@ public sealed class ExportReport
     /// <summary>Enums without a list: their members could not be read, or a bound was reached.</summary>
     public int EnumListsMissing { get; internal set; }
 
-    /// <summary>Types nothing is known about, written as an opaque value.</summary>
+    /// <summary>Types nothing is known about: a field of one is written as an opaque value, the
+    /// items of an array of one are left out.</summary>
     public IReadOnlyCollection<string> UnresolvedTypes => _unresolved;
 
     /// <summary>Generic classes written with the offsets of their definition, which are those of

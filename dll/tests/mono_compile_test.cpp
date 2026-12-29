@@ -1,4 +1,4 @@
-// mono_compile_test.cpp — MonoMethodCompiler, MonoGenericGuard and the element layout of arrays against a
+// mono_compile_test.cpp — MonoMethodCompiler, MonoGenericGuard, type names and the element layout of arrays against a
 // stand-in runtime that binds what an old mono.dll exports: no *_method_is_generic, and a compile that must
 // not be reached with a method the runtime raises on.
 
@@ -11,6 +11,7 @@
 #include "MonoMethodCompiler.h"
 #include "MonoMethodInvoker.h"
 #include "MonoResolver.h"
+#include "MonoTypeParser.h"
 #include "RuntimeHealth.h"
 
 #include <windows.h>
@@ -475,6 +476,35 @@ void Test_ArrayElementLayout() {
     }
 }
 
+// The runtime allocates a type name for the caller: it is copied, then given back once.
+char g_typeName[] = "Game.Player";
+int g_namesFreed = 0;
+void* g_lastFreed = nullptr;
+
+void Test_TypeNameIsGivenBack() {
+    MonoType type{"", &g_plainClass};
+    g_namesFreed = 0;
+    g_lastFreed = nullptr;
+    Resolver r = OldMono();
+    r.type_get_name = [](MonoType*) -> char* { return g_typeName; };
+    r.free = [](void* p) { ++g_namesFreed; g_lastFreed = p; };
+    {
+        const PublishedResolver published(r);
+        CHECK(TypeName(&type) == "Game.Player");
+        CHECK(g_namesFreed == 1 && g_lastFreed == g_typeName);
+    }
+    r.type_get_name = [](MonoType*) -> char* { return nullptr; };
+    {
+        const PublishedResolver published(r);
+        CHECK(TypeName(&type).empty() && g_namesFreed == 1);
+    }
+    // A runtime that exports no way to give it back.
+    r.type_get_name = [](MonoType*) -> char* { return g_typeName; };
+    r.free = nullptr;
+    const PublishedResolver published(r);
+    CHECK(TypeName(&type) == "Game.Player" && g_namesFreed == 1);
+}
+
 // Whether the offsets of a generic definition are those of its objects.
 void Test_OpenLayout() {
     constexpr int kHeader = static_cast<int>(Discrete::ManagedLayout::kObjectHeader);
@@ -524,6 +554,7 @@ void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_NothingIsInvokedAfterACompileFault();
     Test_ClassesOfALateAssembly();
     Test_ArrayElementLayout();
+    Test_TypeNameIsGivenBack();
     Test_OpenLayout();
     checks += g_checks;
     failures += g_failures;

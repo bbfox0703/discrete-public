@@ -785,7 +785,8 @@ button** (`RunInBackgroundUnavailable` gates the command's `CanExecute`)
 so the user stops re-clicking a doomed action. Reset on each Connect /
 Disconnect. The genuine fix for keeping the loop running on such a target
 is writing the **native** runInBackground flag directly (not the stripped
-managed accessor) — not yet implemented.
+managed accessor). Keep-foreground ([teleport.md](teleport.md)) covers the need
+with a window hook instead.
 
 **Note on what runInBackground would even buy**: R-Type's own pause path
 is `LibPbx.PRenderDevice2D.OnApplicationPause(bool)` +
@@ -2700,14 +2701,16 @@ specific lua file is
 while every other file in the same batch succeeds. The byte gap is
 suspiciously close to the file's line count.
 
-**Root cause**: CE's `createStringStream(content)` +
-`Stream.copyFrom(ss, 0)` path in the plugin's
-`HandleInjectTableFile` (see `D:\Github\AOBMaker\plugins\CEPlugin\src\pipe_server.cpp`
-line ~1354) **silently normalises CRLF → LF** when writing into the
-TableFile's underlying store. The plugin computes `expectedSize` from
-the pre-normalisation byte count and verifies post-write
-`Stream.Size` against it; any CRLF in the input mismatches by exactly
-one byte per pair.
+**Root cause**: the plugin put the content into its Lua chunk as a long
+bracket (`[==[ … ]==]`), and **Lua reads CRLF and CR inside a long bracket
+as LF** and drops a leading line break. CE's streams change nothing. The
+plugin compared `Stream.Size` with the byte count it had received, so each
+CRLF pair was one byte short.
+
+**Fixed upstream** in AOBMaker v20261224 (the content is a quoted literal, so
+it arrives byte for byte). The rule below stays for older plugins. The same
+trap waits in any Lua we generate: text that has to survive goes through
+`LuaText.Quoted`, never into a long bracket.
 
 In Phase 22 live smoke (2026-05-12) this surfaced on
 `scripts/unity_scene.lua` — 860 CRLF pairs in the working copy of
@@ -2743,11 +2746,6 @@ $lf = ([System.Text.Encoding]::UTF8.GetString($bytes)) -replace "`r`n", "`n"
 `git ls-files --eol scripts/*.lua` is the diagnostic of choice — it
 shows `i/<eol>` (index) and `w/<eol>` (working tree) per file. Both
 must be `lf` for `*.lua` patterns.
-
-A future `Phase 22.x` could push the fix upstream to the AOBMaker
-plugin (compute `expectedSize` *after* the same normalisation lua
-applies on the way in), but the source-side fix is sufficient and
-doesn't depend on the plugin shipping a patch.
 
 ### Generated Lua AA scripts: never write `''` for an apostrophe inside a single-quoted string
 
@@ -3042,10 +3040,11 @@ the resolver was treating as `tryBind` (counted toward
   path and only falls back to this pair when image-side returns
   empty. Both call sites are null-guarded.
 - `mono_free` — used to free the `char*` returned by
-  `mono_type_get_name`. Without it we leak a small string per
-  type-name lookup; bounded, non-fatal.
-  [`MonoTypeParser.cpp:35`](../dll/src/mono/MonoTypeParser.cpp)
-  is already null-guarded.
+  `mono_type_get_name`. The resolver falls back to the same DLL's
+  `g_free`; a small string per type-name lookup leaks only when
+  neither is exported.
+  [`MonoTypeParser.cpp`](../dll/src/mono/MonoTypeParser.cpp)
+  is null-guarded for that case.
 
 **Rule**: `tryBind` (counts toward `resolved`) is only for exports
 that the resolver genuinely *can't* operate without. Null-guarded

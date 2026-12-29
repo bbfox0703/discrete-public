@@ -1,0 +1,46 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:UnityDumpUI.ViewModels"
+        x:Class="UnityDumpUI.Views.UnsavedSnapshotsWindow"
+        Width="640" Height="360"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False"
+        Icon="avares://DiscreteUI/Assets/MainIcon.ico"
+        Title="{StaticResource Unsaved.Title}">
+  <DockPanel LastChildFill="True" Margin="12">
+    <TextBlock x:Name="LeadText" DockPanel.Dock="Top" Text="{StaticResource Unsaved.Lead}"
+               TextWrapping="Wrap" Opacity="0.8" Margin="0,0,0,8" />
+
+    <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal"
+                HorizontalAlignment="Right" Spacing="8" Margin="0,8,0,0">
+      <Button x:Name="CancelButton" Content="{StaticResource Unsaved.Cancel}"
+              IsCancel="True" Click="OnCancelClicked" />
+      <Button x:Name="DiscardButton" Content="{StaticResource Unsaved.Discard}"
+              Click="OnCloseClicked" />
+      <Button x:Name="SaveButton" Content="{StaticResource Unsaved.Save}"
+              Classes="accent" Click="OnSaveClicked" />
+      <!-- In place of the two above, when nothing is left to save. -->
+      <Button x:Name="CloseButton" Content="{StaticResource Unsaved.Close}"
+              IsVisible="False" Click="OnCloseClicked" />
+    </StackPanel>
+
+    <StackPanel x:Name="SavingPanel" DockPanel.Dock="Bottom" Spacing="4"
+                Margin="0,8,0,0" IsVisible="False">
+      <TextBlock Text="{StaticResource Unsaved.Saving}" TextWrapping="Wrap" />
+      <ProgressBar IsIndeterminate="True" Height="6" />
+    </StackPanel>
+
+    <TextBlock x:Name="ErrorText" DockPanel.Dock="Bottom" IsVisible="False"
+               Foreground="#FF8060" TextWrapping="Wrap" Margin="0,8,0,0" />
+
+    <ScrollViewer>
+      <ItemsControl x:Name="RowsList">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="vm:SnapshotEnvelope">
+            <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" Margin="0,0,0,6" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

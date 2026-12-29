@@ -61,10 +61,23 @@ internal sealed class FakeAobMakerBridge : IAobMakerBridge
         return Task.FromResult(Attached);
     }
 
-    public Task<T> RunExclusiveAsync<T>(Func<Task<T>> work, CancellationToken ct = default)
+    /// <summary>What the plugin says it can do; null = it did not answer.</summary>
+    public IReadOnlyList<string>? Features { get; set; } = Array.Empty<string>();
+    private bool _exclusive;
+
+    public Task<IReadOnlyList<string>?> GetFeaturesAsync(CancellationToken ct = default)
+    {
+        // The real bridge would wait for itself for ever.
+        if (_exclusive) throw new InvalidOperationException("the bridge was called inside RunExclusiveAsync");
+        return Task.FromResult(Features);
+    }
+
+    public async Task<T> RunExclusiveAsync<T>(Func<Task<T>> work, CancellationToken ct = default)
     {
         ++Exclusive;
-        return work();
+        _exclusive = true;
+        try { return await work(); }
+        finally { _exclusive = false; }
     }
 
     public Task<AobMakerResult> CreateAAScriptAsync(string description, string script, bool autoActivate = false,
@@ -124,12 +137,22 @@ internal sealed class FakeAobMakerApp : IAobMakerAppClient
     }
 
     public CeTableImportResult ImportResult { get; set; } = new() { Created = 1 };
+    /// <summary>Answers instead of <see cref="ImportResult"/> when set.</summary>
+    public Func<string, CeTableImportResult>? OnImport { get; set; }
+    public int? BuildNumber { get; set; }
+    public int BuildQuestions { get; private set; }
+
+    public Task<int?> GetBuildNumberAsync(CancellationToken ct = default)
+    {
+        ++BuildQuestions;
+        return Task.FromResult(BuildNumber);
+    }
     public List<string> Imports { get; } = new();
 
     public Task<CeTableImportResult> ImportCheatTableXmlAsync(string xml, string description, CancellationToken ct = default)
     {
         Imports.Add(xml);
-        return Task.FromResult(ImportResult);
+        return Task.FromResult(OnImport is { } f ? f(xml) : ImportResult);
     }
 }
 

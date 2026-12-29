@@ -1,6 +1,6 @@
 # Teleport (Unity) — feature spec / status
 
-> **Status: wave 1 shipped, 待 live-smoke.** Ported in spirit from
+> **Status: shipped; live checks are LIVE-14 to LIVE-16 and LIVE-43 in [plan.md](plan.md#open-backlog--todo).** Ported in spirit from
 > UE5CEDumper's Teleport tab, but re-architected for Unity's very different
 > object model. See the porting assessment behind the design in the
 > `project_ue5_teleport_port_assessment` memory.
@@ -269,6 +269,8 @@ tie (player + follow-cam move together) surfaces both; the user picks.
 
 ### Wave B still-backlog
 
+WORK-10 in [plan.md](plan.md#open-backlog--todo).
+
 - **Cinemachine `Follow` target** — near-authoritative when the game ships
   Cinemachine (`CinemachineVirtualCamera.Follow` / CM3 `CinemachineCamera`
   tracking target IS the player transform).
@@ -356,6 +358,13 @@ compiled into both DLLs; one atomic `g_enabled` gates three illusions):
    cursor confinement / swallow recentring so the mouse isn't trapped
    desktop-wide; pass through when the game is genuinely foreground.
 
+Switched on while the game is already in the background, it also posts
+`WM_ACTIVATEAPP(TRUE)` and `WM_SETFOCUS` to the largest game window, because the
+game has handled its deactivation by then and may have paused. Switching it on
+again repeats that. `WM_ACTIVATE` is not posted: `DefWindowProc` answers it with
+`SetFocus`, which could take the foreground from the user. A minimized game is
+left alone and stays paused.
+
 Disable is **soft** (flip the atomic + release the cursor) — hooks/subclass are
 never removed in place to avoid a teardown race; they pass through when off.
 Full teardown at DLL shutdown (`ForegroundHook::Shutdown`). MinHook is
@@ -373,6 +382,8 @@ freed, normal when focused).
 
 ## 待 live-smoke (needs a running Unity game)
 
+LIVE-14 (1–7), LIVE-16 (8–10) and LIVE-43 (11) in [plan.md](plan.md#open-backlog--todo).
+
 | # | Check | Pass sign |
 |---|---|---|
 | 1 | Mono + IL2CPP: set target → Refresh shows sane position | matches the in-game location |
@@ -385,11 +396,13 @@ freed, normal when focused).
 | 8 | Keep-foreground ON (Mono): tick → alt-tab to another window | game keeps ticking (audio/anim) + mouse freed; untick → pauses again |
 | 9 | Keep-foreground ON (IL2CPP where managed runInBackground is stripped) | keeps running even though the Scene-tab managed toggle reports SetterUnavailable |
 | 10 | Reconnect the UI with the hook ON | Teleport tab re-syncs the checkbox to "On" |
+| 11 | Mono + IL2CPP game that pauses on focus loss: let it pause, then tick keep-foreground without clicking the game | it runs again within about a second (`getDispatcherStats` `last_tick_age_ms` drops), the window in front does not change; a minimized game stays minimized |
 
 ## v2 backlog
 
-- Auto-detect wave B — movement correlation / Cinemachine Follow /
-  follow-script field walk (see the wave B list above).
+WORK-9 (the handoff) and WORK-11 (the rest) in [plan.md](plan.md#open-backlog--todo). Movement detection and hotkey
+rebinding have shipped; what is left of auto-detect is the wave B list above.
+
 - Cursor raycast teleport (`Camera.main.ScreenPointToRay(Input.mousePosition)` +
   `Physics.Raycast`) — needs Ray/RaycastHit value-struct args+returns.
 - Camera POV read (`Camera.main` transform + fieldOfView).

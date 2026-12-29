@@ -33,12 +33,14 @@ public enum AobMakerOutcome
 /// <param name="MayHaveTakenEffect">No answer arrived, but the request did: CE may
 /// have created the record, or still be about to.</param>
 /// <param name="Folder">The CE folder the record went into, where that is certain.</param>
+/// <param name="FolderUnsupported">The plugin is too old to put this kind of record into a folder.</param>
 public sealed record AobMakerResult(
     AobMakerOutcome Outcome,
     string?         Message            = null,
     bool?           Activated          = null,
     bool            MayHaveTakenEffect = false,
-    string?         Folder             = null)
+    string?         Folder             = null,
+    bool            FolderUnsupported  = false)
 {
     public bool Ok => Outcome == AobMakerOutcome.Ok;
 
@@ -59,6 +61,13 @@ public sealed record AobMakerResult(
 
     /// <summary>The oldest AOBMaker app that says what a CE XML import left out.</summary>
     public const string ImportDroppedVersion = "v20261125";
+
+    /// <summary>The oldest release, plugin and app, that builds drop-down lists, colors and code
+    /// pages, and puts a record tree into a folder.</summary>
+    public const string DropDownVersion = "v20261227";
+
+    /// <summary>The build number of <see cref="DropDownVersion"/>.</summary>
+    public const int DropDownBuild = 201;
 
     private const string ActivationReasonPrefix = "CE did not activate the script:";
 

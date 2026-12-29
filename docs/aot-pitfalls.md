@@ -16,7 +16,7 @@
 
 ---
 
-## §0  Day-one checklist (the hot 25)
+## §0 Day-one checklist (the hot 25)
 
 The minimum set every new Avalonia AOT project must do before opening
 the first `.axaml`. Skipping any of these will cost a session.
@@ -117,7 +117,7 @@ the first `.axaml`. Skipping any of these will cost a session.
 
 ---
 
-## §1  The full csproj template
+## §1 The full csproj template
 
 Synthesized from `UE5CEDumper/ui/UE5DumpUI/UE5DumpUI.csproj`,
 `ZoltDump/ui/ZoltDumpUI/ZoltDumpUI.csproj`,
@@ -234,7 +234,7 @@ Synthesized from `UE5CEDumper/ui/UE5DumpUI/UE5DumpUI.csproj`,
 
 ---
 
-## §2  The canonical `Program.cs`
+## §2 The canonical `Program.cs`
 
 ```csharp
 using Avalonia;
@@ -297,9 +297,9 @@ internal static class Program
 
 ---
 
-## §3  Build configuration deep dive
+## §3 Build configuration deep dive
 
-### §3.1  `TrimmerRootAssembly` canonical list
+### §3.1 `TrimmerRootAssembly` canonical list
 
 Avalonia loads platform/render backends via reflection. Without these
 roots, ILC drops the relevant types and you NRE in the compositor
@@ -326,7 +326,7 @@ roots — RE-UNION does so and pays with a 49 MB exe. Discrete and
 CrimsonAtomtic don't add `Avalonia.Desktop` (they don't reference it
 at all) and end up at ~27-30 MB.
 
-### §3.2  Warning suppression strategy
+### §3.2 Warning suppression strategy
 
 Three layers:
 
@@ -340,9 +340,9 @@ Three layers:
 
 `AOBMaker` uses `[UnconditionalSuppressMessage(... "IL2026" ...)]` to
 silence per-callsite warnings when DataGrid rows need
-`x:CompileBindings="False"` (a corner case — see [§4.6](#46-datagrid-x-compilebindings-false-island)).
+`x:CompileBindings="False"` (a corner case — see [§4.6](#46-datagrid-xcompilebindingsfalse-island)).
 
-### §3.3  `TrimmerSingleWarn` — leave default
+### §3.3 `TrimmerSingleWarn` — leave default
 
 `TrimmerSingleWarn` (default `true`) collapses per-callsite trim
 warnings into one per assembly. **All 6 repos leave the default.** The
@@ -350,7 +350,7 @@ per-callsite warnings IL2026/IL3050 are visible because the rollup
 codes are suppressed — exactly the inverse of `TrimmerSingleWarn`'s
 purpose. Don't touch it.
 
-### §3.4  Static CRT (no VC++ Redist)
+### §3.4 Static CRT (no VC++ Redist)
 
 Add these `<LinkerArg>` entries — but **only when `PublishAot=true`**.
 Force-static-linking the CRT in Debug/Release single-file publishes
@@ -384,7 +384,7 @@ ILC's default Windows linker input list does NOT include
 Otherwise you'll see `unresolved external symbol __imp_GetUserProfileDirectoryW`
 during the ILC link.
 
-### §3.5  Publish command shape
+### §3.5 Publish command shape
 
 ```powershell
 dotnet publish src/MyApp/MyApp.csproj `
@@ -404,7 +404,7 @@ If `dotnet publish` chokes on Visual Studio 18 Insiders with
 with `IlcUseEnvironmentalTools=true` after manually importing
 `vcvarsall.bat` — wrap in a `publish.ps1`.
 
-### §3.6  Post-publish hygiene
+### §3.6 Post-publish hygiene
 
 Three cleanup tasks worth automating in your publish script
 (`CrimsonAtomtic`'s `package_aot.ps1` is the reference):
@@ -435,9 +435,9 @@ Three cleanup tasks worth automating in your publish script
 
 ---
 
-## §4  Avalonia patterns deep dive
+## §4 Avalonia patterns deep dive
 
-### §4.1  Compiled bindings: `x:DataType` everywhere
+### §4.1 Compiled bindings: `x:DataType` everywhere
 
 `AvaloniaUseCompiledBindingsByDefault=true` requires `x:DataType` on:
 
@@ -467,7 +467,7 @@ Three cleanup tasks worth automating in your publish script
 </UserControl>
 ```
 
-### §4.2  ViewLocator: switch expression, not reflection
+### §4.2 ViewLocator: switch expression, not reflection
 
 ```csharp
 /// <summary>Explicit ViewModel → View mapping. No reflection — AOT safe.</summary>
@@ -488,7 +488,7 @@ public sealed class ViewLocator : IDataTemplate
 Default Avalonia template uses `Activator.CreateInstance(Type.GetType(...))` —
 both trim AND AOT unsafe.
 
-### §4.3  DataContext + parent binding on one element
+### §4.3 DataContext + parent binding on one element
 
 Avalonia's compiled-binding type checker fails when a single element
 both switches `DataContext` and binds against the parent context. Split
@@ -512,7 +512,7 @@ across two nested panels:
 </StackPanel>
 ```
 
-### §4.4  ResourceDictionary and runtime language switching
+### §4.4 ResourceDictionary and runtime language switching
 
 Four lessons stacked together (the most expensive bug investigation
 across these repos — CrimsonAtomtic spent 4 sessions on it):
@@ -567,7 +567,7 @@ foreach (var dict in OrderedDictsForLanguage(target))
 must use `DynamicResource`, not `StaticResource`. `StaticResource`
 references are baked in at XAML load time and ignore later changes.
 
-### §4.5  DataGrid sort: the three-layer trap
+### §4.5 DataGrid sort: the three-layer trap
 
 Three independent gates close under AOT for `DataGridTemplateColumn`
 in a Window/UserControl with `x:DataType`. All three must be opened
@@ -670,7 +670,7 @@ compiled `Binding` still carries an inspectable Path. **Only
 `RE-UNION`) needs the three-layer fix. If you can express the column as
 a `DataGridTextColumn` with `StringFormat`, prefer that.
 
-### §4.6  DataGrid `x:CompileBindings="False"` island
+### §4.6 DataGrid `x:CompileBindings="False"` island
 
 When a `DataGridTemplateColumn` needs ancestor-binding
 (`$parent[DataGrid].((vm:OuterVM)DataContext).XCommand`), compiled
@@ -710,7 +710,7 @@ attribute. RE-UNION uses this with
 Both work. Option A is more granular and recommended unless the
 ancestor-binding density is high.
 
-### §4.7  DataGrid context menus must be code-behind
+### §4.7 DataGrid context menus must be code-behind
 
 XAML-bound `ContextMenu` on a `DataGrid` row fails under AOT because
 the popup is disconnected from the visual tree; `DataContext` becomes
@@ -744,7 +744,7 @@ private void BuildFieldsContextMenu()
 }
 ```
 
-### §4.8  Modal dialogs: code-behind only
+### §4.8 Modal dialogs: code-behind only
 
 `MemberFilterDialog`, `PathMatchDialog` (ZoltDump),
 `ObjectInstancePickerDialog`, `FreezeValueDialog` (UE5CEDumper) — all
@@ -758,7 +758,7 @@ documented:
 The MVVM corner cases in dialog `Window`s under AOT aren't worth
 fighting. If you need a dialog, build it imperatively.
 
-### §4.9  ControlTheme pseudo-class selector priority
+### §4.9 ControlTheme pseudo-class selector priority
 
 If you `<Setter Property="Foreground" Value="..." />` on a control
 whose `FluentTheme`-provided `ControlTheme` uses `:pointerover`/`:focus`
@@ -787,7 +787,7 @@ ControlTheme reads:
 </ResourceDictionary>
 ```
 
-### §4.10  Other Avalonia 12 quirks
+### §4.10 Other Avalonia 12 quirks
 
 - **`<Run Text="{Binding}"/>` inside `<TextBlock>` → StackOverflow in
   AOT.** Use `<TextBlock Text="{Binding}"/>` directly.
@@ -826,9 +826,9 @@ ControlTheme reads:
 
 ---
 
-## §5  Source generators (JSON, MVVM, Regex)
+## §5 Source generators (JSON, MVVM, Regex)
 
-### §5.1  System.Text.Json
+### §5.1 System.Text.Json
 
 Every `JsonSerializer.Serialize/Deserialize` call MUST pass
 `JsonSerializerContext.Default.MyType` — never the `Type`-argument
@@ -875,7 +875,7 @@ under a context. Use `JsonObject` initializers (`new JsonObject { ["k"] =
 When the schema is dynamic, use the `JsonNode` / `JsonObject` DOM —
 `JsonNode.Parse` is AOT-safe (no reflection).
 
-### §5.2  CommunityToolkit.Mvvm
+### §5.2 CommunityToolkit.Mvvm
 
 ```csharp
 public partial class FooViewModel : ObservableObject   // must be partial
@@ -913,7 +913,7 @@ public partial class FooViewModel : ObservableObject   // must be partial
   `PropertyChanged` and call the generated `NotifyCanExecuteChanged`
   manually.
 
-### §5.3  Regex
+### §5.3 Regex
 
 ```csharp
 internal partial class FooParser
@@ -935,9 +935,9 @@ matcher and removes that overhead.
 
 ---
 
-## §6  Native interop
+## §6 Native interop
 
-### §6.1  `[LibraryImport]`, not `[DllImport]`
+### §6.1 `[LibraryImport]`, not `[DllImport]`
 
 ```csharp
 internal static partial class NativeMethods
@@ -962,7 +962,7 @@ For an exported function the AOT marshaller can't trivially handle
 acceptable — see `CrimsonAtomtic`'s `UiLanguageService` for the
 `GetUserDefaultUILanguage` example.
 
-### §6.2  Rust cdylib integration (CrimsonAtomtic pattern)
+### §6.2 Rust cdylib integration (CrimsonAtomtic pattern)
 
 When linking a Rust staticlib into the AOT exe (no DLL on disk):
 
@@ -993,7 +993,7 @@ For Rust →C# inverse calls, use `[UnmanagedCallersOnly]`:
 public static unsafe int Reflect(byte* requestBuf, int requestLen) { ... }
 ```
 
-### §6.3  Blittable interop structs
+### §6.3 Blittable interop structs
 
 Use `[InlineArray(N)]` instead of `unsafe fixed byte[N]` for
 fixed-size buffers — keeps struct blittable without requiring
@@ -1026,7 +1026,7 @@ public void PathStep_Size_MatchesRustAbi() =>
     Assert.Equal(8, Marshal.SizeOf<PathStep>());
 ```
 
-### §6.4  `SafeHandle` + CA1419
+### §6.4 `SafeHandle` + CA1419
 
 CA1419 demands a parameterless ctor at type-level visibility for
 SafeHandles, even when the marshaller never invokes it. Keep the ctor
@@ -1049,7 +1049,7 @@ internal sealed class CrimsonSaveHandle : SafeHandle
 }
 ```
 
-### §6.5  IPC: prefer pipe + JSON over direct P/Invoke
+### §6.5 IPC: prefer pipe + JSON over direct P/Invoke
 
 If your UI talks to a native DLL, **strongly prefer an IPC boundary
 (named pipe + line-delimited JSON)** over direct P/Invoke into the
@@ -1068,9 +1068,9 @@ complexity above.
 
 ---
 
-## §7  Globalization, fonts, resources
+## §7 Globalization, fonts, resources
 
-### §7.1  `InvariantGlobalization=true` consequences
+### §7.1 `InvariantGlobalization=true` consequences
 
 - `CultureInfo.CurrentUICulture.Name` returns `""` regardless of OS UI
   language. **Anything locale-sensitive must P/Invoke `kernel32!GetUserDefaultUILanguage`**:
@@ -1097,7 +1097,7 @@ public static string DetectLanguage()
 - Date/number formatting defaults to invariant culture. Pass
   `CultureInfo.InvariantCulture` explicitly where you mean it.
 
-### §7.2  Embedded resources
+### §7.2 Embedded resources
 
 Use `[GetManifestResourceStream]` with a stable, hardcoded
 `LogicalName` — no reflection-based resource name search:
@@ -1120,7 +1120,7 @@ public static string ReadHelperLua()
 }
 ```
 
-### §7.3  `avares://` URI quirks under AOT
+### §7.3 `avares://` URI quirks under AOT
 
 `avares://` URI parser's `AbsolutePath` can be empty under AOT
 trimming. Always compare with a multi-surface helper:
@@ -1134,9 +1134,9 @@ static bool MatchesUri(Uri uri, string expected) =>
 
 ---
 
-## §8  Versioning, diagnostics, AV
+## §8 Versioning, diagnostics, AV
 
-### §8.1  `Assembly.GetEntryAssembly()` not `GetExecutingAssembly()`
+### §8.1 `Assembly.GetEntryAssembly()` not `GetExecutingAssembly()`
 
 Single-file AOT trims `Assembly.GetExecutingAssembly()` — it returns
 no version. Use `GetEntryAssembly()`:
@@ -1145,14 +1145,14 @@ no version. Use `GetEntryAssembly()`:
 var version = Assembly.GetEntryAssembly()?.GetName().Version;
 ```
 
-### §8.2  `Version.Build` vs `Version.Revision` confusion
+### §8.2 `Version.Build` vs `Version.Revision` confusion
 
 `AssemblyVersion="M.m.p.b"` lays out as `Version.Major`,
 `Version.Minor`, **`Version.Build` (= "patch")**, **`Version.Revision`
 (= "build")**. The .NET schema is `M.m.B.R` — if you want the
 4th-position number you wrote, read `.Revision`, not `.Build`.
 
-### §8.3  Stack trace fidelity
+### §8.3 Stack trace fidelity
 
 AOT stack traces are limited (function names obfuscated, inlining
 opaque, no PDB lookup at runtime). The top-level try/catch in
@@ -1162,7 +1162,7 @@ only diagnostic surface.
 If you need more detail, consider `<StackTraceSupport>true</StackTraceSupport>` —
 but expect 1-2 MB binary size growth.
 
-### §8.4  Antivirus false positives
+### §8.4 Antivirus false positives
 
 Freshly-built AOT exes get flagged by some AV vendors due to:
 
@@ -1176,7 +1176,7 @@ Ship binaries should be code-signed.
 
 ---
 
-## §9  Source-repo cross-reference
+## §9 Source-repo cross-reference
 
 Where each lesson was originally paid for:
 
@@ -1219,7 +1219,7 @@ Where each lesson was originally paid for:
 
 ---
 
-## §10  Export-to-CE feature spec
+## §10 Export-to-CE feature spec
 
 The user-facing feature requirement: **`Copy CE XML`** and **`Copy CE
 Field`** clipboard operations, plus optional **`.CT` file save** and
@@ -1233,7 +1233,7 @@ Field`** clipboard operations, plus optional **`.CT` file save** and
 | **`discrete`** — Structure + Live modes | mid | `ui/UnityDumpUI.Core/Services/Export/CeXmlExporter.cs` |
 | `AOBMaker` | — | **No offline XML emission** — pipe-to-CE only. Has reusable data model in `AddressCaptureRecordInfo.cs` (27 lines) |
 
-### §10.1  CE-XML format rules (consensus across UE5/RE-UNION/ZoltDump/discrete)
+### §10.1 CE-XML format rules (consensus across UE5/RE-UNION/ZoltDump/discrete)
 
 **Address model**:
 
@@ -1267,7 +1267,7 @@ enum):
 | AA script | `"Auto Assembler Script"` | with `<AssemblerScript>` body |
 | `enum` | parent type's `"4 Bytes"` + `<DropDownList DisplayValueAsItem="1">val:name\nval:name</DropDownList>` | first occurrence; subsequent use `<DropDownListLink>...</DropDownListLink>` |
 
-### §10.2  Format conventions
+### §10.2 Format conventions
 
 - **UTF-8 no BOM, CRLF line endings**.
 - `<Description>` content **wrapped in literal double quotes** (CE
@@ -1275,14 +1275,14 @@ enum):
 - `<Address>`: **uppercase hex, no `0x` prefix**. Module form:
   `"module.exe"+1C912F` (the `+` is unquoted, the module name is
   literal-quoted inside the XML value).
-- `<Color>`: **`RRGGBB` hex, no `0x`, no `#`** (6 chars), e.g.
-  `FF8080`.
+- `<Color>`: **`BBGGRR` hex, no `0x`, no `#`** (a Delphi `TColor`: blue first), e.g.
+  `FF8080` is a light blue.
 - `<Offsets>` order: CE serializes last-to-first when walking pointer
   chains. **Verify against a CE-saved exemplar** before shipping —
   there's an off-by-one risk here.
 - `<ID>` is per-entry monotonic uint32; use a top-level counter.
 
-### §10.3  Output sample (canonical shape)
+### §10.3 Output sample (canonical shape)
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
@@ -1323,7 +1323,7 @@ enum):
 </CheatTable>
 ```
 
-### §10.4  Implementation choice for ShinkuHitomi
+### §10.4 Implementation choice for ShinkuHitomi
 
 Use **`StringBuilder.AppendLine`** like UE5CEDumper / RE-UNION /
 discrete, not `XmlWriter` / `XmlSerializer`. Reasons:
@@ -1355,7 +1355,7 @@ enum and `<Offsets>` list.
 
 ---
 
-## §11  When AOT bites: triage flowchart
+## §11 When AOT bites: triage flowchart
 
 ```
 Symptom: app exits immediately, no window, no log
@@ -1393,7 +1393,7 @@ Crash log shows JsonSerializer reflection path?
 
 ---
 
-## §12  Further reading (per-repo)
+## §12 Further reading (per-repo)
 
 - **UE5CEDumper**: `docs/ui-spec.md` (AOT compat table),
   `docs/dev-log.md` (build 657 trim lesson),

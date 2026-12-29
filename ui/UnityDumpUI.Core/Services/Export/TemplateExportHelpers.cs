@@ -81,23 +81,77 @@ internal static class TemplateExportHelpers
         if (UnityTypeMap.IsCollectionType(type))
             return true;
 
+        return IsBclCollection(type);
+    }
+
+    // Reference types without exception: IsPointerWideTypeName takes them for pointers unseen.
+    private static readonly HashSet<string> s_bclCollections = new(StringComparer.Ordinal)
+    {
+        "System.Collections.Generic.Dictionary",
+        "System.Collections.Generic.IDictionary",
+        "System.Collections.Generic.IReadOnlyDictionary",
+        "System.Collections.Generic.Queue",
+        "System.Collections.Generic.Stack",
+        "System.Collections.Generic.LinkedList",
+        "System.Collections.Generic.SortedSet",
+        "System.Collections.Generic.SortedDictionary",
+        "System.Collections.Generic.SortedList",
+        "System.Collections.Generic.HashSet",
+        "System.Collections.Generic.IList",
+        "System.Collections.Generic.IEnumerable",
+        "System.Collections.Generic.IReadOnlyList",
+        "System.Collections.Generic.ICollection",
+        "System.Collections.Generic.IReadOnlyCollection",
+    };
+
+    private static bool IsBclCollection(string type)
+    {
         int lt = type.IndexOf('<');
-        string outer = UnityTypeMap.StripArity(lt > 0 ? type.Substring(0, lt) : type);
-        return outer is "System.Collections.Generic.Dictionary"
-                     or "System.Collections.Generic.IDictionary"
-                     or "System.Collections.Generic.IReadOnlyDictionary"
-                     or "System.Collections.Generic.Queue"
-                     or "System.Collections.Generic.Stack"
-                     or "System.Collections.Generic.LinkedList"
-                     or "System.Collections.Generic.SortedSet"
-                     or "System.Collections.Generic.SortedDictionary"
-                     or "System.Collections.Generic.SortedList"
-                     or "System.Collections.Generic.HashSet"
-                     or "System.Collections.Generic.IList"
-                     or "System.Collections.Generic.IEnumerable"
-                     or "System.Collections.Generic.IReadOnlyList"
-                     or "System.Collections.Generic.ICollection"
-                     or "System.Collections.Generic.IReadOnlyCollection";
+        return s_bclCollections.Contains(UnityTypeMap.StripArity(lt > 0 ? type.Substring(0, lt) : type));
+    }
+
+    /// <summary>Whether the name of <paramref name="type"/> alone says that a slot of it is one
+    /// pointer wide: a native pointer, an array, or a BCL or engine class known to be a reference.
+    /// False says nothing: any other class may be a struct.</summary>
+    public static bool IsPointerWideTypeName(string? type)
+    {
+        if (string.IsNullOrWhiteSpace(type)) return false;
+        if (type.EndsWith('*') || IsArrayTypeName(type)) return true;
+        // A name that goes on behind the type arguments is a nested class, and those of the
+        // collections are mostly structs (Dictionary<K,V>.Entry).
+        int lt = type.IndexOf('<');
+        if (lt > 0 && ClosingBracket(type, lt) != type.Length - 1) return false;
+        // Not UnityTypeMap.IsCollectionType: it goes by the end of the name, which a struct can have.
+        return InstanceFieldClassifier.TryParseCollectionType(type, out _, out _)
+            || IsBclCollection(type)
+            || IsKnownFrameworkReference(type);
+    }
+
+    /// <summary>Whether every slot of an array of <paramref name="type"/>, classified as
+    /// <paramref name="tc"/>, is certainly one pointer wide. A class that could not be resolved
+    /// may be a struct, and then nothing says where its slots are.</summary>
+    public static bool HasPointerSlots(TypeClass tc, string type)
+        => tc.Category == TypeCategory.Reference || IsPointerWideTypeName(type);
+
+    // "T[]", and "T[,]" of any rank.
+    private static bool IsArrayTypeName(string type)
+    {
+        if (!type.EndsWith(']')) return false;
+        int i = type.Length - 2;
+        while (i >= 0 && type[i] == ',') --i;
+        return i > 0 && type[i] == '[';
+    }
+
+    // Index of the '>' that closes the '<' at `open`; -1 when none does.
+    private static int ClosingBracket(string type, int open)
+    {
+        int depth = 0;
+        for (int i = open; i < type.Length; ++i)
+        {
+            if (type[i] == '<') ++depth;
+            else if (type[i] == '>' && --depth == 0) return i;
+        }
+        return -1;
     }
 
     /// <summary>True for engine / BCL namespaces whose reference classes should

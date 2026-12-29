@@ -119,6 +119,24 @@ public class InspectorNavigationTests : IDisposable
         return Task.CompletedTask;
     });
 
+    [Fact]
+    public Task APin_IsThereAgain_ForTheSameGame() => WithInspector((_, _) => Walk(), async (vm, pipe) =>
+    {
+        string game = "tests-" + Guid.NewGuid().ToString("N");
+        string file = new BookmarkStore().PathFor(game);
+        // Before anything is saved: the user's own folder is not for a test to write to.
+        Assert.StartsWith(TestAppData.Root, file, StringComparison.OrdinalIgnoreCase);
+
+        vm.GameKey = game;
+        vm.SetTarget("Asm", "Game", "Hero");
+        vm.BookmarkCurrentCommand.Execute(null);
+        Assert.True(File.Exists(file));
+
+        var again = new LiveInspectionViewModel(pipe.Adapter, _logger) { GameKey = game };
+        Assert.Equal("Hero", Assert.Single(again.Bookmarks).Class);
+        await again.DisposeAsync().ConfigureAwait(true);
+    });
+
     // A list of `size` items in an array of 4: the slots behind them are not in the list.
     [Theory]
     [InlineData("02000000", 2)]

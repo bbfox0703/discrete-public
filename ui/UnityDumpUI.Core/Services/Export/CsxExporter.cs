@@ -705,9 +705,13 @@ public static class CsxExporter
                 }
                 finally { visited.Remove(tc.CycleKey!); }
             }
+            else if (!TemplateExportHelpers.HasPointerSlots(tc, elementType))
+            {
+                // It may be a struct: without a stride no slot can be addressed.
+                rs.Report.Unresolved(elementType);
+            }
             else
             {
-                if (tc.Category == TemplateExportHelpers.TypeCategory.Unresolved) rs.Report.Unresolved(elementType);
                 string vt = tc.Category == TemplateExportHelpers.TypeCategory.Unresolved
                             && TemplateExportHelpers.IsFrameworkOrEngineNamespace(elementType)
                     ? TemplateExportHelpers.PointerVartype(ptr)

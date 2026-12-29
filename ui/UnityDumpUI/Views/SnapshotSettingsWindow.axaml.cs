@@ -6,14 +6,13 @@
 // SnapshotViewModel.ApplySettingsAsync which persists + may reopen the DB.
 
 using System;
-using System.IO;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
-using UnityDumpUI.Core;
 using UnityDumpUI.Core.Services;
+using UnityDumpUI.ViewModels;
 
 namespace UnityDumpUI.Views;
 
@@ -58,12 +57,7 @@ public partial class SnapshotSettingsWindow : Window
         string text = dirBox.Text ?? string.Empty;
         if (string.IsNullOrWhiteSpace(text))
         {
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string sub = Constants.LogRootSubpath;
-            int slash = sub.IndexOf('\\');
-            string appRoot = slash > 0 ? sub[..slash] : sub;
-            string defaultDir = Path.Combine(local, appRoot, "snapshots");
-            hint.Text = $"Using default: {defaultDir}";
+            hint.Text = $"Using default: {SnapshotViewModel.DefaultSnapshotDbDirectory()}";
         }
         else
         {

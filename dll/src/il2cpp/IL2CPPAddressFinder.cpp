@@ -1648,7 +1648,7 @@ struct SweepChunk {
 
 // Accepted regions split into 8-aligned 1 MB chunks. A word never straddles a
 // chunk seam, so each is owned by exactly one chunk. `stats` is optional.
-std::vector<SweepChunk> CollectSweepChunks(BulkInstancesResult* stats) {
+OwnMemory::Vector<SweepChunk> CollectSweepChunks(BulkInstancesResult* stats) {
     constexpr DWORD kRW =
         PAGE_READWRITE | PAGE_WRITECOPY |
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
@@ -1659,7 +1659,7 @@ std::vector<SweepChunk> CollectSweepChunks(BulkInstancesResult* stats) {
     BulkInstancesResult ignored;
     BulkInstancesResult& st = (stats != nullptr) ? *stats : ignored;
 
-    std::vector<SweepChunk> chunks;
+    OwnMemory::Vector<SweepChunk> chunks;
     for (const auto& r : regions) {
         if ((r.protect & kRW) == 0) continue;
         st.regionsTotal++;
@@ -1696,7 +1696,7 @@ unsigned int SweepThreads(std::size_t chunkCount) {
 // worker had to give up (out of memory): the per-thread results then miss part
 // of the heap. A cancel also leaves them partial; callers check it themselves.
 template <typename Body>
-bool SweepInParallel(const std::vector<SweepChunk>& chunks, unsigned int nthreads, Body&& body) {
+bool SweepInParallel(const OwnMemory::Vector<SweepChunk>& chunks, unsigned int nthreads, Body&& body) {
     std::atomic<std::size_t> nextChunk{0};
     std::atomic<bool> complete{true};
     Memory::Detail::RunIndexedWorkerPool(nthreads, [&](unsigned int tid) {
@@ -1732,7 +1732,7 @@ std::size_t SweepForKlasses(const SweepChunk& c, const SweepSet& set, const Swee
 // offset, and the images form a small, tightly packed set. Without this a sweep
 // would only know the klasses some earlier lookup happened to meet. Costs one
 // more pass over the heap. False when cancelled or incomplete.
-bool SeedDynamicKlasses(const KlassSets& sets, const std::vector<SweepChunk>& chunks) {
+bool SeedDynamicKlasses(const KlassSets& sets, const OwnMemory::Vector<SweepChunk>& chunks) {
     const KlassFieldOffsets* offsets = KlassOffsets();
     if (offsets == nullptr || sets.imageSet.empty()) return false;
 
@@ -1782,7 +1782,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
         return out;
     }
 
-    const std::vector<SweepChunk> chunks = CollectSweepChunks(&out);
+    const OwnMemory::Vector<SweepChunk> chunks = CollectSweepChunks(&out);
 
     SweepSet set, known;
     set.klasses = sets->classSet;
@@ -1940,7 +1940,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     const KlassSetsPtr sets = CurrentSets();
     if (!sets) return false;
 
-    const std::vector<SweepChunk> chunks = CollectSweepChunks(nullptr);
+    const OwnMemory::Vector<SweepChunk> chunks = CollectSweepChunks(nullptr);
 
     // Every klass WhatIsAt accepts: TypeDefs plus the generic instantiations and
     // array klasses. An incomplete seed only loses dynamic ones, and those still

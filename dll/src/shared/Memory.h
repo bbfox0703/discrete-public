@@ -82,7 +82,11 @@ struct CommittedRegion {
 
 // Enumerates committed, readable, non-guarded regions in the host process,
 // except the blocks of OwnMemory.
-std::vector<CommittedRegion> EnumerateCommittedRegions();
+//
+// The list is itself in OwnMemory, and so must be anything a scan derives from it:
+// a class struct can sit at the start of a region, and {region base, size} then
+// reads as an object of that class to the scan that is using the list.
+OwnMemory::Vector<CommittedRegion> EnumerateCommittedRegions();
 
 // One thread's stack range. `low` = StackLimit (current end of committed stack);
 // `high` = StackBase (top of reserved stack). [low, high) covers everything that

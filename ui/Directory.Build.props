@@ -17,7 +17,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
 
     <!-- xUnit v3 (exact pin; referenced by UnityDumpUI.Tests.csproj) -->
-    <XunitV3Version>4.0.3</XunitV3Version>
+    <XunitV3Version>4.0.4</XunitV3Version>
 
     <!-- D-M7: Deterministic NuGet restore via committed lock files.
          Native AOT publish (-p:PublishAot=true) adds Microsoft.DotNet.ILCompiler
@@ -70,7 +70,7 @@
        while the two pins below silently stay put. Exact pin + the guard target
        below is the shape that is both reproducible AND self-checking. -->
   <PropertyGroup>
-    <AvaloniaVersion>12.2.0</AvaloniaVersion>
+    <AvaloniaVersion>12.2.2</AvaloniaVersion>
     <MicroComVersion>0.11.7</MicroComVersion>
     <SkiaSharpVersion>3.119.4</SkiaSharpVersion>
     <HarfBuzzSharpVersion>8.3.1.3</HarfBuzzSharpVersion>

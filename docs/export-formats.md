@@ -101,7 +101,9 @@ Each field is classified by `WalkedFieldKind` and rendered:
   pointed-to class.
 - **Array / List<T>**: indexed children at slot offsets (data-start
   varies — array header, List<T>'s `_items` array). `Array element
-  limit` caps the number of slots emitted (default 16).
+  limit` caps the number of slots emitted (default 16). When the element
+  type cannot be resolved it may be a struct of unknown size: the array node
+  stays (in live mode with its length or `_size` record) but has no slots.
 - **Value struct**: inline child fields with offsets relative to the
   parent (no pointer indirection). Game structs and the engine's math /
   geometry / color structs expand; any other engine / BCL value
@@ -194,9 +196,11 @@ members come from `getEnumValues`, asked once per enum and export.
   does not (an older DLL, a `List<T>`), the type name is looked up in its likely
   spellings; a name shared by two assemblies is then the one the exported class's own
   assembly finds first.
-- **Send to CE** leaves the lists out: an import carries none, and the rows that hold
-  them would be empty. The status line says how many records show plain numbers. The
-  clipboard copy of a table that could not be sent keeps them.
+- **Send to CE** carries the lists when the AOBMaker app and its CE plugin are both
+  v20261227 or later. With an older one they are left out, because the rows that hold them
+  would be empty; so are they when the table is over AOBMaker's size limit with them. The
+  status line says how many records show plain numbers. The clipboard copy of a table that
+  could not be sent keeps them.
 - **Bounds**: 512 members per list, 256 enums and 1 Mi characters of lists per export.
   A shortened or missing list is in the [report](#what-was-left-out), and a shortened
   shared list says so in its description. An enum whose members cannot be read (stripped
@@ -256,7 +260,8 @@ nodes` is on, so slots that stay null don't visually dominate the table.
 
 ### When an export fails
 
-One class that cannot be resolved degrades to a leaf and the export goes on. A
+A field whose class cannot be resolved degrades to a leaf, the items of an array of
+such a class are left out, and the export goes on. A
 cancelled export, a lost pipe (the game exited) and a failed root walk in live
 mode end it with an error: the clipboard and the file are left alone rather than
 overwritten with a truncated table.
@@ -645,7 +650,8 @@ render:
 - objects, structs and collections not expanded because of the drilldown depth, and
   references back to an object being expanded;
 - objects and arrays that could not be read (an object without fields was read);
-- types nothing is known about, by name;
+- types nothing is known about, by name: a field of one is an opaque value, the items
+  of an array of one are left out;
 - shortened and missing enum lists.
 
 Engine and framework objects are not followed by design and are not counted. The slots
