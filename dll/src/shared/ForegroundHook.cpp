@@ -183,6 +183,30 @@ void SubclassAllGameWindows() {
     ::EnumWindows(&SubclassEnumProc, 0);
 }
 
+// PickLargestProc among the windows that carry our subclass. A console window counts
+// as this process's own, but its WNDPROC is out of reach, so it carries none.
+BOOL CALLBACK PickLargestSubclassedProc(HWND hwnd, LPARAM lp) {
+    return ::GetPropW(hwnd, kOrigProcProp) ? PickLargestProc(hwnd, lp) : TRUE;
+}
+
+// Tell a game that lies in the background that it is active. One that lost the focus
+// before the lock went on has already handled its deactivation and stays paused: the
+// subclass only changes messages still to come.
+void ReplayActivation() {
+    if (GameGenuinelyForeground()) return;
+    std::pair<HWND, long> best{nullptr, 0};
+    ::EnumWindows(&PickLargestSubclassedProc, reinterpret_cast<LPARAM>(&best));
+    HWND window = best.first;
+    // An activated fullscreen game may restore itself over what the user is doing.
+    if (!window || ::IsIconic(window)) return;
+    // Posted, not sent: a blocked game thread must not hold up the caller.
+    // WM_ACTIVATE stays out: DefWindowProc answers it with SetFocus, which activates
+    // the window and could take the foreground from the user.
+    ::PostMessageW(window, WM_ACTIVATEAPP, TRUE, 0);
+    ::PostMessageW(window, WM_SETFOCUS, 0, 0);
+    LogF("[ForegroundHook] Replayed activation to window %p", reinterpret_cast<void*>(window));
+}
+
 // Reverse of SubclassEnumProc: restore the original WNDPROC on every window we
 // subclassed and drop our property. Called from Shutdown() so an actual DLL
 // unload (FreeLibrary path in DllMain::OnDetach) can't leave a window's
@@ -303,6 +327,7 @@ int SetKeepForeground(bool enable) {
         // Subclass the game window(s) so WM_ACTIVATEAPP-driven pauses are defeated
         // too (the GetForegroundWindow hook alone only covers the polling path).
         SubclassAllGameWindows();
+        ReplayActivation();
         LogF("[ForegroundHook] Keep-foreground ENABLED (fg-window=%p)",
              reinterpret_cast<void*>(g_gameWindow.load()));
         return 1;

@@ -53,16 +53,7 @@ public sealed class UserSettingsStore
     /// <c>%LOCALAPPDATA%\discrete\settings.json</c>. Sits in
     /// the same root as the FileLogger so a user inspecting one finds
     /// the other.</summary>
-    public static string DefaultSettingsPath()
-    {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        // Constants.LogRootSubpath is "discrete\Logs". Strip the
-        // "Logs" tail to share the parent folder with the logger.
-        string subRoot = Constants.LogRootSubpath;
-        int slash = subRoot.IndexOf('\\');
-        string appRoot = slash > 0 ? subRoot[..slash] : subRoot;
-        return Path.Combine(localAppData, appRoot, "settings.json");
-    }
+    public static string DefaultSettingsPath() => Path.Combine(AppDataPaths.AppFolder, "settings.json");
 
     /// <summary>Read the settings file. Returns fresh defaults if the
     /// file is missing, malformed, or unreadable for any reason — never

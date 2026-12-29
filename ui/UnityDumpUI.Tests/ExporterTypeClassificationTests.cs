@@ -3,7 +3,8 @@
 //   * engine / BCL enums and value structs are values, never dereferenced;
 //   * a struct re-entered through a reference cycle is still a value;
 //   * an inline struct's stride uses its members' real alignment;
-//   * only an unresolved game type keeps the pointer-deref group.
+//   * only an unresolved game type keeps the pointer-deref group;
+//   * an array of an unresolved type has no slots, as nothing says how far apart they are.
 
 using System.Collections.Generic;
 using System.Linq;
@@ -220,6 +221,84 @@ public class ExporterTypeClassificationTests
         Assert.Equal(new[] { $"{data}", $"{data + 4}" },  CsxSlots("keys"));
         Assert.Equal(new[] { $"{data}", $"{data + 16}" }, CsxSlots("ids"));
     }
+
+    private static string?[] CeSlots(XDocument xml) => xml.Descendants("CheatEntry")
+        .Where(e => ((string?)e.Element("Description") ?? "").StartsWith("\"["))
+        .Select(e => (string?)e.Element("Address")).ToArray();
+
+    private static string?[] CsxSlots(XDocument csx) => csx.Descendants("Element")
+        .Where(e => ((string?)e.Attribute("Description") ?? "").StartsWith("["))
+        .Select(e => (string?)e.Attribute("Offset")).ToArray();
+
+    private static async Task<(XDocument Xml, ExportReport XmlReport, XDocument Csx, ExportReport CsxReport)>
+        RenderArray(string type, int ptr)
+    {
+        GetClassInfoResult hero = Class(F("arr", type, 0x20));
+        ExportOptions o = ExportOptions.Defaults with { PointerSize = ptr, DrilldownDepth = 1, ArrayLimit = 2 };
+        ExportReport xmlReport = new(), csxReport = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string xml = await CeXmlExporter.RenderAsync("INSTANCE_ADDRESS", hero, null, "Assembly-CSharp", o,
+                                                     Engine(ptr), ct, report: xmlReport);
+        string csx = await CsxExporter.RenderAsync(hero, null, "Assembly-CSharp", o, Engine(ptr), ct, csxReport);
+        return (XDocument.Parse(xml), xmlReport, XDocument.Parse(csx), csxReport);
+    }
+
+    [Theory]
+    [InlineData("Game.Missing[]", "Game.Missing")]
+    [InlineData("T[]", "T")]
+    [InlineData("System.Collections.Generic.List<T>", "T")]
+    [InlineData("Game.TileList<System.Int32>[]", "Game.TileList<System.Int32>")]
+    [InlineData("System.Collections.Generic.Dictionary<System.Int32,Game.Tile>.Entry[]",
+                "System.Collections.Generic.Dictionary<System.Int32,Game.Tile>.Entry")]
+    public async Task UnresolvedElements_HaveNoSlots_AndAreReported(string type, string element)
+    {
+        foreach (int ptr in new[] { 8, 4 })
+        {
+            var r = await RenderArray(type, ptr);
+            Assert.Empty(CeSlots(r.Xml));
+            Assert.Equal(new[] { element }, r.XmlReport.UnresolvedTypes);
+            Assert.Empty(CsxSlots(r.Csx));
+            Assert.Equal(new[] { element }, r.CsxReport.UnresolvedTypes);
+        }
+    }
+
+    [Theory]
+    [InlineData("UnityEngine.Transform[]")]
+    [InlineData("Game.Tile[][]")]
+    [InlineData("Game.Tile[,][]")]
+    [InlineData("System.Int32*[]")]
+    [InlineData("System.Collections.Generic.List<Game.Tile>[]")]
+    [InlineData("System.Collections.Generic.List<System.Collections.Generic.HashSet<Game.Tile>>")]
+    [InlineData("System.Collections.Generic.Dictionary`2<System.Int32,Game.Tile>[]")]
+    public async Task PointerWideElements_KeepTheirSlots_WithoutALookup(string type)
+    {
+        foreach (int ptr in new[] { 8, 4 })
+        {
+            int data = 4 * ptr;
+            var r = await RenderArray(type, ptr);
+            Assert.Equal(new[] { $"+{data:X}", $"+{data + ptr:X}" }, CeSlots(r.Xml));
+            Assert.Empty(r.XmlReport.UnresolvedTypes);
+            Assert.Equal(new[] { $"{data}", $"{data + ptr}" }, CsxSlots(r.Csx));
+            Assert.Empty(r.CsxReport.UnresolvedTypes);
+        }
+    }
+
+    [Theory]
+    [InlineData("System.String", true)]
+    [InlineData("System.IDisposable", true)]
+    [InlineData("System.Action<Game.Tile>", true)]
+    [InlineData("System.Collections.Generic.IReadOnlyList<Game.Tile>", true)]
+    [InlineData("System.Void*", true)]
+    [InlineData("Game.Tile[,,]", true)]
+    [InlineData("Game.Tile", false)]
+    [InlineData("Game.TileList<Game.Tile>", false)]
+    [InlineData("System.Collections.Generic.List<Game.Tile>.Enumerator", false)]
+    [InlineData("System.Nullable<Game.Tile>", false)]
+    [InlineData("System.Int32", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsPointerWideTypeName_IsTrueForCertainReferences(string? type, bool expected)
+        => Assert.Equal(expected, TemplateExportHelpers.IsPointerWideTypeName(type));
 
     [Theory]
     [InlineData(8)]

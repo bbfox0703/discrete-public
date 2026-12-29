@@ -1180,17 +1180,17 @@ public static partial class CeXmlExporter
 
         WalkArrayResult? walk = await WalkAsync(elementSize: null).ConfigureAwait(false);
 
-        // Classify what the type map calls a pointer. A walkArray that could not read the
-        // element class falls back to pointer slots, so walk again with the real inline
+        // Classify what the type map calls a pointer. A walkArray that does not know the
+        // element's size falls back to pointer slots, so walk again with the real inline
         // stride.
         TemplateExportHelpers.TypeClass elemClass = default;
         var elemLayout = new TemplateExportHelpers.InlineLayout(0, 1);
         bool slotsAddressable = true;
         if (walk is not null && UnityTypeMap.Resolve(elementType).IsPointer && !IsManagedString(elementType)
-            && (!walk.IsPointer || string.IsNullOrEmpty(walk.ElementClassName)))
+            && (!walk.IsPointer || InstanceFieldClassifier.ArePointerSlotsAGuess(walk, elementType)))
         {
             TemplateExportHelpers.ClassResolver resolve =
-                (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct);
+                (cns, cname, rct) => ResolveClassInfoAsync(assemblyName, cns, cname, live, rct, allowNoFields: true);
             elemClass = await TemplateExportHelpers.ClassifyAsync(
                 elementType, assemblyName, ptr, resolve, ct).ConfigureAwait(false);
             elemLayout = await TemplateExportHelpers.LayoutOfAsync(
@@ -1199,10 +1199,11 @@ public static partial class CeXmlExporter
                 walk = await WalkAsync(elemLayout.Size).ConfigureAwait(false);
             else
             {
-                // Inline structs of unknown size: without a stride no slot can be addressed, and
-                // what the pointer walk reports as object pointers is struct data.
+                // What may be an inline struct of unknown size has no stride, so no slot can be
+                // addressed, and what the pointer walk reports as object pointers may be struct data.
                 slotsAddressable = !walk.IsPointer
-                    || elemClass.Category != TemplateExportHelpers.TypeCategory.ValueStruct;
+                    || (walk.ElementIsValueType != true
+                        && TemplateExportHelpers.HasPointerSlots(elemClass, elementType));
                 elemLayout = new TemplateExportHelpers.InlineLayout(0, 1);
             }
         }
@@ -1288,12 +1289,13 @@ public static partial class CeXmlExporter
             // Feature 2 (string arrays): reserve the SAME max UTF-16 length for
             // every string slot so a currently-null / shorter slot still shows a
             // longer sibling's text under a different save; floored by
-            // MinStringChars. Free — the walk already decoded each StringLength.
+            // MinStringChars. Free — the walk already decoded each StringLength. The length of a
+            // slot that is no text can be any number.
             int? fillChars = null;
             if (fillArray && elemIsString)
             {
                 foreach (WalkedArrayElement e in elems)
-                    if (e.StringLength is int sl && sl <= TemplateExportHelpers.MaxCeStringChars && sl > (fillChars ?? -1)) fillChars = sl;
+                    if (string.IsNullOrEmpty(e.StringError) && e.StringLength is int sl && sl <= TemplateExportHelpers.MaxCeStringChars && sl > (fillChars ?? -1)) fillChars = sl;
             }
 
             // Feature 2 (polymorphic reference arrays): a collection declared as
@@ -1361,9 +1363,12 @@ public static partial class CeXmlExporter
                         string lbl = options.VerboseDescription && elem.String is not null
                             ? $"{slotLabel} = \"{elem.String}\"" : slotLabel;
                         // Fill on → uniform max length (fillChars) for null AND
-                        // populated slots; off → each slot's own decoded length.
-                        EmitStringDerefGroup(sb, elemIndent, rs, lbl, slotRel,
-                                             fillArray ? fillChars : elem.StringLength, options,
+                        // populated slots; off → each slot's own decoded length. A text
+                        // the DLL left out of its reply may be the longest one.
+                        bool ownIsLonger = elem.StringLength is int own
+                            && own <= TemplateExportHelpers.MaxCeStringChars && own > (fillChars ?? -1);
+                        int? chars = !fillArray || ownIsLonger ? elem.StringLength : fillChars;
+                        EmitStringDerefGroup(sb, elemIndent, rs, lbl, slotRel, chars, options,
                                              color: elemColor);
                     }
                 }
@@ -1717,10 +1722,14 @@ public static partial class CeXmlExporter
 
     /// <summary>Resolve a class layout across the same assembly candidates the live
     /// walk uses (owning assembly first, then well-known images by namespace).
-    /// Returns null when nothing resolves. Soft-fails per candidate.</summary>
+    /// Returns null when nothing resolves. Soft-fails per candidate. A class without
+    /// fields has no layout to show; <paramref name="allowNoFields"/> takes it all the
+    /// same, for a caller that asks what kind of class it is.</summary>
     private static async Task<GetClassInfoResult?> ResolveClassInfoAsync(
-        string? assemblyName, string ns, string name, ILiveExportSource live, CancellationToken ct)
+        string? assemblyName, string ns, string name, ILiveExportSource live, CancellationToken ct,
+        bool allowNoFields = false)
     {
+        GetClassInfoResult? withoutFields = null;
         foreach (string asm in BuildExportAssemblyCandidates(assemblyName, ns))
         {
             GetClassInfoResult? info;
@@ -1730,10 +1739,27 @@ public static partial class CeXmlExporter
                 info = await live.GetClassInfoAsync(asm, ns, name, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (TemplateExportHelpers.IsTolerable(ex)) { info = null; }
-            if (info is not null && string.IsNullOrEmpty(info.Error) && info.Fields is { Count: > 0 })
-                return info;
+            if (info is null || !string.IsNullOrEmpty(info.Error)) continue;
+            if (info.Fields is { Count: > 0 }) return info;
+            withoutFields ??= info;
         }
-        return null;
+        return allowNoFields ? withoutFields : null;
+    }
+
+    /// <summary><see cref="InstanceFieldClassifier.ArePointerSlotsAGuess"/>, after a look at the
+    /// class itself: a DLL can leave the element class out of its walkArray reply and still
+    /// find it by name.</summary>
+    public static async Task<bool> ArePointerSlotsAGuessAsync(
+        WalkArrayResult walk, string elementType, string? assemblyName, int pointerSize,
+        ILiveExportSource live, CancellationToken ct)
+    {
+        if (!InstanceFieldClassifier.ArePointerSlotsAGuess(walk, elementType)) return false;
+        if (walk.ElementIsValueType == true) return true;
+        TemplateExportHelpers.TypeClass elemClass = await TemplateExportHelpers.ClassifyAsync(
+            elementType, assemblyName, pointerSize,
+            (ns, name, rct) => ResolveClassInfoAsync(assemblyName, ns, name, live, rct, allowNoFields: true),
+            ct).ConfigureAwait(false);
+        return !TemplateExportHelpers.HasPointerSlots(elemClass, elementType);
     }
 
     /// <summary>Discover the RICHEST concrete element type across a reference

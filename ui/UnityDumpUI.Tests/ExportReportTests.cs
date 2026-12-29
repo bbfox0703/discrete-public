@@ -323,7 +323,8 @@ public class ExportReportTests
     [InlineData("Game.Node[]")]
     [InlineData("Game.Rec[]")]
     [InlineData("Game.State[]")]
-    [InlineData("Unknown.Thing[]")]
+    [InlineData("UnityEngine.Transform[]")]
+    [InlineData("Game.Node[][]")]
     [InlineData("UnityEngine.Vector3[]")]
     public async Task EveryTemplateElementLoop_StopsAtTheBound_AndOnCancel(string arrayType)
     {

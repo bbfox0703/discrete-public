@@ -143,6 +143,15 @@
   <!-- Snapshot capture window (capture config moved off the tab). -->
   <sys:String x:Key="Capture.Title">New snapshot — capture configuration</sys:String>
 
+  <!-- Asked when the program closes over unsaved snapshots. -->
+  <sys:String x:Key="Unsaved.Title">Unsaved snapshots</sys:String>
+  <sys:String x:Key="Unsaved.Lead">These snapshots are only in memory and are lost when the program closes. Saving them keeps to the size limit in Settings: when the saved snapshots of a game are over it, the oldest ones are removed.</sys:String>
+  <sys:String x:Key="Unsaved.Save">Save and close</sys:String>
+  <sys:String x:Key="Unsaved.Discard">Close without saving</sys:String>
+  <sys:String x:Key="Unsaved.Cancel">Cancel</sys:String>
+  <sys:String x:Key="Unsaved.Close">Close</sys:String>
+  <sys:String x:Key="Unsaved.Saving">Saving… a large snapshot takes a while.</sys:String>
+
   <!-- Field write modal. -->
   <sys:String x:Key="FieldWrite.Title">Write field value</sys:String>
   <sys:String x:Key="FieldWrite.FieldLabel">Field</sys:String>

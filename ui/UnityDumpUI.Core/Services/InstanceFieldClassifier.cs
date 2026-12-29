@@ -221,6 +221,15 @@ public static class InstanceFieldClassifier
         return false;
     }
 
+    /// <summary>Whether the pointer slots <paramref name="walk"/> reports are a guess: nothing says
+    /// that <paramref name="elementType"/> is a reference, so they may be the data of inline
+    /// structs. Their addresses and pointers mean nothing then.</summary>
+    public static bool ArePointerSlotsAGuess(WalkArrayResult walk, string elementType)
+        => walk.IsPointer
+           && (walk.ElementIsValueType == true
+               || ((string.IsNullOrEmpty(walk.ElementClassName) || walk.ElementLayout == "assumed")
+                   && !TemplateExportHelpers.IsPointerWideTypeName(elementType)));
+
     /// <summary>
     /// Split a managed full-name into (namespace, name) for downstream
     /// <c>FindClass(ns, name)</c> calls. Returns false for primitives

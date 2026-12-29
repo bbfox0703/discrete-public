@@ -9,7 +9,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using UnityDumpUI.Core;
+using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.Services;
 
@@ -42,14 +42,7 @@ public sealed class TeleportHotkeyStore
 
     /// <summary><c>%LOCALAPPDATA%\discrete\teleport-hotkeys.txt</c> — same
     /// app-data root as <see cref="WindowStateStore"/> and the FileLogger.</summary>
-    public static string DefaultPath()
-    {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string subRoot = Constants.LogRootSubpath;          // "discrete\Logs"
-        int slash = subRoot.IndexOf('\\');
-        string appRoot = slash > 0 ? subRoot[..slash] : subRoot;
-        return System.IO.Path.Combine(localAppData, appRoot, FileName);
-    }
+    public static string DefaultPath() => System.IO.Path.Combine(AppDataPaths.AppFolder, FileName);
 
     /// <summary>Load the saved bindings keyed by action id; empty on absent /
     /// unreadable file (best-effort — a corrupt file must not break startup).</summary>

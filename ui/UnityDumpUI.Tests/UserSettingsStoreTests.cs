@@ -45,8 +45,7 @@ public class UserSettingsStoreTests : IDisposable
         var p = UserSettingsStore.DefaultSettingsPath();
         // Verify the directory chain matches the FileLogger root so users
         // who open one folder find the other side-by-side.
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        Assert.Equal(Path.Combine(local, Constants.AppDataFolderName, "settings.json"), p);
+        Assert.Equal(Path.Combine(AppDataPaths.LocalAppData, Constants.AppDataFolderName, "settings.json"), p);
     }
 
     // ─── Defaults ──────────────────────────────────────────────────────

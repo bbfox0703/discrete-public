@@ -3040,10 +3040,11 @@ the resolver was treating as `tryBind` (counted toward
   path and only falls back to this pair when image-side returns
   empty. Both call sites are null-guarded.
 - `mono_free` — used to free the `char*` returned by
-  `mono_type_get_name`. Without it we leak a small string per
-  type-name lookup; bounded, non-fatal.
-  [`MonoTypeParser.cpp:35`](../dll/src/mono/MonoTypeParser.cpp)
-  is already null-guarded.
+  `mono_type_get_name`. The resolver falls back to the same DLL's
+  `g_free`; a small string per type-name lookup leaks only when
+  neither is exported.
+  [`MonoTypeParser.cpp`](../dll/src/mono/MonoTypeParser.cpp)
+  is null-guarded for that case.
 
 **Rule**: `tryBind` (counts toward `resolved`) is only for exports
 that the resolver genuinely *can't* operate without. Null-guarded

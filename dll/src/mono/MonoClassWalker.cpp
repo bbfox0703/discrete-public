@@ -7,6 +7,7 @@
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
+#include "../shared/ManagedString.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "MonoDomain.h"
@@ -340,6 +341,14 @@ MonoClass* FindClass(MonoImage* image, const std::string& ns, const std::string&
         pos = next + 1;
     }
     return cur;
+}
+
+ManagedString::StringIdentity& RuntimeString() {
+    static ManagedString::StringIdentity identity(ManagedString::HeaderWord::VTable);
+    identity.Resolve([] { return ::GetTickCount64(); }, [] {
+        return reinterpret_cast<std::uintptr_t>(FindClass(FindImageByName("mscorlib"), "System", "String"));
+    });
+    return identity;
 }
 
 ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup) {

@@ -202,6 +202,10 @@ short version:
 - **UI feature touching ViewModels**: add a unit test that drives the
   VM with a mocked `IBackendAdapter` (the `BackendAdapter` interface
   is the seam — no need to spin up a real pipe).
+- **A new per-user file**: take its folder from `AppDataPaths`, never from
+  `Environment.GetFolderPath`. The test run puts a temp folder in its place
+  (`TestAppData`), which all tests share: one that reads a default store uses
+  a game key of its own.
 - **CE Lua bridge change**: add the verification recipe as a new entry
   in [docs/dev-log.md](docs/dev-log.md) once you've clicked through it.
 

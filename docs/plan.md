@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1645**（2026-12-29，`build.cmd publish`，NuGet 更新）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1646**（2026-12-29，publish 模式，修 BUG-1、3–5、7–8，BUG-2 待驗）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 2188、Rust 128（x64）/ 129（x86）、C++ 2709 / 2698、CE Lua 87 + 475、golden 1617 + 33（樣本在 private repo）|
+| **Tests** | C# 2235、Rust 128（x64）/ 129（x86）、C++ 2967 / 2956、CE Lua 87 + 480、golden 1617 + 33（樣本在 private repo）|
 | **Mid-flight** | 無 |
 
 **Last updated**: 2026-12-29
@@ -25,7 +25,7 @@
 >
 > - **新增**：取該類的下一號，寫一列（做什麼、怎樣算完成、細節在哪）。其他文件要提到未完成的事，就寫編號。
 > - **完成或決定不做**：刪掉那一列，結果寫進 [dev-log.md](dev-log.md)（決定不做的移到 [決定不做](#決定不做)）。號碼不重複使用。
-> - **下一號**：BUG-11、TEST-11、LIVE-43、WORK-23、IDEA-17。
+> - **下一號**：BUG-12、TEST-11、LIVE-46、WORK-23、IDEA-18。
 >
 > 「細節」欄：`[TAG]` 到 [dev-log.md](dev-log.md) 搜尋；「舊清單」是
 > [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md)，有完整步驟與背景；
@@ -35,16 +35,9 @@
 
 | ID | 問題 | 細節 |
 |---|---|---|
-| BUG-1 | 連線後標題列的「Dev tool · not for distribution」與「AOBMaker App」重疊 | 舊清單「2026-12-24 實測總結」② |
-| BUG-2 | 遊戲已因失焦暫停時才開 Keep Foreground，要先切回遊戲一次才會繼續跑 | 同上 ③ |
-| BUG-3 | 沒有 `connectToPipe` 的舊 CE，在同一條連線送第二個請求會失敗（`discrete_utils.lua` 的 stdio 路徑）| 同上 ④ |
-| BUG-4 | 單元測試會覆寫真正的設定資料夾裡的 `bookmarks.default.txt`。讀程式碼確認：`LiveInspectionViewModel` 固定用預設的 `BookmarkStore`，`InspectorNavigationTests` 執行了 `BookmarkCurrentCommand`。修法：讓測試傳入自己的資料夾 | 同上 ⑤ |
-| BUG-5 | 關閉程式時直接丟掉沒存檔的 snapshot，不會先問 | `[UI-STATE-2026-12-24]` |
-| BUG-6 | 舊 `mono.dll` 的 class library 若被 strip 掉 `GetFunctionPointer`，取方法位址仍可能讓遊戲關閉（log 警告一次）。還沒遇過這種遊戲 | `[MONO-COMPILE-GUARD-2026-12-23]` |
-| BUG-7 | 判斷不出元素型別的陣列，匯出時每格仍用指標寬度 | `[SIBLING-SYNC-2026-11-29]` |
-| BUG-8 | 非字串的指標剛好指向一段可印字元時，會被顯示成字串。根治要讀物件的 class，確認是 `System.String` | 舊清單「CE bridge / inspector」 |
-| BUG-9 | 群組掃描：窄的數值型別可能命中寬欄位的一部分 | [group-scan-plan.md](group-scan-plan.md) 最後一段 |
-| BUG-10 | 舊 `mono.dll` 沒有 `mono_free`，每次查型別名稱都漏一點記憶體。可用型別名稱快取減少 | 舊清單「audit #3」低優先批 (e) |
+| BUG-2 | 遊戲已因失焦暫停時才開 Keep Foreground，要先切回遊戲一次才會繼續跑。**修正已進 #1646，等 LIVE-43 確認後結案** | `[BUG-FIXES-2026-12-29]` |
+| BUG-6 | 舊 `mono.dll` 的 class library 若被 strip 掉 `GetFunctionPointer`，取方法位址仍可能讓遊戲關閉（log 警告一次）。還沒遇過這種遊戲。完整的修法會讓這種遊戲拿不到任何方法位址，也不能用 callMethod，所以等維護者決定或真的遇到 | `[MONO-COMPILE-GUARD-2026-12-23]` |
+| BUG-11 | 擷取還在跑、還沒有完成的未存檔 snapshot 時關閉程式，那次擷取直接結束，不會先問。要先決定：等它跑完，還是取消 | `[BUG-FIXES-2026-12-29]` |
 
 ### 測試缺口
 
@@ -89,7 +82,7 @@
 | LIVE-13 | 群組掃描：負數、`rawTotal=` 不會越掃越大；數值掃描取消後繼續 Next Scan；展開 `Vector3[]` / `Color[]` / enum 陣列；繼承來的方法位址 | 舊清單「不再靜默漏掉」②③④⑤、「數值掃描不再找到自己」；`[SILENT-RESULTS-2026-12-24]` |
 | LIVE-14 | Teleport：Refresh、Save / Recall、Undo、貼上座標、Forward / Back、遊戲聚焦時的熱鍵、旋轉還原 | [teleport.md](teleport.md) live-smoke 表 1–7 |
 | LIVE-15 | Auto-detect 與 Detect by movement：第一名是玩家，不是相機 | [teleport.md](teleport.md)；舊清單「Teleport line」 |
-| LIVE-16 | Keep Foreground 取消後恢復暫停、滑鼠釋放、重連後同步；重力倍率與還原 | [teleport.md](teleport.md) live-smoke 表 8–10 |
+| LIVE-16 | Keep Foreground 取消後恢復暫停、滑鼠釋放、重連後同步；重力倍率與還原 | [teleport.md](teleport.md) live-smoke 表 8–10（第 11 列見 LIVE-43）|
 | LIVE-17 | Log：舊設定搬移、21 天清理、超過 8 MB 時封存 | 舊清單「Log 路徑」 |
 | LIVE-18 | 兩個遊戲同時開：各自的 pipe，第二個在第一個關閉後接手；以系統管理員執行的遊戲 | `A-R1` `A-R2` `A-R14`；`[PIPE-PER-PROCESS-2026-11-29]` |
 | LIVE-19 | 遊戲正常結束的 exit code；callMethod 除以零；暫停時的 main-thread 呼叫；進行中取消 findInstances；連續送出的請求；FreeLibrary | `A-R4` `A-R5` `E-M4` `C-M1` `A-M2` `A-H1` |
@@ -97,6 +90,9 @@
 | LIVE-21 | Snapshot：`[ThreadStatic]`、generic 列的內容與成本、Begin 與 Chunk 之間失效的物件；元素評分與 interest 排序 | `C-R1` `C-R2` `B-R4` `C-M5`；舊清單 Phase 29i |
 | LIVE-22 | 假的 instance 消失（OwnMemory）；非 ASCII 的類別名稱；`UserClass[]` 對照 CE | `A-R15` `B-M5` `C-H2` |
 | LIVE-23 | 「Nothing found」的說明與 Kind 篩選在真的欄位上；泛型共用程式碼裡的參照 | `[OPEN-GENERIC-2026-12-23]` |
+| LIVE-43 | BUG-2：遊戲已因失焦暫停時開 Keep Foreground，不點遊戲就會繼續跑，最前面的視窗不變；遊戲最小化時不會跳出來。Mono 與 IL2CPP 各一款 | [teleport.md](teleport.md) live-smoke 表 11；`[BUG-FIXES-2026-12-29]` |
+| LIVE-44 | 有未存檔的 snapshot 時關閉程式：X、Alt+F4、最小化時從工作列關、Capture 視窗開著、存檔中再按一次、存檔失敗。標題列的提醒文字不再與 AOBMaker App 重疊 | `[BUG-FIXES-2026-12-29]` |
+| LIVE-45 | **下次 release 前做**。字串辨識：string 欄位、`string[]`、string 為 key 的 Dictionary、`fieldFilter` 的 `contains` 都還有文字，沒有 `not a System.String object`；snapshot 時間沒變長。Mono x64、Mono x86、IL2CPP 各一款 | `[BUG-FIXES-2026-12-29]` |
 
 **Mono x64**
 
@@ -105,7 +101,7 @@
 | LIVE-24 | 自訂的泛型定義（`Pair<K,V>`）按 Find instances 只顯示錯誤；generic static 的 xref；`int?` 與 `byte*` 參數 | `[OPEN-GENERIC-2026-12-23]`；`B-M8` `B-R8` |
 | LIVE-25 | Silksong：Inspect → Related 之後遊戲能正常關閉；兩個 string 參數的呼叫；拒絕在別的類別的物件上呼叫 | `[GCHANDLE-V2-2026-12-13]`、`[INSTANCE-CLASS-CHECK-2026-12-13]`；`B-M2` |
 | LIVE-26 | Copy CE XML 時 walk log 的 `EnumerateAssemblies` 約一秒最多一行（IL2CPP 也看一次）| `[IMAGE-MAP-CACHE-2026-12-13]` |
-| LIVE-27 | x64 的舊版 `mono.dll`（例如 Endless Legend）：掃描、snapshot、open generic | `[OBJECT-HEADERS-2026-12-24]`；`B-L9` |
+| LIVE-27 | x64 的舊版 `mono.dll`（例如 Endless Legend）：掃描、snapshot、open generic | `[OBJECT-HEADERS-2026-12-24]`；`B-L9`。init log 沒有 `missing export g_free` |
 
 **Mono x86**（Cities in Motion 2、Kingdom: Classic、LEAVES、活俠傳、Ara Fell）
 
@@ -184,6 +180,7 @@
 | IDEA-14 | 視窗關閉時 `MainWindowViewModel.Dispose()`：目前不會執行；要多視窗才需要 | 舊清單「audit #3」不修 |
 | IDEA-15 | 取消重複的 disconnect GC（省約 100 ms）| 舊清單「game-close 慢一點」 |
 | IDEA-16 | `dumpClassInfo` 新增的大小查詢、`getClassInfo` 查詢、IL2CPP snapshot 多一趟的成本：感覺慢時再量 | `[SIBLING-SYNC-REVIEW-2026-11-29]`、`[AUDIT-RESIDUAL-B-2026-11-29]`、`[AUDIT-RESIDUAL-E-2026-11-29]` |
+| IDEA-17 | 關閉時「Save and close」存的 snapshot 是否不受大小上限影響（現在會刪最舊的，對話框會說）；標題列控制項比視窗寬時改成換行 | `[BUG-FIXES-2026-12-29]` |
 
 ### 長期留意
 

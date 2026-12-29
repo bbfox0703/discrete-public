@@ -101,7 +101,9 @@ Each field is classified by `WalkedFieldKind` and rendered:
   pointed-to class.
 - **Array / List<T>**: indexed children at slot offsets (data-start
   varies — array header, List<T>'s `_items` array). `Array element
-  limit` caps the number of slots emitted (default 16).
+  limit` caps the number of slots emitted (default 16). When the element
+  type cannot be resolved it may be a struct of unknown size: the array node
+  stays (in live mode with its length or `_size` record) but has no slots.
 - **Value struct**: inline child fields with offsets relative to the
   parent (no pointer indirection). Game structs and the engine's math /
   geometry / color structs expand; any other engine / BCL value
@@ -258,7 +260,8 @@ nodes` is on, so slots that stay null don't visually dominate the table.
 
 ### When an export fails
 
-One class that cannot be resolved degrades to a leaf and the export goes on. A
+A field whose class cannot be resolved degrades to a leaf, the items of an array of
+such a class are left out, and the export goes on. A
 cancelled export, a lost pipe (the game exited) and a failed root walk in live
 mode end it with an error: the clipboard and the file are left alone rather than
 overwritten with a truncated table.
@@ -647,7 +650,8 @@ render:
 - objects, structs and collections not expanded because of the drilldown depth, and
   references back to an object being expanded;
 - objects and arrays that could not be read (an object without fields was read);
-- types nothing is known about, by name;
+- types nothing is known about, by name: a field of one is an opaque value, the items
+  of an array of one are left out;
 - shortened and missing enum lists.
 
 Engine and framework objects are not followed by design and are not counted. The slots

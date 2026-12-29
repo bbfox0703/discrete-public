@@ -696,11 +696,15 @@ public static partial class CeXmlExporter
                     }
                     finally { visited.Remove(tc.CycleKey!); }
                 }
+                else if (TemplateExportHelpers.HasPointerSlots(tc, elementType))
+                {
+                    // A reference that is not expanded: pointer-strided leaves.
+                    EmitTypedSlots(sb, elemIndent, rs, null, dataOff, ptr, ptr, options, ct);
+                }
                 else
                 {
-                    // Unresolved / framework ref / cycle: emit pointer-strided leaves.
-                    if (tc.Category == TemplateExportHelpers.TypeCategory.Unresolved) rs.Report.Unresolved(elementType);
-                    EmitTypedSlots(sb, elemIndent, rs, null, dataOff, ptr, ptr, options, ct);
+                    // It may be a struct: without a stride no slot can be addressed.
+                    rs.Report.Unresolved(elementType);
                 }
             }
 

@@ -38,8 +38,7 @@ public static class DllDirBreadcrumb
         try
         {
             if (string.IsNullOrEmpty(dllDir) || !HoldsBackendDll(dllDir)) return false;
-            string local = localAppDataOverride
-                ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string local = localAppDataOverride ?? AppDataPaths.LocalAppData;
             string appDir = Path.Combine(local, Constants.AppDataFolderName);
             string path = Path.Combine(appDir, FileName);
             string content = Path.GetFullPath(dllDir) + "\n";

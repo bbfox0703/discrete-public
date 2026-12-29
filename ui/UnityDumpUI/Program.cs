@@ -92,11 +92,7 @@ internal static class Program
     {
         try
         {
-            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string subRoot = Constants.LogRootSubpath;      // "discrete\Logs"
-            int slash = subRoot.IndexOf('\\');
-            string appRoot = slash > 0 ? subRoot[..slash] : subRoot;
-            string dir = System.IO.Path.Combine(localAppData, appRoot);
+            string dir = AppDataPaths.AppFolder;
             System.IO.Directory.CreateDirectory(dir);
             System.IO.File.WriteAllText(
                 System.IO.Path.Combine(dir, "crash.log"),

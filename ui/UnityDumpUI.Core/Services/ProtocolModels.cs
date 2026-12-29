@@ -416,9 +416,9 @@ public sealed class SetInstanceFieldResult
 /// <summary>
 /// `walkArray` result — one entry per slot in a managed <c>T[]</c>, capped
 /// by the request limit. Pointer-typed arrays come back with <c>ptr</c>
-/// set per slot (the dereferenced object pointer); primitive arrays come
-/// back with the same per-type fields the field decoder uses
-/// (<c>value</c> / <c>string</c> / etc.).
+/// set per slot (the object pointer), string arrays with their text beside
+/// it (see <see cref="WalkedArrayElement"/>); primitive arrays come back
+/// with what the field decoder gives for the type.
 /// </summary>
 public sealed class WalkArrayResult
 {
@@ -447,8 +447,9 @@ public sealed class WalkArrayResult
 
 /// <summary>
 /// One slot in a <see cref="WalkArrayResult"/>. Same per-type payload model
-/// as <see cref="WalkedField"/> — exactly one of <c>value</c> / <c>ptr</c> /
-/// <c>string</c> / <c>error</c> is meaningful per row.
+/// as <see cref="WalkedField"/>. A string slot carries its <c>ptr</c> beside the
+/// <c>string</c>, or beside the <c>string_error</c> that says why there is no text;
+/// a DLL that decodes no string slots sends the <c>ptr</c> alone.
 /// </summary>
 public sealed class WalkedArrayElement
 {

@@ -7,6 +7,7 @@
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
+#include "../shared/ManagedString.h"
 #include "../shared/MethodSignatureFormat.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
@@ -404,6 +405,14 @@ Il2CppClass* FindClass(const Il2CppImage* image,
         pos = next + 1;
     }
     return cur;
+}
+
+ManagedString::StringIdentity& RuntimeString() {
+    static ManagedString::StringIdentity identity(ManagedString::HeaderWord::Class);
+    identity.Resolve([] { return ::GetTickCount64(); }, [] {
+        return reinterpret_cast<std::uintptr_t>(FindClass(FindImageByName("mscorlib"), "System", "String"));
+    });
+    return identity;
 }
 
 bool IdentifyClass(Il2CppClass* klass, Metadata::TypeIdentity& out) {

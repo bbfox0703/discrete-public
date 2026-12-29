@@ -750,7 +750,7 @@ struct ArrayElementClass {
 struct ArraySlotPlan {
     std::size_t elemSize  = 0;
     bool        isPointer = false;
-    std::string decodeType;             // for decodeField; empty: raw bytes
+    std::string decodeType;             // for decodeField; empty: the bare pointer, or raw bytes
     const char* source    = "";         // `element_layout` on the wire
 };
 
@@ -772,12 +772,13 @@ inline ArraySlotPlan PlanArraySlots(std::string_view callerType,
                                    : elem->valueSize > 0 ? elem->valueSize : natural;
         if (size > 0) {
             if (callerPrimitive == size) return {size, false, std::string(callerType), elemSource};
-            if (!elem->isValueType)      return {size, true, {}, elemSource};
+            if (!elem->isValueType)      return {size, true, name == "System.String" ? name : std::string{}, elemSource};
             if (natural > 0)             return {size, false, scalar, elemSource};
             return {size, false, KnownNamedMathStructSize(name) > 0 ? name : std::string{}, elemSource};
         }
     }
     if (callerPrimitive > 0) return {callerPrimitive, false, std::string(callerType), "name"};
+    if (callerType == "System.String") return {pointerSize, true, std::string(callerType), "name"};
     if (const std::size_t math = KnownNamedMathStructSize(callerType); math > 0)
         return {math, false, std::string(callerType), "name"};
     if (callerElementSize > 0) return {callerElementSize, false, {}, "caller"};

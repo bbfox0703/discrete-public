@@ -18,7 +18,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using UnityDumpUI.Core;
 
 namespace UnityDumpUI.Core.Services;
 
@@ -60,14 +59,7 @@ public sealed class BookmarkStore
 
     /// <summary><c>%LOCALAPPDATA%\discrete</c> — same app-data root as
     /// <see cref="TeleportHotkeyStore"/> / the FileLogger.</summary>
-    public static string DefaultDir()
-    {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string subRoot = Constants.LogRootSubpath;          // "discrete\Logs"
-        int slash = subRoot.IndexOf('\\');
-        string appRoot = slash > 0 ? subRoot[..slash] : subRoot;
-        return Path.Combine(localAppData, appRoot);
-    }
+    public static string DefaultDir() => AppDataPaths.AppFolder;
 
     public string PathFor(string? gameKey) =>
         Path.Combine(_dir, FilePrefix + Sanitize(gameKey) + FileSuffix);

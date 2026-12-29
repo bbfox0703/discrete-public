@@ -345,6 +345,11 @@ keeping Unity ticking when unfocused even when IL2CPP strips
 // response:                  { "state": 1 }    // 1 = enabled, 0 = disabled
 ```
 
+Enabling while the game is in the background also posts it the messages of a return to
+the front (`WM_ACTIVATEAPP`, `WM_SETFOCUS`), so a game that paused before the call can go
+on. The window in front stays in front. Each further `enable: true` in the background
+repeats the messages; a minimized game gets none.
+
 ---
 
 ## Memory commands
@@ -658,7 +663,7 @@ no instances; the call returns an `error` that says so.
 **`fieldFilter` predicate** — each entry: `{ "offset": <uint>, "type": <managed type>, "op": <op>, "value": <operand> }`
 - `type`: numeric (`System.Int32`/`UInt32`/`Int64`/`UInt64`/`Int16`/`UInt16`/`Byte`/`SByte`/`Single`/`Double`/`Boolean`/`Char`), pointer (`ptr`/`System.IntPtr`/`System.UIntPtr`/`ref`/`object`), or `string`/`System.String`.
 - `op`: numeric → `==`,`!=`,`<`,`<=`,`>`,`>=`,`nonzero`(default),`zero`; pointer → `nonnull`(default),`null`,`==`,`!=`; string → `nonempty`,`empty`,`==`,`!=`,`contains`.
-- `value`: numeric/bool for numeric ops (integers compare exactly, so a 64-bit operand may also be a decimal / `0x` string); hex string or number for pointer `==`/`!=`; string for string ops, compared as Unicode text. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`. A malformed predicate keeps the candidate.
+- `value`: numeric/bool for numeric ops (integers compare exactly, so a 64-bit operand may also be a decimal / `0x` string); hex string or number for pointer `==`/`!=`; string for string ops, compared as Unicode text; a slot whose object is not readable text (see the `string_error` values of [`walkInstance`](#walkinstance-both)) counts as empty. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`. A malformed predicate keeps the candidate.
 - Example — isolate Core Keeper's local player: `"fieldFilter":[{"offset":1532,"type":"System.Int32","op":"==","value":1}]` (`playerIndex==1`, offset `0x5FC`). The same engine works for any game by supplying a different predicate.
 
 ```jsonc
@@ -772,7 +777,7 @@ Per-field decoding rules (an enum is decoded as its underlying type):
 | `System.Int64` / `System.UInt64` | `value` (int) |
 | `System.Single` / `System.Double` | `value` (number) |
 | `System.IntPtr` / `System.UIntPtr` | `ptr` (hex string) |
-| `System.String` | `ptr` + (`string` + `string_length`) on success, `string: null` for a null reference, or `string_error`: `header unreadable`, `implausible length`, `chars unreadable`, or `not text (pointer is not a real string)` (the second and the last with `string_length`) |
+| `System.String` | `ptr` + (`string` + `string_length`) on success, `string: null` for a null reference, or `string_error`: `header unreadable`, `not a System.String object` (the header names another class; checked once a first string was read whose header does name it), `implausible length` (negative or above 65536), `chars unreadable`, or `not text (pointer is not a real string)` (`implausible length` and `not text` with `string_length`) |
 | `UnityEngine.` `Vector2` / `Vector3` / `Vector4` / `Quaternion` / `Color` / `Color32` / `Vector2Int` / `Vector3Int` / `Rect` | `fields`, one entry per component |
 | any other struct | `fields`, one entry per member (at most 64, nested structs four levels deep), or `ptr` + `struct_error` when its layout cannot be read |
 | `System.Collections.Generic.Dictionary` | `dict: true` + `fields`, one entry per pair, see below; `ptr` when it is null, `ptr` + `dict_error` when it cannot be read |
@@ -1259,7 +1264,7 @@ Either backend may add a `note` (string) beside `references`, as described above
 
 Reads a managed `T[]` header at `address` and returns up to `limit` per-element
 entries. Element addresses are slot-relative (`data_address + i * element_size`);
-primitive elements decode inline using the same per-type table as
+primitive and `System.String` elements decode inline using the same per-type table as
 `walkInstance`.
 
 | Arg | Type | Notes |
@@ -1318,7 +1323,7 @@ that pointer.
 | --- | --- |
 | `runtime` | the element class the array object itself names |
 | `class` | the class `elementAssembly` / `elementNamespace` / `elementName` lead to |
-| `name` | the known size of `elementType` |
+| `name` | the known size of `elementType` (`System.String`: a pointer slot) |
 | `caller` | `elementSize` |
 | `assumed` | nothing: pointer slots, which is wrong for an array of structs |
 
@@ -1326,8 +1331,14 @@ The stride is never clamped. An element with neither a decodable type nor a
 pointer carries its raw bytes in `hex`, cut at 4096 bytes with
 `hex_truncated: true`.
 
-For primitive arrays the per-element shape carries `value` (or `string` /
-`error` etc., same shape as `walkInstance.fields[]`). Soft errors land in the
+A decoded element has the shape of its type in `walkInstance.fields[]`: `value` for
+numbers and enums, `ptr` for `System.IntPtr` / `System.UIntPtr`, `fields` for the listed
+`UnityEngine` structs, or `error`; for `System.String` arrays `ptr` with `string` +
+`string_length`, `string: null`, or `string_error`. `is_pointer` is true for
+`System.String` arrays. One reply carries at most
+1048576 string characters (UTF-16 units): a string that would go past that has
+`string_error: "not read (reply limit)"` with its `string_length`, and shorter ones after
+it may still be read. Soft errors land in the
 top-level `error` (e.g. `"header unreadable"`, `"implausible length — not a
 managed array?"` when `max_length` exceeds 16 Mi).
 

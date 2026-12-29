@@ -25,6 +25,43 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2026-12-29 (build 1646) — Closing asks about unsaved snapshots, and values that are not strings no longer read as text `[BUG-FIXES-2026-12-29]`
+
+- **Closing with unsaved snapshots (BUG-5):** the program asks "Save and close / Close without saving / Cancel", lists the snapshots,
+  shows progress, and stays open with the reason when one cannot be saved or when the size limit removed one that was just saved.
+  Before, they were dropped without a word. Two saves of one snapshot at the same time now write one row.
+- **Strings (BUG-8):** a `System.String` field, dictionary key or value, or array slot that points at an object of another class shows
+  `not a System.String object` and the pointer. The decoder judged only the characters; it now compares the object's header with the
+  runtime's String class. The check starts once a first real string has carried that class, so a wrong lookup cannot turn strings into errors.
+- **`walkArray`:** slots of a `string[]` carry their text or error beside `ptr`, at most 1048576 characters in one reply. The Inspector
+  no longer reads those strings itself; with an older DLL it shows the pointer. An array string over 65536 characters says
+  `implausible length`, as a field does. `fieldFilter` `empty` / `null` also match a pointer to a non-string.
+- **Arrays of an unknown element type (BUG-7):** CE XML and CSX no longer write slots at pointer distance when the element may be a struct
+  of unknown size; the array stays and the type is named as not resolved. The Inspector lists such slots, marked, but does not open or copy
+  them. Open generic definitions (`T[]`) change most. **Cost:** a template array of an unresolved class that is a reference loses its rows.
+  The stride of a struct or `Nullable<T>` with an unresolved member and no reported size is still an estimate.
+- **Keep Foreground (BUG-2, not closed):** switched on while the game is in the background, it posts `WM_ACTIVATEAPP` and `WM_SETFOCUS`
+  so a paused game can go on. `WM_ACTIVATE` is left out: `DefWindowProc` answers it with `SetFocus`, which could take the foreground.
+- **Top bar (BUG-1):** the "Dev tool" reminder has its own column and shortens, down to nothing in a narrow window, instead of being
+  drawn over the AOBMaker App status.
+- **CE Lua (BUG-3):** the `io.open` fallback repositions the stream before each request, so a second request on one connection goes
+  through. No Cheat Engine 7.5+ takes that path.
+- **Unit tests (BUG-4):** they no longer write to `%LOCALAPPDATA%\discrete`. `AppDataPaths` is the one place that asks Windows for the
+  folder, the test run redirects it, and a test fails when another file asks. The path of every shipped file is unchanged.
+- **Already fixed, only the backlog was stale:** BUG-9 since build 1630 (`GroupProbeRule.h`), BUG-10 since build 1633 (`g_free`; seen on
+  x86). Both got more test cover. **BUG-6** is left alone: a full fix takes every method address away from such a game.
+- **Tests:** C# 2235, Rust 128 / 129 (also under the shipping profile), C++ 2967 / 2956, CE Lua 87 + 480, golden 2079 (metadata, 1 of 10 files skipped: no golden entry) + 45 (r2), all passed. After the
+  C# run the real `bookmarks.default.txt` kept its time stamp. On eight x64 Mono runtimes hosted without a game, and on the IL2CPP
+  samples, the String class found by name is the one real strings carry. A review of the change found eight defects, all fixed.
+- **How it was built:** `build.ps1 -Mode Publish` per target, side by side, then the test suites side by side; the fixtures of four
+  uninstalled games were left out, as for build 1645.
+- **Sizes:** `DiscreteUI.exe` 60,744,192 bytes (AOT), sha256 `a6c19fe78d450f33…`; `Discrete-IL2CPP.dll` 2,211,840, `9d566a4ddeeafb7d…`;
+  `Discrete-Mono.dll` 1,660,928, `cfb7e0faf6804ae5…` (x86 1,495,040, `293b14b3d3d447b2…`); `metadata-cli.exe` 729,600, `2c3331c2200bb3b8…`.
+- **Not verified:** nothing ran in a game or in Cheat Engine, and the program was not started. String identity on 32-bit Mono, whether
+  Unity goes on after the two messages, and the close question and top bar on screen are LIVE-43 to LIVE-45.
+
+-----
+
 ## 2026-12-29 (build 1645) — NuGet packages updated: Avalonia 12.2.2, SQLite 3.55.0 `[NUGET-2026-12-29]`
 
 - **What changes:** Avalonia 12.2.0 → 12.2.2, `SourceGear.sqlite3` 3.53.4 → 3.55.0, `Microsoft.Data.Sqlite.Core` 10.0.11 → 10.0.16.

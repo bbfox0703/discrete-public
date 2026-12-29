@@ -208,18 +208,11 @@ public class MonolithicUnityTests : IDisposable
     [Fact]
     public void TheDllStillSaysItThisWay()
     {
-        string source = File.ReadAllText(Path.Combine(RepoRoot(), "dll", "src", "shared", "ExportAPI.cpp"));
+        string source = File.ReadAllText(Path.Combine(TestRepo.Root(), "dll", "src", "shared", "ExportAPI.cpp"));
         MatchCollection resolvers = Regex.Matches(source,
             @"auto resolveClassFromArgs = .*?errOut = ""assembly not found: "" \+ assemblyName; return nullptr;" +
             @".*?errOut = ""class not found: "" \+ ns \+ ""\."" \+ name; return nullptr;",
             RegexOptions.Singleline);
         Assert.Equal(2, resolvers.Count);   // Mono and IL2CPP
-    }
-
-    private static string RepoRoot()
-    {
-        for (DirectoryInfo? d = new(AppContext.BaseDirectory); d is not null; d = d.Parent)
-            if (File.Exists(Path.Combine(d.FullName, "dll", "src", "shared", "ExportAPI.cpp"))) return d.FullName;
-        throw new InvalidOperationException("repository root not found above " + AppContext.BaseDirectory);
     }
 }

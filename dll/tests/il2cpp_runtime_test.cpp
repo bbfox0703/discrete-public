@@ -10,6 +10,7 @@
 
 #include "IL2CPPAddressFinder.h"
 #include "IL2CPPClassPointerScanner.h"
+#include "IL2CPPClassWalker.h"
 #include "IL2CPPDomain.h"
 #include "IL2CPPMetadataRegistration.h"
 #include "IL2CPPMethodInvoker.h"
@@ -17,6 +18,7 @@
 #include "IL2CPPStaticFieldsOffset.h"
 #include "IL2CPPThreadAttach.h"
 #include "ManagedLayout.h"
+#include "ManagedString.h"
 #include "Memory.h"
 #include "MetadataUsageToken.h"
 #include "RuntimeHealth.h"
@@ -55,6 +57,8 @@ int g_childFailures = 0;
 
 using StartFn = int (*)(const char*);
 using DataDirFn = void (*)(const char*);
+using ObjectNewFn = IL2CPP::Il2CppObject* (*)(IL2CPP::Il2CppClass*);
+using ArrayNewFn  = IL2CPP::Il2CppObject* (*)(IL2CPP::Il2CppClass*, std::uintptr_t);
 
 bool EndsWithDll(const std::string& s) {
     return s.size() >= 4 && s.compare(s.size() - 4, 4, ".dll") == 0;
@@ -157,6 +161,41 @@ void CheckCallMethodThis() {
     CHILD_CHECK(!Discrete::RuntimeHealth::HasFaulted());
 }
 
+// A string the runtime makes carries the class that is looked up for it, and a StringBuilder does not.
+void CheckStringIdentity(HMODULE ga) {
+    using namespace Discrete::ManagedString;
+    const auto& r = IL2CPP::GetResolver();
+    const auto objectNew = reinterpret_cast<ObjectNewFn>(::GetProcAddress(ga, "il2cpp_object_new"));
+    const IL2CPP::Il2CppImage* corlib = IL2CPP::FindImageByName("mscorlib");
+    CHILD_CHECK(corlib != nullptr && objectNew != nullptr && r.string_new != nullptr && r.gchandle_new != nullptr);
+    if (corlib == nullptr || objectNew == nullptr || r.string_new == nullptr || r.gchandle_new == nullptr) return;
+    IL2CPP::Il2CppClass* builderClass = r.class_from_name(corlib, "System.Text", "StringBuilder");
+    CHILD_CHECK(builderClass != nullptr);
+    if (builderClass == nullptr) return;
+
+    std::uintptr_t text = 0, builder = 0;
+    {
+        const IL2CPP::ThreadAttachGuard guard(IL2CPP::GetDomain());
+        auto* made = reinterpret_cast<IL2CPP::Il2CppObject*>(r.string_new("hello"));
+        r.gchandle_new(made, true);
+        text = reinterpret_cast<std::uintptr_t>(made);
+        made = objectNew(builderClass);
+        r.gchandle_new(made, true);
+        builder = reinterpret_cast<std::uintptr_t>(made);
+    }
+    const auto rd = [](std::uintptr_t from, void* to, std::size_t n) {
+        return Discrete::Memory::SafeReadBytes(reinterpret_cast<const void*>(from), to, n);
+    };
+    StringIdentity& id = IL2CPP::RuntimeString();
+    CHILD_CHECK(id.Class() == reinterpret_cast<std::uintptr_t>(r.class_from_name(corlib, "System", "String")));
+    CHILD_CHECK(id.Class() != 0);
+    const StringRead s = ReadManagedString(text, id, rd);
+    CHILD_CHECK(s.state == StringState::Text && s.text.utf8 == "hello");
+    CHILD_CHECK(id.Confirmed());
+    CHILD_CHECK(ReadManagedString(builder, id, rd).state == StringState::OtherClass);
+    CHILD_CHECK(!Discrete::RuntimeHealth::HasFaulted());
+}
+
 // Every token computed for a class stands for that class and no other, as the runtime itself reads it,
 // and code that has not run yet is found by it.
 void CheckTypeInfoTokens(const std::string& assembly, std::int32_t metadataVersion) {
@@ -207,9 +246,6 @@ void CheckTypeInfoTokens(const std::string& assembly, std::int32_t metadataVersi
     std::printf("  type tokens (metadata v%d): %d classes, %d of them in a slot no code has filled in; "
                 "static_fields at 0x%zX\n", metadataVersion, asked, waiting, sfo);
 }
-
-using ObjectNewFn = IL2CPP::Il2CppObject* (*)(IL2CPP::Il2CppClass*);
-using ArrayNewFn  = IL2CPP::Il2CppObject* (*)(IL2CPP::Il2CppClass*, std::uintptr_t);
 
 // A scan for a class pointer keeps every object of the class and hardly anything else, and
 // so do the sweep over all classes and the lookup of an address inside an object.
@@ -464,6 +500,7 @@ int RunIl2CppRuntimeChildMode(const char* folder) {
 
     if (started != 0) CheckImageLookups(required, assemblies);
     if (started != 0) CheckCallMethodThis();
+    if (started != 0) CheckStringIdentity(ga);
     std::int32_t metadataHeader[2] = {};   // magic, version
     std::ifstream(dir + "\\il2cpp_data\\Metadata\\global-metadata.dat", std::ios::binary)
         .read(reinterpret_cast<char*>(metadataHeader), sizeof(metadataHeader));

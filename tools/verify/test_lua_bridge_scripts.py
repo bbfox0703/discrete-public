@@ -28,7 +28,8 @@ Covers:
      when the bridge did not start.
  10. A request goes to the opened process's own pipe. The legacy name is used only when a
      handshake on the same connection shows that it leads to that process, and the three
-     copies of the transport are one text.
+     copies of the transport are one text. Without connectToPipe, io.open carries that
+     handshake and the request on one connection to a real pipe.
 
 The generated AA scripts run on the same VM in CeLuaVmTests (C#).
 
@@ -37,15 +38,26 @@ Exit code: 0 passed, 2 no Cheat Engine install (skipped), anything else failed.
 
 from __future__ import annotations
 
+import _winapi
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ce_lua53_host  # noqa: E402
+
+# ConnectNamedPipe's answer when the client came first: connected, not a failure.
+ERROR_PIPE_CONNECTED = 535
+
+HANDSHAKE_ANSWER = b'{"id":0,"result":{"backend":"IL2CPP","build":1500,"pid":77}}\n'
+REQUEST_ANSWER = b'{"id":1,"result":{"matches":[{"compiled":true,"address":"0x10"}],"ok":true}}\n'
+
+# One instance per connection the harness opens; one too few shows up as a failed send.
+PIPE_INSTANCES = 4
 
 LUA_HARNESS = r'''
 local dir = arg[1]
@@ -1011,10 +1023,51 @@ io.open = function(path) opens[#opens + 1] = path; clock = clock + 1000; return 
 eq((U.pipeRpcRaw('{"id":1,"cmd":"ping"}')), nil, "no pipe through io.open")
 eq(opens[1], [[\\.\pipe\DiscreteBfx_77]], "the own name first")
 eq(opens[2], [[\\.\pipe\DiscreteBfx]], "then the legacy one")
+-- With a real pipe behind the legacy name, the proof and the request share its connection.
+io.open = function(path, mode)
+  if path ~= [[\\.\pipe\DiscreteBfx]] then clock = clock + 500; return nil, "no such file" end
+  return realOpen(arg[2], mode)
+end
+for name, send in pairs(senders) do
+  eq(send(), true, name .. ": two requests on one io.open connection")
+end
+local lineIo, whyIo, nameIo = U.pipeRpcRaw('{"id":1,"cmd":"ping"}')
+eq(lineIo, '{"id":1,"result":{"matches":[{"compiled":true,"address":"0x10"}],"ok":true}}',
+   "the second answer, whole (" .. tostring(whyIo) .. ")")
+eq(nameIo, "DiscreteBfx", "over the legacy name")
 io.open = realOpen
 
 out(string.format("OK: %d Lua checks passed", passed))
 '''
+
+
+def serve_pipe(name: str) -> None:
+    """Answer PIPE_INSTANCES clients on the named pipe, line by line, until each hangs up.
+
+    A real pipe, because the rules for mixing reads and writes on one stream are the C
+    runtime's: a Lua mock of io.open would accept what the runtime refuses."""
+    def serve(handle: int) -> None:
+        try:
+            try:
+                _winapi.ConnectNamedPipe(handle, False)
+            except OSError as e:
+                if e.winerror != ERROR_PIPE_CONNECTED:
+                    raise
+            pending = b""
+            while True:
+                pending += _winapi.ReadFile(handle, 4096)[0]
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    _winapi.WriteFile(handle, HANDSHAKE_ANSWER if b'"handshake"' in line else REQUEST_ANSWER)
+        except OSError:
+            pass  # the client hung up
+        finally:
+            _winapi.CloseHandle(handle)
+
+    for _ in range(PIPE_INSTANCES):
+        handle = _winapi.CreateNamedPipe(name, _winapi.PIPE_ACCESS_DUPLEX, _winapi.PIPE_WAIT,
+                                         PIPE_INSTANCES, 4096, 4096, 0, 0)
+        threading.Thread(target=serve, args=(handle,), daemon=True).start()
 
 
 def transport_of(name: str) -> str:
@@ -1048,10 +1101,14 @@ def main() -> int:
     try:
         # A profile of its own: this machine's dll-dir.txt would answer the lookups.
         with tempfile.TemporaryDirectory() as profile:
+            # Not the DLL's own name: a game may be serving that one.
+            pipe = rf"\\.\pipe\discrete-lua-test-{os.getpid()}"
+            serve_pipe(pipe)
             proc = subprocess.run(
-                [str(lua_bin), str(harness_path), (REPO_ROOT / "scripts").as_posix()],
+                [str(lua_bin), str(harness_path), (REPO_ROOT / "scripts").as_posix(), pipe],
                 env={**os.environ, "LOCALAPPDATA": profile},
                 capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+                timeout=120,  # io.open has none, so an unanswered read would hang the build
             )
         if proc.stdout:
             print(proc.stdout.strip())

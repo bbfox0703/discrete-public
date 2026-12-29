@@ -36,8 +36,7 @@ public static class AppDataMigration
         var report = new List<string>();
         try
         {
-            string local = localAppDataOverride
-                ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string local = localAppDataOverride ?? AppDataPaths.LocalAppData;
             string legacy = Path.Combine(local, Constants.LegacyAppDataFolderName);
             string target = Path.Combine(local, Constants.AppDataFolderName);
             if (!Directory.Exists(legacy)) return LastReport = report;

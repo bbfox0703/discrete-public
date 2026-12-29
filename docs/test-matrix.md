@@ -113,9 +113,10 @@ $libs = Get-Content "$env:ProgramFiles (x86)\Steam\steamapps\libraryfolders.vdf"
 
 Step-by-step verification recipes for specific bug fixes, so a future session can
 re-confirm the fix without re-deriving the repro. Convention (per
-[group-scan-plan.md §7](group-scan-plan.md)): C++ DLL logic has **no unit-test
-harness** → verify by `build.cmd dll` + a live-smoke recipe here; C# logic gets an
-**xUnit** test *and* (where it has a UI surface) a live-smoke pass. Each recipe lists
+[group-scan-plan.md §7](group-scan-plan.md)): C++ DLL logic that needs no runtime is
+tested offline by `discrete_dll_test` (`build.cmd test`, x64 and x86); the pipe handlers
+in `ExportAPI.cpp` are not part of it (TEST-1) → verify them by `build.cmd dll` + a
+live-smoke recipe here; C# logic gets an **xUnit** test *and* (where it has a UI surface) a live-smoke pass. Each recipe lists
 the **failing symptom** (what the bug looked like) so the tester knows what a
 regression would look like.
 
@@ -134,7 +135,7 @@ Baseline: last dedicated leak/bug review before this batch was `f621837`
   (refine) broke on the first iteration and `cands.resize(0)` destroyed the whole group
   session without testing anything. Fix removed the poll (mirrors the already-immune
   `refineValueScan`, which never polls).
-- **Coverage**: DLL C++ → live-smoke only (no C++ unit harness). Not reproducible from
+- **Coverage**: DLL C++ handler, which the test host does not compile (TEST-1) → live-smoke only. Not reproducible from
   xUnit.
 - **Target**: any injectable Unity game (Mono **or** IL2CPP) with two known numeric
   values living at distinct fields of the same object (e.g. `Hp` + `MaxHp`).

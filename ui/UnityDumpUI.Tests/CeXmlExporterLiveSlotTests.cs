@@ -29,6 +29,7 @@ public class CeXmlExporterLiveSlotTests
         public Dictionary<string, GetClassInfoResult> Classes { get; } = new();
         public List<int?> ElementSizes { get; } = new();
         public List<string?> ElementNames { get; } = new();
+        public List<string> HeaderWalks { get; } = new();
 
         public FakeLive Add(string ns, string name, string parent, params FieldEntry[] fields)
         {
@@ -56,7 +57,10 @@ public class CeXmlExporterLiveSlotTests
         public Task<WalkInstanceResult> WalkInstanceAsync(string a, string asm, string? ns, string n, CancellationToken ct = default)
             => Task.FromResult(Root);
         public Task<WalkInstanceResult> WalkInstanceFromHeaderAsync(string a, CancellationToken ct = default)
-            => Task.FromResult(new WalkInstanceResult { Error = "not found" });
+        {
+            HeaderWalks.Add(a);
+            return Task.FromResult(new WalkInstanceResult { Error = "not found" });
+        }
     }
 
     private static FieldEntry F(string name, string type, int offset)
@@ -89,12 +93,29 @@ public class CeXmlExporterLiveSlotTests
             }).ToList(),
         };
 
-    private static async Task<XDocument> Render(FakeLive live, int depth = 1, bool fill = false)
+    private const string StructData = "0x0000000500000004";
+
+    /// <summary>The reply of a DLL that does not know the element's size.</summary>
+    private static WalkArrayResult Assumed(string? className = null, bool? isValueType = null)
+    {
+        WalkArrayResult r = Slots(8, isPointer: true, dataOff: 0x20, className, StructData);
+        r.ElementLayout = "assumed";
+        r.ElementIsValueType = isValueType;
+        return r;
+    }
+
+    private static async Task<XDocument> Render(FakeLive live, int depth = 1, bool fill = false,
+                                                bool pad = false, ExportReport? report = null)
         => XDocument.Parse(await CeXmlExporter.RenderAsync(
             Base, new GetClassInfoResult { Namespace = "Game", Name = "Hero" }, ancestors: null,
             "Assembly-CSharp",
-            ExportOptions.Defaults with { LiveData = true, DrilldownDepth = depth, ArrayLimit = 2, FillEmptyArraySlots = fill },
-            live, TestContext.Current.CancellationToken));
+            ExportOptions.Defaults with { LiveData = true, DrilldownDepth = depth, ArrayLimit = 2, FillEmptyArraySlots = fill, PadArraySlots = pad },
+            live, TestContext.Current.CancellationToken, report: report));
+
+    private static string?[] SlotAddresses(XDocument doc)
+        => doc.Descendants("CheatEntry")
+              .Where(e => ((string?)e.Element("Description") ?? "").StartsWith("\"["))
+              .Select(e => (string?)e.Element("Address")).ToArray();
 
     private static XElement Entry(XDocument doc, string desc)
         => doc.Descendants("CheatEntry")
@@ -207,6 +228,88 @@ public class CeXmlExporterLiveSlotTests
         XDocument xml = await Render(live);
         Assert.Single(live.ElementSizes);
         Assert.Equal("+28", (string?)Entry(xml, "[1]").Element("Address"));
+    }
+
+    // ---- An array whose element size nobody knows ------------------------
+
+    [Theory]
+    [InlineData("Game.Missing[]", "Game.Missing", null, null, false)]
+    [InlineData("Game.Missing[]", "Game.Missing", null, null, true)]
+    [InlineData("T[]", "T", null, null, false)]
+    [InlineData("Game.Opaque[]", "Game.Opaque", "Opaque", true, false)]   // a struct, says the DLL
+    [InlineData("Game.Opaque[]", "Game.Opaque", "Opaque", true, true)]
+    public async Task ElementsOfUnknownSize_HaveNoSlots_AndAreNotWalked(
+        string type, string element, string? className, bool? isValueType, bool pad)
+    {
+        var live = new FakeLive
+        {
+            Root = RootOf(8, ArrayField(type)),
+            Array = _ => Assumed(className, isValueType),
+        };
+        var report = new ExportReport();
+        XDocument xml = await Render(live, depth: 3, pad: pad, report: report);
+        Assert.Empty(SlotAddresses(xml));
+        Assert.Equal("+18", (string?)Entry(xml, "length").Element("Address"));
+        Assert.Equal(new[] { element }, report.UnresolvedTypes);
+        Assert.DoesNotContain(StructData, live.HeaderWalks);
+    }
+
+    [Fact]
+    public async Task AStructTheWalkNamesWithoutASize_IsWalkedAgainWithItsInlineSize()
+    {
+        FakeLive live = new FakeLive
+        {
+            Root = RootOf(8, ArrayField("Game.Opaque[]")),
+            Array = size => size is int s ? Slots(s, isPointer: false, dataOff: 0x20, className: "Opaque")
+                                          : Assumed("Opaque", isValueType: true),
+        }.Add("Game", "Opaque", "ValueType",
+              F("a", "System.Int32", 0x10), F("b", "System.Int32", 0x14), F("c", "System.Int32", 0x18));
+        XDocument xml = await Render(live);
+        Assert.Equal(new int?[] { null, 12 }, live.ElementSizes);
+        Assert.Equal(new[] { "+20", "+2C" }, SlotAddresses(xml));
+    }
+
+    [Theory]
+    [InlineData("Game.Node[]")]
+    [InlineData("Game.Marker[]")]   // no field of its own
+    [InlineData("Game.Tile[][]")]
+    [InlineData("Game.Tile[,][]")]
+    [InlineData("System.Int32*[]")]
+    [InlineData("System.String[]")]
+    [InlineData("System.Collections.Generic.List<Game.Tile>[]")]
+    [InlineData("System.Collections.Generic.Dictionary<System.Int32,Game.Tile>[]")]
+    public async Task AssumedSlotsOfAReference_StayAtPointerStride(string type)
+    {
+        FakeLive live = new FakeLive
+        {
+            Root = RootOf(8, ArrayField(type)),
+            Array = _ => Assumed(),
+        }.Add("Game", "Node", "Object", F("x", "System.Int32", 0x10)).Add("Game", "Marker", "Object");
+        var report = new ExportReport();
+        XDocument xml = await Render(live, report: report);
+        Assert.Equal(new[] { "+20", "+28" }, SlotAddresses(xml));
+        Assert.Single(live.ElementSizes);
+        Assert.Empty(report.UnresolvedTypes);
+    }
+
+    [Fact]
+    public async Task FilledStringSlots_TakeTheirLengthFromText_NotFromAnUnreadableSlot()
+    {
+        WalkArrayResult walk = Slots(8, isPointer: true, dataOff: 0x20, className: "String");
+        walk.Length = 5;
+        walk.Count = 5;
+        walk.Elements = new List<WalkedArrayElement>
+        {
+            new() { Index = 0, Ptr = "0x0000000000600000", String = "abc", StringLength = 3 },
+            new() { Index = 1, Ptr = "0x0000000000600100", StringError = "not text", StringLength = 5000 },
+            new() { Index = 2, Ptr = "0x0000000000600200", StringError = "not read", StringLength = 900 },
+            new() { Index = 3, Ptr = "0x0000000000000000" },
+            new() { Index = 4, Ptr = "0x0000000000600400", StringError = "implausible length", StringLength = 2_000_000_000 },
+        };
+        var live = new FakeLive { Root = RootOf(8, ArrayField("System.String[]")), Array = _ => walk };
+        XDocument xml = await Render(live, fill: true);
+        Assert.Equal(new[] { "3", "5000", "900", "3", "3" },
+                     Enumerable.Range(0, 5).Select(i => (string?)Entry(xml, $"[{i}]").Element("Length")));
     }
 
     [Theory]

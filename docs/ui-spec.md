@@ -48,6 +48,7 @@ ui/
 │   │   ├── AobMakerResult.cs      Its outcomes + the sentence shown for each
 │   │   ├── AobMakerAppClient.cs   \\.\pipe\AOBMaker client (GenerateAob, CE XML import)
 │   │   ├── CeTableImport.cs       What an import sends, loses and reports
+│   │   ├── AppDataPaths.cs        Where the per-user files are
 │   │   ├── FileLogger.cs          UI logs + log-root retention sweep
 │   │   ├── VersionInfo.cs         Build number / git hash from assembly attrs
 │   │   └── Export/                CE XML / CSX / SDK header / AOB AA-script
@@ -435,6 +436,7 @@ stays converter-free for AOT. It must be an OR, not a status-only gate: the
 | `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. Nothing is preselected among several; a double-click counts only on a row (`DataGridHit.Row`, also in `ProcessPickerWindow`). |
 | `ProxyDeployWindow` | No (top-level) | Bulk install/uninstall version.dll/winmm.dll across the user's Steam library; finds and removes the DLLs uninstalled games left behind. |
 | `ProxyLeftoverConfirmWindow` | Yes | Lists the files and folders a leftover removal will touch; returns true only on an explicit yes. |
+| `UnsavedSnapshotsWindow` | Yes | Asked when the program closes over unsaved snapshots: *Save and close* / *Close without saving* / *Cancel*. It saves in the dialog, stays open while it does, and shows what could not be saved. `UnsavedCloseGate` (in `Services/`, no Avalonia types) decides when to ask; `MainWindow.OnClosing` calls it, so closing at a Windows sign-out asks too. |
 | `MethodOverloadsWindow` | Yes | Phase 18c — list every overload of a method, multi-select for AOB AA-script generation. |
 | `MethodCallWindow` | Yes | Phase 19d — invoke a single method overload with args + see result / exception. |
 | `SnapshotSettingsWindow` | Yes | Phase 29c-7 — configure snapshot DB directory (with `IStorageProvider` folder picker), AutoSave-on-capture toggle, AutoPrune threshold (GB). Returns the updated `UserSettings` via `Close(result)`; caller passes it to `SnapshotViewModel.ApplySettingsAsync` which persists + may reopen the DB. |
@@ -496,7 +498,8 @@ Three responsibilities layered on one tab:
    Settings). Filename `{exe_basename}_{build_id[0:8]}.db`. 💾 Save
    button per envelope; 🗑 Delete-from-DB removes both memory + disk.
    Unsaved envelopes stay in the list when the game or the DB folder
-   changes; one of another game is saved into that game's DB.
+   changes; one of another game is saved into that game's DB. Closing
+   the program asks about them (`UnsavedSnapshotsWindow`).
    Auto-eviction after Diff drops every persisted envelope NOT
    currently in A/B back to lazy metadata-only; one that a running
    query in another tab still reads goes when that query ends.
@@ -626,6 +629,14 @@ Rules, limits and versions:
 Every copy goes through `ClipboardWriter` (bounded retry) and returns whether
 the clipboard took the text. A view model says "copied" only on true;
 otherwise it shows `ClipboardCopy.FailedText`.
+
+### `AppDataPaths`
+
+The one place that asks Windows for `%LOCALAPPDATA%`. Every per-user file
+(settings, window placement, hotkeys, bookmarks, snapshots, logs, `crash.log`)
+gets its path from here; `AppDataPathsTests` fails when another file asks. A
+test run puts a temp folder in its place (`TestAppData`), so tests do not write
+to the user's own files.
 
 ### `FileLogger`
 
