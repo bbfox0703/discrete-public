@@ -16,11 +16,12 @@
 //     leaf-fit rule.
 //
 // discrete deltas vs UE5's GroupMatch.cs: discrete snapshot numerics are
-// DISPLAY-STRING parsed (SnapshotFieldValue.ValueDisplay -> double via the same
-// rule SpcQueryEngine uses), NOT hex/byte decoded, and there is no
-// FloatRoundMode — comparisons are plain double (==, <, >, range). FieldType is
-// the fully-qualified CLR name ("System.Int32" / "System.Single" ...), so the
-// width-scope gate keys on those, mirroring ClassInterestEngine.NumericTypes.
+// DISPLAY-STRING parsed (SnapshotFieldValue.ValueDisplay -> CapturedNumber), NOT
+// hex/byte decoded, and there is no FloatRoundMode — a target is compared with a
+// System.Single as a float, with a System.Double as a double and with an integer
+// exactly (see FieldNumber). FieldType is the fully-qualified CLR name
+// ("System.Int32" / "System.Single" ...), so the width-scope gate keys on those,
+// mirroring ClassInterestEngine.NumericTypes.
 //
 // Pure + AOT-safe: static methods, no reflection, no dynamic dispatch.
 // See docs/group-scan-plan.md.
@@ -28,6 +29,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Text.Json;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -72,7 +75,7 @@ public static class GroupMatch
         public int Offset;
         public string FieldType = "";
         public IReadOnlyList<string> Display = Array.Empty<string>();
-        public IReadOnlyList<double?> Num = Array.Empty<double?>();
+        public IReadOnlyList<CapturedNumber> Num = Array.Empty<CapturedNumber>();
         public int Tag;
     }
 
@@ -81,8 +84,8 @@ public static class GroupMatch
     {
         public Scope Scope = Scope.NumericNoByte;
         public Predicate Predicate = Predicate.Exact;
-        public double? Target;     // absolute predicates
-        public double? Target2;    // Between upper bound
+        public TypedNumber? Target;     // absolute predicates
+        public TypedNumber? Target2;    // Between upper bound
     }
 
     // ---- width / type helpers (mirror ClassInterestEngine.NumericTypes) ----
@@ -117,32 +120,24 @@ public static class GroupMatch
         return true;
     }
 
-    /// <summary>Does an absolute target value fit the leaf's declared width?
-    /// Mirrors the live matcher's per-width pack-fit gate — an integer leaf
-    /// rejects a non-integral or out-of-range target; a float leaf accepts any
-    /// finite double. This is what stops "70000" from matching an Int16 field.</summary>
-    private static bool TargetFitsWidth(double target, string t)
+    /// <summary>Can the leaf's declared type hold <paramref name="target"/>? An
+    /// integer leaf refuses a non-integral or out-of-range one; a float leaf accepts
+    /// any finite double. This is what stops "70000" from matching an Int16 field.
+    /// It is a question for a value to equal, not for a bound: every Int16 is
+    /// smaller than 70000.</summary>
+    private static bool TargetFitsWidth(TypedNumber target, string t)
     {
-        if (!double.IsFinite(target)) return false;
+        if (!double.IsFinite(target.Value)) return false;
         if (IsFloat(t)) return true; // Single/Double/Decimal hold any finite value (lenient on precision)
 
         // Integer types: target must be integral and within range.
-        if (Math.Floor(target) != target) return false;
-        int w = WidthBytes(t);
-        bool uns = IsUnsigned(t);
-        double min, max;
-        switch (w)
-        {
-            case 1: (min, max) = uns ? (0, 255) : (-128, 127); break;
-            case 2: (min, max) = uns ? (0, 65535) : (-32768, 32767); break;
-            case 4: (min, max) = uns ? (0, 4294967295d) : (-2147483648d, 2147483647d); break;
-            // 8-byte: values beyond 2^53 lose precision (the same caveat the rest
-            // of the snapshot subsystem carries). Accept the full 64-bit range
-            // conceptually — direction/magnitude stay correct.
-            case 8: (min, max) = uns ? (0, 18446744073709551615d) : (-9223372036854775808d, 9223372036854775807d); break;
-            default: return false;
-        }
-        return target >= min && target <= max;
+        if (target.Fraction != 0) return false;
+        int bits = 8 * WidthBytes(t);
+        if (bits == 0) return false;
+        (Int128 min, Int128 max) = IsUnsigned(t)
+            ? (Int128.Zero, (Int128.One << bits) - 1)
+            : (-(Int128.One << (bits - 1)), (Int128.One << (bits - 1)) - 1);
+        return target.Floor >= min && target.Floor <= max;
     }
 
     /// <summary>True when <paramref name="leaf"/> satisfies <paramref name="slot"/>.
@@ -162,18 +157,19 @@ public static class GroupMatch
             case Predicate.Smaller:
             case Predicate.Between:
             {
-                if (slot.Target is not double target) return false;
+                if (slot.Target is not TypedNumber target) return false;
                 if (leaf.Num.Count == 0) return false;
-                if (leaf.Num[leaf.Num.Count - 1] is not double v) return false; // null/NaN in newest
-                if (!TargetFitsWidth(target, leaf.FieldType)) return false;
+                CapturedNumber v = leaf.Num[leaf.Num.Count - 1];   // the newest
+                if (!v.IsNumber) return false;
+                if (!double.IsFinite(target.Value)) return false;
+                int? order = FieldNumber.Compare(leaf.FieldType, v, target);
                 return slot.Predicate switch
                 {
-                    Predicate.Exact   => v == target,
-                    Predicate.Bigger  => v > target,
-                    Predicate.Smaller => v < target,
-                    Predicate.Between => slot.Target2 is double hi
-                        && TargetFitsWidth(hi, leaf.FieldType)
-                        && v >= target && v <= hi,
+                    Predicate.Exact   => order == 0 && TargetFitsWidth(target, leaf.FieldType),
+                    Predicate.Bigger  => order > 0,
+                    Predicate.Smaller => order < 0,
+                    Predicate.Between => slot.Target2 is TypedNumber hi && double.IsFinite(hi.Value)
+                        && order >= 0 && FieldNumber.Compare(leaf.FieldType, v, hi) <= 0,
                     _ => false,
                 };
             }
@@ -194,9 +190,10 @@ public static class GroupMatch
             case Predicate.Decreased:
             {
                 if (leaf.Num.Count < 2) return false;
-                if (leaf.Num[0] is not double first) return false;
-                if (leaf.Num[leaf.Num.Count - 1] is not double last) return false;
-                return slot.Predicate == Predicate.Increased ? last > first : last < first;
+                CapturedNumber first = leaf.Num[0], last = leaf.Num[leaf.Num.Count - 1];
+                if (!first.IsNumber || !last.IsNumber) return false;
+                int? moved = FieldNumber.Direction(first, last);
+                return slot.Predicate == Predicate.Increased ? moved > 0 : moved < 0;
             }
 
             default:
@@ -294,11 +291,9 @@ public static class GroupMatch
         return HasDistinctAssignment(perSlot, leaves.Count);
     }
 
-    /// <summary>Parse a display string to a finite double the same way
-    /// <see cref="SpcQueryEngine"/> does — quoted strings, <c>ptr=</c>, and
-    /// error rows are non-numeric. Exposed so the group engines build
-    /// <see cref="Leaf.Num"/> consistently with the rest of the snapshot
-    /// subsystem.</summary>
+    /// <summary>Parse a display string to a double: quoted strings, <c>ptr=</c>, and
+    /// error rows are non-numeric. A 64-bit integer comes back rounded; to compare one,
+    /// read it with <see cref="CapturedNumber.Read(string, string?)"/>.</summary>
     public static double? TryParseNumeric(string? s)
     {
         if (string.IsNullOrEmpty(s)) return null;
@@ -309,5 +304,25 @@ public static class GroupMatch
         return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
             ? d
             : (double?)null;
+    }
+
+    /// <summary>A snapshot value as the <c>currentValue</c> of a group row, in the shape the
+    /// live scan sends: a number keeps the text it was captured with, because a double
+    /// rounds a 64-bit integer; anything else becomes a string.</summary>
+    public static JsonElement ValueElement(string display)
+    {
+        if (TryParseNumeric(display) is double d && double.IsFinite(d))
+        {
+            try
+            {
+                using var number = JsonDocument.Parse(display);
+                return number.RootElement.Clone();
+            }
+            catch (JsonException) { /* a number, but not in JSON's notation */ }
+        }
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms)) w.WriteStringValue(display);
+        using var doc = JsonDocument.Parse(ms.ToArray());
+        return doc.RootElement.Clone();
     }
 }

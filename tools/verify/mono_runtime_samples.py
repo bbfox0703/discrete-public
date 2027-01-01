@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mono runtime samples: a game's own mono-2.0-bdwgc.dll, kept in the private repository.
+"""Mono runtime samples: a game's own mono-2.0-bdwgc.dll or mono.dll, kept in the private repository.
 
     uv run python -I tools/verify/mono_runtime_samples.py list                 # unpack them, print the DLL paths
     uv run python -I tools/verify/mono_runtime_samples.py add <dll> --game <name> --unity <version>
@@ -8,17 +8,20 @@
 What the Mono backend assumes about a runtime's exports has to hold for the runtime a game ships, and that runtime is
 Unity's build of Mono, not a published one. The DLL is packed unchanged into the private companion repository
 (mono-runtimes/<id>.tar.xz plus mono-runtimes/manifest.json) and unpacked into out/mono-runtime-samples/<id>/
-(git-ignored), where discrete_dll_test loads it without running it and binds the resolver against it.
+(git-ignored) beside a sample.json, where discrete_dll_test loads it without running it and binds the resolver against
+it. The samples cover the shapes the resolver meets: x64 and x86, with and without the v2 gchandle pair, and the older
+mono.dll.
 
 `check` reads each sample's export code and compares what it finds with what the manifest records:
 
+  gchandle_v2             mono_gchandle_new_v2 and mono_gchandle_free_v2 are both exported.
   gchandle_new_is_v2      mono_gchandle_new and mono_gchandle_new_v2 run the same code to the same jump, so the
                           legacy call returns the v2 handle, which is pointer-sized.
   gchandle_free_truncates mono_gchandle_free zero-extends ecx (`mov ecx, ecx`) and then jumps where
                           mono_gchandle_free_v2 jumps, so a handle above 4 GiB passed to it is a different handle.
 
-Those two are why the backend pins arguments with the v2 pair whenever both exist (PickMonoGcHandleApi). The facts
-are read from x64 code; an x86 sample records them as null. `check` exits 0 with "SKIPPED" where there is no private
+The last two are why the backend pins arguments with the v2 pair whenever both exist (PickMonoGcHandleApi). They are
+read from x64 code; an x86 sample and a runtime without the pair record them as null. `check` exits 0 with "SKIPPED" where there is no private
 repository. `add` only writes into the private repository's working tree.
 """
 from __future__ import annotations
@@ -40,9 +43,10 @@ from golden_samples import private_dir  # noqa: E402
 
 REPO = HERE.parents[1]
 CACHE = REPO / "out" / "mono-runtime-samples"
-DLL = "mono-2.0-bdwgc.dll"
+DLLS = ("mono-2.0-bdwgc.dll", "mono.dll")
 MACHINES = {0x8664: "x64", 0x14C: "x86"}
-FACTS = ("gchandle_new_is_v2", "gchandle_free_truncates")
+V2_PAIR = ("mono_gchandle_new_v2", "mono_gchandle_free_v2")
+FACTS = ("gchandle_v2", "gchandle_new_is_v2", "gchandle_free_truncates")
 
 
 def samples_dir() -> Path | None:
@@ -136,12 +140,11 @@ def free_truncates(pe: Pe, legacy: str, v2: str) -> bool:
 
 
 def facts(pe: Pe) -> dict:
-    if MACHINES.get(pe.machine) != "x64":
-        return {k: None for k in FACTS}
-    need = ("mono_gchandle_new", "mono_gchandle_new_v2", "mono_gchandle_free", "mono_gchandle_free_v2")
-    if any(n not in pe.exports for n in need):
-        return {k: None for k in FACTS}
+    v2 = all(n in pe.exports for n in V2_PAIR)
+    if MACHINES.get(pe.machine) != "x64" or not v2:
+        return {"gchandle_v2": v2, "gchandle_new_is_v2": None, "gchandle_free_truncates": None}
     return {
+        "gchandle_v2": v2,
         "gchandle_new_is_v2": same_code_to_jump(pe, "mono_gchandle_new", "mono_gchandle_new_v2"),
         "gchandle_free_truncates": free_truncates(pe, "mono_gchandle_free", "mono_gchandle_free_v2"),
     }
@@ -150,7 +153,7 @@ def facts(pe: Pe) -> dict:
 def controls(pe: Pe) -> list[str]:
     """The readers must say no where the code differs, or a yes from them proves nothing."""
     bad = []
-    if MACHINES.get(pe.machine) != "x64":
+    if facts(pe)["gchandle_new_is_v2"] is None:
         return bad
     if same_code_to_jump(pe, "mono_gchandle_new", "mono_gchandle_free_v2"):
         bad.append("control: mono_gchandle_new read as the same code as mono_gchandle_free_v2")
@@ -160,17 +163,20 @@ def controls(pe: Pe) -> list[str]:
 
 
 def unpack(folder: Path, s: dict) -> Path:
-    target = CACHE / s["id"] / DLL
+    target = CACHE / s["id"] / s["dll"]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Always written: discrete_dll_test reads it, and the manifest may have gained a field since.
+    (target.parent / "sample.json").write_text(
+        json.dumps({k: s[k] for k in ("game", "arch", "dll", "gchandle_v2")}) + "\n", encoding="utf-8", newline="\n")
     if target.is_file() and sha256(target.read_bytes()) == s["dll_sha256"]:
         return target
     archive = folder / s["archive"]
     if sha256(archive.read_bytes()) != s["archive_sha256"]:
         raise SystemExit(f"mono_runtime_samples: {archive} does not match the manifest")
     with tarfile.open(archive, "r:xz") as tar:
-        data = tar.extractfile(DLL).read()
+        data = tar.extractfile(s["dll"]).read()
     if sha256(data) != s["dll_sha256"]:
-        raise SystemExit(f"mono_runtime_samples: {DLL} in {archive} does not match the manifest")
-    target.parent.mkdir(parents=True, exist_ok=True)
+        raise SystemExit(f"mono_runtime_samples: {s['dll']} in {archive} does not match the manifest")
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as fh:
         fh.write(data)
     os.replace(fh.name, target)
@@ -193,13 +199,13 @@ def add(argv: list[str]) -> int:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     path, game, unity = Path(argv[0]), argv[2], argv[4]
-    if path.name != DLL:
-        print(f"mono_runtime_samples: expected a {DLL}, got {path.name}", file=sys.stderr)
+    if path.name not in DLLS:
+        print(f"mono_runtime_samples: expected {' or '.join(DLLS)}, got {path.name}", file=sys.stderr)
         return 2
     data = path.read_bytes()
     pe = Pe(data)
     s = {"game": game, "unity": unity, "arch": MACHINES.get(pe.machine, hex(pe.machine)),
-         "dll_sha256": sha256(data), **facts(pe)}
+         "dll": path.name, "dll_sha256": sha256(data), **facts(pe)}
     s["id"] = s["dll_sha256"][:12]
     s["archive"] = s["id"] + ".tar.xz"
     folder.mkdir(exist_ok=True)
@@ -209,7 +215,7 @@ def add(argv: list[str]) -> int:
         return 0
     archive = folder / s["archive"]
     with tarfile.open(archive, "w:xz", preset=9) as tar:
-        info = tarfile.TarInfo(DLL)
+        info = tarfile.TarInfo(path.name)
         info.size = len(data)
         tar.addfile(info, io.BytesIO(data))
     s["archive_sha256"] = sha256(archive.read_bytes())

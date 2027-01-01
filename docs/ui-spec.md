@@ -299,6 +299,29 @@ just forces dead whitespace (and pushes later columns off-screen needlessly).
 The Inspector grid's Name/Type/Value floors were trimmed (220/160/320 →
 120/110/140) for this reason (build #864).
 
+## DataGrid header sort and row double-click
+
+- **Sort**: a column with a meaningful order carries `SortMemberPath`,
+  `CanUserSort="True"` and a typed comparer wired in code-behind; numbers and
+  addresses sort by value. Any other column says `CanUserSort="False"`, or its
+  grid `CanUserSortColumns="False"`. Why all three are needed:
+  [aot-pitfalls.md §4.5](aot-pitfalls.md#45-datagrid-sort-the-three-layer-trap).
+  The Inspector's fields grid is a tree and sorts in its view model instead;
+  the chosen order is kept over refreshes and expansions until another class is
+  inspected.
+- **Value columns** mix kinds: blank cells first, then numbers by value, then
+  `0x` pointers by address, then text (`DataGridSortComparers.NumericOrString`).
+- **Double-click** acts on the row under the pointer, `DataGridHit.Row<T>(e.Source)`,
+  never on `SelectedItem`: the grid raises `DoubleTapped` for its headers and
+  scroll bars too, while the selection is still some other row.
+
+## Enum fields
+
+*List this field across instances* and *Write value…* send the pipe an enum's
+underlying type, because the pipe decodes and writes by type name and an enum's
+name says nothing about the width. The list window's header still names the enum.
+Values are shown and typed as numbers.
+
 ---
 
 ## Chrome density (2026-08-18)
@@ -404,7 +427,7 @@ at rest:
 | Fields / Methods | 1 row | 1 row | already minimal — a filter box is primary; do **not** hide it behind a reveal |
 | Symbol Finder | 2 rows + 2 Expanders + status + busy | 3 rows | assembly picker merged into the search row; both "Auto-find" Expanders → `🎯 Auto fields` / `🎮 Auto methods` toggles; busy bar rides the toolbar; status folded into the result-filter row |
 | Address Lookup | 2 rows | 1 row | the backward-scan tunable → `⚙ Scan ▾` flyout |
-| Scene | toolbar + busy + status | 1 row | Focus-delay + "Enable runInBackground" → `⏱ Focus fix` toggle; status docked Bottom, gated |
+| Scene | toolbar + busy + status | 1 row | Focus-delay + "Enable runInBackground" → `⏱ Focus fix` toggle; `⛔ Cancel` beside the busy bar while a search or the enable step runs; status docked Bottom, gated |
 | Value Search | ~8 rows | 3 rows | mode `ToggleSwitch` inlined; Limit / Max / Parallel / Encoding / Match → `⚙ Options` toggle; status + error bands gated |
 | Snapshot | ~9 rows | 3 rows | mode toggle inlined; filters + DB store → `🔍 Filters` / `🗄 Store` toggles; every banner gated |
 | SPC Query | ~8 rows | 3 rows | mode toggle inlined; 4 stacked banners → 2 mutually-exclusive gated ones; the two static captions deleted |
@@ -433,14 +456,14 @@ stays converter-free for AOT. It must be an OR, not a status-only gate: the
 |---|---|---|
 | `MainWindow` | — | Main shell. Tabbed right pane: Fields / Inspector / Methods / Symbol Finder / Address Lookup / Scene / Value Search / Snapshot / SPC Query. |
 | `ProcessPickerWindow` | Yes | Pick a Unity process to inject into. Shown via `vm.PickProcessAsync`. |
-| `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. Nothing is preselected among several; a double-click counts only on a row (`DataGridHit.Row`, also in `ProcessPickerWindow`). |
+| `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. Nothing is preselected among several. |
 | `ProxyDeployWindow` | No (top-level) | Bulk install/uninstall version.dll/winmm.dll across the user's Steam library; finds and removes the DLLs uninstalled games left behind. |
 | `ProxyLeftoverConfirmWindow` | Yes | Lists the files and folders a leftover removal will touch; returns true only on an explicit yes. |
-| `UnsavedSnapshotsWindow` | Yes | Asked when the program closes over unsaved snapshots: *Save and close* / *Close without saving* / *Cancel*. It saves in the dialog, stays open while it does, and shows what could not be saved. `UnsavedCloseGate` (in `Services/`, no Avalonia types) decides when to ask; `MainWindow.OnClosing` calls it, so closing at a Windows sign-out asks too. |
+| `UnsavedSnapshotsWindow` | Yes | Asked when the program closes over unsaved snapshots: *Save and close* / *Close without saving* / *Cancel*. It saves in the dialog, stays open while it does, and shows what could not be saved. `UnsavedCloseGate` (in `Services/`, no Avalonia types) decides when to ask; `MainWindow.OnClosing` calls it, so closing at a Windows sign-out asks too. While a snapshot capture runs it says that closing cancels it; one that finishes unsaved meanwhile joins the list. *Save and close* saves what is listed and then cancels a capture that still runs. |
 | `MethodOverloadsWindow` | Yes | Phase 18c — list every overload of a method, multi-select for AOB AA-script generation. |
 | `MethodCallWindow` | Yes | Phase 19d — invoke a single method overload with args + see result / exception. |
 | `SnapshotSettingsWindow` | Yes | Phase 29c-7 — configure snapshot DB directory (with `IStorageProvider` folder picker), AutoSave-on-capture toggle, AutoPrune threshold (GB). Returns the updated `UserSettings` via `Close(result)`; caller passes it to `SnapshotViewModel.ApplySettingsAsync` which persists + may reopen the DB. |
-| `CaptureWindow` | No (modeless) | 2026-06-05 — snapshot capture configuration (caps / scope / array-element fields / decode budget / targets / static) + `Take Snapshot` + indeterminate progress + `Cancel capture` (`CancelCaptureCommand`). Opened by the tab's `📸 New snapshot…` button (`OnNewSnapshotClicked`, single-instance: re-`Activate()` if already open). **Binds the SHARED `MainWindowViewModel.Snapshot` instance** (not a fresh VM) so captured snapshots flow into the tab's A/B dropdowns and progress mirrors on the tab; closable mid-capture (the capture keeps running). |
+| `CaptureWindow` | No (modeless) | 2026-06-05 — snapshot capture configuration (caps / scope / array-element fields / decode budget / targets / static) + `Take Snapshot` + indeterminate progress + `Cancel capture` (`CancelCaptureCommand`). Opened by the tab's `📸 New snapshot…` button (`OnNewSnapshotClicked`, single-instance: re-`Activate()` if already open). **Binds the SHARED `MainWindowViewModel.Snapshot` instance** (not a fresh VM) so captured snapshots flow into the tab's A/B dropdowns and progress mirrors on the tab; closable mid-capture (the capture keeps running; closing the program cancels it). |
 
 All windows share an icon (`avares://DiscreteUI/Assets/MainIcon.ico`)
 and the Inter font set up in `App.axaml`.
@@ -500,6 +523,14 @@ Three responsibilities layered on one tab:
    Unsaved envelopes stay in the list when the game or the DB folder
    changes; one of another game is saved into that game's DB. Closing
    the program asks about them (`UnsavedSnapshotsWindow`).
+   Closing the program cancels a running capture without a question of
+   its own, after the answer to that one; *Cancel* there lets it go on.
+   The window closes when the capture has ended the DLL's session and
+   deleted its partial row, after about 4 s at most
+   (`StopCaptureForCloseAsync`): a game that does not answer is
+   disconnected halfway, which makes the DLL drop the session. Windows
+   sign-out does not wait; a partial row left then is never listed and
+   is deleted the next time that DB opens.
    Auto-eviction after Diff drops every persisted envelope NOT
    currently in A/B back to lazy metadata-only; one that a running
    query in another tab still reads goes when that query ends.
@@ -541,6 +572,12 @@ before calling the engine). The VM holds the envelopes through a
 that reads it ends, whichever way it ends, and "already loaded by
 user" envelopes stay. Class Pivot, the group searches and Diff use
 the same lease.
+
+What the SPC and Class Pivot tabs show belongs to the snapshots it was
+computed from (`SnapshotResult`): when one of them leaves the list, the
+rows, their selection, status line and banner go; unloading it from
+memory changes nothing. A query whose snapshots go while it runs shows
+no result and says why.
 
 ### `avares://` URIs key off `AssemblyName`
 
@@ -637,6 +674,69 @@ The one place that asks Windows for `%LOCALAPPDATA%`. Every per-user file
 gets its path from here; `AppDataPathsTests` fails when another file asks. A
 test run puts a temp folder in its place (`TestAppData`), so tests do not write
 to the user's own files.
+
+### `StateFile`
+
+How the small text files of user state are written: a temp file, then a replace,
+so a crash or a full disk never leaves half a file. Hotkeys and bookmarks keep
+the previous file as `.bak`, and it is loaded when the file itself is missing,
+because a `File.Replace` that ends between its two renames leaves just that.
+Deleting only the main file therefore brings the previous state back; delete the
+`.bak` too to start over. The window placement has no backup. `settings.json` has
+its own writer (`UserSettingsStore`), and its `.bak` is never loaded: it is the
+copy of a file that was damaged.
+
+A save that fails is told where the user made the change (Inspector error line,
+hotkey status, the error banner for settings without an Apply button, the
+Snapshot tab for its settings dialog), and the values stay in memory for the next
+save. The window placement is saved while the program closes, so its failure goes
+to the `view` log.
+
+### A `settings.json` that is not loaded
+
+`SettingsLoad` says it in the main error banner for as long as it holds, beside
+whatever else the banner says: with the defaults in use, a snapshot folder the user
+had chosen is not opened, which looks like lost snapshots. The file is read again
+every two seconds. When that works, its settings come into use, except for those
+changed since the start, which are kept and saved; the banner says so. Until then
+the program saves nothing of itself, so the hint about AOBMaker waits too.
+
+- **Damaged** (not JSON; it can also be half written at the moment): a change by the
+  user replaces the file and keeps it as `settings.json.bak`; the banner names that
+  path. The save reads the file once more first, and leaves one that is whole now to
+  be taken over.
+- **Cannot be read** (held by another program, no access): the file is good, so
+  saves are refused until it is read.
+- **Gone** (missing for about ten seconds after one of the other two): a change,
+  also one made before that, writes a new file. Until then a save waits, because a
+  program that replaces the file can delete it first.
+
+After a save in place of the old file, the banner says what the user has to set
+again: a snapshot folder and a size limit. It goes once both are set, or when
+something else clears or replaces the banner, such as a connect.
+
+A snapshot DB that is already open when the settings come late stays open. The
+banner says so while it is not in the folder of the settings, and how to open that
+one. The size limit deletes nothing in the other folder.
+
+Wherever the defaults stand in for a file that was not loaded, the size limit that
+deletes old snapshots is off, because the user's own may be higher or off: opening
+their folder again must not delete anything. It stays off until the user sets it.
+
+### `ExportFile`
+
+How a file the user exports is written: into `<name>.discrete-tmp` beside the
+target, then moved over it. A failed or cancelled write, or the program closing
+meanwhile, leaves the old file, never half of a new one under its name; closing
+does not wait for an export or ask about it. Only a program that ends during the
+write itself leaves the temporary file, and the next export to the same name
+takes it over.
+
+There is no fallback to writing in place. A target that is read-only or open in a
+program that does not let others replace it, and a folder that takes no new file,
+end the export with an error, and the old file stays. A new file takes the place of
+the old one, so permissions set on the old file itself are not kept; a symbolic
+link stays and its target is replaced.
 
 ### `FileLogger`
 

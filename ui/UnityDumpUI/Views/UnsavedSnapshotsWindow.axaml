@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UnityDumpUI.ViewModels"
         x:Class="UnityDumpUI.Views.UnsavedSnapshotsWindow"
+        x:DataType="vm:SnapshotViewModel"
         Width="640" Height="360"
         WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False"
@@ -32,6 +33,10 @@
 
     <TextBlock x:Name="ErrorText" DockPanel.Dock="Bottom" IsVisible="False"
                Foreground="#FF8060" TextWrapping="Wrap" Margin="0,8,0,0" />
+
+    <TextBlock x:Name="CapturingText" DockPanel.Dock="Bottom" Text="{StaticResource Unsaved.Capturing}"
+               IsVisible="{Binding IsCapturing}"
+               TextWrapping="Wrap" Margin="0,8,0,0" />
 
     <ScrollViewer>
       <ItemsControl x:Name="RowsList">

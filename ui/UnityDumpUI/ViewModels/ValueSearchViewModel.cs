@@ -68,9 +68,8 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     // Aggregate "don't make me guess the width" pseudo-types. Selecting one
     // runs a First Scan across every concrete numeric width and merges the
     // results, so the user doesn't have to know whether the game stores a
-    // stat as int32 / float / double. They are one-shot (no server session),
-    // so Next Scan is unavailable until the user re-picks a single concrete
-    // type — refining a union of widths in place isn't well-defined.
+    // stat as int32 / float / double. Every width keeps a server session of its
+    // own, and Next Scan refines each of them.
     public const string AggregateNoByte = "numeric (no 1-byte)";
     public const string AggregateAll    = "numeric (all widths)";
 
@@ -98,10 +97,22 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         string.Equals(SelectedDataType, AggregateNoByte, StringComparison.Ordinal) ||
         string.Equals(SelectedDataType, AggregateAll,    StringComparison.Ordinal);
 
-    private string[] CurrentAggregateTypes =>
-        string.Equals(SelectedDataType, AggregateAll, StringComparison.Ordinal)
-            ? AggregateAllTypes
-            : AggregateNoByteTypes;
+    /// <summary>What a First Scan was started with. It takes many round trips, and the boxes stay
+    /// editable for the next one meanwhile.</summary>
+    private sealed record FirstScanInput(
+        string DataType, string ScanType, string Value, string? ValueTo, double? Tolerance,
+        int Limit, int MaxCandidates, bool? Parallel)
+    {
+        public string[]? Widths => WidthsOf(DataType);
+    }
+
+    /// <summary>The widths of an aggregate type; null for any other.</summary>
+    private static string[]? WidthsOf(string dataType) => dataType switch
+    {
+        AggregateAll    => AggregateAllTypes,
+        AggregateNoByte => AggregateNoByteTypes,
+        _               => null,
+    };
 
     public string[] ScanTypes { get; } = new[] { "exact", "range" };
 
@@ -201,6 +212,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(IsStringMode))]
     [NotifyPropertyChangedFor(nameof(IsNumericMode))]
     [NotifyPropertyChangedFor(nameof(IsAggregateMode))]
+    [NotifyPropertyChangedFor(nameof(NeedsValueTo))]
     private string _selectedDataType = "int32";
 
     public bool IsStringMode  => string.Equals(SelectedDataType, "string", StringComparison.Ordinal);
@@ -210,11 +222,18 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(NeedsValueTo))]
     private string _selectedScanType = "exact";
 
-    [ObservableProperty] private string _selectedRefineType = "exact";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(NeedsValueTo))]
+    private string _selectedRefineType = "exact";
+
     [ObservableProperty] private string _selectedEncoding   = "utf16";
     [ObservableProperty] private string _selectedMatchMode  = "contains";
 
-    public bool NeedsValueTo => string.Equals(SelectedScanType, "range", StringComparison.Ordinal);
+    /// <summary>Whether the upper bound is shown: First Scan and Next Scan share the box.</summary>
+    public bool NeedsValueTo => IsNumericMode && (FirstScanIsRange || NextScanIsRange);
+
+    private bool FirstScanIsRange => string.Equals(SelectedScanType,   "range", StringComparison.Ordinal);
+    private bool NextScanIsRange  => string.Equals(SelectedRefineType, "range", StringComparison.Ordinal);
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(FirstScanCommand))]
@@ -324,9 +343,9 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// width (the DLL's SessionManager already holds many sessions concurrently),
     /// so Next Scan can refine every width and merge — instead of the old
     /// fan-out-then-close one-shot. Empty in single-type mode (that uses
-    /// <see cref="SessionId"/>). Each entry is (sessionId, dataType).
+    /// <see cref="SessionId"/>). Each entry is (sessionId, dataType, candidates it holds).
     /// </summary>
-    private readonly List<(string id, string type)> _multiSessions = new();
+    private readonly List<(string id, string type, long count)> _multiSessions = new();
 
     public bool HasSession => !string.IsNullOrEmpty(SessionId) || _multiSessions.Count > 0;
 
@@ -361,7 +380,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         }
         if (_multiSessions.Count > 0)
         {
-            foreach ((string id, _) in _multiSessions.ToArray())
+            foreach ((string id, _, _) in _multiSessions.ToArray())
             {
                 try { await _backend.EndValueScanAsync(id, CancellationToken.None).ConfigureAwait(true); }
                 catch { /* best-effort */ }
@@ -440,6 +459,11 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         FilteredResults.Clear();
         StartElapsedTimer("Scanning");
 
+        var input = new FirstScanInput(
+            SelectedDataType, SelectedScanType, ValueText,
+            FirstScanIsRange ? ValueToText ?? string.Empty : null, Tolerance, Limit, MaxCandidates, ParallelArg);
+        string encoding = SelectedEncoding, matchMode = SelectedMatchMode;
+
         // If any previous session is alive (single OR per-width aggregate), free
         // it before opening a new one.
         if (HasSession)
@@ -450,39 +474,36 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         {
             ThrowIfReset(cts);
             BeginValueScanResult result;
-            if (IsStringMode)
+            if (string.Equals(input.DataType, "string", StringComparison.Ordinal))
             {
                 result = await _backend.ScanStringAsync(
-                    ValueText, SelectedEncoding, SelectedMatchMode, Limit,
-                    parallel: ParallelArg, ct: ct)
+                    input.Value, encoding, matchMode, input.Limit,
+                    parallel: input.Parallel, ct: ct)
                     .ConfigureAwait(true);
             }
             else
             {
-                double? tol = Tolerance;
-
                 // Aggregate "any numeric width" mode: encode per concrete width
                 // so 64-bit integers stay lossless and fractional inputs skip
                 // integer widths cleanly.
-                if (IsAggregateMode)
+                if (input.Widths is { } widths)
                 {
-                    await RunAggregateFirstScanAsync(
-                        ValueText, NeedsValueTo ? ValueToText : null, tol, sw, cts).ConfigureAwait(true);
+                    await RunAggregateFirstScanAsync(input, widths, sw, cts).ConfigureAwait(true);
                     return;
                 }
 
                 if (!ValueScanWireEncoder.TryEncodeNumericArg(
-                        SelectedDataType, ValueText, out JsonElement valEl, out string valErr))
+                        input.DataType, input.Value, out JsonElement valEl, out string valErr))
                 {
                     ErrorMessage  = valErr;
                     StatusMessage = "First Scan failed.";
                     return;
                 }
                 JsonElement? valToEl = null;
-                if (NeedsValueTo)
+                if (input.ValueTo is not null)
                 {
                     if (!ValueScanWireEncoder.TryEncodeNumericArg(
-                            SelectedDataType, ValueToText, out JsonElement vtEl, out string vtErr))
+                            input.DataType, input.ValueTo, out JsonElement vtEl, out string vtErr))
                     {
                         ErrorMessage  = $"Range upper bound: {vtErr}";
                         StatusMessage = "First Scan failed.";
@@ -492,10 +513,10 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                 }
 
                 result = await _backend.BeginValueScanAsync(
-                    SelectedDataType, SelectedScanType, valEl,
-                    valToEl, Limit, tol, retainCap: MaxCandidates,
-                    parallel: ParallelArg, ct: ct).ConfigureAwait(true);
-                _activeSessionDataType = SelectedDataType;
+                    input.DataType, input.ScanType, valEl,
+                    valToEl, input.Limit, input.Tolerance, retainCap: input.MaxCandidates,
+                    parallel: input.Parallel, ct: ct).ConfigureAwait(true);
+                _activeSessionDataType = input.DataType;
             }
             ThrowIfReset(cts);
 
@@ -555,15 +576,22 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// between the widths), and RETAINS each width's session in
     /// <see cref="_multiSessions"/> so Next Scan can refine every width and
     /// re-merge (the DLL's SessionManager holds them all concurrently). A scan
-    /// that stops early keeps the sessions of the widths it finished. Caller has
-    /// already validated the value/range/tolerance args.
+    /// that stops early keeps the sessions of the widths it finished. Arguments that
+    /// fit no width fail the scan; a width that has no such value is skipped.
     /// </summary>
     private async Task RunAggregateFirstScanAsync(
-        string rawVal, string? rawValTo, double? tol, Stopwatch sw, CancellationTokenSource cts)
+        FirstScanInput input, string[] widths, Stopwatch sw, CancellationTokenSource cts)
     {
+        if (UnusableArgError(widths, input.Value, input.ValueTo) is { } unusable)
+        {
+            ErrorMessage  = unusable;
+            StatusMessage = "First Scan failed.";
+            return;
+        }
+
         CancellationToken ct = cts.Token;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var newSessions = new List<(string id, string type)>();
+        var newSessions = new List<(string id, string type, long count)>();
         long totalScannedBytes = 0;
         long totalDropped = 0;
         int  typesScanned = 0;
@@ -574,7 +602,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         var retainedCut = new List<string>();
         // Every width keeps a set of its own, so the untouched default is left to the
         // DLL, which keeps fewer in a 32-bit game.
-        int? retainCap = MaxCandidates == DefaultMaxCandidates ? null : MaxCandidates;
+        int? retainCap = input.MaxCandidates == DefaultMaxCandidates ? null : input.MaxCandidates;
 
         // Reuse window for the DLL-side reverse-lookup index. Every width in
         // this fan-out scans the same heap, so the instance-base index is
@@ -585,30 +613,23 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         // call still pays the full build (cache empty / stale), the rest copy.
         const int kReuseIndexMs = 5 * 60 * 1000;
 
-        foreach (string type in CurrentAggregateTypes)
+        foreach (string type in widths)
         {
             if (ct.IsCancellationRequested) { cancelled = true; break; }
 
-            // Encode per concrete width — skips widths where the input
-            // doesn't fit (e.g. fractional "3.7" skips integer widths; huge
-            // 64-bit timestamps skip 16/32-bit widths while preserving full
-            // 64-bit precision for int64/uint64).
-            if (!ValueScanWireEncoder.TryEncodeNumericArg(type, rawVal, out JsonElement valEl, out _))
+            // Encode per concrete width — skips widths without such a value
+            // (e.g. fractional "3.7" skips integer widths; huge 64-bit
+            // timestamps skip 16/32-bit widths while preserving full 64-bit
+            // precision for int64/uint64).
+            if (!TryFitWidth(type, input.Value, input.ValueTo, out JsonElement valEl, out JsonElement? valToEl))
                 continue;
-            JsonElement? valToEl = null;
-            if (rawValTo is not null)
-            {
-                if (!ValueScanWireEncoder.TryEncodeNumericArg(type, rawValTo, out JsonElement vtEl, out _))
-                    continue;
-                valToEl = vtEl;
-            }
 
             BeginValueScanResult r;
             try
             {
                 r = await _backend.BeginValueScanAsync(
-                    type, SelectedScanType, valEl, valToEl, Limit, tol, retainCap: retainCap,
-                    reuseIndexMs: kReuseIndexMs, parallel: ParallelArg, ct: ct)
+                    type, input.ScanType, valEl, valToEl, input.Limit, input.Tolerance, retainCap: retainCap,
+                    reuseIndexMs: kReuseIndexMs, parallel: input.Parallel, ct: ct)
                     .ConfigureAwait(true);
             }
             catch (OperationCanceledException) { cancelled = true; break; }
@@ -634,7 +655,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
 
             // Retain this width's session so Next Scan can refine it.
             if (!string.IsNullOrEmpty(r.SessionId))
-                newSessions.Add((r.SessionId!, type));
+                newSessions.Add((r.SessionId!, type, r.TotalCandidates));
 
             typesScanned++;
             totalScannedBytes = Math.Max(totalScannedBytes, r.ScannedBytes);
@@ -647,7 +668,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         }
 
         ThrowIfReset(cts);
-        foreach (ValueScanCandidate c in ShareRows(perWidth, c => c.Address, Limit))
+        foreach (ValueScanCandidate c in ShareRows(perWidth, c => c.Address, input.Limit))
             Results.Add(new ValueSearchRow(c));
         bool truncated = seen.Count > Results.Count;
 
@@ -673,7 +694,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         if (firstError is not null)
             ErrorMessage = $"some widths errored (first: {firstError})";
 
-        string trunc = truncated ? $" (truncated at limit={Limit}, shared between the widths)" : string.Empty;
+        string trunc = truncated ? $" (truncated at limit={input.Limit}, shared between the widths)" : string.Empty;
         string cutNote =
             (rawCut.Count == 0 ? string.Empty
                 : $" ⚠ {string.Join(", ", rawCut)}: more matches exist than were read — search a more specific type or value.")
@@ -689,6 +710,29 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             + $"{Results.Count} unique hit(s){shownNote} across {typesScanned} numeric width(s){trunc}; "
             + $"dropped {totalDropped} non-managed; scanned {totalScannedBytes / (1024 * 1024)} MB "
             + $"in {sw.ElapsedMilliseconds} ms{refineNote}.{cutNote}";
+    }
+
+    /// <summary>Why the value, with the upper bound where there is one, cannot be searched in
+    /// <paramref name="types"/>: it is no number, or none of them has such a value. Null when at
+    /// least one has.</summary>
+    private static string? UnusableArgError(IReadOnlyList<string> types, string rawVal, string? rawValTo)
+    {
+        if (!ValueWidthFit.IsNumber(rawVal, out string error)) return error;
+        if (rawValTo is not null && !ValueWidthFit.IsNumber(rawValTo, out error)) return $"Range upper bound: {error}";
+        if (types.Any(t => TryFitWidth(t, rawVal, rawValTo, out _, out _))) return null;
+        string wanted = rawValTo is null ? $"hold {rawVal.Trim()}" : $"hold a value from {rawVal.Trim()} to {rawValTo.Trim()}";
+        return $"None of the scanned widths ({string.Join(", ", types)}) can {wanted}.";
+    }
+
+    /// <summary>The arguments of a scan for one width. False when no value of it can match.</summary>
+    private static bool TryFitWidth(
+        string type, string rawVal, string? rawValTo, out JsonElement value, out JsonElement? valueTo)
+    {
+        valueTo = null;
+        if (rawValTo is null) return ValueWidthFit.TryExact(type, rawVal, out value);
+        if (!ValueWidthFit.TryRange(type, rawVal, rawValTo, out value, out JsonElement upper)) return false;
+        valueTo = upper;
+        return true;
     }
 
     /// <summary>Up to <paramref name="limit"/> rows of <paramref name="groups"/>, one per
@@ -733,15 +777,18 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         var sw = Stopwatch.StartNew();
         try
         {
-            bool needsArg = SelectedRefineType is "exact" or "range" or "newValue";
+            // Read once: the boxes stay editable while the widths are refined.
+            string refineType = SelectedRefineType;
+            bool   isRange    = NextScanIsRange;
+            bool   needsArg   = refineType is "exact" or "range" or "newValue";
 
             // Aggregate mode: refine every per-width session and re-merge,
             // encoding per width so 64-bit integers stay exact.
             if (_multiSessions.Count > 0)
             {
-                string? rawV  = needsArg ? ValueText : null;
-                string? rawVt = (needsArg && SelectedRefineType == "range") ? ValueToText : null;
-                await NextScanMultiAsync(rawV, rawVt, sw, cts).ConfigureAwait(true);
+                string? rawV  = needsArg ? ValueText ?? string.Empty : null;
+                string? rawVt = isRange ? ValueToText ?? string.Empty : null;
+                await NextScanMultiAsync(refineType, rawV, rawVt, sw, cts).ConfigureAwait(true);
                 return;
             }
 
@@ -751,12 +798,12 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                 if (!ValueScanWireEncoder.TryEncodeNumericArg(
                         _activeSessionDataType, ValueText, out JsonElement ve, out string verr))
                 {
-                    ErrorMessage  = $"Refine mode '{SelectedRefineType}': {verr}";
+                    ErrorMessage  = $"Refine mode '{refineType}': {verr}";
                     StatusMessage = "Next Scan failed.";
                     return;
                 }
                 valEl = ve;
-                if (SelectedRefineType == "range")
+                if (isRange)
                 {
                     if (!ValueScanWireEncoder.TryEncodeNumericArg(
                             _activeSessionDataType, ValueToText, out JsonElement vte, out string vterr))
@@ -770,7 +817,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             }
 
             RefineValueScanResult result = await _backend.RefineValueScanAsync(
-                SessionId!, SelectedRefineType, valEl, valToEl, DisplayLimit, Tolerance, ct).ConfigureAwait(true);
+                SessionId!, refineType, valEl, valToEl, DisplayLimit, Tolerance, ct).ConfigureAwait(true);
             ThrowIfReset(cts);
 
             if (IsSessionGone(result.Error))
@@ -795,7 +842,7 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             sw.Stop();
             string shownNote = RefineShownNote(Results.Count, FilteredResults.Count,
                 result.TotalCandidates, cut: result.TotalCandidates > Results.Count);
-            StatusMessage = $"refined '{SelectedRefineType}' — {result.TotalCandidates} remaining{shownNote}, removed {result.Removed} this round ({sw.ElapsedMilliseconds} ms).";
+            StatusMessage = $"refined '{refineType}' — {result.TotalCandidates} remaining{shownNote}, removed {result.Removed} this round ({sw.ElapsedMilliseconds} ms).";
         }
         catch (Exception) when (WasReset(cts)) { /* the game was left; the tab is not this scan's any more */ }
         catch (OperationCanceledException) { StatusMessage = "Next Scan cancelled."; }
@@ -818,22 +865,35 @@ public sealed partial class ValueSearchViewModel : ObservableObject
     /// (<see cref="Limit"/> rows, shared between the widths), and
     /// report aggregate remaining/removed counts. A width whose session no longer
     /// exists is dropped from the set (the shown rows stay when none is left);
-    /// other errors keep the session and are surfaced. A cancel counts until the
+    /// other errors keep the session and are surfaced. A width that cannot hold the value has
+    /// no candidate left: its session ends and its candidates count as removed. Arguments that
+    /// fit no width leave the rows and the sessions as they are. A cancel counts until the
     /// first width is refined; after that the rest follow, so every width and the
     /// rows stand at the same step. Caller owns the elapsed timer + IsBusy.
     /// </summary>
-    private async Task NextScanMultiAsync(string? rawVal, string? rawValTo, Stopwatch sw, CancellationTokenSource cts)
+    private async Task NextScanMultiAsync(
+        string refineType, string? rawVal, string? rawValTo, Stopwatch sw, CancellationTokenSource cts)
     {
+        if (rawVal is not null
+            && UnusableArgError(_multiSessions.Select(s => s.type).ToList(), rawVal, rawValTo) is { } unusable)
+        {
+            ErrorMessage  = $"Refine mode '{refineType}': {unusable}";
+            StatusMessage = "Next Scan failed.";
+            return;
+        }
+
         var seen      = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var survivors = new List<(string id, string type)>();
+        var survivors = new List<(string id, string type, long count)>();
+        var unfit     = new List<(string id, string type, long count)>();
         long totalRemaining = 0, totalRemoved = 0;
         int  widthsRefined  = 0;
         string? firstError  = null;
         var  perWidth = new List<List<ValueScanCandidate>>();
         int  limit    = DisplayLimit;
+        double? tol   = Tolerance;
         bool cut      = false;
 
-        foreach ((string id, string type) in _multiSessions.ToArray())
+        foreach ((string id, string type, long count) in _multiSessions.ToArray())
         {
             ThrowIfReset(cts);   // the next game may use the same session ids
             CancellationToken stepCt = widthsRefined == 0 ? cts.Token : CancellationToken.None;
@@ -842,35 +902,27 @@ public sealed partial class ValueSearchViewModel : ObservableObject
             JsonElement? valEl = null, valToEl = null;
             if (rawVal is not null)
             {
-                if (!ValueScanWireEncoder.TryEncodeNumericArg(type, rawVal, out JsonElement ve, out _))
+                if (!TryFitWidth(type, rawVal, rawValTo, out JsonElement ve, out valToEl))
                 {
-                    // Value incompatible with this width (e.g. decimal on int32); keep session untouched.
-                    survivors.Add((id, type));
+                    // Ended below: until a width is refined the step can still be cancelled.
+                    unfit.Add((id, type, count));
+                    survivors.Add((id, type, count));
                     continue;
                 }
                 valEl = ve;
-            }
-            if (rawValTo is not null)
-            {
-                if (!ValueScanWireEncoder.TryEncodeNumericArg(type, rawValTo, out JsonElement vte, out _))
-                {
-                    survivors.Add((id, type));
-                    continue;
-                }
-                valToEl = vte;
             }
 
             RefineValueScanResult r;
             try
             {
-                r = await _backend.RefineValueScanAsync(id, SelectedRefineType, valEl, valToEl, limit, Tolerance, stepCt)
+                r = await _backend.RefineValueScanAsync(id, refineType, valEl, valToEl, limit, tol, stepCt)
                     .ConfigureAwait(true);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 firstError ??= $"{type}: {ex.Message}";
-                survivors.Add((id, type));   // keep — transient failure
+                survivors.Add((id, type, count));   // keep — transient failure
                 continue;
             }
 
@@ -880,23 +932,33 @@ public sealed partial class ValueSearchViewModel : ObservableObject
                 // (probably) recoverable, so keep it and note the first error.
                 if (IsSessionGone(r.Error))
                     firstError ??= $"{type}: session expired";
-                else { firstError ??= $"{type}: {r.Error}"; survivors.Add((id, type)); }
+                else { firstError ??= $"{type}: {r.Error}"; survivors.Add((id, type, count)); }
                 continue;
             }
 
             widthsRefined++;
             totalRemaining += r.TotalCandidates;
             totalRemoved   += r.Removed;
-            survivors.Add((id, type));
+            survivors.Add((id, type, r.TotalCandidates));
             cut |= r.TotalCandidates > r.Candidates.Count;
             foreach (ValueScanCandidate c in r.Candidates) seen.Add(c.Address);
             perWidth.Add(r.Candidates);
         }
 
         ThrowIfReset(cts);
+        // A step that failed for every other width was not taken here either.
+        if (widthsRefined == 0 && survivors.Count > unfit.Count) unfit.Clear();
+        survivors.RemoveAll(unfit.Contains);
+        totalRemoved += unfit.Sum(s => s.count);
         _multiSessions.Clear();
         _multiSessions.AddRange(survivors);
         NotifyMultiSessionChanged();
+        foreach ((string id, _, _) in unfit)
+        {
+            try { await _backend.EndValueScanAsync(id, CancellationToken.None).ConfigureAwait(true); }
+            catch { /* best-effort */ }
+            ThrowIfReset(cts);
+        }
         if (survivors.Count == 0)
         {
             ErrorMessage  = SessionExpiredMessage;
@@ -913,10 +975,12 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         if (firstError is not null)
             ErrorMessage = $"some widths errored (first: {firstError})";
         string shownNote = RefineShownNote(Results.Count, FilteredResults.Count, totalRemaining, cut);
+        string unfitNote = unfit.Count == 0 ? string.Empty
+            : $" {string.Join(", ", unfit.Select(s => s.type))}: dropped, no such value in this width.";
         StatusMessage =
-            $"refined '{SelectedRefineType}' across {widthsRefined} width(s) — "
+            $"refined '{refineType}' across {widthsRefined} width(s) — "
             + $"{totalRemaining} remaining{shownNote}, removed {totalRemoved} this round "
-            + $"({sw.ElapsedMilliseconds} ms).";
+            + $"({sw.ElapsedMilliseconds} ms).{unfitNote}";
     }
 
     // Live elapsed-time display while a scan is in flight. Real per-step

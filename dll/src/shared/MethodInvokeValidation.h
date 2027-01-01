@@ -368,6 +368,7 @@ private:
 // Address), and genuine ReferenceType identically.
 enum class ReturnDecodeAction {
     Void,
+    NullString,     // a null System.String: no text, and no object to look at either
     NullReference,
     Primitive,      // unbox `primitiveType` (formal primitive or enum base type)
     String,         // decode managed string at boxed ptr
@@ -395,7 +396,8 @@ inline ReturnDecodePlan ClassifyReturnObject(const std::string& returnType,
         return {ReturnDecodeAction::Void, {}};
     }
     if (boxedIsNull) {
-        return {ReturnDecodeAction::NullReference, {}};
+        return {returnType == "System.String" ? ReturnDecodeAction::NullString
+                                              : ReturnDecodeAction::NullReference, {}};
     }
     if (IsKnownPrimitiveReturnType(returnType)) {
         return {ReturnDecodeAction::Primitive, returnType};

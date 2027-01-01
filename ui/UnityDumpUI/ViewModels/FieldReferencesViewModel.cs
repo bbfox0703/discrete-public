@@ -41,6 +41,7 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
     // would stay rooted for the process lifetime.
     private readonly System.ComponentModel.PropertyChangedEventHandler? _onBulkGateChanged;
     private IDisposable? _bulkLease;
+    private Task? _scan;   // the request in flight
     private bool BulkBusyElsewhere => _bulkGate is not null && _bulkGate.IsBusy && _bulkLease is null;
 
     // AOBMaker CE bridge (optional). Lets the user jump from a hit row straight
@@ -79,7 +80,18 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
         if (_bulkGate is not null && _onBulkGateChanged is not null)
             _bulkGate.PropertyChanged -= _onBulkGateChanged;
         _cts?.Cancel();
-        _bulkLease?.Dispose();
+        EndScan();
+    }
+
+    // A scan started while another operation had the lane takes it now if it is free. Otherwise
+    // that operation can start a scan of its own before a cancel arrives, so this one ends by itself.
+    private void EndScan()
+    {
+        if (_scan is not { } scan) return;
+        IDisposable? lease = _bulkLease ?? _bulkGate?.TryEnter("Field references");
+        if (_bulkGate is not null && lease is null) return;
+        _ = ClosedWindowScan.EndAsync(_backend, scan, lease);
+        _scan      = null;
         _bulkLease = null;
     }
 
@@ -145,7 +157,7 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
         AdvisoryMessage = null;
         try
         {
-            FindFieldReferencesResult result = await _backend
+            Task<FindFieldReferencesResult> scan = _backend
                 .FindFieldReferencesAsync(
                     TargetAssembly,
                     TargetNamespace,
@@ -153,8 +165,9 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
                     FieldName,
                     kind: KindFilter,
                     limit: MatchLimit,
-                    ct: ct)
-                .ConfigureAwait(true);
+                    ct: ct);
+            _scan = scan;
+            FindFieldReferencesResult result = await scan.ConfigureAwait(true);
             if (ct.IsCancellationRequested) return;
             if (result.Cancelled || string.Equals(result.Error, "cancelled", StringComparison.Ordinal))
             {
@@ -195,7 +208,7 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
             Truncated       = result.Truncated;
             ScannedMethods  = result.ScannedMethods;
             ResolvedFieldOffsetLabel    = result.Field?.Offset is long off
-                ? $"+0x{off:X} ({off} bytes)"
+                ? off >= 0 ? $"+0x{off:X} ({off} bytes)" : "none (thread-static)"
                 : null;
             ResolvedStaticAddressLabel  = !string.IsNullOrEmpty(result.Field?.StaticAddress)
                 ? result.Field!.StaticAddress
@@ -217,6 +230,7 @@ public sealed partial class FieldReferencesViewModel : ObservableObject
         finally
         {
             IsBusy = false;
+            _scan = null;
             _bulkLease?.Dispose(); _bulkLease = null;
         }
     }

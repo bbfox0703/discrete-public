@@ -29,7 +29,8 @@
 //   * Token-based overload disambiguation in labels (the C# live-path
 //     uses a parameter-type-derived humanSuffix; that would need
 //     Il2CppType tag resolution offline, deferred). The token suffix
-//     guarantees uniqueness across overloads; just less human-readable.
+//     guarantees uniqueness across the overloads of one assembly; just less
+//     human-readable.
 
 #pragma once
 
@@ -63,6 +64,7 @@ struct ResolvedMethod {
     std::uint32_t token   = 0;
     bool          isStatic = false;
     std::uint64_t addressRva = 0;  // RVA of the AOT entry in GameAssembly.dll
+    std::string   label;           // its name in every output format
 };
 
 struct PipelineResult {
@@ -95,7 +97,8 @@ std::optional<PipelineResult> ResolveSymbols(const std::wstring& metadataPath,
 // Renderers — pure functions over a PipelineResult. Same label naming
 // convention as ui/UnityDumpUI.Core/Services/Export/SymbolExporter.cs:
 //   "<NS>_<Class>__<Method>_t<token>"
-// All non-alnum/underscore chars collapse to '_'. moduleName for .dd64
+// and "_<Assembly>" behind it when methods at different addresses would share
+// the label. All non-alnum/underscore chars collapse to '_'. moduleName for .dd64
 // is "GameAssembly.dll".
 std::string RenderDd64    (const PipelineResult& r, const std::string& moduleName,
                             std::uint64_t moduleBase);

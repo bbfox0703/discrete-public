@@ -672,6 +672,22 @@ void NameStructComponent(const ResolvedField& parent, std::ptrdiff_t fieldOffset
     }
 }
 
+// Names the member a hit inside an array element lands in: "[3]" becomes "[3].count_". `fh`
+// holds the element. A primitive or an enum has one field, which is the whole element and
+// names nothing. Caller holds a ThreadAttachGuard.
+void NameArrayElementMember(MonoClass* elemClass, std::ptrdiff_t fieldOffset, FieldHit& fh) {
+    if (fh.interiorOffset == 0) return;
+    const auto& r = GetResolver();
+    if (r.class_is_enum != nullptr && SehIsEnumProbe(r.class_is_enum, elemClass) != 0) return;
+    if (TypeNameIsPrimitive(ClassNamespace(elemClass) + "." + ClassLeafName(elemClass))) return;
+    ResolvedField element;
+    element.name           = fh.name;
+    element.offset         = fh.offset;
+    element.isValueType    = true;
+    element.valueTypeClass = elemClass;
+    NameStructComponent(element, fieldOffset, fh);
+}
+
 FieldHit MakeFieldHit(const ResolvedField& rf, std::ptrdiff_t fieldOffset, bool exact) {
     FieldHit fh;
     fh.present     = true;
@@ -831,6 +847,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
                 }
                 if (elemIsValueType) {
                     AddScalarsIn(elemClass, out.field.interiorOffset, 4, out.field.scalarTypes);
+                    NameArrayElementMember(elemClass, out.fieldOffset, out.field);
                 }
                 char meta[64];
                 std::snprintf(meta, sizeof(meta), "len=%zu idx=%zu",
@@ -1273,8 +1290,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
     const Memory::RegionListScope regionList;
-    auto regions = Memory::EnumerateCommittedRegions();
-    auto stacks  = Memory::CollectThreadStackRanges();
+    const auto [regions, stacks] = Memory::ListScanMemory();
 
     std::pmr::vector<std::uintptr_t> qwords(&walkMemory);
     std::vector<const std::uint8_t*> slots;
@@ -1473,8 +1489,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
     const Memory::RegionListScope regionList;
-    auto regions = Memory::EnumerateCommittedRegions();
-    auto stacks  = Memory::CollectThreadStackRanges();
+    const auto [regions, stacks] = Memory::ListScanMemory();
 
     // Per-scan vtable→klass memo (a class with N instances pays ONE deref +
     // domain check, then N-1 cache hits). Not merged into the global cache —

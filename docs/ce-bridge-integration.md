@@ -495,7 +495,7 @@ local args = {
 local r = callUnityMethod(
   'Assembly-CSharp', 'MainGame', 'PLY_WORK', 'AddGrowHpMax',
   args,
-  { signatureMatch = '(System.Int32)', instance = '0x000002201761E3D0' })
+  { signatureMatch = '(System.Int32)', instance = '0x000002201761E3D0', mainThread = true })
 prettyPrint(r)
 …schedule the untick…
 
@@ -503,6 +503,9 @@ prettyPrint(r)
 {$lua}
 -- callMethod has no teardown — tick the entry again to repeat the call
 ```
+
+Each option is there only when it is set; `mainThread = true` is the dialog's
+"Run on Unity main thread" box, and without it the call runs on the DLL's pipe thread.
 
 The entry is **momentary**: about 50 ms after the call it unticks itself, so every
 tick (or hotkey press) is a call. It has to wait, because CE sets `Active` only after
@@ -519,16 +522,19 @@ Parent AA script (no bridge needed):
 ```
 [ENABLE]
 {$asm}
-alloc(DiscreteAt_PLY_WORK_000002201761E3D0, 8)
-registersymbol(DiscreteAt_PLY_WORK_000002201761E3D0)
-DiscreteAt_PLY_WORK_000002201761E3D0:
+alloc(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3, 8)
+registersymbol(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3)
+DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3:
 dq 0x000002201761E3D0
 
 [DISABLE]
 {$asm}
-unregistersymbol(DiscreteAt_PLY_WORK_000002201761E3D0)
-dealloc(DiscreteAt_PLY_WORK_000002201761E3D0)
+unregistersymbol(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3)
+dealloc(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3)
 ```
+
+The last eight digits are random: each entry has a symbol of its own, so unticking one
+leaves the other entries on the same object working.
 
 …with one child memory record per resolved field, e.g.:
 - `HP @+0x10  (System.Int32, 4B)` — Address `DiscreteAt_PLY_WORK_…`,

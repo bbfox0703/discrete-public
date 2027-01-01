@@ -465,6 +465,13 @@ std::vector<ExecutableSection> EnumerateExecutableSections(void* moduleBase) {
     return out;
 }
 
+// The image whose methods are looked through: a class found through a type forwarder
+// has its methods, and its neighbours, in the image that declares it.
+const Il2CppImage* DeclaringImage(const ResolvedStaticField& target, const Il2CppImage* asked) {
+    const Il2CppImage* own = ClassImage(target.klass);
+    return own != nullptr ? own : asked;
+}
+
 }  // namespace
 
 FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
@@ -515,8 +522,8 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
 
     // Method-pointer index drives the IP → method attribution. Built once,
     // reused for every hit.
-    OwnMemory::Vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
-                                                                 &result.scannedMethods);
+    OwnMemory::Vector<MethodIndexEntry> methodIndex =
+        BuildMethodIndex(DeclaringImage(target, image), &result.scannedMethods);
     if (ScanCancel::IsCancelRequested()) {
         result.cancelled = true;
         result.ok = false;
@@ -843,8 +850,8 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
 
     // Full sorted method index (drives method-end via next-greater address
     // and the scanned-method count).
-    OwnMemory::Vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
-                                                                 &result.scannedMethods);
+    OwnMemory::Vector<MethodIndexEntry> methodIndex =
+        BuildMethodIndex(DeclaringImage(target, image), &result.scannedMethods);
     if (ScanCancel::IsCancelRequested()) {
         result.cancelled = true;
         result.ok = false;
@@ -877,8 +884,7 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
     std::vector<XrefScan::MethodRange> ranges;
     std::vector<const MethodIndexEntry*> rangeMethod;
     std::vector<std::size_t> rangeOrdinal;
-    for (std::size_t mi = 0; mi < methodIndex.size(); ++mi) {
-        const MethodIndexEntry& m = methodIndex[mi];
+    for (const MethodIndexEntry& m : methodIndex) {
         // Compare by Il2CppClass* identity rather than (ns, name) strings so
         // nested classes resolved via dot-fallback (`Ns.Outer` + `Inner` vs `Ns`
         // + `Outer/Inner`) never silently produce 0 methods.
@@ -892,10 +898,8 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
         const std::uintptr_t unwindEnd = FieldXref::ContiguousFunctionEnd(
             methodStart, methodEnd, LookupFunctionFragment);
         if (unwindEnd != 0u && unwindEnd < methodEnd) methodEnd = unwindEnd;
-        if (mi + 1 < methodIndex.size()) {
-            const std::uintptr_t next = methodIndex[mi + 1].address;
-            if (next > methodStart && next < methodEnd) methodEnd = next;
-        }
+        const std::uintptr_t next = FieldXref::NextMethodAddress(methodIndex, methodStart);
+        if (next != 0u && next < methodEnd) methodEnd = next;
         const std::uintptr_t secEnd = sectionEndFor(methodStart);
         if (secEnd == 0) continue;  // method entry not in an exec section
         if (methodEnd > secEnd) methodEnd = secEnd;

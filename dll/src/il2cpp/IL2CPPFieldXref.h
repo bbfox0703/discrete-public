@@ -66,7 +66,7 @@ struct FindFieldRefsResult {
 // Resolves `(image, ns, className, fieldName)`, walks the .text section of
 // GameAssembly.dll for RIP-relative references to the field's static
 // storage, and attributes each hit to the enclosing method via the
-// method-pointer index built from the image's classes.
+// method-pointer index built from the image that declares the class.
 //
 // Returns ok=false + an `error` message when:
 //   - field not found / not static (FindInstanceFieldReferences takes those)

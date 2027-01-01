@@ -43,7 +43,8 @@ public sealed class InterestingField
     public int Score { get; set; }
 
     public string ClassDisplay => string.IsNullOrEmpty(Namespace) ? Class : $"{Namespace}.{Class}";
-    public string OffsetLabel  => $"0x{Offset:X}";
+    /// <summary>Empty for a field without an offset (thread-static).</summary>
+    public string OffsetLabel  => Offset >= 0 ? $"0x{Offset:X}" : string.Empty;
     public string KeywordsDisplay => string.Join(", ", MatchedKeywords);
 }
 
@@ -260,10 +261,10 @@ public static class InterestingFieldScorer
     // Unity class-location bias table.
     internal static int ClassBonus(string className)
     {
-        HashSet<string> classTokens = KeywordTokenizer.TokenizeAsSet(className);
+        string[] classTokens = KeywordTokenizer.TokenizeClass(className);
         int bonus = 0;
         foreach (ClassRule r in ClassRules)
-            if (classTokens.Contains(r.Token)) bonus += r.Bonus;
+            if (Array.IndexOf(classTokens, r.Token) >= 0) bonus += r.Bonus;
         return bonus;
     }
 

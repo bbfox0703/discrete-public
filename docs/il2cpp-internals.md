@@ -89,6 +89,13 @@ il2cpp_image_get_class_count(image) → count
        • il2cpp_class_get_declaring(class) → outer class for nested types
        • il2cpp_class_get_nested_types(class, &iter) → enumerate inner
 
+Unity 2018.1 exports no il2cpp_image_get_class_count / _get_class:
+   for each type definition of global-metadata.dat:
+       il2cpp_class_from_name(image, namespace, name) → Il2CppClass*
+       keep it when il2cpp_class_get_image(class) == image   (the lookup follows
+                     type forwarders, so UnityEngine.dll answers for its modules)
+       add the classes nested in it
+
 For getClassInfo (one specific class):
    • il2cpp_class_get_fields(class, &iter) → FieldInfo*
    • il2cpp_class_get_methods(class, &iter) → const MethodInfo*
@@ -174,7 +181,7 @@ Identical shape to `MonoMethodInvoker` (and meant to stay that way):
 5. Decode return value:
      - void → no returnValue
      - bool / int* / uint* / float / double → il2cpp_object_unbox + read
-     - System.String → DecodeManagedString (UTF-16 → UTF-8)
+     - System.String → ReadStringText (UTF-16 → UTF-8)
      - reference types → returnValue: "0x..." (hex address)
 6. Decode managed exception (when *exc != null):
      - il2cpp_object_get_class(exc) → Il2CppClass* → namespace + name

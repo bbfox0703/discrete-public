@@ -14,6 +14,8 @@
 //   * captured < Length (cap hit) → only captured indices expand
 //   * static array fields fan out identically with instance="static"
 //   * element-level error renders as "(err: ...)"
+//   * the array's own ptr, which the wire sends beside the elements, is not in
+//     the text, and the diff does not file the row as a pointer change
 
 using System.Collections.Generic;
 using System.Linq;
@@ -71,7 +73,7 @@ public class SnapshotFieldIndexArrayExpansionTests
     {
         var fe = new SnapshotFieldEntry
         {
-            Name = name, Type = "System.Int32[]", Offset = offset,
+            Name = name, Type = "System.Int32[]", Offset = offset, Ptr = "0xA0",
             ArrayElements = new SnapshotArrayElements
             {
                 Length      = (ulong)length,
@@ -124,7 +126,7 @@ public class SnapshotFieldIndexArrayExpansionTests
     {
         var fe = new SnapshotFieldEntry
         {
-            Name = "_names", Type = "System.String[]", Offset = 0x20,
+            Name = "_names", Type = "System.String[]", Offset = 0x20, Ptr = "0xA1",
             ArrayElements = new SnapshotArrayElements
             {
                 Length      = 2, Count = 2,
@@ -150,7 +152,7 @@ public class SnapshotFieldIndexArrayExpansionTests
     {
         var fe = new SnapshotFieldEntry
         {
-            Name = "_flags", Type = "System.Boolean[]", Offset = 0x30,
+            Name = "_flags", Type = "System.Boolean[]", Offset = 0x30, Ptr = "0xA2",
             ArrayElements = new SnapshotArrayElements
             {
                 Length = 2, Count = 2, ElementType = "System.Boolean",
@@ -179,7 +181,7 @@ public class SnapshotFieldIndexArrayExpansionTests
         // — Layer B will key by inner field instead.
         var fe = new SnapshotFieldEntry
         {
-            Name = "_items", Type = "Game.Item[]", Offset = 0x40,
+            Name = "_items", Type = "Game.Item[]", Offset = 0x40, Ptr = "0xA3",
             ArrayElements = new SnapshotArrayElements
             {
                 Length = 2, Count = 2, ElementType = "Game.Item",
@@ -208,7 +210,7 @@ public class SnapshotFieldIndexArrayExpansionTests
         // but no element rows for empty arrays.
         var fe = new SnapshotFieldEntry
         {
-            Name = "_empty", Type = "System.Int32[]", Offset = 0x50,
+            Name = "_empty", Type = "System.Int32[]", Offset = 0x50, Ptr = "0xA4",
             ArrayElements = new SnapshotArrayElements
             {
                 Length = 0, Count = 0, ElementType = "System.Int32",
@@ -232,7 +234,7 @@ public class SnapshotFieldIndexArrayExpansionTests
         // no Elements list to expand.
         var fe = new SnapshotFieldEntry
         {
-            Name = "_broken", Type = "System.Int32[]", Offset = 0x60,
+            Name = "_broken", Type = "System.Int32[]", Offset = 0x60, Ptr = "0xA5",
             ArrayError = "implausible_length",
             ArrayErrorLength = 4_000_000_000,
             // ArrayElements left null
@@ -286,7 +288,7 @@ public class SnapshotFieldIndexArrayExpansionTests
         // Pseudo-row keeps the slot but marks the value as (err: ...).
         var fe = new SnapshotFieldEntry
         {
-            Name = "_mixed", Type = "System.Int32[]", Offset = 0x90,
+            Name = "_mixed", Type = "System.Int32[]", Offset = 0x90, Ptr = "0xA6",
             ArrayElements = new SnapshotArrayElements
             {
                 Length = 2, Count = 2, ElementType = "System.Int32",
@@ -320,5 +322,33 @@ public class SnapshotFieldIndexArrayExpansionTests
 
         Assert.Single(env.FieldIndex);
         Assert.Equal("101", env.FieldIndex["asm|Game.Foo|0xa|0|_id"].ValueDisplay);
+    }
+
+    private static SnapshotFieldValue ArrayRow(SnapshotFieldEntry array)
+        => BuildEnv(MakeClass("asm", "Game", "Bag", instances: new[] { MakeInstance("0x1", array) }))
+            .FieldIndex[$"asm|Game.Bag|0x1|{array.Offset}|{array.Name}"];
+
+    [Fact]
+    public void MovedArray_OfTheSameLength_ReadsTheSame()
+    {
+        var before = IntArrayField("_a", offset: 0x10, length: 2, captured: 2, 7, 8);
+        var after  = IntArrayField("_a", offset: 0x10, length: 2, captured: 2, 7, 8);
+        after.Ptr = "0xB0";
+        Assert.Equal(ArrayRow(before).ValueDisplay, ArrayRow(after).ValueDisplay);
+    }
+
+    [Fact]
+    public void Diff_ArrayRow_IsNoPointerChange_UnlessNothingButPointersIsKnown()
+    {
+        var two   = ArrayRow(IntArrayField("_a", offset: 0x10, length: 2, captured: 2, 7, 8));
+        var three = ArrayRow(IntArrayField("_a", offset: 0x10, length: 3, captured: 3, 7, 8, 9));
+        SnapshotFieldEntry Bare(string ptr) => new() { Name = "_a", Type = "System.Int32[]", Offset = 0x10, Ptr = ptr };
+        var failed = Bare("0xA5");
+        failed.ArrayError = "implausible_length";
+
+        Assert.Equal(DiffRowKind.Other,   SnapshotDiffRow.Changed(two, three).Kind);
+        Assert.Equal(DiffRowKind.Other,   SnapshotDiffRow.Changed(ArrayRow(Bare("0x0")), two).Kind);
+        Assert.Equal(DiffRowKind.Error,   SnapshotDiffRow.Changed(two, ArrayRow(failed)).Kind);
+        Assert.Equal(DiffRowKind.Pointer, SnapshotDiffRow.Changed(ArrayRow(Bare("0xA0")), ArrayRow(Bare("0xB0"))).Kind);
     }
 }

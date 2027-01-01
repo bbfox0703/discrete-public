@@ -13,7 +13,10 @@
 // Two-pass funnel, cost-gated (never runs the expensive pass on every class):
 //   Pass A — Stage 0 (ClassShortlistEngine) picks the top-N candidates.
 //   Pass B — per candidate (this engine):
-//       * run KeyDiscoveryEngine → best key + best-key score
+//       * run KeyDiscoveryEngine → best key + best-key score; a field that
+//         changes in place is kept out of the key, where it would hide the change.
+//         Without a key an instance is still followed when it is the only one,
+//         or by its address while all snapshots are of one game session.
 //       * for each numeric non-key field F, volatility(F) = fraction of
 //         multi-snap keys whose F value changed, gated so constants (no
 //         change) and fully-unique noise (every observation distinct) don't
@@ -76,6 +79,10 @@ public sealed class ClassInterestRow
 
 public static class ClassInterestEngine
 {
+    /// <summary>Key score of an instance followed without a key field: what KeyDiscoveryEngine
+    /// gives a stable and unique field before its type and name count.</summary>
+    private const double NoKeyScore = 0.70;
+
     private static readonly HashSet<string> NumericTypes = new(StringComparer.Ordinal)
     {
         "System.Byte", "System.SByte",
@@ -94,17 +101,25 @@ public static class ClassInterestEngine
         var rows = new List<ClassInterestRow>(query.Candidates.Count);
         foreach (var cand in query.Candidates)
         {
+            bool single = query.Snapshots.All(s => InstancesOf(s, cand.Assembly, cand.ClassFqn).Take(2).Count() <= 1);
+            Func<SnapshotInstanceEntry, string>? identity =
+                single ? static _ => string.Empty
+                : IsOneSession(query.Snapshots) ? static inst => inst.Address : null;
             var kd = KeyDiscoveryEngine.Run(new KeyDiscoveryQuery
             {
                 Snapshots = query.Snapshots, Assembly = cand.Assembly, ClassFqn = cand.ClassFqn,
+                ExcludedKeyFields = identity is null
+                    ? Array.Empty<string>()
+                    : FieldsChangingInPlace(query.Snapshots, cand.Assembly, cand.ClassFqn, identity, single),
             });
 
-            var keyFields = kd.SuggestedKey.Count > 0
-                ? kd.SuggestedKey.ToList()
-                : (kd.Fields.Count > 0 ? new List<string> { kd.Fields[0].FieldName } : new List<string>());
-            double bestKeyScore = kd.Fields.Count > 0 ? kd.Fields[0].Score : 0.0;
+            // Nothing to follow a value under: such a class scores 0.
+            var keyFields = kd.SuggestedKey.ToList();
+            double bestKeyScore =
+                keyFields.Count > 0 ? kd.Fields.First(f => f.FieldName == keyFields[0]).Score
+                : identity is not null ? NoKeyScore : 0.0;
 
-            var vol = ComputeVolatility(query.Snapshots, cand.Assembly, cand.ClassFqn, keyFields, kd.Fields);
+            var vol = ComputeVolatility(query.Snapshots, cand.Assembly, cand.ClassFqn, keyFields, identity, kd.Fields);
             double maxVol = vol.Count > 0 ? vol.Values.Max() : 0.0;
             var topValues = vol.OrderByDescending(kv => kv.Value)
                                .ThenBy(kv => kv.Key, StringComparer.Ordinal)
@@ -131,29 +146,73 @@ public static class ClassInterestEngine
         return rows;
     }
 
+    /// <summary>An address names the same object within one game session.</summary>
+    private static bool IsOneSession(IReadOnlyList<SnapshotEnvelope> snaps)
+        => !string.IsNullOrEmpty(snaps[0].GameSessionId)
+           && snaps.All(s => string.Equals(s.GameSessionId, snaps[0].GameSessionId, StringComparison.Ordinal));
+
+    private static bool IsQuantity(string type, bool isEnum) => !isEnum && NumericTypes.Contains(type);
+
+    /// <summary>The fields that differ between two snapshots of the same instance. Where
+    /// <paramref name="identity"/> is the address, another object may have taken it over. So a
+    /// field is no such field when every snapshot holds the same values, which is a table that
+    /// was loaded again, or when it is named as an identifier is.</summary>
+    private static List<string> FieldsChangingInPlace(
+        IReadOnlyList<SnapshotEnvelope> snaps, string asm, string fqn,
+        Func<SnapshotInstanceEntry, string> identity, bool single)
+    {
+        var first   = new Dictionary<(string Id, string Field), string>();
+        var changed = new HashSet<string>(StringComparer.Ordinal);
+        var values  = new Dictionary<string, HashSet<string>[]>(StringComparer.Ordinal);
+        for (int s = 0; s < snaps.Count; s++)
+            foreach (SnapshotInstanceEntry inst in InstancesOf(snaps[s], asm, fqn))
+            {
+                string id = identity(inst);
+                foreach ((string name, SnapshotFieldEntry leaf) in SnapshotEnvelope.EnumerateFlatFields(inst.Fields))
+                {
+                    if (!single && IsNamedAsIdentifier(name, IsQuantity(leaf.Type, leaf.IsEnum == true))) continue;
+                    string value = SnapshotEnvelope.FormatFieldValue(leaf);
+                    if (!values.TryGetValue(name, out HashSet<string>[]? sets))
+                        values[name] = sets = snaps.Select(_ => new HashSet<string>(StringComparer.Ordinal)).ToArray();
+                    sets[s].Add(value);
+                    if (!first.TryAdd((id, name), value) && first[(id, name)] != value) changed.Add(name);
+                }
+            }
+        return changed.Where(name => !values[name].All(values[name][0].SetEquals)).ToList();
+    }
+
+    /// <summary>A number needs the plainest name for an identifier: <c>_keyCount</c> is a count.</summary>
+    private static bool IsNamedAsIdentifier(string name, bool isQuantity)
+        => KeyDiscoveryEngine.NamePrior(name) is var prior && (isQuantity ? prior >= 0.30 : prior > 0);
+
     /// <summary>Per numeric non-key field F: fraction of keys present in >=2
-    /// snapshots whose F value changed across those snaps. Gated so a field
+    /// snapshots whose F value changed across those snaps. Instances that share
+    /// a key within one snapshot count as one set of values, and only a
+    /// difference between two snapshots' sets is a change. Gated so a field
     /// only counts if its global distinct-value count is in [2, totalObs) —
     /// excludes constants (no signal) and fully-unique noise / ids (every
     /// observation distinct).</summary>
     private static Dictionary<string, double> ComputeVolatility(
         IReadOnlyList<SnapshotEnvelope> snaps, string asm, string fqn,
-        IReadOnlyList<string> keyFields, IReadOnlyList<FieldScore> fields)
+        IReadOnlyList<string> keyFields, Func<SnapshotInstanceEntry, string>? identity,
+        IReadOnlyList<FieldScore> fields)
     {
         var keySet = new HashSet<string>(keyFields, StringComparer.Ordinal);
         // Numeric primitives only — enums are categories (not trending
         // values) and bools/strings/pointers aren't game-state quantities.
         var numericFields = fields
-            .Where(f => !keySet.Contains(f.FieldName) && !f.IsEnum && NumericTypes.Contains(f.FieldType))
+            .Where(f => !keySet.Contains(f.FieldName) && IsQuantity(f.FieldType, f.IsEnum))
             .Select(f => f.FieldName)
             .ToList();
-        if (numericFields.Count == 0 || keyFields.Count == 0)
+        if (numericFields.Count == 0 || (keyFields.Count == 0 && identity is null))
             return new Dictionary<string, double>();
 
         // keyTuple -> snaps it appears in
         var keyPresence = new Dictionary<string, HashSet<int>>(StringComparer.Ordinal);
-        // (field, keyTuple) -> distinct values across snaps
-        var fieldVals = new Dictionary<(string F, string K), HashSet<string>>();
+        // (field, keyTuple) -> value set of the first snap that has it. The sets of all
+        // snaps are equal exactly when each one equals the first.
+        var firstVals = new Dictionary<(string F, string K), HashSet<string>>();
+        var changedVals = new HashSet<(string F, string K)>();
         // field -> global distinct values + total observations (noise gate)
         var globalDistinct = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var totalObs = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -165,12 +224,13 @@ public static class ClassInterestEngine
 
         for (int s = 0; s < snaps.Count; s++)
         {
+            var snapVals = new Dictionary<(string F, string K), HashSet<string>>();
             foreach (var inst in InstancesOf(snaps[s], asm, fqn))
             {
                 var map = new Dictionary<string, SnapshotFieldEntry>(inst.Fields.Count, StringComparer.Ordinal);
                 foreach (var f in inst.Fields) map.TryAdd(f.Name, f);
 
-                string kt = BuildKeyTuple(map, inst.Fields, keyFields);
+                string kt = keyFields.Count > 0 ? BuildKeyTuple(map, inst.Fields, keyFields) : identity!(inst);
                 if (!keyPresence.TryGetValue(kt, out var pres)) { pres = new HashSet<int>(); keyPresence[kt] = pres; }
                 pres.Add(s);
 
@@ -178,12 +238,15 @@ public static class ClassInterestEngine
                 {
                     if (SnapshotEnvelope.RenderFlatField(nf, map, inst.Fields) is not { } v) continue;
                     var fk = (nf, kt);
-                    if (!fieldVals.TryGetValue(fk, out var set)) { set = new HashSet<string>(StringComparer.Ordinal); fieldVals[fk] = set; }
+                    if (!snapVals.TryGetValue(fk, out var set)) { set = new HashSet<string>(StringComparer.Ordinal); snapVals[fk] = set; }
                     set.Add(v);
                     globalDistinct[nf].Add(v);
                     totalObs[nf]++;
                 }
             }
+            foreach (var (fk, set) in snapVals)
+                if (!firstVals.TryAdd(fk, set) && !firstVals[fk].SetEquals(set))
+                    changedVals.Add(fk);
         }
 
         var multiSnapKeys = keyPresence.Where(kv => kv.Value.Count >= 2).Select(kv => kv.Key).ToHashSet(StringComparer.Ordinal);
@@ -202,9 +265,9 @@ public static class ClassInterestEngine
             int changed = 0, total = 0;
             foreach (var kt in multiSnapKeys)
             {
-                if (!fieldVals.TryGetValue((nf, kt), out var set)) continue;
+                if (!firstVals.ContainsKey((nf, kt))) continue;
                 total++;
-                if (set.Count > 1) changed++;
+                if (changedVals.Contains((nf, kt))) changed++;
             }
             result[nf] = total > 0 ? (double)changed / total : 0.0;
         }

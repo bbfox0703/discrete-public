@@ -22,9 +22,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.ViewModels;
@@ -34,8 +32,8 @@ public sealed class SnapshotGroupSlot
 {
     public GroupMatch.Scope     Scope     { get; init; } = GroupMatch.Scope.NumericNoByte;
     public GroupMatch.Predicate Predicate { get; init; } = GroupMatch.Predicate.Exact;
-    public double? Target  { get; init; }
-    public double? Target2 { get; init; }
+    public TypedNumber? Target  { get; init; }
+    public TypedNumber? Target2 { get; init; }
 }
 
 /// <summary>Inputs to <see cref="SnapshotGroupEngine.Run"/>. Snapshots MUST have
@@ -132,20 +130,20 @@ public static class SnapshotGroupEngine
                     .IndexOf(classFilter, StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
 
-            string[]  displays;
-            double?[] nums;
+            string[] displays;
+            CapturedNumber[] nums;
             if (otherIndex is null)
             {
                 displays = new[] { fv.ValueDisplay };
-                nums     = new[] { GroupMatch.TryParseNumeric(fv.ValueDisplay) };
+                nums     = new[] { CapturedNumber.Read(fv.FieldType, fv.ValueDisplay) };
             }
             else
             {
                 // Mode B: the field must exist in BOTH snapshots to compare.
                 if (!otherIndex.TryGetValue(key, out var fvB)) continue;
                 displays = new[] { fv.ValueDisplay, fvB.ValueDisplay };
-                nums     = new[] { GroupMatch.TryParseNumeric(fv.ValueDisplay),
-                                   GroupMatch.TryParseNumeric(fvB.ValueDisplay) };
+                nums     = new[] { CapturedNumber.Read(fv.FieldType, fv.ValueDisplay),
+                                   CapturedNumber.Read(fv.FieldType, fvB.ValueDisplay) };
             }
 
             var leaf = new GroupMatch.Leaf
@@ -205,18 +203,16 @@ public static class SnapshotGroupEngine
                 // Show the NEWEST value: the last index of the per-snapshot sequence
                 // (snapshot B in Mode B). fv is always the snapshot-A row, so sourcing
                 // the display from fv.ValueDisplay alone showed the stale snapshot-A
-                // value in a Decreased/Unchanged workflow. leaf.Display/Num carry both
+                // value in a Decreased/Unchanged workflow. leaf.Display carries both
                 // snapshots (populated above); fall back to the anchor value if absent.
                 int last = snapCount - 1;
                 string display = (last >= 0 && last < leaf.Display.Count)
                     ? leaf.Display[last] : fv.ValueDisplay;
-                double? num = (last >= 0 && last < leaf.Num.Count)
-                    ? leaf.Num[last] : GroupMatch.TryParseNumeric(display);
                 sm.FieldOffset  = fv.FieldOffset;
                 sm.Field        = fv.FieldName;
                 sm.FieldType    = fv.FieldType;
                 sm.FieldKind    = fv.IsStatic ? "static" : "leaf";
-                sm.CurrentValue = MakeValueElement(num, display);
+                sm.CurrentValue = GroupMatch.ValueElement(display);
             }
             slotMatches.Add(sm);
         }
@@ -229,20 +225,5 @@ public static class SnapshotGroupEngine
             Class        = first.ClassName,
             Slots        = slotMatches,
         };
-    }
-
-    /// <summary>AOT-safe JsonElement from a numeric value (or a string fallback)
-    /// via Utf8JsonWriter — no reflection. Matches the live path's
-    /// <c>currentValue</c> shape so the UI row renders identically.</summary>
-    private static JsonElement MakeValueElement(double? num, string display)
-    {
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms))
-        {
-            if (num.HasValue && double.IsFinite(num.Value)) w.WriteNumberValue(num.Value);
-            else w.WriteStringValue(display ?? string.Empty);
-        }
-        using var doc = JsonDocument.Parse(ms.ToArray());
-        return doc.RootElement.Clone();
     }
 }

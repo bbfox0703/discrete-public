@@ -40,6 +40,7 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
     // Rows) would stay rooted for the process lifetime.
     private readonly System.ComponentModel.PropertyChangedEventHandler? _onBulkGateChanged;
     private IDisposable? _bulkLease;
+    private Task? _scan;   // the request in flight
     private bool BulkBusyElsewhere => _bulkGate is not null && _bulkGate.IsBusy && _bulkLease is null;
 
     // Class-wide Freeze: writability + editor kind for the freeze value textbox.
@@ -159,7 +160,9 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
         ErrorMessage = null;
         try
         {
-            ListFieldValuesResult result = await ListInstancesAsync(ct).ConfigureAwait(true);
+            Task<ListFieldValuesResult> scan = ListInstancesAsync(ct);
+            _scan = scan;
+            ListFieldValuesResult result = await scan.ConfigureAwait(true);
             if (ct.IsCancellationRequested) return;
             if (result.Cancelled || string.Equals(result.Error, "cancelled", StringComparison.Ordinal))
             {
@@ -203,6 +206,7 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
         finally
         {
             IsBusy = false;
+            _scan = null;
             _bulkLease?.Dispose(); _bulkLease = null;
         }
     }
@@ -335,7 +339,18 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
         _freezeGen++;             // supersede any in-flight start/stop
         _freezeCts?.Cancel();     // stop writing to the live game after close
         _cts?.Cancel();
-        _bulkLease?.Dispose();
+        EndScan();
+    }
+
+    // Without the lane another operation holds it, and can start a scan of its own before a
+    // cancel arrives: that scan ends by itself then.
+    private void EndScan()
+    {
+        if (_scan is not { } scan) return;
+        IDisposable? lease = _bulkLease ?? _bulkGate?.TryEnter("Field across instances");
+        if (_bulkGate is not null && lease is null) return;
+        _ = ClosedWindowScan.EndAsync(_backend, scan, lease);
+        _scan      = null;
         _bulkLease = null;
     }
 
@@ -390,7 +405,9 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
                 }
                 if (!ct.IsCancellationRequested)
                     FreezeStatus = $"Frozen {ok}/{total}{(LimitReached ? "+ (limit reached)" : string.Empty)} "
-                                 + $"instance(s) at {FreezeValueInput}.";
+                                 + $"instance(s) at {FreezeValueInput}"
+                                 + (_freezeTypeInfo.EditorKind == FieldWriteEditorKind.Char
+                                     ? $" (character code {value.GetRawText()})." : ".");
             }
             else if (!ct.IsCancellationRequested)
             {
@@ -468,18 +485,10 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
             string len = r.StringLength is int sl ? $" (len {sl})" : string.Empty;
             return $"\"{r.String}\"{len}";
         }
-        if (r.Value is JsonElement v)
-        {
-            return v.ValueKind switch
-            {
-                JsonValueKind.True   => "true",
-                JsonValueKind.False  => "false",
-                JsonValueKind.Number => v.GetRawText(),
-                JsonValueKind.String => v.GetString() ?? string.Empty,
-                JsonValueKind.Null   => "null",
-                _                    => v.GetRawText(),
-            };
-        }
+        if (WalkedFieldNode.FormatScalar(r.Value, r.ValueKind) is { } scalar) return scalar;
+        if (r.Fields is { Count: > 0 } members)
+            return "(" + string.Join(", ", members.Select(
+                m => WalkedFieldNode.FormatDisplay(m) is { Length: > 0 } text ? text : "(no value)")) + ")";
         if (!string.IsNullOrEmpty(r.Ptr)) return r.Ptr!;
         return string.Empty;
     }

@@ -2,7 +2,6 @@
 """The golden samples: the game files the golden hashes were recorded from, kept in the private repository.
 
     uv run python -I tools/verify/golden_samples.py list               # unpack them, print the metadata paths
-    uv run python -I tools/verify/golden_samples.py fixtures           # every fixture the harnesses will use
     uv run python -I tools/verify/golden_samples.py add <global-metadata.dat> [...]   # pack an installed game
     uv run python -I tools/verify/golden_samples.py check              # every golden entry has a sample (a gate)
 
@@ -12,8 +11,9 @@ repository: golden-samples/<id>.tar.xz plus golden-samples/manifest.json. Nothin
 
 The private repository is DISCRETE_PRIVATE_DIR, else the folder discrete-private beside this checkout (beside the main
 checkout for a git worktree). Samples are unpacked once into out/golden-samples/ (git-ignored) under the layout the
-harnesses expect and verified against the manifest; metadata_golden.py, r2_golden.py and build.cmd use them when
-DISCRETE_METADATA_FIXTURES is not set.
+harnesses expect and verified against the manifest. metadata_golden.py, r2_golden.py and build.cmd take their games from
+here and nowhere else, so a test result never depends on what is installed; a game that is not a sample is checked by
+giving a harness its path.
 
 `add` only writes into the private repository's working tree; committing there is a separate step. `check` exits 0 with
 "SKIPPED" where there is no private repository, which a CI runner and other people's clones are.
@@ -113,23 +113,6 @@ def unpacked_fixtures() -> list[str]:
     return [str(unpack(folder, s)) for s in load_manifest(folder)]
 
 
-def local_list() -> list[str]:
-    local = HERE / "fixtures.local.txt"
-    if not local.is_file():
-        return []
-    rows = (line.split("#", 1)[0].strip() for line in local.read_text(encoding="utf-8").splitlines())
-    return [r for r in rows if r]
-
-
-def load_fixtures() -> list[str]:
-    """$DISCRETE_METADATA_FIXTURES (';'-separated) when set; else the git-ignored fixtures.local.txt (one path per
-    line, '#' comments; template: fixtures.example.txt) followed by the golden samples."""
-    env = os.environ.get("DISCRETE_METADATA_FIXTURES", "")
-    if env:
-        return [p for p in env.split(";") if p]
-    return local_list() + unpacked_fixtures()
-
-
 def add(paths: list[str]) -> int:
     folder = samples_dir()
     if folder is None:
@@ -199,8 +182,8 @@ def check() -> int:
 
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if argv[:1] in (["list"], ["fixtures"]):
-        for p in unpacked_fixtures() if argv[0] == "list" else load_fixtures():
+    if argv == ["list"]:
+        for p in unpacked_fixtures():
             print(p)
         return 0
     if argv[:1] == ["add"] and len(argv) > 1:

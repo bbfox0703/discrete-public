@@ -1259,7 +1259,8 @@
                 <DataGrid x:Name="RelatedObjectsGrid"
                           ItemsSource="{Binding Inspector.RelatedObjects}"
                           IsReadOnly="True" AutoGenerateColumns="False"
-                          CanUserResizeColumns="True" GridLinesVisibility="Horizontal"
+                          CanUserResizeColumns="True" CanUserSortColumns="True"
+                          GridLinesVisibility="Horizontal"
                           Height="150"
                           DoubleTapped="OnRelatedObjectActivated">
                   <DataGrid.ContextMenu>
@@ -1268,10 +1269,10 @@
                     </ContextMenu>
                   </DataGrid.ContextMenu>
                   <DataGrid.Columns>
-                    <DataGridTextColumn Header="Kind"    Binding="{Binding KindLabel}"    Width="Auto" MinWidth="80" />
-                    <DataGridTextColumn Header="Name"    Binding="{Binding Label}"        Width="Auto" MinWidth="140" />
-                    <DataGridTextColumn Header="Class"   Binding="{Binding ClassDisplay}" Width="Auto" MinWidth="120" />
-                    <DataGridTextColumn Header="Address" Binding="{Binding Address}"      Width="Auto" MinWidth="120" />
+                    <DataGridTextColumn Header="Kind"    Binding="{Binding KindLabel}"    Width="Auto" MinWidth="80" SortMemberPath="KindLabel" CanUserSort="True" />
+                    <DataGridTextColumn Header="Name"    Binding="{Binding Label}"        Width="Auto" MinWidth="140" SortMemberPath="Label" CanUserSort="True" />
+                    <DataGridTextColumn Header="Class"   Binding="{Binding ClassDisplay}" Width="Auto" MinWidth="120" SortMemberPath="ClassDisplay" CanUserSort="True" />
+                    <DataGridTextColumn Header="Address" Binding="{Binding Address}"      Width="Auto" MinWidth="120" SortMemberPath="Address" CanUserSort="True" />
                   </DataGrid.Columns>
                 </DataGrid>
               </DockPanel>
@@ -1755,17 +1756,17 @@
                     </ContextMenu>
                   </DataGrid.ContextMenu>
                   <DataGrid.Columns>
-                    <DataGridTextColumn Header="✓"        Binding="{Binding ConfirmedMark}" Width="Auto" MinWidth="28" />
-                    <DataGridTextColumn Header="Category"  Binding="{Binding Category}"      Width="Auto" MinWidth="80"  SortMemberPath="Category" />
-                    <DataGridTextColumn Header="Class"     Binding="{Binding ClassDisplay}"  Width="Auto" MinWidth="160" SortMemberPath="ClassDisplay" />
-                    <DataGridTextColumn Header="Field"     Binding="{Binding Member}"        Width="Auto" MinWidth="120" SortMemberPath="Member" />
-                    <DataGridTextColumn Header="Type"      Binding="{Binding Type}"          Width="Auto" MinWidth="90"  SortMemberPath="Type" />
-                    <DataGridTextColumn Header="Offset"    Binding="{Binding OffsetLabel}"   Width="Auto" MinWidth="64" />
-                    <DataGridTextColumn Header="Value"     Binding="{Binding LiveValue}"     Width="Auto" MinWidth="60" />
-                    <DataGridTextColumn Header="Score"     Binding="{Binding Score}"         Width="Auto" MinWidth="50" SortMemberPath="Score" />
-                    <DataGridTextColumn Header="Conf"      Binding="{Binding Confidence}"    Width="Auto" MinWidth="50" SortMemberPath="Confidence" />
-                    <DataGridTextColumn Header="Keywords"  Binding="{Binding Keywords}"      Width="Auto" MinWidth="120" />
-                    <DataGridTextColumn Header="Static"    Binding="{Binding StaticLabel}"   Width="Auto" MinWidth="48" />
+                    <DataGridTextColumn Header="✓"        Binding="{Binding ConfirmedMark}" Width="Auto" MinWidth="28" SortMemberPath="ConfirmedMark" CanUserSort="True" />
+                    <DataGridTextColumn Header="Category"  Binding="{Binding Category}"      Width="Auto" MinWidth="80"  SortMemberPath="Category" CanUserSort="True" />
+                    <DataGridTextColumn Header="Class"     Binding="{Binding ClassDisplay}"  Width="Auto" MinWidth="160" SortMemberPath="ClassDisplay" CanUserSort="True" />
+                    <DataGridTextColumn Header="Field"     Binding="{Binding Member}"        Width="Auto" MinWidth="120" SortMemberPath="Member" CanUserSort="True" />
+                    <DataGridTextColumn Header="Type"      Binding="{Binding Type}"          Width="Auto" MinWidth="90"  SortMemberPath="Type" CanUserSort="True" />
+                    <DataGridTextColumn Header="Offset"    Binding="{Binding OffsetLabel}"   Width="Auto" MinWidth="64" SortMemberPath="OffsetLabel" CanUserSort="True" />
+                    <DataGridTextColumn Header="Value"     Binding="{Binding LiveValue}"     Width="Auto" MinWidth="60" SortMemberPath="LiveValue" CanUserSort="True" />
+                    <DataGridTextColumn Header="Score"     Binding="{Binding Score}"         Width="Auto" MinWidth="50" SortMemberPath="Score" CanUserSort="True" />
+                    <DataGridTextColumn Header="Conf"      Binding="{Binding Confidence}"    Width="Auto" MinWidth="50" SortMemberPath="Confidence" CanUserSort="True" />
+                    <DataGridTextColumn Header="Keywords"  Binding="{Binding Keywords}"      Width="Auto" MinWidth="120" SortMemberPath="Keywords" CanUserSort="True" />
+                    <DataGridTextColumn Header="Static"    Binding="{Binding StaticLabel}"   Width="Auto" MinWidth="48" SortMemberPath="StaticLabel" CanUserSort="True" />
                   </DataGrid.Columns>
                 </DataGrid>
               </StackPanel>
@@ -1803,12 +1804,12 @@
                     </ContextMenu>
                   </DataGrid.ContextMenu>
                   <DataGrid.Columns>
-                    <DataGridTextColumn Header="Category" Binding="{Binding Category}"     Width="Auto" MinWidth="90"  SortMemberPath="Category" />
-                    <DataGridTextColumn Header="Class"    Binding="{Binding ClassDisplay}" Width="Auto" MinWidth="160" SortMemberPath="ClassDisplay" />
-                    <DataGridTextColumn Header="Method"   Binding="{Binding Method}"       Width="Auto" MinWidth="140" SortMemberPath="Method" />
-                    <DataGridTextColumn Header="Score"    Binding="{Binding Score}"        Width="Auto" MinWidth="50"  SortMemberPath="Score" />
-                    <DataGridTextColumn Header="Keywords" Binding="{Binding Keywords}"     Width="Auto" MinWidth="120" />
-                    <DataGridTextColumn Header="Static"   Binding="{Binding StaticLabel}"  Width="Auto" MinWidth="48" />
+                    <DataGridTextColumn Header="Category" Binding="{Binding Category}"     Width="Auto" MinWidth="90"  SortMemberPath="Category" CanUserSort="True" />
+                    <DataGridTextColumn Header="Class"    Binding="{Binding ClassDisplay}" Width="Auto" MinWidth="160" SortMemberPath="ClassDisplay" CanUserSort="True" />
+                    <DataGridTextColumn Header="Method"   Binding="{Binding Method}"       Width="Auto" MinWidth="140" SortMemberPath="Method" CanUserSort="True" />
+                    <DataGridTextColumn Header="Score"    Binding="{Binding Score}"        Width="Auto" MinWidth="50"  SortMemberPath="Score" CanUserSort="True" />
+                    <DataGridTextColumn Header="Keywords" Binding="{Binding Keywords}"     Width="Auto" MinWidth="120" SortMemberPath="Keywords" CanUserSort="True" />
+                    <DataGridTextColumn Header="Static"   Binding="{Binding StaticLabel}"  Width="Auto" MinWidth="48" SortMemberPath="StaticLabel" CanUserSort="True" />
                   </DataGrid.Columns>
                 </DataGrid>
               </StackPanel>
@@ -2228,6 +2229,13 @@
                               Margin="6,0,6,3"
                               ToolTip.Tip="Show the Phase 20-MT focus workaround — the per-call Focus delay and the one-shot Enable runInBackground button. Both are set-once, so they stay out of the search loop." />
 
+                <!-- Visible only while something runs, and last, so that no
+                     other control moves when it appears. -->
+                <Button Content="{StaticResource Scene.CancelButton}"
+                        Command="{Binding Scene.CancelCommand}"
+                        IsVisible="{Binding Scene.IsBusy}"
+                        MinWidth="90"
+                        ToolTip.Tip="{StaticResource Scene.CancelTooltip}" />
                 <ProgressBar IsIndeterminate="True"
                              IsVisible="{Binding Scene.IsBusy}"
                              Width="80" Height="4" VerticalAlignment="Center" />
@@ -2656,12 +2664,15 @@
                           Name="GroupResultsGrid">
                   <DataGrid.Columns>
                     <DataGridTextColumn Header="Class" Binding="{Binding ClassDisplay}"
-                                         Width="260" MinWidth="120"/>
+                                         Width="260" MinWidth="120"
+                                         SortMemberPath="ClassDisplay" CanUserSort="True"/>
                     <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}"
                                          Width="180" MinWidth="120"
-                                         FontFamily="Consolas,Menlo,monospace"/>
+                                         FontFamily="Consolas,Menlo,monospace"
+                                         SortMemberPath="InstanceAddr" CanUserSort="True"/>
                     <DataGridTextColumn Header="Matched (each value → field=value)"
-                                         Binding="{Binding Summary}" Width="540" MinWidth="240"/>
+                                         Binding="{Binding Summary}" Width="540" MinWidth="240"
+                                         SortMemberPath="Summary" CanUserSort="True"/>
                   </DataGrid.Columns>
                   <DataGrid.RowDetailsTemplate>
                     <DataTemplate x:DataType="vm:GroupCandidateRow">
@@ -3180,7 +3191,8 @@
                         <DataGridTextColumn Header="#" Binding="{Binding Count}"
                                              Width="60" SortMemberPath="Count" CanUserSort="True"/>
                         <DataGridCheckBoxColumn Header="Excl." Binding="{Binding IsExcluded}"
-                                                 Width="50" IsReadOnly="True"/>
+                                                 Width="50" IsReadOnly="True"
+                                                 SortMemberPath="IsExcluded" CanUserSort="True"/>
                       </DataGrid.Columns>
                     </DataGrid>
                   </DockPanel>
@@ -3273,11 +3285,13 @@
                         RowDetailsVisibilityMode="VisibleWhenSelected"
                         Name="SnapshotGroupGrid">
                 <DataGrid.Columns>
-                  <DataGridTextColumn Header="Class" Binding="{Binding ClassDisplay}" Width="260" MinWidth="120"/>
+                  <DataGridTextColumn Header="Class" Binding="{Binding ClassDisplay}" Width="260" MinWidth="120" SortMemberPath="ClassDisplay" CanUserSort="True"/>
                   <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}" Width="180" MinWidth="120"
-                                       FontFamily="Consolas,Menlo,monospace"/>
+                                       FontFamily="Consolas,Menlo,monospace"
+                                       SortMemberPath="InstanceAddr" CanUserSort="True"/>
                   <DataGridTextColumn Header="Matched (each value → field=value)"
-                                       Binding="{Binding Summary}" Width="540" MinWidth="240"/>
+                                       Binding="{Binding Summary}" Width="540" MinWidth="240"
+                                       SortMemberPath="Summary" CanUserSort="True"/>
                 </DataGrid.Columns>
                 <DataGrid.RowDetailsTemplate>
                   <DataTemplate x:DataType="vm:GroupCandidateRow">
@@ -3426,13 +3440,12 @@
                      single mode.
 
                      Wave A — engine compute runs off the UI thread, hence the
-                     indeterminate bar. It rides the status Border safely:
-                     IsRunning is only ever set AFTER those guards, so
-                     StatusMessage is always non-empty while a query runs. -->
+                     indeterminate bar. HasStatusStrip keeps the Border open for
+                     the bar and the mode line when there is no status text. -->
                 <StackPanel DockPanel.Dock="Top">
                   <Border Margin="0,0,0,6" Padding="6,3"
                           Background="#1F808080" CornerRadius="3"
-                          IsVisible="{Binding SpcQuery.StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                          IsVisible="{Binding SpcQuery.HasStatusStrip}">
                     <WrapPanel>
                       <WrapPanel.Styles>
                         <Style Selector="WrapPanel > :is(Control)">
@@ -3472,12 +3485,14 @@
                   <!-- Top: snapshot rows with per-row predicate editor -->
                   <Border Grid.Row="0" Padding="0"
                           Background="#1F808080" CornerRadius="3">
+                    <!-- Not sortable: the rows are the snapshots in time order, and
+                         a relative predicate compares with the row above it. -->
                     <DataGrid ItemsSource="{Binding SpcQuery.SelectionRows}"
                               AutoGenerateColumns="False"
                               HeadersVisibility="Column"
                               IsReadOnly="False"
                               GridLinesVisibility="Horizontal"
-                              CanUserResizeColumns="True">
+                              CanUserResizeColumns="True" CanUserSortColumns="False">
                       <DataGrid.Columns>
                         <!-- Use-column: same single-click fix as the
                              Operand cells below. DataGridCheckBoxColumn
@@ -3546,7 +3561,7 @@
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               GridLinesVisibility="Horizontal"
-                              CanUserResizeColumns="True"
+                              CanUserResizeColumns="True" CanUserSortColumns="True"
                               DoubleTapped="OnSpcResultDoubleTapped">
                       <DataGrid.ContextMenu>
                         <ContextMenu>
@@ -3569,19 +3584,24 @@
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="Class"
                                             Binding="{Binding ClassFqn}"
-                                            Width="Auto" MinWidth="240" MaxWidth="600"/>
+                                            Width="Auto" MinWidth="240" MaxWidth="600"
+                                            SortMemberPath="ClassFqn" CanUserSort="True"/>
                         <DataGridTextColumn Header="Field"
                                             Binding="{Binding FieldName}"
-                                            Width="Auto" MinWidth="160" MaxWidth="400"/>
+                                            Width="Auto" MinWidth="160" MaxWidth="400"
+                                            SortMemberPath="FieldName" CanUserSort="True"/>
                         <DataGridTextColumn Header="Type"
                                             Binding="{Binding FieldType}"
-                                            Width="Auto" MinWidth="160" MaxWidth="400"/>
+                                            Width="Auto" MinWidth="160" MaxWidth="400"
+                                            SortMemberPath="FieldType" CanUserSort="True"/>
                         <DataGridTextColumn Header="Instance"
                                             Binding="{Binding InstanceAddress}"
-                                            Width="160"/>
+                                            Width="160"
+                                            SortMemberPath="InstanceAddress" CanUserSort="True"/>
                         <DataGridTextColumn Header="Values (per snap →)"
                                             Binding="{Binding ValueDisplays, Converter={x:Static converters:SpcValueSequenceConverter.Instance}}"
-                                            Width="Auto" MinWidth="240" MaxWidth="1200"/>
+                                            Width="Auto" MinWidth="240" MaxWidth="1200"
+                                            SortMemberPath="ValueDisplays" CanUserSort="True"/>
                       </DataGrid.Columns>
                     </DataGrid>
                   </Border>
@@ -3627,7 +3647,7 @@
                 <StackPanel DockPanel.Dock="Top">
                   <Border Margin="0,0,0,6" Padding="6,3"
                           Background="#1F808080" CornerRadius="3"
-                          IsVisible="{Binding SpcQuery.StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                          IsVisible="{Binding SpcQuery.HasGroupStatusStrip}">
                     <WrapPanel>
                       <WrapPanel.Styles>
                         <Style Selector="WrapPanel > :is(Control)">
@@ -3704,11 +3724,13 @@
                           RowDetailsVisibilityMode="VisibleWhenSelected"
                           Name="SpcGroupGrid">
                   <DataGrid.Columns>
-                    <DataGridTextColumn Header="Class" Binding="{Binding ClassDisplay}" Width="260" MinWidth="120"/>
+                    <DataGridTextColumn Header="Class" Binding="{Binding ClassDisplay}" Width="260" MinWidth="120" SortMemberPath="ClassDisplay" CanUserSort="True"/>
                     <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}" Width="180" MinWidth="120"
-                                         FontFamily="Consolas,Menlo,monospace"/>
+                                         FontFamily="Consolas,Menlo,monospace"
+                                         SortMemberPath="InstanceAddr" CanUserSort="True"/>
                     <DataGridTextColumn Header="Matched (each value → field=value)"
-                                         Binding="{Binding Summary}" Width="540" MinWidth="240"/>
+                                         Binding="{Binding Summary}" Width="540" MinWidth="240"
+                                         SortMemberPath="Summary" CanUserSort="True"/>
                   </DataGrid.Columns>
                   <DataGrid.RowDetailsTemplate>
                     <DataTemplate x:DataType="vm:GroupCandidateRow">
@@ -3900,7 +3922,7 @@
                          (⟨N: …⟩) are fully readable rather than
                          clipped at the cell edge. SPC tab uses the
                          same value-sequence shape. -->
-                    <DataGridTemplateColumn Header="Trajectory (per snap →)" Width="5*">
+                    <DataGridTemplateColumn Header="Trajectory (per snap →)" Width="5*" CanUserSort="False">
                       <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                           <TextBlock Text="{Binding TrajectoryDisplay}"
@@ -4145,7 +4167,7 @@
                       <CheckBox Content="Enable global hotkeys (fire while the game window is focused)"
                                 IsChecked="{Binding Teleport.GlobalHotkeysEnabled}"
                                 VerticalAlignment="Center"/>
-                      <TextBlock Text="{Binding Teleport.HotkeyStatus}" VerticalAlignment="Center" Opacity="0.75"
+                      <TextBlock Text="{Binding Teleport.HotkeyStatus}" VerticalAlignment="Center" Opacity="0.75" TextWrapping="Wrap"
                                  IsVisible="{Binding Teleport.HotkeyStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                     </WrapPanel>
                   </Expander.Header>

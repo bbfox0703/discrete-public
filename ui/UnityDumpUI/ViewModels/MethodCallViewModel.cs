@@ -256,13 +256,13 @@ public sealed partial class MethodCallViewModel : ObservableObject
             {
                 ResultOk         = false;
                 ResultException  = result.Exception;
-                ResultReturnValue = FormatJsonValue(result.ReturnValue);
+                ResultReturnValue = FormatReturnValue(result);
                 StatusMessage    = "Managed exception caught.";
             }
             else
             {
                 ResultOk          = result.Ok;
-                ResultReturnValue = FormatJsonValue(result.ReturnValue);
+                ResultReturnValue = FormatReturnValue(result);
                 StatusMessage     = result.Ok ? "OK." : "Call failed.";
             }
         }
@@ -453,6 +453,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
             ? null
             : InstanceAddress.Trim();
         string? sigMatch = string.IsNullOrEmpty(SignatureMatch) ? null : SignatureMatch;
+        bool mainThread = RunOnMainThread;
 
         await PushToCeAsync(
             () => (CallMethodAaScriptGenerator.SuggestDescription(ClassName, MethodName, sigMatch),
@@ -460,7 +461,8 @@ public sealed partial class MethodCallViewModel : ObservableObject
                        Assembly, Namespace, ClassName, MethodName,
                        signatureMatch:  sigMatch,
                        instanceAddress: instance,
-                       args:            args))).ConfigureAwait(true);
+                       args:            args,
+                       mainThread:      mainThread))).ConfigureAwait(true);
     }
 
     private async Task PushToCeAsync(Func<(string Description, string Script)> build, bool anyway = false)
@@ -657,21 +659,13 @@ public sealed partial class MethodCallViewModel : ObservableObject
     {
         arg = new CallArgRequest();
         err = string.Empty;
-        string s = raw ?? string.Empty;
-        if (s.Length == 1)
+        if (!SetFieldValueParser.TryParseChar(raw, out char c))
         {
-            arg = CallArgFactory.UInt("char", s[0]);
-            return true;
+            err = "expected one character, or a UTF-16 code of two or more digits";
+            return false;
         }
-        // Accept a numeric code-unit too.
-        if (ulong.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong v) &&
-            v <= ushort.MaxValue)
-        {
-            arg = CallArgFactory.UInt("char", v);
-            return true;
-        }
-        err = "expected single character or UTF-16 code unit";
-        return false;
+        arg = CallArgFactory.UInt("char", c);
+        return true;
     }
 
     private static bool TryAddress(string raw, out CallArgRequest arg, out string err)
@@ -694,12 +688,14 @@ public sealed partial class MethodCallViewModel : ObservableObject
     /// string for the result panel. Caller already has the typed
     /// <c>returnType</c> available — this is purely display.
     /// </summary>
-    private static string FormatJsonValue(JsonElement v)
+    private static string FormatReturnValue(CallMethodResult result)
     {
+        JsonElement v = result.ReturnValue;
         return v.ValueKind switch
         {
             JsonValueKind.Undefined => string.Empty,
-            JsonValueKind.Null      => "(null)",
+            // With a note the method did return something.
+            JsonValueKind.Null      => string.IsNullOrEmpty(result.Note) ? "(null)" : "(not shown, see the note)",
             JsonValueKind.String    => v.GetString() ?? string.Empty,
             JsonValueKind.Number    => v.GetRawText(),
             JsonValueKind.True      => "true",

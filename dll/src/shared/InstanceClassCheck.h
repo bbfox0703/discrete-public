@@ -63,4 +63,16 @@ InstanceClassVerdict CheckInstanceClass(K* objectClass, K* target, bool targetIs
     return InstanceClassVerdict::Incompatible;
 }
 
+// Whether `klass` is, or derives from, the class `ns`.`name`. `parent` and `ident` as above.
+template <typename K, typename ParentFn, typename IdentFn>
+bool DerivesFrom(K* klass, const std::string& ns, const std::string& name,
+                 ParentFn&& parent, IdentFn&& ident) {
+    const std::pair<std::string, std::string> want{ns, name};
+    for (int depth = 0; klass != nullptr && depth < kInstanceClassMaxDepth; ++depth) {
+        if (ident(klass) == want) return true;
+        klass = parent(klass);
+    }
+    return false;
+}
+
 }  // namespace Discrete::Shared

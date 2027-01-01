@@ -172,8 +172,8 @@ short version:
 - **`cargo test`** for the Rust core, x64 and i686 — also part of
   `.\build.cmd test`.
 - **Rust regression gates** (after `.\build.cmd cli`; game files come from
-  the git-ignored `tools/verify/fixtures.local.txt`, template
-  `fixtures.example.txt`):
+  the private repository's golden samples, never from installed games;
+  without it these checks are skipped):
   `tools/verify/metadata_golden.py` (metadata-cli output vs recorded hashes)
   and `tools/verify/r2_golden.py` (AOB, group match, refine, chain
   detector and field-xref output vs recorded hashes).

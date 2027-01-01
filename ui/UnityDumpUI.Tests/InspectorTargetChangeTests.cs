@@ -130,7 +130,8 @@ public class InspectorTargetChangeTests : IDisposable
             var gate = new BulkOperationGate();
             var logger = new FileLogger(Path.Combine(_tempDir, "logs-" + Guid.NewGuid().ToString("N")));
             _backend = new BackendAdapter(interactive, bulk);
-            var vm = new LiveInspectionViewModel(_backend, logger, gate);
+            // A recall saves the pins, and the file without a game is one for all tests.
+            var vm = new LiveInspectionViewModel(_backend, logger, gate) { GameKey = "tests-" + Guid.NewGuid().ToString("N") };
             await body(vm, game, gate).ConfigureAwait(true);
             await vm.DisposeAsync().ConfigureAwait(true);
         });

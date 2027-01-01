@@ -104,7 +104,8 @@ struct Session {
     // e.g. unit tests calling SessionManager directly).
     std::uint64_t                          ownerClientId   = 0;
     std::string                            capturedAt;     // ISO-8601 UTC
-    std::string                            gameBuildId;    // (file_size, write_time) FNV-1a hash hex
+    std::string                            gameBuildId;    // see ComputeGameBuildId
+    std::string                            gameCodeId;     // see ComputeManagedCodeId
     std::string                            gameSessionId;  // per-DLL-load random hex
     std::size_t                            instanceCap     = 100;
     std::size_t                            arrayCap        = 50;
@@ -243,15 +244,23 @@ private:
     std::uint64_t                                                 nextId_ = 1;
 };
 
-// Compute a stable, low-overhead "build id" for the game binary, so a cross-session
-// compare can detect "different build, offsets may not match" without paying SHA256
-// cost on every snapshot. Returns hex string from FNV-1a hash of (module path + size
-// + last-write-time). `moduleName` is the OS module name (e.g. "GameAssembly.dll"
+// Compute a stable, low-overhead "build id" for a module of the game: what the saved
+// data of a game is filed under. On Mono that module is the runtime, which a patch of
+// the game leaves alone; ComputeManagedCodeId tells those apart. Returns hex string from
+// FNV-1a hash of (module path + size + last-write-time). `moduleName` is the OS module name (e.g. "GameAssembly.dll"
 // for IL2CPP, "mono-2.0-bdwgc.dll" / "mono.dll" for Mono). Returns an empty string
 // when a non-null `moduleName` is not loaded so callers can try secondary module
 // names (e.g. legacy mono.dll) before explicitly requesting the host EXE with
 // nullptr.
 std::string ComputeGameBuildId(const wchar_t* moduleName);
+
+// Fingerprints of the game's own code: another one means that field offsets may have
+// moved. File size + last-write-time, without the path. Empty when there is no such
+// file, which says nothing about the version.
+// Mono: every assembly in `managedDir`, so a mod that changes one there counts as well.
+std::string ComputeManagedCodeId(const std::wstring& managedDir);
+// IL2CPP: the module all of it is compiled into.
+std::string ComputeModuleCodeId(const wchar_t* moduleName);
 
 // Compute / cached: the current ISO-8601 UTC timestamp string. Called
 // once per Begin. Format "YYYY-MM-DDTHH:MM:SSZ".

@@ -44,6 +44,9 @@ inline constexpr const wchar_t* ModuleMonoBdwgc   = L"mono-2.0-bdwgc.dll";
 inline constexpr const wchar_t* ModuleMonoLegacy  = L"mono.dll";
 inline constexpr const wchar_t* ModuleIL2CPP      = L"GameAssembly.dll";
 
+// Mono: the folder of managed assemblies under <game>_Data
+inline constexpr const wchar_t* DirManaged        = L"Managed";
+
 // Pipe protocol commands (mirror in C# ui/UnityDumpUI.Core/PipeCommands.cs)
 inline constexpr const char* CmdPing               = "ping";
 inline constexpr const char* CmdHandshake          = "handshake";

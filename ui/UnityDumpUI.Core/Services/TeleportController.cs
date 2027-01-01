@@ -73,24 +73,31 @@ public sealed class TeleportController
 
         if (!detectDriver)
         {
-            _resolvedTransform = transform;
-            _targetConnection = connection;
-            _driver = MovementDriver.Transform;
-            LastDriverNote = null;
+            SetResolved(transform, connection, MovementDriver.Transform, note: null);
             return error;
         }
 
         (MovementDriver driver, string effective, string? note) = await _service
             .DetectMovementDriverAsync(transform, ct).ConfigureAwait(false);
-        _resolvedTransform = effective;
-        _targetConnection = connection;
-        _driver = driver;
-        LastDriverNote = note;
+        SetResolved(effective, connection, driver, note);
         return error;
     }
 
+    private void SetResolved(string transform, int connection, MovementDriver driver, string? note)
+    {
+        // The undo pose belongs to the object that jumped; on another one it is a jump of its own.
+        if (!string.Equals(transform, CurrentTransform, StringComparison.OrdinalIgnoreCase)) _markers.ClearLast();
+        _resolvedTransform = transform;
+        _targetConnection = connection;
+        _driver = driver;
+        LastDriverNote = note;
+    }
+
+    /// <summary>Forget the target and the undo pose that goes with it. The marker slots
+    /// are coordinates and stay.</summary>
     public void ClearTarget()
     {
+        _markers.ClearLast();
         _resolvedTransform = null;
         _driver = MovementDriver.Transform;
         LastDriverNote = null;
@@ -160,7 +167,8 @@ public sealed class TeleportController
     private async Task SaveLastAsync(string transform, CancellationToken ct)
     {
         TeleportPose pose = await _service.ReadPoseAsync(transform, ct).ConfigureAwait(false);
-        if (pose.Ok) _markers.SetLast(TeleportMarker.From(pose));
+        // The target can be cleared while the pose is read.
+        if (pose.Ok && transform == CurrentTransform) _markers.SetLast(TeleportMarker.From(pose));
     }
 
     private async Task<string?> WriteMarkerAsync(string transform, TeleportMarker m, CancellationToken ct)

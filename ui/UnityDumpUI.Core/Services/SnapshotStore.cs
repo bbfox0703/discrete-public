@@ -45,7 +45,10 @@ namespace UnityDumpUI.Core.Services;
 public sealed class SnapshotStore : IAsyncDisposable
 {
     /// <summary>Current schema version. Bump when the table layout
-    /// changes + add a migrator branch in <see cref="MigrateAsync"/>.</summary>
+    /// changes + add a migrator branch in <see cref="MigrateAsync"/>. An
+    /// older program refuses a file with a newer version, so a nullable column
+    /// that it can do without is no reason to bump
+    /// (<see cref="AddGameCodeColumnAsync"/>).</summary>
     public const int CurrentSchemaVersion = 1;
 
     /// <summary>Log category shared by every snapshot service so all
@@ -171,6 +174,8 @@ public sealed class SnapshotStore : IAsyncDisposable
 
             bool freshSchema = await MigrateAsync(conn, gameBuildId, targetProcess, ct).ConfigureAwait(false);
 
+            await AddGameCodeColumnAsync(conn, ct).ConfigureAwait(false);
+
             // Sweep any streaming capture (payload_bytes < 0 sentinel)
             // that crashed/aborted before FinishStreamingSaveAsync ran. ON DELETE
             // CASCADE drops its orphan class rows. No-op on a fresh DB.
@@ -241,18 +246,19 @@ public sealed class SnapshotStore : IAsyncDisposable
                          target_process, backend, unity_version, ptr_size,
                          total_classes, total_instances, field_value_count,
                          instance_cap, array_cap, include_unchanged, asm_filter,
-                         payload_bytes)
+                         payload_bytes, game_code_id)
                     VALUES
                         ($label, $captured_at, $build_id, $session_id,
                          $target_proc, $backend, $unity, $ptr_size,
                          $total_classes, $total_instances, $field_value_count,
                          $instance_cap, $array_cap, $include_unchanged, $asm_filter,
-                         $payload_bytes);
+                         $payload_bytes, $code_id);
                     SELECT last_insert_rowid();
                     """;
                 Bind(cmd, "$label",             request.Label);
                 Bind(cmd, "$captured_at",       request.CapturedAtUtc);
                 Bind(cmd, "$build_id",          request.GameBuildId);
+                Bind(cmd, "$code_id",           request.GameCodeId);
                 Bind(cmd, "$session_id",        request.GameSessionId);
                 Bind(cmd, "$target_proc",       request.TargetProcess);
                 Bind(cmd, "$backend",           request.Backend);
@@ -341,18 +347,19 @@ public sealed class SnapshotStore : IAsyncDisposable
                      target_process, backend, unity_version, ptr_size,
                      total_classes, total_instances, field_value_count,
                      instance_cap, array_cap, include_unchanged, asm_filter,
-                     payload_bytes)
+                     payload_bytes, game_code_id)
                 VALUES
                     ($label, $captured_at, $build_id, $session_id,
                      $target_proc, $backend, $unity, $ptr_size,
                      $total_classes, $total_instances, 0,
                      $instance_cap, $array_cap, $include_unchanged, $asm_filter,
-                     -1);
+                     -1, $code_id);
                 SELECT last_insert_rowid();
                 """;
             Bind(cmd, "$label",             request.Label);
             Bind(cmd, "$captured_at",       request.CapturedAtUtc);
             Bind(cmd, "$build_id",          request.GameBuildId);
+            Bind(cmd, "$code_id",           request.GameCodeId);
             Bind(cmd, "$session_id",        request.GameSessionId);
             Bind(cmd, "$target_proc",       request.TargetProcess);
             Bind(cmd, "$backend",           request.Backend);
@@ -481,7 +488,7 @@ public sealed class SnapshotStore : IAsyncDisposable
                        target_process, backend, unity_version, ptr_size,
                        total_classes, total_instances, field_value_count,
                        instance_cap, array_cap, include_unchanged, asm_filter,
-                       payload_bytes
+                       payload_bytes, game_code_id
                   FROM snapshots
                  WHERE payload_bytes >= 0
                  ORDER BY captured_at_utc DESC, id DESC;
@@ -508,6 +515,7 @@ public sealed class SnapshotStore : IAsyncDisposable
                     IncludeUnchanged = reader.GetInt32(14) != 0,
                     AssemblyFilter   = reader.IsDBNull(15) ? null : reader.GetString(15),
                     PayloadBytes     = reader.GetInt64(16),
+                    GameCodeId       = reader.IsDBNull(17) ? null : reader.GetString(17),
                 });
             }
         }
@@ -798,6 +806,19 @@ public sealed class SnapshotStore : IAsyncDisposable
         return false;
     }
 
+    /// <summary>Add <c>game_code_id</c> to a file that has no such column yet. The
+    /// schema version stays: a program that does not know the column names the ones
+    /// it reads and writes, and leaves this one NULL.</summary>
+    private static async Task AddGameCodeColumnAsync(SqliteConnection conn, CancellationToken ct)
+    {
+        using (var probe = conn.CreateCommand())
+        {
+            probe.CommandText = "SELECT 1 FROM pragma_table_info('snapshots') WHERE name = 'game_code_id';";
+            if (await probe.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null) return;
+        }
+        await ExecuteAsync(conn, "ALTER TABLE snapshots ADD COLUMN game_code_id TEXT;", ct).ConfigureAwait(false);
+    }
+
     private const string SchemaV1 = """
         CREATE TABLE IF NOT EXISTS snapshots (
             id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -960,6 +981,7 @@ public sealed class SnapshotPersistRequest
     public string?                   Label            { get; init; }
     public required string           CapturedAtUtc    { get; init; }
     public required string           GameBuildId      { get; init; }
+    public string?                   GameCodeId       { get; init; }
     public required string           GameSessionId    { get; init; }
     public required string           TargetProcess    { get; init; }
     public required string           Backend          { get; init; }   // "mono" | "il2cpp"
@@ -986,6 +1008,7 @@ public sealed class SnapshotStreamBeginRequest
     public string?         Label            { get; init; }
     public required string CapturedAtUtc    { get; init; }
     public required string GameBuildId      { get; init; }
+    public string?         GameCodeId       { get; init; }
     public required string GameSessionId    { get; init; }
     public required string TargetProcess    { get; init; }
     public required string Backend          { get; init; }   // "mono" | "il2cpp"
@@ -1025,6 +1048,8 @@ public sealed class PersistedSnapshotMeta
     public string?          Label            { get; init; }
     public required string  CapturedAtUtc    { get; init; }
     public required string  GameBuildId      { get; init; }
+    /// <summary>Fingerprint of the game's own code; null when it was not recorded.</summary>
+    public string?          GameCodeId       { get; init; }
     public required string  GameSessionId    { get; init; }
     public required string  TargetProcess    { get; init; }
     public required string  Backend          { get; init; }

@@ -63,6 +63,11 @@ public class SpcQueryViewModelTests : IDisposable
     private static SnapshotEnvelope MakeEnv(
         string buildId, string sessionId, string label, string capturedAtUtc,
         params (string fqn, string fieldName, string value, bool isStatic)[] rows)
+        => MakeEnv(buildId, sessionId, label, capturedAtUtc, string.Empty, rows);
+
+    private static SnapshotEnvelope MakeEnv(
+        string buildId, string sessionId, string label, string capturedAtUtc, string codeId,
+        params (string fqn, string fieldName, string value, bool isStatic)[] rows)
     {
         var env = new SnapshotEnvelope
         {
@@ -71,6 +76,7 @@ public class SpcQueryViewModelTests : IDisposable
             CapturedAt     = System.DateTime.UtcNow,
             CapturedAtUtc  = capturedAtUtc,
             GameBuildId    = buildId,
+            GameCodeId     = codeId,
             GameSessionId  = sessionId,
             TotalClasses   = rows.Length,
             TotalInstances = rows.Length,
@@ -242,6 +248,23 @@ public class SpcQueryViewModelTests : IDisposable
         await spc.RunAsync();
         Assert.True(spc.StaticsOnly);   // auto-enabled
         Assert.Contains("Cross-session", spc.ModeBanner);
+    }
+
+    [Theory]
+    [InlineData("v1", "v1", "v2", "Cross-build")]
+    [InlineData("",   "v1", "v2", "Cross-build")]
+    [InlineData("v1", "v1", "v1", "Cross-session")]
+    [InlineData("",   "v1", "v1", "Cross-session")]
+    public async Task Run_AcrossAPatchOfTheGame_Warns(string codeA, string codeB, string codeC, string banner)
+    {
+        var (snap, spc) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("b1", "s1", "A", "2026-05-29T10:00:00Z", codeA, ("Foo", "kStatic", "1", true)));
+        snap.Snapshots.Add(MakeEnv("b1", "s2", "B", "2026-05-29T11:00:00Z", codeB, ("Foo", "kStatic", "1", true)));
+        snap.Snapshots.Add(MakeEnv("b1", "s3", "C", "2026-05-29T12:00:00Z", codeC, ("Foo", "kStatic", "1", true)));
+
+        await spc.RunAsync();
+
+        Assert.Contains(banner, spc.ModeBanner);
     }
 
     [Fact]
@@ -512,5 +535,59 @@ public class SpcQueryViewModelTests : IDisposable
         snap.Snapshots.Clear();
         Assert.True(told > 0, "the button was not told that the snapshots are gone");
         Assert.False(spc.RunGroupCommand.CanExecute(null));
+    }
+
+    // ─── Statics-only after a cross-session run ────────────────────────
+
+    /// <summary>A and B share a session, C is from another. An instance field matches in A
+    /// and B, a static one in all three.</summary>
+    private SpcQueryViewModel BuildTwoSessions()
+    {
+        var (snap, spc) = BuildVms();
+        foreach (var (label, session, hour) in new[] { ("A", "sX", 10), ("B", "sX", 11), ("C", "sY", 12) })
+            snap.Snapshots.Add(MakeEnv("b1", session, label, $"2026-05-29T{hour}:00:00Z",
+                ("Foo", "kStatic", "10", true), ("Foo", "hp", "100", false)));
+        return spc;
+    }
+
+    private static Task RunOn(SpcQueryViewModel spc, params string[] labels)
+    {
+        foreach (var row in spc.SelectionRows) row.Include = labels.Contains(row.Snapshot.Label);
+        return spc.RunAsync();
+    }
+
+    [Fact]
+    public async Task Run_SameSessionAfterCrossSession_TakesTheAutomaticTickOff()
+    {
+        var spc = BuildTwoSessions();
+        await RunOn(spc, "A", "C");
+        Assert.True(spc.StaticsOnly);
+        Assert.Single(spc.Results);
+
+        await RunOn(spc, "B", "C");
+        Assert.True(spc.StaticsOnly);
+
+        await RunOn(spc, "A", "B");
+        Assert.False(spc.StaticsOnly);
+        Assert.Equal(2, spc.Results.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_SameSessionAfterCrossSession_KeepsATickMadeByHand(bool tickedBefore)
+    {
+        var spc = BuildTwoSessions();
+        spc.StaticsOnly = tickedBefore;
+        await RunOn(spc, "A", "C");
+        if (!tickedBefore)
+        {
+            spc.StaticsOnly = false;
+            spc.StaticsOnly = true;
+        }
+
+        await RunOn(spc, "A", "B");
+        Assert.True(spc.StaticsOnly);
+        Assert.Single(spc.Results);
     }
 }

@@ -132,10 +132,9 @@
                IsVisible="{Binding IsEditorAddress}"
                FontFamily="Consolas,Cascadia Mono,monospace" />
 
-      <!-- Char — TextBox, single char accepted. -->
+      <!-- Char — TextBox for the character or its code, so no MaxLength. -->
       <TextBox Grid.Column="1"
                Text="{Binding CharText, Mode=TwoWay}"
-               MaxLength="1"
                IsVisible="{Binding IsEditorChar}"
                FontFamily="Consolas,Cascadia Mono,monospace" />
     </Grid>

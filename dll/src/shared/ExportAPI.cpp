@@ -2,10 +2,12 @@
 
 #define DISCRETE_BUILDING_DLL
 #include "ExportAPI.h"
+#include "DictionaryWalk.h"
 #include "ExportHelpers.h"
 
 #include "AobPattern.h"
 #include "BackendDetector.h"
+#include "CallReturnValue.h"
 #include "ForegroundHook.h"
 #include "Logger.h"
 #include "MagicStrings.h"
@@ -20,8 +22,10 @@
 #include "GroupMatch.h"
 #include "ValueRefine.h"
 #include "GroupProbeRule.h"
+#include "GroupSlotProbes.h"
 #include "GroupScanSession.h"
 #include "PipeServer.h"
+#include "RefineRange.h"
 #include "RuntimeHealth.h"
 #include "ScanCancel.h"
 #include "SehFilter.h"
@@ -111,6 +115,8 @@ std::atomic<bool> g_initialized{false};
 using Discrete::ExportHelpers::AddDistinct;
 using Discrete::ExportHelpers::AddFieldShape;
 using Discrete::ExportHelpers::NormalizeFieldOffset;
+using Discrete::ExportHelpers::SnapshotCutReason;
+namespace DictionaryWalk = Discrete::DictionaryWalk;
 #if defined(DISCRETE_BACKEND_IL2CPP)
 using Discrete::ExportHelpers::ClrTypeNameToIl2CppTag;
 using Discrete::ExportHelpers::DecodeIl2CppFieldDefaultByTag;
@@ -142,17 +148,19 @@ ProcessMemorySnapshot QueryProcessMemory() noexcept {
     return out;
 }
 
+// Size of this process's address space; 0 when it cannot be asked.
+std::uint64_t QueryTotalVirtualBytes() noexcept {
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof(ms);
+    return ::GlobalMemoryStatusEx(&ms) ? static_cast<std::uint64_t>(ms.ullTotalVirtual) : 0ULL;
+}
+
 // Dynamic 32-bit guard threshold — 75% of the process's actual virtual
 // address space (`ullTotalVirtual` = 2 GB on non-LAA x86, 3 GB on /3GB, 4 GB
 // on WOW64 + LARGEADDRESSAWARE). Protects both 2 GB legacy Unity builds and
 // 4 GB WOW64 builds against snapshot OOM CTDs.
 std::uint64_t QueryX86PrivateUsageRefuseThreshold() noexcept {
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof(ms);
-    const std::uint64_t totalVirtual = ::GlobalMemoryStatusEx(&ms)
-        ? static_cast<std::uint64_t>(ms.ullTotalVirtual)
-        : 0ULL;
-    return Discrete::ExportHelpers::ComputeX86PrivateUsageRefuseThreshold(totalVirtual);
+    return Discrete::ExportHelpers::ComputeX86PrivateUsageRefuseThreshold(QueryTotalVirtualBytes());
 }
 
 // Available physical RAM right now. A snapshot decode of a huge game can balloon
@@ -171,8 +179,10 @@ std::uint64_t QueryAvailablePhysBytes() noexcept {
 // constrained machine stops earlier. Overridable per-request via `memHeadroomMB`.
 constexpr std::uint64_t kSnapshotDefaultHeadroomBytes = 4ULL * 1024 * 1024 * 1024;  // 4 GB
 constexpr double        kSnapshotAvailPhysFraction     = 0.60;
-// How often (in decoded instances) to re-sample process memory during decode.
-constexpr std::size_t   kSnapshotMemCheckInterval       = 2048;
+// How often to re-sample process memory during decode, in decoded instances and
+// captured array elements together: an instance can hold any number of elements. A
+// 32-bit process has little address space left where its budget ends, so it looks sooner.
+constexpr std::size_t   kSnapshotMemCheckInterval       = sizeof(void*) == 4 ? 128 : 2048;
 
 // The System.String of this DLL's backend. A game whose strings never carry the
 // class that was looked up is decoded on the bytes alone, and the log says so once.
@@ -268,44 +278,11 @@ inline std::string DictFormatHex(std::uintptr_t v) {
     return std::string(buf);
 }
 
-// Case-insensitive field-name match tolerating one leading underscore.
-// referencesource uses `entries`/`count`/`hashCode`; some corlibs prefix `_`.
-inline bool DictNameIs(const std::string& s, const char* want) {
-    const char* p = s.c_str();
-    if (*p == '_') ++p;
-    for (; *p != '\0' && *want != '\0'; ++p, ++want) {
-        char a = (*p >= 'A' && *p <= 'Z') ? static_cast<char>(*p + 32) : *p;
-        char b = (*want >= 'A' && *want <= 'Z') ? static_cast<char>(*want + 32) : *want;
-        if (a != b) return false;
-    }
-    return *p == '\0' && *want == '\0';
-}
-
-// Short human-readable label from a decoded key field (string/number/bool/ptr).
-inline std::string DictKeyRepr(const json& kd, std::size_t i) {
-    if (kd.contains("string")) {
-        const json& s = kd["string"];
-        if (s.is_string()) return s.get<std::string>();
-        if (s.is_null())   return "null";
-    }
-    if (kd.contains("value")) {
-        const json& v = kd["value"];
-        // NB: is_number_integer() is also true for unsigned in nlohmann, so the
-        // unsigned check must come first to avoid get<long long> overflow.
-        if (v.is_boolean())         return v.get<bool>() ? "true" : "false";
-        if (v.is_number_unsigned()) return std::to_string(v.get<unsigned long long>());
-        if (v.is_number_integer())  return std::to_string(v.get<long long>());
-        if (v.is_number_float())    return std::to_string(v.get<double>());
-        return v.dump();
-    }
-    if (kd.contains("ptr") && kd["ptr"].is_string()) return kd["ptr"].get<std::string>();
-    return "#" + std::to_string(i);
-}
-
 #if defined(DISCRETE_BACKEND_MONO)
+// `forceSetup` as for ReadClassInfo: false from a decode that goes through many classes.
 json CaptureMonoStructFields(const StructDecodeFieldFn& decodeField,
                              ::Discrete::Mono::MonoClass* sc, std::uintptr_t structBase,
-                             int depthLeft, std::size_t memberCap) {
+                             int depthLeft, std::size_t memberCap, bool forceSetup) {
     namespace Mono = ::Discrete::Mono;
     if (sc == nullptr || depthLeft <= 0) return json::object();
     if (!Mono::ProbeKlassValid(sc)) return json{{"struct_error", "invalid struct class"}};
@@ -321,8 +298,13 @@ json CaptureMonoStructFields(const StructDecodeFieldFn& decodeField,
         if (it != s_cache.end()) res = it->second;
     }
     if (!res.ok) {
-        res = Mono::ReadClassInfo(sc);
-        if (res.ok) { std::lock_guard<std::mutex> lk(s_mtx); s_cache.emplace(sc, res); }
+        res = Mono::ReadClassInfo(sc, forceSetup);
+        // No fields without the setup may only mean that it is still to be done, so a
+        // caller that does it must not find that answer here.
+        if (res.ok && (forceSetup || !res.info.fields.empty())) {
+            std::lock_guard<std::mutex> lk(s_mtx);
+            s_cache.emplace(sc, res);
+        }
     }
     if (!res.ok) return json{{"struct_error", "ReadClassInfo failed"}};
 
@@ -347,7 +329,7 @@ json CaptureMonoStructFields(const StructDecodeFieldFn& decodeField,
         // fires for a struct-in-struct of custom type.
         if (ShouldExpandValueStruct(f.isValueType, f.isEnum, f.valueTypeClass, f.typeName, mf)) {
             json sub = CaptureMonoStructFields(decodeField, f.valueTypeClass,
-                                               memberAddr, depthLeft - 1, memberCap);
+                                               memberAddr, depthLeft - 1, memberCap, forceSetup);
             if (sub.contains("fields")) { mf.erase("ptr"); mf["fields"] = std::move(sub["fields"]); }
         }
         members.push_back(std::move(mf));
@@ -381,32 +363,28 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     // 1. live dict class (SEH-guarded object_get_class) — fields are set up.
     Mono::MonoClass* dictClass = Mono::ClassOfObject(dictObj);
     if (dictClass == nullptr || !Mono::ProbeKlassValid(dictClass)) return json::object();
-    Mono::ClassInfoResult dr = Mono::ReadClassInfo(dictClass);
-    if (!dr.ok) return json::object();
-
-    // 2. locate `entries` (Entry[]) + `count` (Int32) by name. Missing → an
-    //    unsupported corlib layout (e.g. old mcs parallel-array dictionary).
-    const Mono::FieldEntry* entriesF = nullptr;
-    const Mono::FieldEntry* countF   = nullptr;
-    const Mono::FieldEntry* freeCountF = nullptr;
-    for (const auto& f : dr.info.fields) {
-        if (f.flags & 0x10u) continue;  // skip statics
-        if (entriesF == nullptr && DictNameIs(f.name, "entries")) entriesF = &f;
-        else if (countF == nullptr && DictNameIs(f.name, "count")) countF = &f;
-        else if (freeCountF == nullptr && DictNameIs(f.name, "freecount")) freeCountF = &f;
-    }
-    if (entriesF == nullptr || countF == nullptr)
-        return json{{"dict_error", "unsupported dict layout"}};
+    // 2. `entries` (Entry[]) + `count` (Int32) by name. Missing → an unsupported corlib
+    //    layout (e.g. old mcs parallel-array dictionary).
+    DictionaryWalk::FieldOffsets at;
+    const bool readable = DictionaryWalk::FindFields(
+        dictClass,
+        [](Mono::MonoClass* c) { return Mono::ReadClassInfo(c); },
+        [&r](Mono::MonoClass* c) -> Mono::MonoClass* {
+            return r.class_get_parent != nullptr ? SehGetParent(r.class_get_parent, c) : nullptr;
+        },
+        at);
+    if (!readable) return json::object();
+    if (!at.Found()) return json{{"dict_error", "unsupported dict layout"}};
 
     // 3. read count + entries pointer. The dict is a reference object, so its
     //    field offsets are header-inclusive → no -header here.
     std::int32_t count = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(countF->offset), &count, 4))
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.count), &count, 4))
         return json{{"dict_error", "count unreadable"}};
     if (count <= 0) return json{{"dict_count", 0}, {"fields", json::array()}};
     if (count > (1 << 20)) count = (1 << 20);  // sanity clamp on torn data
     std::uintptr_t entriesPtr = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(entriesF->offset), &entriesPtr,
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.entries), &entriesPtr,
             sizeof(std::uintptr_t)) || entriesPtr == 0)
         return json{{"dict_count", 0}, {"fields", json::array()}};
     // clamp count to the entries array's real length.
@@ -432,10 +410,10 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     const Mono::FieldEntry* nextF = nullptr;
     for (const auto& f : er.info.fields) {
         if (f.flags & 0x10u) continue;
-        if      (keyF  == nullptr && DictNameIs(f.name, "key"))      keyF  = &f;
-        else if (valF  == nullptr && DictNameIs(f.name, "value"))    valF  = &f;
-        else if (hashF == nullptr && DictNameIs(f.name, "hashCode")) hashF = &f;
-        else if (nextF == nullptr && DictNameIs(f.name, "next"))     nextF = &f;
+        if      (keyF  == nullptr && DictionaryWalk::NameIs(f.name, "key"))      keyF  = &f;
+        else if (valF  == nullptr && DictionaryWalk::NameIs(f.name, "value"))    valF  = &f;
+        else if (hashF == nullptr && DictionaryWalk::NameIs(f.name, "hashCode")) hashF = &f;
+        else if (nextF == nullptr && DictionaryWalk::NameIs(f.name, "next"))     nextF = &f;
     }
     if (keyF == nullptr || valF == nullptr)
         return json{{"dict_error", "entry key/value not found"}};
@@ -479,7 +457,14 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
             elemBase + static_cast<std::uintptr_t>(static_cast<long>(valF->offset) - hdr);
         json kd = decodeField(keyDecType, keyAddr);
         json vd = decodeField(valDecType, valAddr);
-        const std::string keyRepr = DictKeyRepr(kd, static_cast<std::size_t>(i));
+        // A struct that cannot be expanded is named by its slot: its first word is no pointer.
+        if (ShouldExpandValueStruct(keyF->isValueType, keyF->isEnum, keyF->valueTypeClass,
+                                    keyF->typeName, kd)) {
+            kd = CaptureMonoStructFields(decodeField, keyF->valueTypeClass, keyAddr,
+                                         kStructMaxDepth, kStructDefaultMemberCap,
+                                         /*forceSetup=*/true);
+        }
+        const std::string keyRepr = DictionaryWalk::KeyLabel(kd, static_cast<std::size_t>(i));
 
         json pair = {
             {"name",     "[" + keyRepr + "]"},
@@ -501,7 +486,8 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
         if (ShouldExpandValueStruct(valF->isValueType, valF->isEnum, valF->valueTypeClass,
                                     valF->typeName, pair)) {
             json sub = CaptureMonoStructFields(decodeField, valF->valueTypeClass,
-                                               valAddr, depthLeft - 1, kStructDefaultMemberCap);
+                                               valAddr, depthLeft - 1, kStructDefaultMemberCap,
+                                               /*forceSetup=*/true);
             if (sub.contains("fields")) { pair.erase("ptr"); pair["fields"] = std::move(sub["fields"]); }
         } else if (IsDictionaryType(valF->typeName) && pair.contains("ptr")) {
             std::uintptr_t nested = 0;
@@ -532,7 +518,7 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     // SZARRAY data start; stride is the Entry value-type size.
     json out = {
         {"dict_count",          emitted},
-        {"dict_entries_offset", static_cast<long>(entriesF->offset)},
+        {"dict_entries_offset", static_cast<long>(at.entries)},
         {"dict_data_offset",    static_cast<long>(ML::kArrayDataOffset)},
         {"dict_stride",         stride},
         {"fields",              std::move(pairs)},
@@ -541,8 +527,8 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     // can lay out the slots a later save fills.
     if (arrLen > 0 && arrLen <= (1u << 24)) out["dict_capacity"] = static_cast<long>(arrLen);
     // Where the dictionary keeps its counters, so an export can show them as records.
-    out["dict_count_offset"] = static_cast<long>(countF->offset);
-    if (freeCountF != nullptr) out["dict_free_count_offset"] = static_cast<long>(freeCountF->offset);
+    out["dict_count_offset"] = static_cast<long>(at.count);
+    if (at.freeCount >= 0) out["dict_free_count_offset"] = static_cast<long>(at.freeCount);
     if (truncated) out["dict_truncated"] = true;
     return out;
 }
@@ -633,28 +619,26 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
 
     IL2CPP::Il2CppClass* dictClass = IL2CPP::ClassOfObject(dictObj);
     if (dictClass == nullptr || !IL2CPP::ProbeKlassValid(dictClass)) return json::object();
-    IL2CPP::ClassInfoResult dr = IL2CPP::ReadClassInfo(dictClass);
-    if (!dr.ok) return json::object();
-
-    const IL2CPP::FieldEntry* entriesF = nullptr;
-    const IL2CPP::FieldEntry* countF   = nullptr;
-    const IL2CPP::FieldEntry* freeCountF = nullptr;
-    for (const auto& f : dr.info.fields) {
-        if (f.flags & 0x10u) continue;
-        if (entriesF == nullptr && DictNameIs(f.name, "entries")) entriesF = &f;
-        else if (countF == nullptr && DictNameIs(f.name, "count")) countF = &f;
-        else if (freeCountF == nullptr && DictNameIs(f.name, "freecount")) freeCountF = &f;
-    }
-    if (entriesF == nullptr || countF == nullptr)
-        return json{{"dict_error", "unsupported dict layout"}};
+    // `entries` (Entry[]) + `count` (Int32) by name. Missing → an unsupported corlib
+    // layout (e.g. old mcs parallel-array dictionary).
+    DictionaryWalk::FieldOffsets at;
+    const bool readable = DictionaryWalk::FindFields(
+        dictClass,
+        [](IL2CPP::Il2CppClass* c) { return IL2CPP::ReadClassInfo(c); },
+        [&r](IL2CPP::Il2CppClass* c) -> IL2CPP::Il2CppClass* {
+            return r.class_get_parent != nullptr ? SehGetParent(r.class_get_parent, c) : nullptr;
+        },
+        at);
+    if (!readable) return json::object();
+    if (!at.Found()) return json{{"dict_error", "unsupported dict layout"}};
 
     std::int32_t count = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(countF->offset), &count, 4))
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.count), &count, 4))
         return json{{"dict_error", "count unreadable"}};
     if (count <= 0) return json{{"dict_count", 0}, {"fields", json::array()}};
     if (count > (1 << 20)) count = (1 << 20);
     std::uintptr_t entriesPtr = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(entriesF->offset), &entriesPtr,
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.entries), &entriesPtr,
             sizeof(std::uintptr_t)) || entriesPtr == 0)
         return json{{"dict_count", 0}, {"fields", json::array()}};
     std::uintptr_t arrLen = 0;
@@ -678,10 +662,10 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
     const IL2CPP::FieldEntry* nextF = nullptr;
     for (const auto& f : er.info.fields) {
         if (f.flags & 0x10u) continue;
-        if      (keyF  == nullptr && DictNameIs(f.name, "key"))      keyF  = &f;
-        else if (valF  == nullptr && DictNameIs(f.name, "value"))    valF  = &f;
-        else if (hashF == nullptr && DictNameIs(f.name, "hashCode")) hashF = &f;
-        else if (nextF == nullptr && DictNameIs(f.name, "next"))     nextF = &f;
+        if      (keyF  == nullptr && DictionaryWalk::NameIs(f.name, "key"))      keyF  = &f;
+        else if (valF  == nullptr && DictionaryWalk::NameIs(f.name, "value"))    valF  = &f;
+        else if (hashF == nullptr && DictionaryWalk::NameIs(f.name, "hashCode")) hashF = &f;
+        else if (nextF == nullptr && DictionaryWalk::NameIs(f.name, "next"))     nextF = &f;
     }
     if (keyF == nullptr || valF == nullptr)
         return json{{"dict_error", "entry key/value not found"}};
@@ -723,7 +707,13 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
             elemBase + static_cast<std::uintptr_t>(static_cast<long>(valF->offset) - hdr);
         json kd = decodeField(keyDecType, keyAddr);
         json vd = decodeField(valDecType, valAddr);
-        const std::string keyRepr = DictKeyRepr(kd, static_cast<std::size_t>(i));
+        // A struct that cannot be expanded is named by its slot: its first word is no pointer.
+        if (ShouldExpandValueStruct(keyF->isValueType, keyF->isEnum, keyF->valueTypeClass,
+                                    keyF->typeName, kd)) {
+            kd = CaptureIl2cppStructFields(decodeField, keyF->valueTypeClass, keyAddr,
+                                           kStructMaxDepth, kStructDefaultMemberCap);
+        }
+        const std::string keyRepr = DictionaryWalk::KeyLabel(kd, static_cast<std::size_t>(i));
 
         json pair = {
             {"name",     "[" + keyRepr + "]"},
@@ -771,7 +761,7 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
     // See CaptureMonoDictionary for the chain-offset rationale.
     json out = {
         {"dict_count",          emitted},
-        {"dict_entries_offset", static_cast<long>(entriesF->offset)},
+        {"dict_entries_offset", static_cast<long>(at.entries)},
         {"dict_data_offset",    static_cast<long>(ML::kArrayDataOffset)},
         {"dict_stride",         stride},
         {"fields",              std::move(pairs)},
@@ -780,8 +770,8 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
     // can lay out the slots a later save fills.
     if (arrLen > 0 && arrLen <= (1u << 24)) out["dict_capacity"] = static_cast<long>(arrLen);
     // Where the dictionary keeps its counters, so an export can show them as records.
-    out["dict_count_offset"] = static_cast<long>(countF->offset);
-    if (freeCountF != nullptr) out["dict_free_count_offset"] = static_cast<long>(freeCountF->offset);
+    out["dict_count_offset"] = static_cast<long>(at.count);
+    if (at.freeCount >= 0) out["dict_free_count_offset"] = static_cast<long>(at.freeCount);
     if (truncated) out["dict_truncated"] = true;
     return out;
 }
@@ -989,13 +979,6 @@ private:
         if (pu >= memBudgetBytes_) memBudgetHit_ = true;
     }
 
-    static bool IsCapturableArrayType(const std::string& tn) {
-        if (tn.size() < 4) return false;
-        if (tn[tn.size() - 1] != ']' || tn[tn.size() - 2] != '[') return false;
-        return tn.find('.') != std::string::npos ||
-               tn.find('/') != std::string::npos;
-    }
-
     bool ShouldCaptureInner(const std::string& fqn, const std::string& fieldName) {
         if (!arrayElementFields_) return false;
         if (arrayElementTargets_.empty()) return true;   // blanket (x64)
@@ -1083,12 +1066,12 @@ private:
         }
         // Budget tripped (memory watchdog or total-instance budget) — emit
         // class metadata only so the snapshot still lists it.
-        if (memBudgetHit_ || (recordStats && countBudgetHit_)) {
+        if (const char* cut = SnapshotCutReason(memBudgetHit_, recordStats && countBudgetHit_)) {
             return Snapshot::ClassPayload{
                 {"assembly", item.assembly},
                 {"namespace", item.ns},
                 {"name", item.name},
-                {"truncated", memBudgetHit_ ? "memory_budget" : "instance_budget"},
+                {"truncated", cut},
             };
         }
 
@@ -1185,7 +1168,7 @@ private:
             std::size_t          offset;
             bool                 isEnum;
             bool                 isValueType;
-            bool                 isArrayShape;
+            Discrete::ExportHelpers::SnapshotArrayField arrayField;
             IL2CPP::Il2CppClass* valueTypeClass;  // inline struct field's class, or null
             Discrete::ExportHelpers::SnapshotArrayElemHint arrayElemHint;
         };
@@ -1206,9 +1189,8 @@ private:
                 fd.offset      = static_cast<std::size_t>(f.offset);
                 fd.isEnum      = f.isEnum;
                 fd.isValueType = f.isValueType;
-                fd.isArrayShape = f.typeName.size() >= 2 &&
-                    f.typeName[f.typeName.size() - 1] == ']' &&
-                    f.typeName[f.typeName.size() - 2] == '[';
+                fd.arrayField = Discrete::ExportHelpers::ClassifySnapshotArrayField(
+                    f.typeName, pr.info.layoutOpen);
                 fd.valueTypeClass = f.valueTypeClass;
                 fd.arrayElemHint.layoutKnown        = f.arrayElemLayoutKnown;
                 fd.arrayElemHint.isValueType        = f.arrayElemIsValueType;
@@ -1234,7 +1216,10 @@ private:
                 memCheckCounter_ = 0;
                 CheckMemBudget();
             }
-            if (memBudgetHit_ || (recordStats && countBudgetHit_)) break;
+            if (const char* cut = SnapshotCutReason(memBudgetHit_, recordStats && countBudgetHit_)) {
+                classEntry["truncated"] = cut;
+                break;
+            }
 
             // Revalidate live object header before decoding fields. Between Begin
             // and Chunk, GC may have collected or repurposed this address for a
@@ -1259,8 +1244,8 @@ private:
                     std::chrono::steady_clock::now() - _fT0).count());
                 for (auto kv = d.begin(); kv != d.end(); ++kv) entry[kv.key()] = kv.value();
 
-                if (fd.isArrayShape) {
-                    if (!IsCapturableArrayType(*fd.type)) {
+                if (fd.arrayField != Discrete::ExportHelpers::SnapshotArrayField::None) {
+                    if (fd.arrayField == Discrete::ExportHelpers::SnapshotArrayField::OpenLayout) {
                         if (recordStats) ++skippedOpenGenericArrays_;
                     } else if (entry.contains("ptr") && entry["ptr"].is_string()) {
                         std::uintptr_t arrPtr = 0;
@@ -1286,6 +1271,7 @@ private:
                                     entry["arrayErrorLength"] = elems["length"];
                                 }
                             } else {
+                                memCheckCounter_ += elems.value("count", std::size_t{0});
                                 entry["arrayElements"] = std::move(elems);
                                 if (recordStats) ++decodedArrays_;
                             }
@@ -1916,6 +1902,24 @@ static Discrete::BackendDetector::DetectionResult CachedDetect(const std::string
     return d;
 }
 
+// The fingerprint of the game's own code. Empty when it has none to read. Kept once it is known:
+// the code that runs stays the same, whatever is done to the files meanwhile.
+static std::string CurrentGameCodeId([[maybe_unused]] const std::wstring& gameDataDir) {
+    using namespace Discrete;
+    static std::mutex mu;
+    static std::string known;
+    std::lock_guard<std::mutex> lock(mu);
+    if (!known.empty()) return known;
+#if defined(DISCRETE_BACKEND_MONO)
+    known = gameDataDir.empty()
+        ? std::string{}
+        : Snapshot::ComputeManagedCodeId(gameDataDir + L"\\" + MagicStrings::DirManaged);
+#else
+    known = Snapshot::ComputeModuleCodeId(MagicStrings::ModuleIL2CPP);
+#endif
+    return known;
+}
+
 json BuildHandshakeJson() {
     using namespace Discrete;
     // Compute the cheap build-id fingerprint first, then reuse it both as the
@@ -1958,6 +1962,7 @@ json BuildHandshakeJson() {
     // once above (also the detection cache key); FNV-1a over module path + file
     // size + last-write-time.
     j["game_build_id"] = gameBuildId;
+    j["game_code_id"]  = CurrentGameCodeId(d.gameDataDir);
     // Game-process memory + bitness so UI can auto-clamp snapshot caps
     // on x86 targets (where DLL-side JSON cache can push past 4 GB
     // user space). pointer_size is sizeof(void*) in the game's
@@ -2292,7 +2297,8 @@ void RegisterCoreHandlers() {
             // Parse each slot's refine predicate. The VALUE stays JSON and is packed
             // per-LEAF at that leaf's own width (a slot may span several widths in
             // aggregate mode), so a refine value that fits some leaves but not others
-            // narrows them individually instead of failing the whole slot.
+            // narrows them individually instead of failing the whole slot. A range is
+            // judged by the values inside it, not by whether its bounds fit.
             struct RefSpec { std::string st; bool needsArg = false; json value; json valueTo; double tol = 0.0001; };
             static const std::array<std::string_view, 7> kValid = {
                 "exact", "range", "newValue", "changed", "unchanged", "increased", "decreased"
@@ -2347,11 +2353,12 @@ void RegisterCoreHandlers() {
                         if (li < 0 || static_cast<std::size_t>(li) >= nLeaves || !readOk[li]) continue;
                         GroupScan::Leaf& leaf = c.leaves[static_cast<std::size_t>(li)];
                         std::uint8_t lo[8] = {}, hi[8] = {};
-                        if (rs[s].needsArg) {
+                        if (rs[s].st == "range") {
+                            if (!Discrete::RefineRange::Fit(rs[s].value, rs[s].valueTo, leaf.width, lo, hi)) continue;
+                        } else if (rs[s].needsArg) {
                             // Pack the refine value at THIS leaf's width; a value that
                             // can't fit the leaf's width simply doesn't match it.
                             if (!PackJsonValueToBytes(rs[s].value, leaf.width, lo)) continue;
-                            if (rs[s].st == "range" && !PackJsonValueToBytes(rs[s].valueTo, leaf.width, hi)) continue;
                         }
                         std::uint8_t tmpPrev[8];
                         std::memcpy(tmpPrev, leaf.prevValue, 8);
@@ -2565,10 +2572,10 @@ void RegisterCoreHandlers() {
             if (rd(addr, &v, 8)) out["value"] = v; else out["error"] = "unreadable";
         } else if (typeName == "System.Single") {
             float v = 0.f;
-            if (rd(addr, &v, 4)) out["value"] = v; else out["error"] = "unreadable";
+            if (rd(addr, &v, 4)) Discrete::ExportHelpers::PutFloatValue(out, v); else out["error"] = "unreadable";
         } else if (typeName == "System.Double") {
             double v = 0.0;
-            if (rd(addr, &v, 8)) out["value"] = v; else out["error"] = "unreadable";
+            if (rd(addr, &v, 8)) Discrete::ExportHelpers::PutFloatValue(out, v); else out["error"] = "unreadable";
         } else if (typeName == "System.IntPtr" || typeName == "System.UIntPtr") {
             std::uintptr_t v = 0;
             if (rd(addr, &v, sizeof(std::uintptr_t))) out["ptr"] = formatHex(v); else out["error"] = "unreadable";
@@ -2602,7 +2609,8 @@ void RegisterCoreHandlers() {
                     std::uintptr_t maddr = addr + static_cast<std::uintptr_t>(m.offset);
                     if (m.width == 4) {            // float
                         float v = 0.f;
-                        if (rd(maddr, &v, 4)) mf["value"] = v; else mf["error"] = "unreadable";
+                        if (rd(maddr, &v, 4)) Discrete::ExportHelpers::PutFloatValue(mf, v);
+                        else mf["error"] = "unreadable";
                     } else if (m.width == 40) {    // int32 (Vector2Int/Vector3Int)
                         std::int32_t v = 0;
                         if (rd(maddr, &v, 4)) mf["value"] = v; else mf["error"] = "unreadable";
@@ -3449,6 +3457,8 @@ void RegisterCoreHandlers() {
     //   aliveOnly (default false): for UnityEngine.Object-derived classes,
     //       require m_CachedPtr (@ +cachedPtrOffset, default = object header
     //       size: 0x10 on x64 / 0x8 on x86) != 0. Drops destroyed Unity shells.
+    //       Another class has its own first field in that place, so nothing of it
+    //       is dropped; the caller, who knows the class, says which it is.
     //   fieldFilter (default none): array of {offset,type,op,value} predicates,
     //       AND-combined. GENERIC engine — the caller supplies the per-class
     //       predicate (e.g. {offset:0x5FC,type:"System.Int32",op:"==",value:1}).
@@ -3520,10 +3530,11 @@ void RegisterCoreHandlers() {
     auto filterMatches = [evalPredicate](std::vector<const void*>& matches,
                                          std::uintptr_t expectedHeader,
                                          const json& args,
+                                         bool isUnityObject,
                                          const std::vector<std::uint64_t>& refOffsets,
                                          const std::vector<std::uint64_t>& boolOffsets) -> json {
         const bool validate  = args.value("validate", true);
-        const bool aliveOnly = args.value("aliveOnly", false);
+        const bool aliveOnly = isUnityObject && args.value("aliveOnly", false);
         const bool sane      = args.value("sane", false)
                                && (!refOffsets.empty() || !boolOffsets.empty());
         const std::uint64_t cachedOff = args.value("cachedPtrOffset",
@@ -3590,6 +3601,7 @@ void RegisterCoreHandlers() {
             {"field_dropped",    dropField},
             {"kept",             matches.size()},
         };
+        if (args.value("aliveOnly", false)) out["alive_applied"] = aliveOnly;
         if (args.value("sane", false)) {
             out["sane_dropped"] = dropSane;
             out["sane_ref_fields"]  = refOffsets.size();   // 0 + 0 bool ⇒ sane skipped (no metadata)
@@ -3599,6 +3611,12 @@ void RegisterCoreHandlers() {
     };
 
 #if defined(DISCRETE_BACKEND_MONO)
+    // Whether the `aliveOnly` test applies. Reading the class chain attaches the thread, so it
+    // is read on request.
+    auto wantsUnityObject = [](const json& args, Mono::MonoClass* k) {
+        return args.value("aliveOnly", false) && Mono::ClassDerivesFrom(k, "UnityEngine", "Object");
+    };
+
     // The `excludeArena` argument, as in the IL2CPP branch: here the words that hold
     // the vtable without starting an object are slots of the runtime's own tables.
     auto runtimeTableFilter = [](const json& args, Mono::MonoClass* k) {
@@ -3966,7 +3984,8 @@ void RegisterCoreHandlers() {
             const auto cap = static_cast<std::uint64_t>(availMono * kSnapshotAvailPhysFraction);
             if (memHeadroomMono > cap) memHeadroomMono = cap;
         }
-        const std::uint64_t memBudgetBytesMono = memBefore.privateUsage + memHeadroomMono;
+        const std::uint64_t memBudgetBytesMono = Discrete::ExportHelpers::ComputeSnapshotMemoryBudget(
+            memBefore.privateUsage, memHeadroomMono, memBefore.pointerSize, QueryTotalVirtualBytes());
 
         bool includeSystemAsm = args.value("includeSystemAssemblies", false);
         std::vector<std::string> requestedAssemblies;
@@ -4125,6 +4144,7 @@ void RegisterCoreHandlers() {
         auto session = std::make_unique<Snapshot::Session>();
         session->capturedAt    = Snapshot::CapturedAtUtcNow();
         session->gameBuildId   = CurrentGameBuildId();
+        session->gameCodeId    = CurrentGameCodeId(CachedDetect(session->gameBuildId).gameDataDir);
         session->gameSessionId = Snapshot::SessionManager::GameSessionId();
         session->instanceCap   = instanceCap;
         session->arrayCap      = arrayCap;
@@ -4254,18 +4274,6 @@ void RegisterCoreHandlers() {
             if (pu >= memBudgetBytesMono) memBudgetHitMono = true;
         };
 
-        // Open-generic array detection: real array types are namespaced
-        // ("System.Int32[]") or nested with slash ("MainGame/Foo[]"). Open
-        // generic placeholders like "T[]" / "TKey[]" have neither separator
-        // and reading them as managed arrays leads to garbage at random
-        // pointer offsets.
-        auto isCapturableArrayType = [](const std::string& tn) -> bool {
-            if (tn.size() < 4) return false;
-            if (tn[tn.size() - 1] != ']' || tn[tn.size() - 2] != '[') return false;
-            return tn.find('.') != std::string::npos ||
-                   tn.find('/') != std::string::npos;
-        };
-
         if (domain != nullptr) {
             // One attach for the whole decode, not one per batch: extra attach
             // cycles hang the game. The yields are in the heap walk, where the
@@ -4278,7 +4286,9 @@ void RegisterCoreHandlers() {
                     return it->second;
                 }
                 ++classInfoCacheMisses;
-                auto inserted = globalClassInfo.emplace(c, Mono::ReadClassInfo(c));
+                // Every class in scope comes through here, used by the game or not, so
+                // none of them may be given a vtable. One with objects has its own.
+                auto inserted = globalClassInfo.emplace(c, Mono::ReadClassInfo(c, /*forceSetup=*/false));
                 return inserted.first->second;
             };
 
@@ -4341,7 +4351,8 @@ void RegisterCoreHandlers() {
                             ShouldExpandValueStruct(f.isValueType, f.isEnum,
                                 f.valueTypeClass, f.typeName, fe)) {
                             json sub = CaptureMonoStructFields(decodeField,
-                                f.valueTypeClass, fieldAddr, 2, session->structMemberCap);
+                                f.valueTypeClass, fieldAddr, 2, session->structMemberCap,
+                                /*forceSetup=*/false);
                             if (sub.contains("fields")) {
                                 fe.erase("ptr");
                                 fe["fields"] = std::move(sub["fields"]);
@@ -4382,12 +4393,12 @@ void RegisterCoreHandlers() {
                 }
                 // Budget tripped (memory watchdog or total-instance budget) —
                 // emit class metadata only.
-                if (memBudgetHitMono || countBudgetHitMono) {
+                if (const char* cut = SnapshotCutReason(memBudgetHitMono, countBudgetHitMono)) {
                     session->classes.push_back(Snapshot::ClassPayload{
                         {"assembly", item.assembly},
                         {"namespace", item.ns},
                         {"name", item.name},
-                        {"truncated", memBudgetHitMono ? "memory_budget" : "instance_budget"},
+                        {"truncated", cut},
                     });
                     return;
                 }
@@ -4457,7 +4468,7 @@ void RegisterCoreHandlers() {
                     std::size_t        offset;
                     bool               isEnum;
                     bool               isValueType;
-                    bool               isArrayShape;
+                    Discrete::ExportHelpers::SnapshotArrayField arrayField;
                     Mono::MonoClass*   valueTypeClass;  // inline struct field's class, or null
                     Discrete::ExportHelpers::SnapshotArrayElemHint arrayElemHint;
                 };
@@ -4478,9 +4489,8 @@ void RegisterCoreHandlers() {
                         fd.offset      = static_cast<std::size_t>(f.offset);
                         fd.isEnum      = f.isEnum;
                         fd.isValueType = f.isValueType;
-                        fd.isArrayShape = f.typeName.size() >= 2 &&
-                            f.typeName[f.typeName.size() - 1] == ']' &&
-                            f.typeName[f.typeName.size() - 2] == '[';
+                        fd.arrayField = Discrete::ExportHelpers::ClassifySnapshotArrayField(
+                            f.typeName, pr.info.layoutOpen);
                         fd.valueTypeClass = f.valueTypeClass;
                         fd.arrayElemHint.layoutKnown        = f.arrayElemLayoutKnown;
                         fd.arrayElemHint.isValueType        = f.arrayElemIsValueType;
@@ -4529,7 +4539,10 @@ void RegisterCoreHandlers() {
                         memCheckCounterMono = 0;
                         checkMemBudgetMono();
                     }
-                    if (memBudgetHitMono || countBudgetHitMono) break;
+                    if (const char* cut = SnapshotCutReason(memBudgetHitMono, countBudgetHitMono)) {
+                        classEntry["truncated"] = cut;
+                        break;
+                    }
 
                     // The game runs on between the heap walk and this decode.
                     if (!instanceCheck.IsLive(instAddr, readHeader)) {
@@ -4546,8 +4559,8 @@ void RegisterCoreHandlers() {
                         json d = decodeField(*fd.decodeType, fieldAddr);
                         for (auto kv = d.begin(); kv != d.end(); ++kv) entry[kv.key()] = kv.value();
 
-                        if (fd.isArrayShape) {
-                            if (!isCapturableArrayType(*fd.type)) {
+                        if (fd.arrayField != Discrete::ExportHelpers::SnapshotArrayField::None) {
+                            if (fd.arrayField == Discrete::ExportHelpers::SnapshotArrayField::OpenLayout) {
                                 ++skippedOpenGenericArrays;
                             } else if (entry.contains("ptr") && entry["ptr"].is_string()) {
                                 std::uintptr_t arrPtr = 0;
@@ -4570,6 +4583,7 @@ void RegisterCoreHandlers() {
                                             entry["arrayErrorLength"] = elems["length"];
                                         }
                                     } else {
+                                        memCheckCounterMono += elems.value("count", std::size_t{0});
                                         entry["arrayElements"] = std::move(elems);
                                         ++decodedArrays;
                                     }
@@ -4583,7 +4597,7 @@ void RegisterCoreHandlers() {
                             // out inside decodeField.
                             json sub = CaptureMonoStructFields(decodeField,
                                 fd.valueTypeClass, fieldAddr, kStructMaxDepth,
-                                session->structMemberCap);
+                                session->structMemberCap, /*forceSetup=*/false);
                             if (sub.contains("fields")) {
                                 entry.erase("ptr");
                                 entry["fields"] = std::move(sub["fields"]);
@@ -4638,6 +4652,7 @@ void RegisterCoreHandlers() {
         const std::size_t totalInst    = session->totalInstances;
         const std::string capturedAt   = session->capturedAt;
         const std::string buildId      = session->gameBuildId;
+        const std::string codeId       = session->gameCodeId;
         const std::string sessionGuid  = session->gameSessionId;
 
         json planArr = json::array();
@@ -4706,7 +4721,7 @@ void RegisterCoreHandlers() {
             " instBudget=" + std::to_string(instanceDecodeBudget) +
             " memBudget=" + std::to_string(memBudgetBytesMono) +
             " peakPriv=" + std::to_string(peakPrivateMono) +
-            " buildId=" + buildId +
+            " buildId=" + buildId + " codeId=" + codeId +
             " gameWorkingSet=" + std::to_string(memAfter.workingSet) +
             " gamePrivateUsage=" + std::to_string(memAfter.privateUsage));
 
@@ -4715,6 +4730,7 @@ void RegisterCoreHandlers() {
             {"snapshotId",              std::to_string(sid)},
             {"capturedAt",              capturedAt},
             {"gameBuildId",             buildId},
+            {"gameCodeId",              codeId},
             {"gameSessionId",           sessionGuid},
             {"instanceCap",             instanceCap},
             {"arrayCap",                arrayCap},
@@ -5049,9 +5065,12 @@ void RegisterCoreHandlers() {
         json fieldInfo = json::object();
         fieldInfo["name"]    = fieldNm;
         fieldInfo["token"]   = fr.fieldToken;
+        // The scanned methods are those of the assembly that declares the class.
+        std::string scanned = assembly;
         // Walk the resolved class once more for the headline metadata —
         // ReadClassInfo is O(num_fields_on_class), trivially fast.
         if (Mono::MonoClass* targetK = Mono::FindClass(img, ns, klassNm)) {
+            if (std::string declaring = Mono::ClassAssembly(targetK); !declaring.empty()) scanned = std::move(declaring);
             auto info = Mono::ReadClassInfo(targetK);
             if (info.ok) {
                 for (const auto& f : info.info.fields) {
@@ -5068,7 +5087,7 @@ void RegisterCoreHandlers() {
         json refs = json::array();
         for (const auto& m : fr.matches) {
             refs.push_back({
-                {"assembly",       assembly},
+                {"assembly",       scanned},
                 {"namespace",      m.ns},
                 {"class",          m.className},
                 {"method",         m.methodName},
@@ -5214,7 +5233,7 @@ void RegisterCoreHandlers() {
     // Each MonoObject's first qword is its MonoVTable*. We resolve the class's
     // VTable for the root domain and scan committed RW pages for that pointer.
     PipeServer::RegisterHandler(MagicStrings::CmdFindInstances,
-        [resolveClassFromArgs, formatHex, filterMatches, runtimeTableFilter](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, filterMatches, wantsUnityObject, runtimeTableFilter](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         std::string err;
         Mono::MonoClass* k = resolveClassFromArgs(args, err);
@@ -5322,7 +5341,7 @@ void RegisterCoreHandlers() {
         }
         // Generic post-scan filter (validate / aliveOnly / sane / fieldFilter).
         // expectedHeader = MonoVTable* (the first qword of a real Mono object).
-        json filterStats = filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, refOffsets, boolOffsets);
+        json filterStats = filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, wantsUnityObject(args, k), refOffsets, boolOffsets);
         filterStats["live_walk"] = usedLiveWalk;
         if (liveOnly && liveWalkEmpty)        filterStats["live_walk_unsupported"] = true;
         else if (liveOnly && !usedLiveWalk)   filterStats["live_walk_unavailable"] = true;
@@ -5375,7 +5394,7 @@ void RegisterCoreHandlers() {
     // strings as `ptr` + `string`, references as `ptr`, unreadable rows as `error:
     // unreadable`.
     PipeServer::RegisterHandler(MagicStrings::CmdListFieldValuesAcrossInstances,
-        [resolveClassFromArgs, formatHex, decodeField, filterMatches, runtimeTableFilter](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, decodeField, filterMatches, wantsUnityObject, runtimeTableFilter](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         std::string err;
         Mono::MonoClass* k = resolveClassFromArgs(args, err);
@@ -5418,7 +5437,7 @@ void RegisterCoreHandlers() {
             return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
         }
         const bool limitReached = matches.size() >= limit;   // the filter below takes matches out again
-        (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, {}, {});
+        (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, wantsUnityObject(args, k), {}, {});
 
         json rows = json::array();
         for (const void* p : matches) {
@@ -5464,7 +5483,7 @@ void RegisterCoreHandlers() {
     //     field, and emits matches inline. Orders of magnitude faster
     //     because we never touch non-managed memory.
     PipeServer::RegisterHandler(MagicStrings::CmdScanFieldValue,
-        [resolveClassFromArgs, formatHex, decodeField, filterMatches, runtimeTableFilter](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, decodeField, filterMatches, wantsUnityObject, runtimeTableFilter](const json& args) -> json {
         if (!Mono::IsResolved()) return json{{"error", "mono runtime not resolved"}};
         // Value Search "Parallel" toggle (default on) — see beginValueScan. cap=1
         // forces single-thread scanning; Mono worker threads only read memory.
@@ -5661,7 +5680,7 @@ void RegisterCoreHandlers() {
                 args.value("skipMapped", true));
             if (ScanCancel::IsCancelRequested())
                 return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
-            (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, {}, {});
+            (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(vtable), args, wantsUnityObject(args, k), {}, {});
 
             // For each instance, walk declared fields of matching type and
             // SafeRead+compare each field value. ReadClassInfo gives us the
@@ -6105,28 +6124,12 @@ void RegisterCoreHandlers() {
             Memory::ValueScanType st{};
             if (!ParseValueScanType(stStr, st))
                 return json{{"error", "slot scanType must be exact|range on first scan (prev-value modes go through refineGroupScan)"}};
-            if (!js.contains("value")) return json{{"error", "slot missing 'value'"}};
             slotSpecs[s].dt = widths[0];
-            bool anyFit = false;
-            for (Memory::ValueDataType w : widths) {
-                Memory::ValueScanRequest req{};
-                req.dataType  = w;
-                req.scanType  = st;
-                req.tolerance = js.value("tolerance", 0.0001);
-                req.alignment = static_cast<std::size_t>(js.value("alignment", 0));
-                req.skipDenormals = true;
-                if (!PackJsonValueToBytes(js["value"], w, req.lo)) continue;  // value can't fit this width — aggregate skips it
-                if (st == Memory::ValueScanType::Range) {
-                    if (!js.contains("valueTo")) return json{{"error", "slot scanType=range requires 'valueTo'"}};
-                    if (!PackJsonValueToBytes(js["valueTo"], w, req.hi)) continue;
-                }
-                anyFit = true;
-                const bool queued = std::any_of(tasks.begin(), tasks.end(), [&](const ScanTask& tk) {
-                    return tk.slotIdx == static_cast<int>(s) && GroupScan::SameProbe(tk.req, req);
-                });
-                if (!queued) tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
-            }
-            if (!anyFit) return json{{"error", "slot 'value' fits no numeric width"}};
+            OwnMemory::Vector<Memory::ValueScanRequest> probes;
+            if (const char* why = GroupScan::SlotProbes(js, st, widths, PackJsonValueToBytes, probes))
+                return json{{"error", why}};
+            for (const auto& req : probes)
+                tasks.push_back(ScanTask{ static_cast<int>(s), req.dataType, req });
         }
 
         std::size_t maxBackwardScan = static_cast<std::size_t>(args.value("maxBackwardScan", 16384));
@@ -6306,10 +6309,10 @@ void RegisterCoreHandlers() {
         // NO object header at `addr`. But mono_field_get_offset reports a value
         // type's instance-field offsets header-INCLUSIVE (boxed convention: Vector3.x
         // = 0x10, not 0x00). Reading at addr+0x10 lands one header past the struct →
-        // the wrong (shifted) members. Subtract the header for value types so member
-        // addresses + reported offsets are struct-relative. Reference-type walks:
-        // `addr` is the object base (incl header) and offsets are header-inclusive,
-        // so addr+offset is already correct → 0.
+        // the wrong (shifted) members. Subtract the header for inline structs so member
+        // addresses + reported offsets are struct-relative. Where `addr` is an object
+        // (a reference type, or a struct that was boxed) addr+offset is already
+        // correct → 0. Taking the header off there would put the first members on it.
         // Walk parent chain (cap at 16 levels — defends against pathological loops)
         // and query class_is_valuetype under the SAME ThreadAttachGuard (Mono
         // runtime calls must never run outside an attach guard).
@@ -6318,9 +6321,8 @@ void RegisterCoreHandlers() {
         {
             Mono::ThreadAttachGuard guard(domain);
             if (!guard.Attached()) return json{{"error", "mono_thread_attach failed"}};
-            if (Mono::ClassIsValueType(k)) {
-                structHeaderAdjust = static_cast<long>(ManagedLayout::kObjectHeader);
-            }
+            structHeaderAdjust = Discrete::ExportHelpers::WalkOffsetAdjust(
+                Mono::ClassIsValueType(k), Mono::IsObjectOfClass(addr, k));
             for (Mono::MonoClass* cur = k; cur != nullptr && chain.size() < 16; ) {
                 chain.push_back(cur);
                 if (r.class_get_parent == nullptr) break;
@@ -6381,7 +6383,7 @@ void RegisterCoreHandlers() {
             if (isSelf) { selfNs = res.info.self.ns; selfName = res.info.self.name; }
             for (const auto& f : res.info.fields) {
                 if (f.flags & 0x10u) continue;  // skip static
-                // Struct-relative offset for value-type walks.
+                // Struct-relative for an inline struct, else from the object's start.
                 const long relOffset = static_cast<long>(f.offset) - structHeaderAdjust;
                 std::uintptr_t fieldAddr = addr + static_cast<std::uintptr_t>(relOffset);
                 json entry = {
@@ -6410,7 +6412,7 @@ void RegisterCoreHandlers() {
                 if (ShouldExpandValueStruct(f.isValueType, f.isEnum,
                                             f.valueTypeClass, f.typeName, entry)) {
                     json sub = CaptureMonoStructFields(decodeField, f.valueTypeClass,
-                        fieldAddr, kStructMaxDepth, kStructDefaultMemberCap);
+                        fieldAddr, kStructMaxDepth, kStructDefaultMemberCap, /*forceSetup=*/true);
                     if (sub.contains("fields")) {
                         entry.erase("ptr");
                         entry["fields"] = std::move(sub["fields"]);
@@ -6999,19 +7001,6 @@ void RegisterCoreHandlers() {
             cr = Mono::CallMethod(k, methodName, sigMatch, instance, typedArgs, wantStructRet, structRetSize);
         }
 
-        json returnValue = nullptr;
-        switch (cr.ret.kind) {
-        case Mono::CallReturn::Kind::Void:        returnValue = nullptr; break;
-        case Mono::CallReturn::Kind::Bool:        returnValue = (cr.ret.i64 != 0); break;
-        case Mono::CallReturn::Kind::SignedInt:   returnValue = cr.ret.i64; break;
-        case Mono::CallReturn::Kind::UnsignedInt: returnValue = cr.ret.u64; break;
-        case Mono::CallReturn::Kind::Float:       returnValue = cr.ret.f; break;
-        case Mono::CallReturn::Kind::Address:     returnValue = formatHex(static_cast<std::uintptr_t>(cr.ret.u64)); break;
-        case Mono::CallReturn::Kind::String:      returnValue = cr.ret.s; break;
-        case Mono::CallReturn::Kind::ValueStruct: returnValue = nullptr; break;
-        case Mono::CallReturn::Kind::Unsupported: returnValue = nullptr; break;
-        }
-
         json result;
         if (!cr.error.empty()) {
             result["ok"]    = false;
@@ -7020,7 +7009,8 @@ void RegisterCoreHandlers() {
         }
         result["ok"]          = cr.ok;
         result["returnType"]  = cr.ret.typeName;
-        result["returnValue"] = std::move(returnValue);
+        result["returnValue"] = Discrete::Shared::CallReturnValueJson(cr.ret);
+        if (!cr.ret.note.empty()) result["note"] = cr.ret.note;
         result["exception"]   = cr.exception.empty() ? json(nullptr) : json(cr.exception);
         result["elapsedMs"]   = cr.elapsedMs;
         result["method"] = json{
@@ -7042,6 +7032,12 @@ void RegisterCoreHandlers() {
     });
 #elif defined(DISCRETE_BACKEND_IL2CPP)
     // IL2CPP API path. Same command names as the Mono variant.
+
+    // Whether the `aliveOnly` test applies. Reading the class chain attaches the thread, so it
+    // is read on request.
+    auto wantsUnityObject = [](const json& args, IL2CPP::Il2CppClass* k) {
+        return args.value("aliveOnly", false) && IL2CPP::ClassDerivesFrom(k, "UnityEngine", "Object");
+    };
 
     // The `excludeArena` argument: keep a heap scan for `k` from counting the
     // metadata words that hold the class pointer without starting an object, which
@@ -7371,7 +7367,7 @@ void RegisterCoreHandlers() {
     //     class's own methods for `[gpReg + fieldOffset]` accesses (base !=
     //     rip/rsp/rbp). confidence="heuristic" (displacement match, no taint).
     // Each hit is attributed to its enclosing method via the sorted method-
-    // pointer index built from the target image.
+    // pointer index built from the image that declares the class.
     PipeServer::RegisterHandler(MagicStrings::CmdFindFieldReferences,
         [formatHex](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
@@ -7462,10 +7458,14 @@ void RegisterCoreHandlers() {
             }
         }
 
+        // The scanned methods are those of the assembly that declares the class.
+        const std::string declaring = IL2CPP::ClassAssembly(targetClassForFlags);
+        const std::string& scanned  = declaring.empty() ? assembly : declaring;
+
         json refs = json::array();
         for (const auto& m : fr.matches) {
             refs.push_back({
-                {"assembly",       assembly},
+                {"assembly",       scanned},
                 {"namespace",      m.ns},
                 {"class",          m.className},
                 {"method",         m.methodName},
@@ -8093,7 +8093,8 @@ void RegisterCoreHandlers() {
             const auto cap = static_cast<std::uint64_t>(availIl * kSnapshotAvailPhysFraction);
             if (memHeadroomIl > cap) memHeadroomIl = cap;
         }
-        const std::uint64_t memBudgetBytesIl = memBeforeIl.privateUsage + memHeadroomIl;
+        const std::uint64_t memBudgetBytesIl = Discrete::ExportHelpers::ComputeSnapshotMemoryBudget(
+            memBeforeIl.privateUsage, memHeadroomIl, memBeforeIl.pointerSize, QueryTotalVirtualBytes());
 
         bool includeSystemAsm = args.value("includeSystemAssemblies", false);
         std::vector<std::string> requestedAssemblies;
@@ -8179,6 +8180,7 @@ void RegisterCoreHandlers() {
         auto session = std::make_unique<Snapshot::Session>();
         session->capturedAt    = Snapshot::CapturedAtUtcNow();
         session->gameBuildId   = CurrentGameBuildId();
+        session->gameCodeId    = CurrentGameCodeId(CachedDetect(session->gameBuildId).gameDataDir);
         session->gameSessionId = Snapshot::SessionManager::GameSessionId();
         session->instanceCap   = instanceCap;
         session->arrayCap      = arrayCap;
@@ -8304,6 +8306,7 @@ void RegisterCoreHandlers() {
         const std::size_t totalInst    = session->totalInstances;
         const std::string capturedAt   = session->capturedAt;
         const std::string buildId      = session->gameBuildId;
+        const std::string codeId       = session->gameCodeId;
         const std::string sessionGuid  = session->gameSessionId;
 
         json planArr = json::array();
@@ -8343,7 +8346,7 @@ void RegisterCoreHandlers() {
             " streaming=1 (decode deferred to snapshotChunk)" +
             " instBudget=" + std::to_string(instanceDecodeBudget) +
             " memBudget=" + std::to_string(memBudgetBytesIl) +
-            " buildId=" + buildId +
+            " buildId=" + buildId + " codeId=" + codeId +
             " gameWorkingSet=" + std::to_string(memAfterIl.workingSet) +
             " gamePrivateUsage=" + std::to_string(memAfterIl.privateUsage));
 
@@ -8352,6 +8355,7 @@ void RegisterCoreHandlers() {
             {"snapshotId",              std::to_string(sid)},
             {"capturedAt",              capturedAt},
             {"gameBuildId",             buildId},
+            {"gameCodeId",              codeId},
             {"gameSessionId",           sessionGuid},
             {"instanceCap",             instanceCap},
             {"arrayCap",                arrayCap},
@@ -8746,7 +8750,7 @@ void RegisterCoreHandlers() {
     // Each Il2CppObject's first qword is its Il2CppClass*. Resolve the class
     // and scan committed RW pages for that pointer.
     PipeServer::RegisterHandler(MagicStrings::CmdFindInstances,
-        [resolveClassFromArgs, formatHex, metadataFilter, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, metadataFilter, filterMatches, wantsUnityObject](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         std::string err;
         IL2CPP::Il2CppClass* k = resolveClassFromArgs(args, err);
@@ -8806,7 +8810,7 @@ void RegisterCoreHandlers() {
         }
         // Generic post-scan filter (validate / aliveOnly / sane / fieldFilter).
         // expectedHeader = Il2CppClass* (the first qword of a real IL2CPP object).
-        json filterStats = filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, refOffsets, boolOffsets);
+        json filterStats = filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, wantsUnityObject(args, k), refOffsets, boolOffsets);
         if (args.value("liveOnly", false)) {
             // IL2CPP does not expose a live-heap walk API; report this explicitly to
             // mirror the Mono handler's filter stats contract.
@@ -8853,7 +8857,7 @@ void RegisterCoreHandlers() {
     //   * heap scan target is the Il2CppClass* (not a VTable).
     //   * `vtable` is not emitted (Mono-specific).
     PipeServer::RegisterHandler(MagicStrings::CmdListFieldValuesAcrossInstances,
-        [resolveClassFromArgs, formatHex, decodeField, metadataFilter, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, decodeField, metadataFilter, filterMatches, wantsUnityObject](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         std::string err;
         IL2CPP::Il2CppClass* k = resolveClassFromArgs(args, err);
@@ -8889,7 +8893,7 @@ void RegisterCoreHandlers() {
         // so listing field values across instances matches the instance list. It takes
         // matches out again, so whether the scan stopped early is read before it.
         const bool limitReached = matches.size() >= limit;
-        (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, {}, {});
+        (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, wantsUnityObject(args, k), {}, {});
 
         json rows = json::array();
         for (const void* p : matches) {
@@ -8932,7 +8936,7 @@ void RegisterCoreHandlers() {
     //   * `vtable` is not emitted (IL2CPP doesn't separate it).
     //   * AOT means JIT-compile is not needed; all field offsets are static.
     PipeServer::RegisterHandler(MagicStrings::CmdScanFieldValue,
-        [resolveClassFromArgs, formatHex, metadataFilter, filterMatches](const json& args) -> json {
+        [resolveClassFromArgs, formatHex, metadataFilter, filterMatches, wantsUnityObject](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
         // Cancellable for the same reason as the Mono twin: this sweeps the whole
         // heap and builds a ReverseLookupIndex, and without a Scope
@@ -9140,7 +9144,7 @@ void RegisterCoreHandlers() {
                 args.value("skipMapped", true));
             if (ScanCancel::IsCancelRequested())
                 return json{{"ok", false}, {"cancelled", true}, {"error", "cancelled"}};
-            (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, {}, {});
+            (void)filterMatches(matches, reinterpret_cast<std::uintptr_t>(k), args, wantsUnityObject(args, k), {}, {});
 
             // ReadClassInfo attaches for itself.
             IL2CPP::ClassInfoResult infoResult = IL2CPP::ReadClassInfo(k);
@@ -9525,7 +9529,7 @@ void RegisterCoreHandlers() {
 
         // Parse each slot into one or more scan tasks. A concrete dataType yields
         // one task; an aggregate ("numeric (no 1-byte)" / "all widths") yields one
-        // task per numeric width the value fits, so the user need not know how the
+        // task per numeric width that can match, so the user need not know how the
         // game stores it (the "I searched float but it's an int" case).
         struct ScanTask { int slotIdx; Memory::ValueDataType width; Memory::ValueScanRequest req; };
         std::vector<GroupScan::SlotSpec> slotSpecs(slotsJson.size());
@@ -9539,28 +9543,12 @@ void RegisterCoreHandlers() {
             Memory::ValueScanType st{};
             if (!ParseValueScanType(stStr, st))
                 return json{{"error", "slot scanType must be exact|range on first scan (prev-value modes go through refineGroupScan)"}};
-            if (!js.contains("value")) return json{{"error", "slot missing 'value'"}};
             slotSpecs[s].dt = widths[0];
-            bool anyFit = false;
-            for (Memory::ValueDataType w : widths) {
-                Memory::ValueScanRequest req{};
-                req.dataType  = w;
-                req.scanType  = st;
-                req.tolerance = js.value("tolerance", 0.0001);
-                req.alignment = static_cast<std::size_t>(js.value("alignment", 0));
-                req.skipDenormals = true;
-                if (!PackJsonValueToBytes(js["value"], w, req.lo)) continue;  // value can't fit this width — aggregate skips it
-                if (st == Memory::ValueScanType::Range) {
-                    if (!js.contains("valueTo")) return json{{"error", "slot scanType=range requires 'valueTo'"}};
-                    if (!PackJsonValueToBytes(js["valueTo"], w, req.hi)) continue;
-                }
-                anyFit = true;
-                const bool queued = std::any_of(tasks.begin(), tasks.end(), [&](const ScanTask& tk) {
-                    return tk.slotIdx == static_cast<int>(s) && GroupScan::SameProbe(tk.req, req);
-                });
-                if (!queued) tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
-            }
-            if (!anyFit) return json{{"error", "slot 'value' fits no numeric width"}};
+            OwnMemory::Vector<Memory::ValueScanRequest> probes;
+            if (const char* why = GroupScan::SlotProbes(js, st, widths, PackJsonValueToBytes, probes))
+                return json{{"error", why}};
+            for (const auto& req : probes)
+                tasks.push_back(ScanTask{ static_cast<int>(s), req.dataType, req });
         }
 
         std::size_t maxBackwardScan = static_cast<std::size_t>(args.value("maxBackwardScan", 16384));
@@ -9724,10 +9712,10 @@ void RegisterCoreHandlers() {
         // Value-type struct walk: subtract the object header for inline structs
         // (member offsets are header-inclusive, but there's no header at `addr`).
         // Same convention as Mono: IL2CPP field offsets are likewise object-relative
-        // incl. the Il2CppObject header. Reference-type walks: no adjustment.
-        const long structHeaderAdjust =
-            IL2CPP::ClassIsValueType(k)
-                ? static_cast<long>(ManagedLayout::kObjectHeader) : 0;
+        // incl. the Il2CppObject header. Where `addr` is an object, boxed structs
+        // included: no adjustment.
+        const long structHeaderAdjust = Discrete::ExportHelpers::WalkOffsetAdjust(
+            IL2CPP::ClassIsValueType(k), IL2CPP::IsObjectOfClass(addr, k));
 
         Discrete::OwnMemory::Vector<IL2CPP::Il2CppClass*> chain;
         {
@@ -9794,7 +9782,7 @@ void RegisterCoreHandlers() {
             if (isSelf) { selfNs = res.info.self.ns; selfName = res.info.self.name; }
             for (const auto& f : res.info.fields) {
                 if (f.flags & 0x10u) continue;
-                // Struct-relative offset for value-type walks.
+                // Struct-relative for an inline struct, else from the object's start.
                 const long relOffset = static_cast<long>(f.offset) - structHeaderAdjust;
                 std::uintptr_t fieldAddr = addr + static_cast<std::uintptr_t>(relOffset);
                 json entry = {
@@ -10294,22 +10282,6 @@ void RegisterCoreHandlers() {
             cr = IL2CPP::CallMethod(k, methodName, sigMatch, instance, typedArgs, wantStructRet, structRetSize);
         }
 
-        // Render the typed return into a JSON-friendly value. The discriminator
-        // chooses how returnValue is encoded — null for Void / Unsupported,
-        // numeric for ints/floats, hex string for addresses.
-        json returnValue = nullptr;
-        switch (cr.ret.kind) {
-        case IL2CPP::CallReturn::Kind::Void:        returnValue = nullptr; break;
-        case IL2CPP::CallReturn::Kind::Bool:        returnValue = (cr.ret.i64 != 0); break;
-        case IL2CPP::CallReturn::Kind::SignedInt:   returnValue = cr.ret.i64; break;
-        case IL2CPP::CallReturn::Kind::UnsignedInt: returnValue = cr.ret.u64; break;
-        case IL2CPP::CallReturn::Kind::Float:       returnValue = cr.ret.f; break;
-        case IL2CPP::CallReturn::Kind::Address:     returnValue = formatHex(cr.ret.u64); break;
-        case IL2CPP::CallReturn::Kind::String:      returnValue = cr.ret.s; break;
-        case IL2CPP::CallReturn::Kind::ValueStruct: returnValue = nullptr; break;
-        case IL2CPP::CallReturn::Kind::Unsupported: returnValue = nullptr; break;
-        }
-
         json result;
         if (!cr.error.empty()) {
             result["ok"]    = false;
@@ -10318,7 +10290,8 @@ void RegisterCoreHandlers() {
         }
         result["ok"]          = cr.ok;
         result["returnType"]  = cr.ret.typeName;
-        result["returnValue"] = std::move(returnValue);
+        result["returnValue"] = Discrete::Shared::CallReturnValueJson(cr.ret);
+        if (!cr.ret.note.empty()) result["note"] = cr.ret.note;
         result["exception"]   = cr.exception.empty() ? json(nullptr) : json(cr.exception);
         result["elapsedMs"]   = cr.elapsedMs;
         result["method"] = json{

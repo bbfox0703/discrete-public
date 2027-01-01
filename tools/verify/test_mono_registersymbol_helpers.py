@@ -29,6 +29,8 @@ on Cheat Engine's own Lua 5.3 VM (ce_lua53_host.py) to verify:
  12. A re-load replaces this file's own public functions, never a user's.
  13. The public `mono_registerSymbolEx` finds a method with parameters when the
      parameter records carry no typename, as CE's own do.
+ 14. A compile request that failed (nil) or found no code (0) is an error: false, a
+     message and no symbol, from every register function.
 """
 
 from __future__ import annotations
@@ -346,6 +348,30 @@ check(registered["e0"] == 0xF001, "the parameterless overload's address")
 check(rawget(_G, "DISCRETE_HAD_ERROR") == false, "no errors on the public matches")
 check(_G.mono_registerSymbolEx("e3", "Game", "Player", "TakeDamage", { "System.String" }) == false, "no such overload")
 check(registered["e3"] == nil and rawget(_G, "DISCRETE_HAD_ERROR") == true, "refused with an error")
+
+-- 16. mono_compile_method answers nil when its request failed, 0 when there is no code
+_G.mono_registerSymbol = nil
+dofile(helperPath)
+for label, addr in pairs({ ["nil"] = function() return nil end, ["0"] = 0 }) do
+  for name, sig in pairs({
+    mono_registerSymbol = false,
+    mono_registerSymbolBySignatureMatch = { "int" },
+    discrete_mono_registerSymbol = false,
+    mono_registerSymbolEx = { "System.Int32" },
+    discrete_mono_registerSymbolBySignatureMatch = { "System.Int32" },
+  }) do
+    reset({ { name = "Pub", params = nil, sig = "int", addr = addr } })
+    local calls = 0
+    local register = _G.registerSymbol
+    _G.registerSymbol = function() calls = calls + 1 end
+    local ran, res = pcall(_G[name], "n", "", "Foo", "Pub", sig or nil)
+    _G.registerSymbol = register
+    check(ran and res == false, name .. ", address " .. label .. ": returns false, got " .. tostring(res))
+    check(calls == 0, name .. ", address " .. label .. ": registers nothing")
+    check(rawget(_G, "DISCRETE_HAD_ERROR") == true and table.concat(errors, "\n"):find("compile", 1, true) ~= nil,
+          name .. ", address " .. label .. ": says what failed")
+  end
+end
 
 _origPrint(string.format("OK: %d Lua checks passed", passed))
 '''

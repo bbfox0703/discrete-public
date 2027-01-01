@@ -1,0 +1,21 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:UnityDumpUI.ViewModels"
+             x:Class="UnityDumpUI.Views.PivotStatusStrip"
+             x:DataType="vm:MainWindowViewModel">
+  <!-- A Pivot dialog is modal and covers the tab's own banner, so what the
+       command it started is doing, and why one failed, has to be said in it. -->
+  <StackPanel Spacing="3" Margin="2,8,2,0">
+    <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ClassPivot.IsRunning}">
+      <ProgressBar IsIndeterminate="True" Width="90" Height="4" Minimum="0" Maximum="100"
+                   VerticalAlignment="Center"/>
+      <TextBlock Text="Working…" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    </StackPanel>
+    <TextBlock Text="{Binding ClassPivot.ErrorMessage}"
+               Foreground="#FF8060" TextWrapping="Wrap" FontSize="11"
+               IsVisible="{Binding ClassPivot.ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+    <TextBlock Text="{Binding ClassPivot.StatusMessage}"
+               TextWrapping="Wrap" FontSize="11"
+               IsVisible="{Binding ClassPivot.StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+  </StackPanel>
+</UserControl>

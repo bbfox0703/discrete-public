@@ -33,6 +33,25 @@ inline bool IsSystemEnum(std::string_view ns, std::string_view name) noexcept {
     return ns == "System" && name == "Enum";
 }
 
+// Name of a float that JSON has no number for (nlohmann writes null), as `value_kind`
+// carries it on the wire; null for a finite one.
+inline const char* NonFiniteKind(double v) noexcept {
+    if (std::isnan(v)) return "nan";
+    if (std::isinf(v)) return v > 0.0 ? "infinity" : "-infinity";
+    return nullptr;
+}
+
+template <typename T>
+inline void PutFloatValue(nlohmann::json& out, T v) {
+    static_assert(std::is_floating_point_v<T>);
+    if (const char* kind = NonFiniteKind(v)) {
+        out["value"]      = nullptr;
+        out["value_kind"] = kind;
+    } else {
+        out["value"] = v;
+    }
+}
+
 // Normalize a runtime field offset before emitting it to JSON.
 // IL2CPP encodes [ThreadStatic] fields with THREAD_STATIC_FIELD_OFFSET = -1
 // inside std::size_t (18446744073709551615 on x64, 4294967295 on x86);
@@ -522,23 +541,31 @@ inline int CompareInts(std::uint64_t v, std::int64_t w) noexcept {
     return w < 0 ? 1 : CompareInts(v, static_cast<std::uint64_t>(w));
 }
 
-// Three-way compare of a field value (std::int64_t, std::uint64_t or double)
+// Three-way compare of a field value (std::int64_t, std::uint64_t, float or double)
 // against a JSON operand: integers compare exactly, anything involving a
-// floating-point side compares as double. False when the operand is not numeric.
+// floating-point side compares as double. A float field holds the float nearest to
+// what was typed, so its operand is rounded the same way first; one the float range
+// does not hold, too small a one included, stays a double. False when the operand is
+// not numeric.
 template <typename T>
 inline bool CompareToJsonOperand(T v, const nlohmann::json& operand, int& cmp) noexcept {
     auto asDouble = [&](double w) {
         if (!std::isfinite(w)) return false;
-        if constexpr (std::is_same_v<T, double>) {
+        if constexpr (std::is_floating_point_v<T>) {
             if (std::isnan(v)) return false;
-            cmp = v < w ? -1 : (v > w ? 1 : 0);
+            if constexpr (std::is_same_v<T, float>) {
+                float nearest = 0.0f;
+                if (NarrowToFloat(w, nearest) && (nearest != 0.0f || w == 0.0)) w = nearest;
+            }
+            const double d = v;
+            cmp = d < w ? -1 : (d > w ? 1 : 0);
         } else {
             cmp = CompareIntToDouble(v, w);
         }
         return true;
     };
     auto asInt = [&](auto w) {
-        if constexpr (std::is_same_v<T, double>) return asDouble(static_cast<double>(w));
+        if constexpr (std::is_floating_point_v<T>) return asDouble(static_cast<double>(w));
         else { cmp = CompareInts(v, w); return true; }
     };
     if (operand.is_boolean())         return asInt(std::int64_t{operand.get<bool>() ? 1 : 0});
@@ -692,7 +719,7 @@ inline bool EvalNumericFieldPredicate(std::string_view type, const std::uint8_t*
         const bool ordered = op == "==" || op == "!=" || op == "<" || op == "<=" ||
                              op == ">"  || op == ">=";
         if (!ordered) return v != T{};
-        if constexpr (std::is_same_v<T, double>) {
+        if constexpr (std::is_floating_point_v<T>) {
             if (std::isnan(v)) return op == "!=";
         }
         static const nlohmann::json kZero = 0;
@@ -708,7 +735,7 @@ inline bool EvalNumericFieldPredicate(std::string_view type, const std::uint8_t*
     auto load = [&](auto typed) {
         std::memcpy(&typed, bytes, sizeof(typed));
         using Raw = decltype(typed);
-        if constexpr (std::is_floating_point_v<Raw>)  return eval(static_cast<double>(typed));
+        if constexpr (std::is_floating_point_v<Raw>)  return eval(typed);
         else if constexpr (std::is_signed_v<Raw>)     return eval(static_cast<std::int64_t>(typed));
         else                                          return eval(static_cast<std::uint64_t>(typed));
     };
@@ -783,6 +810,19 @@ inline ArraySlotPlan PlanArraySlots(std::string_view callerType,
         return {math, false, std::string(callerType), "name"};
     if (callerElementSize > 0) return {callerElementSize, false, {}, "caller"};
     return {pointerSize, true, {}, "assumed"};
+}
+
+// What a snapshot does with the array a field holds.
+enum class SnapshotArrayField {
+    None,        // not a `T[]`; a `T[,]` has another header and is not walked
+    OpenLayout,  // declared by a generic definition, whose offsets are not those of an object
+    Walk,
+};
+
+inline SnapshotArrayField ClassifySnapshotArrayField(std::string_view typeName,
+                                                     bool declaringLayoutOpen) noexcept {
+    if (typeName.size() < 3 || !typeName.ends_with("[]")) return SnapshotArrayField::None;
+    return declaringLayoutOpen ? SnapshotArrayField::OpenLayout : SnapshotArrayField::Walk;
 }
 
 struct SnapshotArrayElemHint {
@@ -917,6 +957,14 @@ inline const std::string& DecodedTypeName(const std::string& typeName, bool isEn
     return (isEnum && !underlyingTypeName.empty()) ? underlyingTypeName : typeName;
 }
 
+// What to take off the field offsets of a class to walk it at an address. The runtime
+// counts a value type's members from the start of its boxed object, so they are one
+// object header too high for a struct that lies inside something else.
+// `isObject`: the address is that of an object of the class.
+inline long WalkOffsetAdjust(bool isValueType, bool isObject) noexcept {
+    return isValueType && !isObject ? static_cast<long>(ManagedLayout::kObjectHeader) : 0;
+}
+
 // Revalidate an IL2CPP managed object header word against the expected
 // Il2CppClass* before decoding fields on a deferred streaming chunk.
 inline bool IsLiveIl2CppInstanceHeader(std::uintptr_t liveHeaderWord,
@@ -933,6 +981,14 @@ inline bool ShouldChargeStreamingPlanRow(std::size_t idx,
     if (idx < highWaterCursor) return false;
     highWaterCursor = idx + 1;
     return true;
+}
+
+// What a snapshot class whose decode a budget stopped carries as `truncated`, whether or not
+// some of its instances were decoded before; null while there is budget.
+inline const char* SnapshotCutReason(bool memoryBudgetHit, bool instanceBudgetHit) noexcept {
+    if (memoryBudgetHit)   return "memory_budget";
+    if (instanceBudgetHit) return "instance_budget";
+    return nullptr;
 }
 
 // Strict address parser for JSON RPC args.
@@ -1062,6 +1118,20 @@ inline std::uint64_t ComputeX86PrivateUsageRefuseThreshold(
         return 1536ULL * 1024 * 1024;  // conservative 75% of 2 GB fallback
     }
     return (totalVirtualBytes / 4ULL) * 3ULL;
+}
+
+// Private usage at which a snapshot's decode stops: what the process had before, plus
+// `headroomBytes`. A 32-bit process also stops at 80% of its address space, however
+// much memory the machine has: images, stacks and fragments need the rest. That is
+// above the pre-check's threshold, so a capture that was let in has room to work with.
+inline std::uint64_t ComputeSnapshotMemoryBudget(std::uint64_t privateUsageBytes,
+                                                 std::uint64_t headroomBytes,
+                                                 std::uint32_t pointerSize,
+                                                 std::uint64_t totalVirtualBytes) noexcept {
+    const std::uint64_t budget = privateUsageBytes + headroomBytes;
+    if (pointerSize != 4) return budget;
+    const std::uint64_t space = totalVirtualBytes != 0 ? totalVirtualBytes : 2048ULL * 1024 * 1024;
+    return (std::min)(budget, (space / 5ULL) * 4ULL);
 }
 
 }  // namespace Discrete::ExportHelpers

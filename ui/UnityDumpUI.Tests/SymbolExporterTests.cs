@@ -17,6 +17,42 @@ namespace UnityDumpUI.Tests;
 
 public class SymbolExporterTests
 {
+    // ---- names an obfuscator made ------------------------------------------
+
+    [Theory]
+    [InlineData('\n')]
+    [InlineData('\r')]
+    [InlineData('\0')]
+    [InlineData('\t')]
+    [InlineData('\u007F')]
+    [InlineData('\u0085')]
+    [InlineData('\u2028')]
+    [InlineData('\u2029')]
+    public void ControlCharacters_InAName_BreakNoFormat(char c)
+    {
+        string evil = $"a{c}\"\\b";
+        var rows = new List<SymbolDumpRow>
+        {
+            new()
+            {
+                Kind = "method", Assembly = evil, Namespace = evil, Class = evil, Name = evil, HumanSuffix = evil,
+                Address = "0x00007FF600000010",
+            },
+        };
+
+        string idc = SymbolExporter.RenderIdaScript(rows, 0);
+        Assert.DoesNotContain(idc.ReplaceLineEndings(""), x => char.IsControl(x) || x is '\u2028' or '\u2029');
+        string comment = Assert.Single(idc.Split('\n'), l => l.Contains("MakeComm")).TrimEnd('\r');
+        const string name = "a \\\"\\\\b";   // a "\b, escaped
+        Assert.Equal($"    MakeComm(0x00007FF600000010, \"{name}:{name}.{name}\");", comment);
+
+        string line = Assert.Single(SymbolExporter.RenderGhidraSymbols(rows, 0).ReplaceLineEndings("\n").TrimEnd('\n').Split('\n'));
+        Assert.Matches("^[A-Za-z0-9_]+ 0x00007FF600000010 f$", line);
+
+        using JsonDocument db = JsonDocument.Parse(SymbolExporter.RenderX64dbgDatabase(rows, "GameAssembly.dll", 0));
+        Assert.Equal($"{evil}:{evil}.{evil}", db.RootElement.GetProperty("comments")[0].GetProperty("text").GetString());
+    }
+
     // ---- label sanitisation -----------------------------------------------
 
     [Theory]
@@ -71,6 +107,68 @@ public class SymbolExporterTests
         Assert.Equal("Bootstrapper__Start_noargs", SymbolExporter.BuildLabel(row));
     }
 
+    // ---- labels of several addresses ---------------------------------------
+
+    private const ulong GameBase = 0x00007FF6_00000000ul;
+
+    private static SymbolDumpRow Method(string assembly, string @class, string name, string suffix, ulong rva)
+        => new()
+        {
+            Kind = "method", Assembly = assembly, Class = @class, Name = name, HumanSuffix = suffix,
+            Address = $"0x{GameBase + rva:X16}",
+        };
+
+    /// <summary>The label of each row, which all three formats must give, in any order of the rows.</summary>
+    private static void AssertLabels(params (SymbolDumpRow Row, string Label)[] expected)
+    {
+        foreach (var order in new[] { expected, expected.Reverse().ToArray() })
+        {
+            List<SymbolDumpRow> rows = order.Select(e => e.Row).ToList();
+            string[] labels = order.Select(e => e.Label).ToArray();
+
+            using var db = JsonDocument.Parse(SymbolExporter.RenderX64dbgDatabase(rows, "GameAssembly.dll", GameBase));
+            Assert.Equal(labels, db.RootElement.GetProperty("labels").EnumerateArray().Select(l => l.GetProperty("text").GetString()));
+            Assert.Equal(order.Select(e => $"{e.Label} {e.Row.Address} f"),
+                SymbolExporter.RenderGhidraSymbols(rows, GameBase).ReplaceLineEndings("\n").TrimEnd('\n').Split('\n'));
+            Assert.Equal(order.Select(e => $"    MakeName({e.Row.Address}, \"{e.Label}\");"),
+                SymbolExporter.RenderIdaScript(rows, GameBase).ReplaceLineEndings("\n").Split('\n').Where(l => l.Contains("MakeName")));
+        }
+
+        // A debugger keeps one address per name.
+        Assert.All(expected.GroupBy(e => e.Label), g => Assert.Single(g.Select(e => e.Row.Address).Distinct()));
+    }
+
+    [Fact]
+    public void ALabelOfSeveralAddresses_NamesTheAssembly_AndNoOtherLabelChanges()
+        => AssertLabels(
+            (Method("Game.Core",      "Player", "Run",  "noargs", 0x10), "Player__Run_noargs_Game_Core"),
+            (Method("Plugins.dll",    "Player", "Run",  "noargs", 0x20), "Player__Run_noargs_Plugins"),
+            (Method("Folded",         "Player", "Run",  "noargs", 0x20), "Player__Run_noargs_Folded"),
+            (Method("Game.Core",      "Player", "Stop", "noargs", 0x30), "Player__Stop_noargs"),
+            (Method("Game.Core",      "Enemy",  "Init", "noargs", 0x40), "Enemy__Init_noargs"),
+            (Method("Plugins.dll",    "Enemy",  "Init", "noargs", 0x40), "Enemy__Init_noargs"));
+
+    [Fact]
+    public void WhereTheAssemblyIsNotEnough_TheOffsetFollows()
+        => AssertLabels(
+            (Method("A-1", "Player", "Run", "noargs", 0xAB10), "Player__Run_noargs_A_1_rvaAB10"),
+            (Method("A.1", "Player", "Run", "noargs", 0xAB20), "Player__Run_noargs_A_1_rvaAB20"),
+            (Method("B",   "Player", "Run", "noargs", 0xAB30), "Player__Run_noargs_B"),
+            // Two parameter types of one short name.
+            (Method("B",   "Pool",   "Add", "Item",   0xAB40), "Pool__Add_Item_B_rvaAB40"),
+            (Method("B",   "Pool",   "Add", "Item",   0xAB50), "Pool__Add_Item_B_rvaAB50"));
+
+    [Fact]
+    public void AnAddedSuffix_DoesNotTakeTheLabelOfAnotherMethod()
+        => AssertLabels(
+            (Method("Core",  "Player", "Hit", "int",              0x10), "Player__Hit_int_Core_rva10"),
+            (Method("Other", "Player", "Hit", "int",              0x20), "Player__Hit_int_Other"),
+            (Method("Game",  "Player", "Hit", "int_Core",         0x30), "Player__Hit_int_Core"),
+            (Method("Deep",  "Enemy",  "Hit", "int",              0x40), "Enemy__Hit_int_Deep_rva40_rva40"),
+            (Method("Other", "Enemy",  "Hit", "int",              0x50), "Enemy__Hit_int_Other"),
+            (Method("Game",  "Enemy",  "Hit", "int_Deep",         0x60), "Enemy__Hit_int_Deep"),
+            (Method("Game",  "Enemy",  "Hit", "int_Deep_rva40",   0x70), "Enemy__Hit_int_Deep_rva40"));
+
     // ---- class rows -------------------------------------------------------
 
     // The runtime allocates an Il2CppClass: its address is outside GameAssembly.dll, above
@@ -96,9 +194,9 @@ public class SymbolExporterTests
         Assert.Equal("Game_Player__Update_noargs", label.GetProperty("text").GetString());
 
         Assert.Equal("Game_Player__Update_noargs 0x00007FF600001234 f",
-            SymbolExporter.RenderGhidraSymbols(rows).TrimEnd());
+            SymbolExporter.RenderGhidraSymbols(rows, 0).TrimEnd());
 
-        string idc = SymbolExporter.RenderIdaScript(rows);
+        string idc = SymbolExporter.RenderIdaScript(rows, 0);
         Assert.DoesNotContain(classAddress, idc);
         Assert.Contains("MakeName(0x00007FF600001234, \"Game_Player__Update_noargs\");", idc);
     }
@@ -192,7 +290,7 @@ public class SymbolExporterTests
                     Assembly = "Assembly-CSharp",
                     Address = "0x00007FF6DEADBEEF" },
         };
-        string text = SymbolExporter.RenderGhidraSymbols(rows);
+        string text = SymbolExporter.RenderGhidraSymbols(rows, 0);
 
         // ImportSymbolsScript.py reads the second word of every line as an address,
         // so any line that is no symbol stops the import.
@@ -217,7 +315,7 @@ public class SymbolExporterTests
                     Assembly = "Assembly-CSharp",
                     Address = "0x00007FF600009999" },
         };
-        string idc = SymbolExporter.RenderIdaScript(rows);
+        string idc = SymbolExporter.RenderIdaScript(rows, 0);
 
         Assert.Contains("#include <idc.idc>", idc);
         Assert.Contains("static main() {", idc);
@@ -245,7 +343,7 @@ public class SymbolExporterTests
                 Address = "0x00007FF600000300",
             },
         };
-        string idc = SymbolExporter.RenderIdaScript(rows);
+        string idc = SymbolExporter.RenderIdaScript(rows, 0);
         // Comment should contain escaped quotes — \" rather than a raw ".
         Assert.Contains("MakeComm(0x00007FF600000300, \"Assembly-CSharp:He said \\\"hi\\\".Player\");", idc);
     }

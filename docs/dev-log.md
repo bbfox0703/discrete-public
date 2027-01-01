@@ -25,6 +25,293 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-02 (build 1653) — A settings file that is repaired or finished later is taken over, and the diff range compares big integers exactly `[BUG-93-94-2027-01-02]`
+
+- **Settings (BUG-94), corrections to build 1652:**
+  - A damaged `settings.json` is read again every 2 seconds too. It can have been half written at the start; before, the defaults could be
+    saved over it once it was whole. A save in its place reads it once more first.
+  - The program saves nothing of itself until the file is read or replaced, so the AOBMaker hint waits.
+  - A save that was refused because the file had to be read first is made later, without another change. In a narrow race every save was
+    refused until the next start.
+  - The banner says it for as long as it is true. A game exit, a failed connect or a failed export used to take the message away.
+  - The size limit deletes nothing in a folder that is open only because the settings came late.
+  - Settings that come late do not replace the export base address of the instance that is being inspected.
+- **Snapshot diff (BUG-93):** the value range compares integers exactly with a typed fraction. `4503599627370496` passed a minimum of
+  `4503599627370496.5`.
+- **Why:** two more reviews of the settings code found these after build 1652. They are faults of that build, except for the value range.
+- **Rejected:** giving a damaged file up at once (that is what lost a half-written one); saving over a damaged file that was deleted a moment
+  ago (a program that replaces the file deletes it first, and the banner would name a backup that was not made).
+- **How it was checked:** three reviewers with different questions, each followed by one that tried to refute what was found. What was left was
+  one false banner and four wrong sentences, all corrected. With the old behaviour put back, 7 of the new tests fail, and 2 for the range.
+- **Tests:** C# 3169 (1 skipped: it needs the right to create symbolic links), Rust 128 / 129, C++ 3368 / 3357, CE Lua 117 + 569,
+  golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145, build scripts 38, none failed. No trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,339,136 bytes (AOT), sha256 `85c2ea757e12b637…`; `Discrete-IL2CPP.dll` 2,238,976, `f4c7f5ea1d76847b…`;
+  `Discrete-Mono.dll` 1,688,064, `9f6a1b006c4bbadd…` (x86 1,517,568, `3bcae9abb8e4fb59…`); `metadata-cli.exe` 745,472, `4f338e7d66a468d3…`.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-56.
+
+-----
+
+## 2027-01-02 (build 1652) — Exports are never cut off, a settings file that was not loaded is said, and big integers are compared exactly `[BUG-89-92-2027-01-02]`
+
+- **Exports (BUG-89):** every export (`.CT`, `.csx`, `.h`, x64dbg, Ghidra, IDA, `il2cpp.h`) is written beside the target and then moved over it.
+  Closing the program or a full disk leaves the old file. A read-only target, one another program holds, or a folder that takes no new file is an error.
+- **Settings (BUG-90):** a `settings.json` that is damaged, held by another program or gone is said in the red banner. One that is held is never
+  written over; it is read again every 2 seconds and taken over, with what was changed meanwhile. A damaged one is kept as `.bak`.
+- **Snapshots are not deleted because of lost settings:** the limit that deletes old snapshots is off while defaults stand in for a file that was
+  not loaded. With the default of 200 MB, following the advice to choose the own folder again would have deleted snapshots in it.
+- **IL2CPP 2018.1 (BUG-91):** `UnityEngine.dll` lists only its own classes, so a search over all assemblies shows each class once. On the
+  R-Type runtime the lists of all images go from 4536 rows to 3841, and no class is lost.
+- **findFieldReferences** with an assembly that only forwards the class looks in the assembly that declares it, and names that one in each row, on
+  IL2CPP and Mono. It used to find nothing there.
+- **64-bit integers (BUG-92):** SPC, SPC group, the snapshot group search and *Find by value* compare integers exactly over the whole range,
+  however the number is typed (`6.38000000000000001e17`). The live group search refuses a number whose fraction a double would round away
+  (`638000000000000001.5`), because the rounded one would match an integer field.
+- **Scans (TEST-12):** a thread that ended while a scan made its lists left its stack in them, and the scan could report the stack of its own worker.
+  In a 32-bit game on 64-bit Windows, each thread's second, 64-bit stack is left out too.
+- **AOBMaker and Connect (TEST-11):** Windows skips names in its pipe list while other pipes close: 8 of 522 listings missed a running AOBMaker, 11
+  of 605 a game pipe. AOBMaker is asked for by name now, and the game list is read in one call; no miss in about 1,800 listings. With two games
+  open, Connect could go to the other one without asking.
+- **Speed:** SPC on 300,000 small integers takes about 90 ms instead of 77; on integers above 2^53 about 190 instead of 125.
+- **Rejected:** writing an export in place when the move fails (it brings the cut-off file back); switching an open snapshot database when the settings
+  come late; `decimal` or `Int128` for every comparison (slower, and wrong for float fields); listing the stacks before the regions (a game
+  allocation that took over the addresses would be skipped).
+- **How it was checked:** three groups in separate worktrees, each reviewed by an agent that wrote none of it; then the corrections were reviewed
+  twice more. Corrected on the way: the banner's advice that would have deleted snapshots, a scan that skipped a live heap region when only its
+  first page was given back, a settings file that came back late and was replaced by the defaults, and messages that stayed or went at the wrong time.
+- **Tests:** C# 3158 (1 skipped: it needs the right to create symbolic links), Rust 128 / 129, C++ 3368 / 3357, CE Lua 117 + 569,
+  golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145, build scripts 38, none failed. The x86 C++ tests failed in 7 of 45
+  runs before the scan fix and in 0 of 60 after it. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,336,064 bytes (AOT), sha256 `7d6cec45b2be1140…`; `Discrete-IL2CPP.dll` 2,238,976, `cb94da655def30ba…`;
+  `Discrete-Mono.dll` 1,688,064, `fe38f6536b66de3e…` (x86 1,517,568, `ed2f2dc259eb7d59…`); `metadata-cli.exe` 745,472, `848be806f630ddb3…`.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-56. `Test_ValueScanDoesNotFindItsOwnHits` was never seen failing, so
+  that the scan fix cures it is an assumption.
+
+-----
+
+## 2027-01-02 (build 1651) — Closing the program cancels a running capture, and the Scene search has a Cancel `[BUG-11-12-88-2027-01-02]`
+
+- **Closing during a capture (BUG-11):** the capture is cancelled, the game is told to drop its session, and no partial snapshot stays. If unsaved
+  snapshots bring up the question, *Cancel* there keeps the window open and the capture goes on. A game that does not answer holds the window
+  for about 4 seconds at most; then the connection is closed, and the DLL drops the session itself.
+- **Cancel of a capture:** pressed during the last step, the snapshot no longer appears in the list; pressed during the first step, the session in
+  the game is ended, where it used to stay until the DLL's idle limit.
+- **Scene tab:** a Cancel button for the search and for *Enable runInBackground*. What was found stays. The call that is out at that moment still
+  runs in the game, which the tooltip says.
+- **IL2CPP 2018.1:** nested classes are in the class list, as `Outer/Inner`. The cause was not the one in the backlog: on that runtime *every*
+  nested class was missing, not one of two with the same name. On the R-Type Dimensions EX runtime `Assembly-CSharp` lists 982 classes, not 838.
+- **Typed numbers:** the value range of the snapshot diff compares a float as a float, so a bound of 0.3 includes 0.3f, and compares large integers
+  exactly. The delta of *Find by value* and of SPC allows the rounding of the two values, instead of a flat 1e-6.
+- **Find by value, delta:** A and B stay on the picked snapshots when others are added or dropped; they were list positions before.
+- **Files:** a hotkey or settings save that fails is shown. The window placement is written to a temporary file first. Bookmarks and hotkeys are
+  read from their `.bak` when only that is left. The status text of a diff goes with the diff.
+- **May need a change on your side:** deleting only a bookmark or hotkey file brings back the previous state from its `.bak`; delete both to start
+  over. A delta of 0.1 no longer finds a double that holds widened floats unless a tolerance is typed.
+- **Rejected:** keeping the part of a capture that had arrived (it would look complete); holding back a Windows sign-out for a capture; a cancel
+  command for `callMethod` (a call already running in the game cannot be taken back); the `.bak` only when a `.tmp` is there too (a cleaner that
+  removes the `.tmp` would make the data look lost).
+- **How it was checked:** three groups in separate worktrees, each reviewed by an agent that wrote none of it; one ran the real dialogs in a
+  headless window. They found eight small problems, all corrected: a double that moved in several steps between the snapshots was missed, a
+  cancel could wait without limit for the game, the settings message stayed after another save had worked, and a test that failed by chance.
+- **Tests:** C# 3051, Rust 128 / 129, C++ 3351 / 3335, CE Lua 117 + 569, golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145,
+  build scripts 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,228,544 bytes (AOT), sha256 `45ab3c33a81f12c2…`; `Discrete-IL2CPP.dll` 2,237,440, `35e59a50cab87e82…`;
+  `Discrete-Mono.dll` 1,687,040, `c54f72b291e4bb56…` (x86 1,516,544, `530aaea7952db7ea…`); `metadata-cli.exe` 745,472, `7a286f1fb5846d2f…`.
+  The Mono DLLs and the CLI differ from build 1650 in the build number.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-55. What was seen and left for the next round is BUG-89 to BUG-92
+  and TEST-12.
+
+-----
+
+## 2027-01-02 (build 1650) — SPC and Pivot results go with their snapshots, and a bookmark that was not saved says so `[BUG-87-2027-01-02]`
+
+- **SPC and Class Pivot:** results, scores and rankings go as soon as a snapshot they were made from is dropped, pruned, cleared or belongs to
+  another game's database, with their status line and banner. Those of other snapshots stay. A run whose snapshot goes meanwhile says so.
+  The address and class lookup of the Snapshot tab does the same. One class does this for all of them (`SnapshotResult`).
+- **Started queries:** both Pivot scores, the class shortlist, the ranking, *Suggest key & run* and the snapshot diff use the boxes as they were at
+  the click.
+- **Suggest key & run** no longer runs with the old key when the suggested one is refused, and says why. It also says when another class was set
+  during the scoring, where it used to end in silence.
+- **Snapshot diff:** dropping a snapshot that is not part of the diff leaves the diff.
+- **Bookmarks:** a save that fails is shown in the Inspector, and the pins are kept and tried again with the next save, until the program closes.
+- **SPC progress bar** is visible in every run; it was inside a strip that an empty status line hid.
+- **Changed on purpose:** the cross-session and cross-build banner comes with the result, not at the start of a run.
+- **Rejected:** the Snapshot tab's own results on the same class (they also go for unsaved snapshots when the database closes, on purpose); running
+  with the old key plus a warning (it looks like the run that was asked for); a retry inside the bookmark save (it would block the window).
+- **How it was checked:** fixed in a worktree and reviewed by two agents, one for timing and one for what the user sees. They found six small
+  problems; the hidden progress bar was the largest. All are corrected, each with a test that fails on the old behaviour except a comment.
+  Two tests were unreliable and are corrected: two classes shared one bookmark file, and a search could end before the test looked.
+- **Tests:** C# 2947, Rust 128 / 129, C++ 3349 / 3333, CE Lua 117 + 569, golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145,
+  build scripts 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,032,448 bytes (AOT), sha256 `d014c06c7e8154af…`; `Discrete-IL2CPP.dll` 2,236,416, `1e788ca55f11e349…`;
+  `Discrete-Mono.dll` 1,687,040, `ac9634cea9a7ee09…` (x86 1,516,544, `fc7c45e90f3b19ef…`); `metadata-cli.exe` 745,472, `6be519be9cd605b0…`.
+  The DLLs and the CLI differ from build 1649 in the build number.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-54. What was seen and left alone is BUG-88.
+
+-----
+
+## 2027-01-01 (build 1649) — Exported symbols keep every method of equal classes, and seven small UI and scan faults `[BUG-85-86-2027-01-01]`
+
+- **Export Symbols (BUG-85):** a label that stood for several addresses ends in its assembly, and in `_rva<HEX>` where that is not enough, in all
+  three formats. Labels that were unique do not change, also when an added suffix would give their name; `metadata-cli symbols` follows that last
+  rule now too, with the golden files unchanged.
+- **Group scan over all widths:** a range is cut to each width, as the single-value scan does, so -10 to 40000 also finds 16-bit fields. A range
+  without a value in any width, or a reversed one, is refused and the rows stay.
+- **Inspector:** a second click on a row that is still loading takes the first one back; before, the children could be listed twice.
+- **Snapshots:** group results go with the database or the snapshots they came from, and so does a diff whose snapshot is pruned. The saved row
+  holds the caps and the scope the capture ran with, not what the boxes say later.
+- **Pivot, Find by value, SPC:** a run uses the boxes as they were when it started, and Pivot says so when the query was changed meanwhile.
+- **Bookmarks:** those made without a connected game are shown and kept; the next one no longer replaces `bookmarks.default.txt`.
+- **Symbol Finder:** a thread-static field in the auto-find grid has no offset instead of `0xFFFFFFFF`.
+- **Not a bug:** Value Search cannot show an empty Current value for NaN or an infinity, because every scan and every next scan drops such a
+  value. A test holds that now.
+- **May need a change on your side:** labels of methods that shared one are different in a new export. A wide group range reads more fields and
+  can reach the limit that shows "more matches exist than were read".
+- **Rejected:** the assembly in every label (it renames all); ignoring the second click (a slow load could not be taken back); moving pins
+  without a game to the next game that connects (nothing says which game they are from).
+- **How it was checked:** two groups in separate worktrees, each reviewed by an agent that wrote none of it. It found two problems, both
+  corrected: the expander was disabled while its row loaded, so the second click did nothing, and Find by value still read its boxes late.
+- **Tests:** C# 2819, Rust 128 / 129, C++ 3349 / 3333, CE Lua 117 + 569, golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145,
+  build scripts 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,015,040 bytes (AOT), sha256 `47518f1f1ada91d8…`; `Discrete-IL2CPP.dll` 2,236,416, `0f84e92a041ad06f…`;
+  `Discrete-Mono.dll` 1,687,040, `49c11fbabbb3576b…` (x86 1,516,544, `a40212044c9684be…`); `metadata-cli.exe` 745,472, `ac2f24a5757ecb38…`.
+- **Not verified:** nothing ran in a game, the program was not started, and no export was loaded into a debugger: LIVE-53. Problems seen next to
+  the fixes and left alone are BUG-87.
+
+-----
+
+## 2027-01-01 (build 1648) — The other 72 findings of the old-code scan: messages that stay, files that survive, labels that differ `[OLD-CODE-LOW-2027-01-01]`
+
+The low findings of the scan behind `[OLD-CODE-BUGS-2027-01-01]`, BUG-13 to BUG-84. The original text of each is in
+[archive/old-code-scan-2027-01-01.md](archive/old-code-scan-2027-01-01.md).
+
+- **Teleport, bookmarks:** a bookmark or hotkey file that cannot be read is no longer replaced: nothing is written until it can be read again, and
+  what changed meanwhile is added. Bookmarks whose label starts with `#` come back. A registered combo pressed while one is being set goes to the
+  box. An action's own error stays when the pose cannot be read again. Auto-detect is sure of a class only when it has one instance.
+- **Inspector:** the sort, and rows opened or closed during a refresh, survive it. A message about something you did stays. A row that cannot be
+  read stays closed and can be tried again; one that was open comes back by itself. Value columns sort as numbers. NaN and the infinities are
+  shown (new reply key `value_kind`), a struct has a value across instances, and a fraction is refused for an integer.
+- **Browser, windows, exports:** filtering keeps what is open. Closing a field window stops its scan in the game. Two Address Lookup records of
+  one object have a symbol each. An `.idc` script survives a control character in a name.
+- **Snapshots:** "" is a text and not a pointer. An assembly name may hold spaces. Deltas of 64-bit integers are exact. Memory, size, status,
+  statistics and banner follow a load, an unload, a prune and a change of database.
+- **Pivot, SPC, Value Search:** another class clears the fields of the last one. An array pivot without rows says why. An SPC bound that cannot be
+  read stops the run. An aggregate width that cannot hold the value ends, and ranges are cut to each width. A scan uses the boxes as they were
+  when it started. Auto-hide no longer hides `SystemManager` and the like.
+- **DLL:** a struct key of a dictionary is shown by its members, and a class derived from `Dictionary` opens. A hit in a struct array names the
+  member. The class in which a snapshot's budget ran out is marked. `callMethod` tells a null string, a string it does not show (new key
+  `note`), NaN and the infinities apart.
+- **A patched game is noticed on Mono too:** new `game_code_id` / `gameCodeId`, from the size and time of `GameAssembly.dll` or of every DLL in
+  `Managed`. Older snapshots are marked "stale (other game version)", and Diff, SPC and Pivot warn. `game_build_id` stays the key of the saved
+  files, so none is orphaned. The database gets one nullable column when it is opened; its version number stays, so older programs still open it.
+- **CE Lua:** overloads that share a suffix are registered as `__Suffix`, `_2`, `_3` in the order of their tokens; before, none of them was. A
+  method without an address registers nothing. Pipe errors are readable.
+- **Tools:** `build /?` and `clean /?` print the help and do nothing else. `build.cmd` works in a folder whose name has a `)`. The elevated part
+  of a deploy closes at Enter, reports a failure, and copies the x86 Mono DLL. `Inject-Dll.ps1` needs the DLL of the target's bitness alone.
+  `metadata-cli` takes `.` and a trailing backslash, and finds games in a large Steam library.
+- **May need a change on your side:** `build il2cpp` builds no x86 files any more; use `mono` or `dll`. A `metadata-cli symbols` label that stood
+  for several addresses now ends in its assembly (332 labels in seven sample games, whose golden files were recorded again). `callMethod`
+  answers `null` where it sent `0x000…` or "" for a string, and Lua gets real NaN and infinity numbers.
+- **Rejected:** a cut-off text for a long string (a script cannot tell a part from the whole); `Assembly-CSharp.dll` alone as the version of a
+  Mono game (an installed game was patched twice without it changing; the price is that a mod in `Managed` counts as a new version); adding the
+  assembly to every label (it would rename all of them).
+- **How it was checked:** nine groups in separate worktrees, most fixes with the old behaviour put back to see their tests fail. Reviewers that
+  wrote none of it found 14 problems in the fixes, all corrected. The largest: `MoveNext` of a coroutine ranked above the methods worth calling,
+  a table of free blocks listed as the largest types of a dump, and the `Assembly-CSharp.dll` one above.
+- **Tests:** `build.ps1 -Target Test`: C# 2788, Rust 128 / 129, C++ 3230 / 3214, CE Lua 117 + 569, golden 2076 (9 games) + 41,
+  `metadata-cli` type names 38 and paths 145, build scripts 38, none failed or skipped. The symbol label and installer tests passed too. New in
+  `build.ps1`: `test_metadata_cli_symbols.py`, `path_resolver_test`, `test_build_scripts.py`, `test_install_ce_scripts.py`.
+  The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 60,969,472 bytes (AOT), sha256 `6549e34ca8a0a6f3…`; `Discrete-IL2CPP.dll` 2,234,880, `10e2d21c79f6dc2c…`;
+  `Discrete-Mono.dll` 1,686,016, `57778999d4f91d20…` (x86 1,516,032, `7c9219a8f20104ff…`); `metadata-cli.exe` 742,400, `0238cf79421c3580…`.
+- **Not verified:** nothing ran in a game or in Cheat Engine, the program was not started, and no deploy was run: LIVE-49 to LIVE-52. Both
+  dictionary walkers and both snapshot loops are in `ExportAPI.cpp`, which no test links (TEST-1). That older programs open the database was
+  tried with their SQL and not with a released binary. A test of the AOBMaker client failed now and then for a reason not found (TEST-11).
+  Problems seen next to the fixes and left alone are BUG-85 and BUG-86.
+
+-----
+
+## 2027-01-01 (build 1647) — 31 bugs in code nobody had touched since August, one of which closed the app `[OLD-CODE-BUGS-2027-01-01]`
+
+Code last changed before 2026-09-01 was read for bugs. 103 were confirmed; these are the one high and the 30 medium ones.
+
+- **Teleport, Scene, method calls:** a speed or gravity button pressed while the game goes away no longer ends the app. A scene search stops at
+  the first name the game refuses and says its list is partial. Undo is dropped with its target. `65` typed for a char is `A` everywhere, one
+  character is that character, and longer text is refused. Send to CE keeps "Run on Unity main thread".
+- **Inspector, Value Search:** a pin of a plain C# object is found again when its first field is 0. An enum field can be listed, frozen and
+  written across instances at its own width. An aggregate scan with an unusable value says so instead of clearing the rows; "To" shows for
+  either range. A double-click on a header or a scroll bar acts on no row. Headers sort in seven more grids of the AOT build.
+- **Exports:** the root of an IL2CPP generic definition no longer has all fields at offset 0. "Copy CE field (relative root)" of an array slot
+  writes its distance from the array; a list slot or a dictionary value comes with the `_items` / `entries` group, so it resolves when pasted
+  under the collection.
+- **Snapshots, SPC, group search:** a typed decimal meets a `System.Single` field as a float (`FieldNumber.cs`), deltas and range ends
+  included. Array rows show their length, not an address. Raised caps stay on a 32-bit game. "Statics only" unticks itself again.
+- **Pivot:** a suggested key holds no reference, array or tracked value, and there may be none. Objects that share a key are no change over
+  time. A class without a key is still ranked when it has one instance or the snapshots are of one session. Dialogs show errors and progress.
+- **DLL:** `aliveOnly` applies to `UnityEngine.Object` classes alone (new reply key `filter.alive_applied`). Snapshots walk arrays of classes
+  without a namespace, set up no class on Mono, and on 32-bit stop at 80% of the address space. `refineGroupScan` fits a range to each width.
+  A boxed struct is read past its header. IL2CPP 2018.1 lists each class once.
+- **CE Lua, metadata-cli:** `registerClassSymbols` names each overload `.m_<Name>__<HumanSuffix>`. `type` / `method` refuse a name that
+  several types have and list them; `Outer/Inner` or `index:N` picks one.
+- **May need a change on your side:** on IL2CPP the plain `.m_<Name>` of an overloaded method is gone. Scripts that call `metadata-cli type`
+  with a repeated name get exit 1. Records already in a cheat table keep the old thread choice until they are sent again.
+- **Rejected:** a tolerance scaled to the delta (too small for a small move of a large value); keys from addresses within one session (they line
+  up nothing in the next); a stability floor for keys (it refuses real ids of objects that come and go).
+- **How it was checked:** seven groups fixed in separate worktrees, each with the old behaviour put back to see its tests fail. Two reviews by
+  agents that wrote none of it found 15 further problems in the fixes, all corrected; the largest were symbol names that differ in case alone,
+  list slots pasted one dereference short, and changing classes that dropped out of "Likely game-state".
+- **Tests:** `build.ps1 -Target Test`: C# 2474, Rust 128 / 129, C++ 3107 / 3091, CE Lua 87 + 524, golden 2076 (9 games) + 41,
+  `metadata-cli` type names 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+  `build.ps1` now runs `test_metadata_cli_types.py` too.
+- **Sizes:** `DiscreteUI.exe` 60,857,344 bytes (AOT), sha256 `e3f45b4b29313aad…`; `Discrete-IL2CPP.dll` 2,225,664, `863899161752816a…`;
+  `Discrete-Mono.dll` 1,674,240, `007e5220c0f76dfc…` (x86 1,505,792, `1678d0f17e89d1c9…`); `metadata-cli.exe` 734,720, `8a24aac71134c912…`.
+- **Not verified:** nothing ran in a game or in Cheat Engine, and the program was not started: LIVE-46 to LIVE-48. The handlers in
+  `ExportAPI.cpp` are compiled but not under test (TEST-1). No test fails without the Mono snapshot change, and neither the freeze it avoids nor
+  the 32-bit crash was reproduced. A class with one instance is ranked without a key, but a pivot of it still needs one picked by hand.
+  Problems seen next to the fixes and left alone are BUG-12.
+
+-----
+
+## 2026-12-29 (no build change) — Farthest Frontier's IL2CPP build is a sample too, beside its Mono build `[TEST-SAMPLES-FF-2026-12-29]`
+
+- **What changes:** Farthest Frontier (Unity 2022.3.62f3, metadata v31) is a golden sample (231 metadata checks, four `r2` entries) and an
+  IL2CPP runtime sample (85 assemblies, with `baselib.dll`). The private repository grows by 22 MB.
+- **Why:** the game ships both backends from one Unity version, and its Mono runtime is a sample already. It is the only such pair.
+- **Proof:** the legacy parser rebuilt from `5748299` gives the same 444,416 `dump-parser` records except 21 string defaults. Of the
+  other checks that differ, 46 `type` checks differ in the `default_*` fields alone and four are the `symbols*` ones. `rip` and
+  `inst` match the kernels of that commit; `aob` and `chain` were changed on purpose later.
+- **R-Type Dimensions EX, completed:** all its 54 differing `type` checks were compared the same way: the `default_*` fields alone.
+- **Tests:** `build.ps1 -Target Test`: C# 2235, Rust 128 / 129, C++ 2994 / 2978, CE Lua 87 + 480, golden 2076 (9 games) + 41, none
+  failed or skipped.
+- **Not verified:** no test compares the two backends of the game with each other. Nothing ran in the game.
+
+-----
+
+## 2026-12-29 (no build change) — Tests read the private samples only, never an installed game `[TEST-SAMPLES-2026-12-29]`
+
+- **What changes:** `metadata_golden.py`, `r2_golden.py`, the Rust real-file test and `build.cmd` take their games from the private
+  repository and nowhere else. `fixtures.local.txt` is not read any more, its template is gone, and `build.cmd` replaces a
+  `DISCRETE_METADATA_FIXTURES` from the shell. An installed game is read only when its path is given to a harness.
+- **Why:** the list of installed games was used beside the samples. Builds 1645 and 1646 had to leave out four games that were no
+  longer where the list said, and a game that had updated was reported as skipped.
+- **New golden sample:** R-Type Dimensions EX (Unity 2018.1.9f2, metadata v24.0), 228 metadata checks and four `r2` entries. Its symbol
+  export is refused, as documented for anything before v24.2; the harness now checks the refusal and that no file is left.
+- **New IL2CPP runtimes:** R-Type Dimensions EX (v24.0), SaGa Frontier 2 Remastered (v29), Songs of Silence (v39). They ran v24 and v31 before.
+- **New Mono runtimes:** six, one per set of exports the resolver meets: x86, `mono.dll`, and runtimes without the v2 gchandle pair.
+  There was one x64 runtime before. 13 MB in all.
+- **Runtime tests:** the sample's metadata now lies where a game's would, `<program>_Data` beside the program, so the class list
+  read from `global-metadata.dat` on Unity 2018 is under test. Three checks assumed a newer runtime: the class-list exports,
+  `il2cpp_class_get_static_field_data`, and a `DateTime` of 8 bytes (16 in the older class library).
+- **Proof for R-Type:** the legacy parser rebuilt from `5748299` gives the same 89,666 `dump-parser` records except 362 string
+  defaults, which it is known to misread. 173 of 228 checks are identical; the others looked at show those defaults and the
+  `default_raw` field added since. `rip` and `inst` match the kernels of that commit; `aob` and `chain` differ, as they do on two
+  older samples checked the same way, because those outputs were changed on purpose later.
+- **Tests:** `build.ps1 -Target Test` with a `fixtures.local.txt` and a variable that both name a missing game: C# 2235, Rust 128 / 129,
+  C++ 2993 / 2978, CE Lua 87 + 480, golden 1845 (8 games) + 37, none failed or skipped.
+- **Not verified:** a whole build without the private repository was not run (the three sample tools were: they list nothing and say SKIPPED). v24.1, v27 and v35 to v38 still have no file (TEST-6, TEST-7).
+  The CE Lua tests still use the installed Cheat Engine's Lua VM.
+
+-----
+
 ## 2026-12-29 (build 1646) — Closing asks about unsaved snapshots, and values that are not strings no longer read as text `[BUG-FIXES-2026-12-29]`
 
 - **Closing with unsaved snapshots (BUG-5):** the program asks "Save and close / Close without saving / Cancel", lists the snapshots,

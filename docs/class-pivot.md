@@ -73,7 +73,7 @@ For each class C present across the selected snapshots, compute:
 | `CV`             | StdDev / max(Avg, 1) — coefficient of variation            | **primary stability metric**   |
 | `FieldCount`     | distinct field names observed across all instances of C    | rule out tiny classes          |
 | `PrimitiveFieldRatio` | int/uint/long/ulong/float/double/bool/string field fraction | high = many key candidates |
-| `NullFieldRatio` | (instance-fields that are null/error/empty) / (total)      | high = noisy                   |
+| `NullFieldRatio` | (instance-fields that are null/error/empty) / (total); an inline struct counts when all its members do | high = noisy |
 | `StringFieldRatio` | quoted-string field fraction                             | neutral signal                 |
 | `ArrayFieldRatio`  | fields whose `SnapshotFieldEntry.ArrayElements` is non-null / total | hint: enable array expansion |
 | `IsSynthetic`    | name starts with `<` (mirrors existing `IsSyntheticClassName`) | hide by default            |
@@ -144,10 +144,17 @@ TypePrior(F) = {
     enum-shaped:              0.85
     double/float:             0.20    (rarely meaningful keys)
     bool:                     0.10
-    pointer:                  0.05
-    array/error/null:         0.00
+    struct (its tuple):       0.05
+    pointer/object reference: 0.00    (also × 0.10 on the composite)
+    array:                    0.00
 }
 ```
+
+An object reference is recognised by what the field renders as (`ptr=…`), not
+by its type: an address is unique per object and stable within a session, so it
+scores like a perfect key, and lines nothing up in the next session. A struct
+whose tuple contains an address or an array counts as one too. A string field
+with text in some instances stays a candidate when others are null or empty.
 
 ### 4.4 Name prior (weak signal)
 
@@ -181,7 +188,10 @@ Optional helper: if the top-scored single key still has collisions
 the additional field that breaks the most collisions:
 
 ```
-for each candidate K2 ∈ fields ≠ K1, sorted by Score:
+candidates = fields with TypePrior > 0
+             and S_stable > 0                  (a value that never recurs lines up no row)
+             and not a value field in use      (nor the struct / component of one)
+for each K2 ∈ candidates ≠ K1, sorted by Score:
     collisions = count(instances with same (K1, K2) tuple)
     if collisions < current_best.collisions:
         suggest K2
@@ -189,6 +199,26 @@ for each candidate K2 ∈ fields ≠ K1, sorted by Score:
 ```
 
 UI affordance: "+ Add key field" button next to the suggested K2.
+
+No candidate means no suggestion: *Suggest key & run* stops with a message
+instead of running with whatever key was typed before. *Apply suggested key*
+refuses a suggestion whose field has become a value field since the scoring, and
+*Suggest key & run* then stops as well and says so. What it runs is the query
+that was on screen at the click, with the suggested key. Another class typed
+during the scoring ends it with a message, because the scores go with the class.
+
+Key, value, array and element fields, the key filter and the scores belong to
+one class. Loading another class (another FQN, or the same FQN in another
+assembly) from a locator hit, a ranked row, the class list or another tab
+clears them first; loading the same class again keeps them, so several hits of
+one class add up. Typing another FQN by hand drops the scores and the
+suggestion and leaves the typed fields. A field picked in the field structure
+of *Browse classes* loads the class it is shown for.
+
+A run over array elements that finds no row names the reason: no instance, no
+such field, not an array, empty or null in every instance, elements that are
+plain values, elements captured without their fields (the one case in which a
+new snapshot helps), or a key filter that matches nothing.
 
 ---
 
@@ -401,10 +431,11 @@ matching breaks. On the **Class Pivot** tab, cross-session is the
 
 - Same session (all snaps same `session_id`)
   → no banner.
-- Cross-session, same build (different `session_id`, same `build_id`)
+- Cross-session, same build (different `session_id`, same `build_id`
+  and `code_id`)
   → blue banner: "Cross-session pivot — keying by `({k1}, {k2})`
     sidesteps address drift."
-- Cross-build (different `build_id`)
+- Cross-build (different `build_id`, or different known `code_id`)
   → yellow banner: "Cross-build pivot — field offsets may have
     shifted; key fields verified present on both sides
     (`{ok or warnings}`)." Engine warns if a chosen key field is
@@ -758,6 +789,13 @@ classes):
          gated by:  distinctValues(F) ≤ instanceCount   (drop noise)
                     AND distinctValues(F) ≥ 2            (drop constants)
      ```
+     Instances that share a key within one snapshot give that key a SET of
+     values; the key counts as changed when the sets of two snapshots differ.
+   - A field that changes in place is kept out of that key, where it would hide its
+     own change. "In place" needs the instance told again without a key: it is the only
+     one in each snapshot, or all snapshots are of one game session and its address
+     holds. Then a class without any key is ranked too, with a key score of 0.70, and
+     its Key column says `(none)`. Across sessions such a class scores 0.
    - `interestingness(C) = bestKeyScore(C) · max_F vol(F)`.
 
 Sort the shortlist by `interestingness` (new optional sort column /
@@ -810,7 +848,7 @@ public sealed class ValueLocatorQuery {
     // delta mode (across exactly two chosen snaps):
     public int?     SnapA { get; init; }
     public int?     SnapB { get; init; }
-    public double?  Delta { get; init; }              // e.g. -750 (10160 → 9410)
+    public TypedNumber? Delta { get; init; }          // e.g. -750 (10160 → 9410); exact beyond 2^53
     public bool     IncludeArrayElements { get; init; }
     public bool     NumericOnly { get; init; }
 }
@@ -835,7 +873,9 @@ key chicken-and-egg)
   (a field where the value is rare is a stronger signal than one where
   every instance is 9410).
 - **Delta mode**: a `(class, field)` is a hit if **∃ Va ∈ set(SnapA) and
-  Vb ∈ set(SnapB) with Vb − Va == Delta** (within tolerance). This finds
+  Vb ∈ set(SnapB) with Vb − Va == Delta**. Integers are compared exactly, a
+  float or double within the rounding of its two values (10.1 → 10.4 is 0.3),
+  and a typed tolerance widens both. This finds
   "a field whose value universe moved by Δ" without needing to align
   individual instances across snaps — the alignment is what Stage 1 + the
   Pivot do *next*, on the confirmed field.
@@ -847,7 +887,9 @@ key chicken-and-egg)
 
 - inputs: Assembly (reuse `KnownAssemblies`), Value, optional tolerance,
   mode toggle (Exact / Delta), Delta + SnapA/SnapB pickers, "include
-  array elements", "numeric only".
+  array elements", "numeric only". The pickers hold the snapshots, not their
+  places in the list: one that leaves the pool empties its box and the run asks
+  for it. Nothing is picked until the user does.
 - result grid: `Class FQN | Field | In array? | Snaps hit | Sample | Score`.
 - double-tap a hit → **auto-handoff**: fills `ClassFqn` + `AssemblyFilter`
   + the matched field into `ValueFieldsText`, then offers a one-click
@@ -866,8 +908,9 @@ no Jaccard). Delta mode is two set builds + a membership test per field.
   snaps; ignores fields that didn't.
 - array-element hit (Layer A primitive + Layer B inner field).
 - a number matches by value: float `9410.0` matches `"9410"` and `"9410.0"`;
-  with a tolerance, everything within ± of it. From 2^53 on the text decides,
-  because a double does not tell two neighbouring integers apart.
+  with a tolerance, everything within ± of it. An integer is compared exactly from
+  2^53 on too, where a double does not tell two neighbours apart, however the number
+  is written (`9,007,199,254,740,993`, `9.007199254740993e15`).
 - a struct component is found under its dotted name (`_position.x`), in an
   array element too (`_items[].slot.count`).
 - cross-session snaps (mixed session_id) — engine is address-agnostic, so
@@ -1026,6 +1069,15 @@ Results-grid context-menu handlers + `OnPivotResultDoubleTapped` stay in
   are already `AutoCompleteBox`es bound to `KnownArrayFields` /
   `KnownElementFieldNames` (snapshot schema), and `ClassFqn` to `KnownClasses`;
   combined with the handoff filling the class, no copy-paste round-trip is needed.
+
+**Dialog feedback and hand-offs**:
+- Every dialog carries `PivotStatusStrip` (busy bar, `ErrorMessage`,
+  `StatusMessage`): the dialogs are modal, so the tab's banner is behind them.
+  A command clears its own status line when it starts and when it fails.
+- Loading a class, an instance hit, a primitive-array hit or a ranked row turns
+  array mode off; an `arr[].inner` hit turns it on.
+- A double-click counts only on a row (`DataGridHit.Row`), not on a header or a
+  scroll bar.
 
 **Phase 31 Class-Pivot overhaul COMPLETE** (Waves A–D) — all merged to main.
 

@@ -682,7 +682,7 @@ internal static class TemplateExportHelpers
         string full = string.IsNullOrEmpty(info.Namespace) ? info.Name ?? "?" : $"{info.Namespace}.{info.Name}";
         if (HasNoLayout(info))
         {
-            report?.Unresolved(full);
+            report?.WithoutOffset(full);
             return false;
         }
         if (info.LayoutOpen && info.Fields is { } fields && fields.Exists(f => !f.Static)) report?.ParameterLayout(full);
@@ -702,6 +702,18 @@ internal static class TemplateExportHelpers
         }
         return known;
     }
+
+    /// <summary><paramref name="self"/>, or where its fields have no offsets a copy that is left
+    /// with its static ones. <paramref name="report"/> is told.</summary>
+    public static GetClassInfoResult WithKnownLayout(GetClassInfoResult self, ExportReport? report)
+        => ReportLayout(self, report)
+            ? self
+            : new GetClassInfoResult
+            {
+                Namespace = self.Namespace, Name = self.Name, Parent = self.Parent,
+                Fields = self.Fields?.FindAll(f => f.Static), Methods = self.Methods,
+                ValueSize = self.ValueSize, LayoutOpen = self.LayoutOpen,
+            };
 
     /// <summary>The fields of a class and its ancestors: one object's layout.</summary>
     public static List<FieldEntry> ChainFields(GetClassInfoResult self, IReadOnlyList<GetClassInfoResult>? ancestors)

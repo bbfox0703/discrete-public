@@ -35,6 +35,7 @@
 #include "LoadMetadata.h"
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <memory>
 #include <vector>
@@ -397,6 +398,63 @@ int CmdMethods(const std::wstring& path) {
     return 0;
 }
 
+// The type a user names, which is a leaf name with the namespace of that very
+// type (empty for a nested one), or "Outer/Inner" with the namespace of the outermost type,
+// or "index:N" for a row of `types`, which needs no namespace. A name that fits several
+// types is refused with the list of them: the offsets and constants of one would be taken
+// for another's.
+std::optional<Parser::TypeDefView> SelectType(const Parser& p, const std::string& ns,
+                                              const std::string& name) {
+    namespace M = Discrete::IL2CPP::Metadata;
+    constexpr std::string_view kIndex = "index:";
+    if (name.starts_with(kIndex)) {
+        std::int32_t row = -1;
+        const char* end = name.data() + name.size();
+        const auto [stop, ec] = std::from_chars(name.data() + kIndex.size(), end, row);
+        if (ec == std::errc{} && stop == end) {
+            if (auto td = p.GetTypeDefinition(row)) return td;
+        }
+    }
+
+    M::TypeIdentity id;
+    id.ns    = ns;
+    id.chain = M::TypeIdentity::SplitChain(name);
+    std::vector<Parser::TypeDefView> hits;
+    for (std::uint32_t i = 0; i < p.TypeDefinitionCount(); ++i) {
+        auto td = p.GetTypeDefinition(static_cast<std::int32_t>(i));
+        if (td && ((td->name == name && td->ns == ns) || M::HasChain(p, *td, id))) hits.push_back(*td);
+    }
+    if (hits.size() == 1) return hits.front();
+    if (hits.empty()) {
+        std::fprintf(stderr, "metadata-cli: type not found: %s.%s\n", ns.c_str(), name.c_str());
+        return std::nullopt;
+    }
+
+    std::fprintf(stderr, "metadata-cli: ambiguous type: %zu types match \"%s\" \"%s\". Name one by its "
+                         "index, or by namespace and declaring chain:\n",
+                 hits.size(), ns.c_str(), name.c_str());
+    const auto images = p.EnumerateImages();
+    for (const auto& td : hits) {
+        std::string image = "?";
+        for (const auto& im : images) {
+            if (td.index >= im.typeStart &&
+                td.index - im.typeStart < static_cast<std::int64_t>(im.typeCount)) image = im.name;
+        }
+        std::string chain = td.name, outerNs = td.ns;
+        std::int32_t up = p.GetDeclaringTypeIndex(td.index);
+        // A damaged table can make a type its own ancestor.
+        for (int depth = 0; up >= 0 && depth < 64; ++depth, up = p.GetDeclaringTypeIndex(up)) {
+            const auto outer = p.GetTypeDefinition(up);
+            if (!outer) break;
+            chain   = outer->name + "/" + chain;
+            outerNs = outer->ns;
+        }
+        std::fprintf(stderr, "  index:%d  %s  \"%s\" \"%s\"\n",
+                     td.index, image.c_str(), outerNs.c_str(), chain.c_str());
+    }
+    return std::nullopt;
+}
+
 int CmdMethod(const std::wstring& path,
               const std::string& ns,
               const std::string& typeName,
@@ -406,11 +464,8 @@ int CmdMethod(const std::wstring& path,
         std::fputs("metadata-cli: load failed — see `info` subcommand for diagnostics\n", stderr);
         return 1;
     }
-    auto td = p.FindTypeByName(ns, typeName);
-    if (!td) {
-        std::fprintf(stderr, "metadata-cli: type not found: %s.%s\n", ns.c_str(), typeName.c_str());
-        return 1;
-    }
+    const auto td = SelectType(p, ns, typeName);
+    if (!td) return 1;
     auto methods = p.EnumerateTypeMethods(*td);
     // Filter by name. IL2CPP supports overloading — multiple methods can
     // share a name with different parameter signatures, so we emit an
@@ -449,7 +504,7 @@ int CmdMethod(const std::wstring& path,
     if (matched == 0) {
         std::fprintf(stderr,
             "metadata-cli: no method named '%s' on %s.%s (type has %u methods total)\n",
-            methodName.c_str(), ns.c_str(), typeName.c_str(),
+            methodName.c_str(), td->ns.c_str(), td->name.c_str(),
             static_cast<unsigned>(methods.size()));
         return 1;
     }
@@ -526,11 +581,8 @@ int CmdType(const std::wstring& path, const std::string& ns, const std::string& 
                    "or check version is in [16, 31]\n", stderr);
         return 1;
     }
-    auto td = p.FindTypeByName(ns, name);
-    if (!td) {
-        std::fprintf(stderr, "metadata-cli: type not found: %s.%s\n", ns.c_str(), name.c_str());
-        return 1;
-    }
+    const auto td = SelectType(p, ns, name);
+    if (!td) return 1;
     const auto* info = (enr && enr->info) ? &*enr->info : nullptr;
     const bool  isValueType = td->IsValueType();
 
@@ -1618,6 +1670,11 @@ void Usage(std::FILE* out) {
         "                            (the file is located by Unity's fixed layout)\n"
         "  * a Steam game name       \"Songs of Silence\"\n"
         "                            (install path looked up via libraryfolders.vdf)\n\n"
+        "TYPE NAMES - <namespace> <name> / <type> of `type` and `method`:\n"
+        "  * a nested type      \"\" \"Outer/Inner\"  (the namespace is the outermost type's)\n"
+        "  * any row of `types`  - index:1234     (the namespace is not looked at)\n"
+        "  A name that several types have is refused; stderr lists them in both spellings.\n"
+        "  PowerShell before 7.3 drops an empty \"\" argument: write '\"\"' there.\n\n"
         "FIELD OFFSETS:\n"
         "  global-metadata.dat has no field offsets - Il2CppFieldDefinition is only\n"
         "  {nameIndex, typeIndex, token}. `type` and `types` therefore also read\n"

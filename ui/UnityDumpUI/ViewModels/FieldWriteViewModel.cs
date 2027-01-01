@@ -199,6 +199,12 @@ public sealed partial class FieldWriteViewModel : ObservableObject
                     error = "enter a number";
                     return default;
                 }
+                // The box redraws a fraction rounded, so name the number that was typed.
+                if (decimal.Truncate(number) != number)
+                {
+                    error = string.Create(CultureInfo.InvariantCulture, $"{number} is not a whole number");
+                    return default;
+                }
                 if (TypeInfo.IsUnsigned)
                 {
                     if (number < 0m)
@@ -214,6 +220,11 @@ public sealed partial class FieldWriteViewModel : ObservableObject
             }
             case FieldWriteEditorKind.Float:
             {
+                if (string.IsNullOrWhiteSpace(FloatText))
+                {
+                    error = "enter a number";
+                    return default;
+                }
                 SetFieldValueParser.TryParse(TypeInfo, FloatText, out System.Text.Json.JsonElement f, out error);
                 return f;
             }
@@ -230,9 +241,8 @@ public sealed partial class FieldWriteViewModel : ObservableObject
             }
             case FieldWriteEditorKind.Char:
             {
-                string s = CharText ?? string.Empty;
-                if (s.Length == 0) { error = "char cannot be empty"; return default; }
-                return SetFieldValueFactory.Char(s[0]);
+                SetFieldValueParser.TryParse(TypeInfo, CharText, out System.Text.Json.JsonElement c, out error);
+                return c;
             }
             default:
                 error = $"unsupported editor kind {TypeInfo.EditorKind}";
@@ -257,14 +267,19 @@ public sealed partial class FieldWriteViewModel : ObservableObject
                 }
                 break;
             case FieldWriteEditorKind.Float:
-                FloatText = s.Length > 0 ? s : "0";
+                // NaN and the infinities cannot be written, and a prefilled 0 would replace
+                // them at the first click on Write.
+                FloatText = double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double f)
+                            && double.IsFinite(f) ? s : string.Empty;
                 break;
             case FieldWriteEditorKind.Address:
                 AddressText = s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
                     ? s : "0x" + s;
                 break;
             case FieldWriteEditorKind.Char:
-                CharText = s.Length > 0 ? s.Substring(0, 1) : string.Empty;
+                // The game sends a char as its code.
+                CharText = ushort.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out ushort code)
+                    ? SetFieldValueParser.FormatChar((char)code) : string.Empty;
                 break;
         }
     }

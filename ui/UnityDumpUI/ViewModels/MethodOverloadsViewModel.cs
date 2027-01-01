@@ -221,7 +221,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
 
             if (!string.IsNullOrEmpty(result.Error))
             {
-                ErrorMessage = result.Error;
+                ErrorMessage  = result.Error;
+                StatusMessage = "Search failed.";
                 return;
             }
             foreach (var m in result.Matches)
@@ -252,7 +253,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         catch (OperationCanceledException) { /* superseded */ }
         catch (Exception ex)
         {
-            ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
+            ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
+            StatusMessage = "Search failed.";
             _logger.Write(Constants.LogCategoryView,
                 $"MethodOverloadsViewModel: refresh failed for {Assembly}.{ClassName}.{MethodName}: {ex.Message}");
         }
@@ -472,7 +474,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
+            ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
+            StatusMessage = "No AOB script was generated.";
             _logger.Write(Constants.LogCategoryView,
                 $"MethodOverloadsViewModel: AOB script generation failed: {ex.Message}");
         }
@@ -544,7 +547,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
+            ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
+            StatusMessage = "The push to CE failed.";
             _logger.Write(Constants.LogCategoryView,
                 $"MethodOverloadsViewModel: push to CE failed: {ex.GetType().Name}: {ex.Message}");
         }
@@ -709,7 +713,8 @@ public sealed partial class MethodOverloadsViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            ErrorMessage = $"{ex.GetType().Name}: {ex.Message}";
+            ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
+            StatusMessage = "No mono_registerSymbolEx script was generated.";
             _logger.Write(Constants.LogCategoryView,
                 $"MethodOverloadsViewModel: mono_register script generation failed: {ex.Message}");
         }

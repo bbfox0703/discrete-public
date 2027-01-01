@@ -19,6 +19,36 @@ public class KeywordTokenizerTests
     public void Tokenize_SeparatorsSplit(string input, string[] expected)
         => Assert.Equal(expected, KeywordTokenizer.Tokenize(input));
 
+    // Rule 6: a nested class is split from its outer one; a dot is no separator.
+    [Theory]
+    [InlineData("GameManager/PlayerData", new[] { "game", "manager", "player", "data" })]
+    [InlineData("Outer/HUDWidget/Slot",   new[] { "outer", "hud", "widget", "slot" })]
+    [InlineData("info.id",                new[] { "info.id" })]
+    [InlineData("Inventory`1",            new[] { "inventory`1" })]
+    public void Tokenize_NestedClassesSplit(string input, string[] expected)
+        => Assert.Equal(expected, KeywordTokenizer.Tokenize(input));
+
+    [Fact]
+    public void ANestedClass_ScoresItsMembersLikeATopLevelOne()
+    {
+        Assert.Equal(InterestingFieldScorer.ScoreField("saveSlot", "PlayerData").Score,
+                     InterestingFieldScorer.ScoreField("saveSlot", "Outer/PlayerData").Score);
+        Assert.Equal(InterestingMethodScorer.ScoreMethod("Add", "GoldManager", false).Score,
+                     InterestingMethodScorer.ScoreMethod("Add", "Shop/GoldManager", false).Score);
+    }
+
+    [Theory]
+    [InlineData("PlayerHealth/<Regen>d__5", "MoveNext")]
+    [InlineData("PlayerHealth/<Regen>d__5", ".ctor")]
+    [InlineData("PlayerHealth/<>c", "<Sort>b__0")]
+    public void AClassTheCompilerNested_TakesNoScoreFromTheOuterClass(string nested, string method)
+    {
+        int real = InterestingMethodScorer.ScoreMethod("SetHealth", "PlayerHealth", true).Score;
+        int made = InterestingMethodScorer.ScoreMethod(method, nested, true).Score;
+        Assert.True(made < real, $"{made} < {real}");
+        Assert.Equal(0, InterestingFieldScorer.ClassBonus(nested));
+    }
+
     // Rule 3: lower-to-upper transition.
     [Theory]
     [InlineData("AddMoney",          new[] { "add", "money" })]

@@ -75,6 +75,32 @@ public class GamePipeConnectorTests
         Assert.DoesNotContain(name, discovery.ListPipeNames());
     }
 
+    /// <summary>A game that is left out is not offered, and with one other game Connect would go there unasked.</summary>
+    [Fact]
+    public async Task TheListingHasEveryPipe_WhileOthersClose()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var discovery = new WindowsGamePipeDiscovery();
+        int asked = 0, missed = 0;
+        for (int round = 0; round < 40; ++round)
+        {
+            // They come before this test's pipe in the system's list.
+            var others = Enumerable.Range(0, 60).Select(_ => new NamedPipeServerStream(
+                $"DiscreteUITest_{Guid.NewGuid():N}", PipeDirection.InOut, 1)).ToList();
+            string name = $"DiscreteUITest_{Guid.NewGuid():N}";
+            await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1);
+            Task closing = Task.Run(() => { foreach (var other in others) { other.Dispose(); Thread.SpinWait(3000); } }, ct);
+            do
+            {
+                ++asked;
+                if (!discovery.ListPipeNames().Contains(name)) ++missed;
+            }
+            while (!closing.IsCompleted);
+            await closing;
+        }
+        Assert.True(missed == 0, $"missed {missed} of {asked}");
+    }
+
     [Fact]
     public void AProcessIsDescribed_AndAMissingOneIsNot()
     {

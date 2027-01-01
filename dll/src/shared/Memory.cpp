@@ -418,6 +418,11 @@ std::size_t ScanPointerChunkSafe(const std::uint8_t* base, std::size_t size,
 // On x86 the x64 offsets read unrelated TEB fields: the bogus "stack" ranges would
 // filter out heap regions where instances live. Scaling with sizeof(void*) makes
 // the offsets arch-correct without per-arch branches.
+//
+// A thread of a 32-bit process on 64-bit Windows has a second stack, on which the
+// system's own 64-bit code runs and where the registers are kept during a system call.
+// It has a 64-bit TEB, two pages below the 32-bit one, which says so itself: its first
+// word is the address of the 32-bit TEB, and at +0x30 is its own.
 
 namespace {
 
@@ -454,6 +459,29 @@ NtQueryInformationThreadFn ResolveNtQueryInformationThread() noexcept {
 }
 
 constexpr int kThreadBasicInformation = 0;
+
+#if defined(_M_IX86)
+// The 64-bit stack of the thread whose 32-bit TEB is at `teb32`. False when there is none.
+bool ReadStack64(const std::uint8_t* teb32, ThreadStackRange& out) noexcept {
+    constexpr std::uintptr_t kTeb64Below = 0x2000;
+    struct Teb64 {
+        std::uint64_t exceptionList;
+        std::uint64_t stackBase;
+        std::uint64_t stackLimit;
+        std::uint64_t unused[3];
+        std::uint64_t self;
+    } teb{};
+    static_assert(offsetof(Teb64, self) == 0x30);
+    const auto at = reinterpret_cast<std::uintptr_t>(teb32);
+    if (at <= kTeb64Below) return false;
+    if (!SafeReadBytes(teb32 - kTeb64Below, &teb, sizeof(teb))) return false;
+    if (teb.self != at - kTeb64Below || teb.exceptionList != at) return false;
+    if (teb.stackLimit == 0 || teb.stackLimit >= teb.stackBase || teb.stackBase > 0xFFFFFFFFull) return false;
+    out.low  = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(teb.stackLimit));
+    out.high = reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(teb.stackBase));
+    return true;
+}
+#endif
 
 }  // namespace
 
@@ -495,6 +523,9 @@ std::vector<ThreadStackRange> CollectThreadStackRanges() {
                             r.high = static_cast<const std::uint8_t*>(stackBase);
                             out.push_back(r);
                         }
+#if defined(_M_IX86)
+                        if (ThreadStackRange r{}; ReadStack64(teb, r)) out.push_back(r);
+#endif
                     }
                     ::CloseHandle(th);
                 }
@@ -509,6 +540,28 @@ std::vector<ThreadStackRange> CollectThreadStackRanges() {
         return a.low < b.low;
     });
     return out;
+}
+
+ScanMemory ListScanMemory(const std::function<void()>& afterRegions) {
+    ScanMemory m;
+    m.regions = EnumerateCommittedRegions();
+    if (afterRegions) afterRegions();
+    m.stacks = CollectThreadStackRanges();
+    std::erase_if(m.regions, [](CommittedRegion& r) {
+        if (r.type != MEM_PRIVATE || (r.protect & PAGE_READWRITE) == 0) return false;   // not a stack
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (::VirtualQuery(r.base, &mbi, sizeof(mbi)) == 0 || mbi.State == MEM_COMMIT) return false;
+        // A heap also gives back the first pages of a region whose other blocks are in use.
+        const std::size_t gone =
+            static_cast<std::size_t>(static_cast<const std::uint8_t*>(mbi.BaseAddress) + mbi.RegionSize - r.base);
+        if (gone >= r.size) return true;
+        r.base += gone;
+        r.size -= gone;
+        // What follows a start that is gone can also be the stack of a new thread, and that
+        // begins with its guard page.
+        return ::VirtualQuery(r.base, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT || mbi.Protect != r.protect;
+    });
+    return m;
 }
 
 namespace {
@@ -654,8 +707,7 @@ AcceptedRegions FilterScanRegions(bool skipMapped) {
     constexpr DWORD kRW =
         PAGE_READWRITE | PAGE_WRITECOPY |
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    auto regions = EnumerateCommittedRegions();
-    auto stacks  = CollectThreadStackRanges();
+    const auto [regions, stacks] = ListScanMemory();
     a.threadStacks = stacks.size();
     a.regions.reserve(regions.size());
     for (const auto& r : regions) {

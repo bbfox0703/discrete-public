@@ -13,6 +13,8 @@
 
 using System;
 using System.ComponentModel;
+using System.Threading.Tasks;
+using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -65,5 +67,29 @@ public sealed class BulkOperationGate : INotifyPropertyChanged
             _gate?.Exit();
             _gate = null;
         }
+    }
+}
+
+/// <summary>The end of a scan whose window closed: the game goes on scanning until it is told
+/// to stop, and answers nothing else on the bulk connection until then.</summary>
+internal static class ClosedWindowScan
+{
+    private const int QueuedScanEndsMs = 50;
+
+    /// <summary>Stop <paramref name="scan"/>, whose token the caller has cancelled, and release
+    /// <paramref name="lease"/> when the game has answered. Never throws.</summary>
+    public static async Task EndAsync(BackendAdapter backend, Task scan, IDisposable? lease)
+    {
+        try
+        {
+            // A scan still queued behind another one ends by its token alone. The game stops
+            // whatever it scans when a cancel arrives, so a cancel would stop that other one.
+            await Task.WhenAny(scan, Task.Delay(QueuedScanEndsMs)).ConfigureAwait(true);
+            if (scan.IsCompleted) return;
+            await backend.CancelScanAsync().ConfigureAwait(true);
+            await scan.ConfigureAwait(true);
+        }
+        catch (Exception) { /* the scan's own command reports it */ }
+        finally { lease?.Dispose(); }
     }
 }

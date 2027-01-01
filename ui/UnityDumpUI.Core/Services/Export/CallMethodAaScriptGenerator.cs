@@ -64,10 +64,12 @@ public static class CallMethodAaScriptGenerator
     /// <param name="signatureMatch">Optional (System.Int32) / (System.Int32, System.String) suffix to disambiguate overloads. Pass null/empty when there's only one overload.</param>
     /// <param name="instanceAddress">Hex-formatted instance pointer for instance dispatch ("0x..." or bare hex). Null/empty for static methods.</param>
     /// <param name="args">Filled-in arg rows in declaration order.</param>
+    /// <param name="mainThread">Run the call on the Unity main thread, which engine methods need.</param>
     public static string Build(string assembly, string @namespace, string className,
                                string methodName, string? signatureMatch,
                                string? instanceAddress,
-                               IReadOnlyList<CallMethodArg> args)
+                               IReadOnlyList<CallMethodArg> args,
+                               bool mainThread = false)
     {
         if (string.IsNullOrEmpty(assembly))   throw new ArgumentException("assembly required",   nameof(assembly));
         if (string.IsNullOrEmpty(className))  throw new ArgumentException("className required",  nameof(className));
@@ -95,31 +97,23 @@ public static class CallMethodAaScriptGenerator
 
         // The opts table is conditional — only emit when at least one
         // option is set, to keep zero-overhead common cases readable.
-        bool hasSignatureMatch = !string.IsNullOrEmpty(signatureMatch);
-        bool hasInstance       = !string.IsNullOrEmpty(instanceAddress);
-        bool hasOpts           = hasSignatureMatch || hasInstance;
+        var opts = new List<string>();
+        if (!string.IsNullOrEmpty(signatureMatch))
+            opts.Add($"signatureMatch = '{LuaText.Quoted(signatureMatch)}'");
+        if (!string.IsNullOrEmpty(instanceAddress))
+            opts.Add($"instance = '{LuaText.Quoted(instanceAddress)}'");
+        if (mainThread)
+            opts.Add("mainThread = true");
 
         sb.AppendLine("local r = callUnityMethod(");
         sb.Append("  '").Append(LuaText.Quoted(assembly)).Append("', '")
                        .Append(LuaText.Quoted(@namespace ?? string.Empty)).Append("', '")
                        .Append(LuaText.Quoted(className)).Append("', '")
                        .Append(LuaText.Quoted(methodName)).AppendLine("',");
-        if (hasOpts)
+        if (opts.Count > 0)
         {
             sb.AppendLine("  args,");
-            sb.Append("  { ");
-            bool first = true;
-            if (hasSignatureMatch)
-            {
-                sb.Append("signatureMatch = '").Append(LuaText.Quoted(signatureMatch!)).Append('\'');
-                first = false;
-            }
-            if (hasInstance)
-            {
-                if (!first) sb.Append(", ");
-                sb.Append("instance = '").Append(LuaText.Quoted(instanceAddress!)).Append('\'');
-            }
-            sb.AppendLine(" })");
+            sb.Append("  { ").AppendJoin(", ", opts).AppendLine(" })");
         }
         else
         {
@@ -216,11 +210,8 @@ public static class CallMethodAaScriptGenerator
             return $"argDouble({FormatLuaDouble(d)})";
 
         case "System.Char":
-            // Single character → its UTF-16 code unit. Numeric input is
-            // also accepted (matches MethodCallViewModel.TryChar).
-            if (raw.Length == 1) return $"argChar({(int)raw[0]})";
-            if (ushort.TryParse(raw, NumberStyles.Integer, inv, out ushort cv))
-                return $"argChar({cv})";
+            if (SetFieldValueParser.TryParseChar(raw, out char cv))
+                return $"argChar({(int)cv})";
             throw new ArgumentException(
                 $"Invalid System.Char argument value: '{raw}'", nameof(a));
 

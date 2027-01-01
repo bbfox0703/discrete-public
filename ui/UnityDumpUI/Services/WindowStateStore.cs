@@ -27,13 +27,15 @@ public sealed class WindowStateStore
 {
     private const string FileName = "window-state.txt";
     private readonly string _path;
+    private readonly FileLogger? _logger;
 
-    /// <summary>Default ctor: resolve the on-disk path from the shared app-data
-    /// root.</summary>
-    public WindowStateStore() : this(DefaultPath()) { }
-
-    /// <summary>Test seam: point the store at an explicit path.</summary>
-    public WindowStateStore(string path) => _path = path;
+    /// <param name="path">Null for <see cref="DefaultPath"/>.</param>
+    /// <param name="logger">Gets the saves that fail.</param>
+    public WindowStateStore(string? path = null, FileLogger? logger = null)
+    {
+        _path   = path ?? DefaultPath();
+        _logger = logger;
+    }
 
     /// <summary>Absolute path this store reads from / writes to.</summary>
     public string Path => _path;
@@ -59,18 +61,18 @@ public sealed class WindowStateStore
         }
     }
 
-    /// <summary>Persist the placement (best-effort; failures are swallowed).</summary>
+    /// <summary>Persist the placement. Never throws; a failure is logged and not shown, as
+    /// the window is closing.</summary>
     public void Save(WindowStateRecord record)
     {
         try
         {
-            var dir = System.IO.Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllLines(_path, Format(record));
+            StateFile.WriteAllLines(_path, Format(record), keepBackup: false);
         }
-        catch
+        catch (Exception ex)
         {
-            // best-effort persistence
+            _logger?.Write(UnityDumpUI.Core.Constants.LogCategoryView,
+                $"window placement NOT saved to {_path}: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

@@ -116,7 +116,7 @@ public class ExporterInheritedFieldsTests
             .Add("Game", "Character", null, F("hp", "System.Int32", 0x18));
         (XDocument doc, ExportReport report) = await RenderAsync(csx, "Game.Boss", lookup);
         Assert.Equal(new[] { "hp", "loot" }, Leaves(doc, csx, "hp", "owner", "loot"));
-        Assert.Contains("Game.Pooled`1", report.UnresolvedTypes);
+        Assert.Contains("Game.Pooled`1", report.WithoutOffsets);
     }
 
     [Theory]
@@ -143,7 +143,7 @@ public class ExporterInheritedFieldsTests
         Assert.Contains("hp", text);
         Assert.Contains("loot", text);
         Assert.DoesNotContain("owner", text);
-        Assert.Contains("Game.Pooled`1", report.UnresolvedTypes);
+        Assert.Contains("Game.Pooled`1", report.WithoutOffsets);
     }
 
     [Theory]

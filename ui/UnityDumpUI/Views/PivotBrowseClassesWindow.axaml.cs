@@ -54,8 +54,7 @@ public partial class PivotBrowseClassesWindow : Window
     private void OnPivotShortlistDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not DataGrid grid) return;
-        if (grid.SelectedItem is not ClassShortlistRow row) return;
+        if (DataGridHit.Row<ClassShortlistRow>(e.Source) is not { } row) return;
         vm.ClassPivot.UseShortlistRow(row);
     }
 
@@ -68,8 +67,7 @@ public partial class PivotBrowseClassesWindow : Window
     private void OnPivotShortlistFieldDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not DataGrid grid) return;
-        if (grid.SelectedItem is not ClassFieldInfo f) return;
+        if (DataGridHit.Row<ClassFieldInfo>(e.Source) is not { } f) return;
         vm.ClassPivot.AddFieldNameToKeys(f.Name);
     }
 

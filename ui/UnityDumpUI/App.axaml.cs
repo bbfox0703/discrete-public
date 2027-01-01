@@ -17,7 +17,8 @@ public partial class App : Application
             // Restore last-session position / size / maximized state BEFORE the
             // window is shown (so saved geometry applies without a visible jump),
             // validated against the monitors present this session on Opened.
-            mainWindow.AttachWindowState(new Services.WindowStateStore());
+            mainWindow.AttachWindowState(new Services.WindowStateStore(
+                logger: (mainWindow.DataContext as ViewModels.MainWindowViewModel)?.Logger));
             desktop.MainWindow = mainWindow;
         }
         base.OnFrameworkInitializationCompleted();

@@ -13,14 +13,14 @@
 //
 //   parent: "Discrete: PLY_WORK at 0x000002201761E3D0"  (vtAutoAssembler)
 //     [ENABLE]
-//       {$asm}  registersymbol(DiscreteAt_PLY_WORK_2201761E3D0)
-//                DiscreteAt_PLY_WORK_2201761E3D0:
+//       {$asm}  registersymbol(DiscreteAt_PLY_WORK_2201761E3D0_5C0A91F3)
+//                DiscreteAt_PLY_WORK_2201761E3D0_5C0A91F3:
 //                dq 2201761E3D0
 //     [DISABLE]
-//       {$asm}  unregistersymbol(DiscreteAt_PLY_WORK_2201761E3D0)
+//       {$asm}  unregistersymbol(DiscreteAt_PLY_WORK_2201761E3D0_5C0A91F3)
 //
 //   child: "HP @+0x10  (System.Int32, 4 bytes)"
-//     address = "DiscreteAt_PLY_WORK_2201761E3D0"
+//     address = "DiscreteAt_PLY_WORK_2201761E3D0_5C0A91F3"
 //     offsets = [0x10]
 //     valueType = Dword (mapped from System.Int32)
 //
@@ -33,18 +33,23 @@
 // for managed System.String fields, `[charsOff, f.Offset]` dereferences
 // `[[symbol] + f.Offset] + charsOff` to reach UTF-16 `_firstChar`.
 //
-// Why a fabricated symbol (DiscreteAt_<Cls>_<hex>): bare hex addresses
+// Why a fabricated symbol (DiscreteAt_<Cls>_<hex>_<random>): bare hex addresses
 // in CE memory records get treated as immediate, but the "Address" cell
 // also accepts symbol names. Wiring through a registersymbol means
 // (a) the user can rename the symbol if they want, (b) future reloads
 // of the CT can re-resolve it via a different scan, and (c) the child
 // records' "Address" cell renders as a readable name instead of a raw
 // 64-bit hex value.
+//
+// Why the random part: CE has one symbol per name, and unticking an entry
+// removes it and frees its memory. A name shared with another entry on the
+// same object would take that entry's records along.
 
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace UnityDumpUI.Core.Services.Export;
@@ -226,7 +231,7 @@ public static class AddressLookupAaScriptGenerator
         // `dq <hex>` and registersymbol both want bare hex; the formatted
         // symbol name uses the same form.
         string bareHex = StripHexPrefix(req.Instance).Trim().ToUpperInvariant();
-        string symbol  = $"DiscreteAt_{Sanitize(req.ClassName)}_{bareHex}";
+        string symbol  = $"DiscreteAt_{Sanitize(req.ClassName)}_{bareHex}_{RandomNumberGenerator.GetHexString(8)}";
 
         // ----- Parent AA script ----------------------------------------
         // Pure {$asm} (alloc / registersymbol / dq) does not depend on

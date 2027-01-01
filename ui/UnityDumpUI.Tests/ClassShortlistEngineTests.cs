@@ -97,6 +97,26 @@ public class ClassShortlistEngineTests
         return fe;
     }
 
+    private static SnapshotFieldEntry StructF(string name, params SnapshotFieldEntry[] members)
+        => new() { Name = name, Type = "G.Struct", IsValueType = true, Fields = members.ToList() };
+
+    [Fact]
+    public void NullRatio_AnInlineStructIsNullOnlyWhenEveryMemberIs()
+    {
+        var rows = ClassShortlistEngine.Run(new ClassShortlistQuery
+        {
+            Snapshots = new[]
+            {
+                MakeEnv(MakeClass("G.Mover", "asm", Inst("0x1",
+                    StructF("_position", IntF("x", 0), IntF("y", 0)),
+                    StructF("_outer", RefF("_target", "G.T", "0x0"), StructF("_inner", IntF("n", 1))),
+                    StructF("_unset", RefF("_target", "G.T", "0x0"), StructF("_inner", NullF("s", "System.String"))),
+                    NullF("_empty", "G.T"))))
+            },
+        });
+        Assert.Equal(0.5, RowFor(rows, "G.Mover").NullFieldRatio);
+    }
+
     private static ClassShortlistRow RowFor(List<ClassShortlistRow> rows, string fqn)
         => rows.Single(r => r.ClassFqn == fqn);
 
@@ -381,12 +401,28 @@ public class ClassShortlistEngineTests
         var big = RowFor(rows, "Game.Big");
         Assert.True(big.IsTruncated);
         Assert.Equal(1, big.TruncatedSnaps);
-        Assert.Equal("Instances not captured in 1 of 2 snapshot(s): instance_budget.", big.TruncatedNote);
+        Assert.Equal("Not all instances captured in 1 of 2 snapshot(s): instance_budget.", big.TruncatedNote);
         Assert.Contains("⚠", big.InstancesDisplay);
 
         var none = RowFor(rows, "Game.Empty");
         Assert.False(none.IsTruncated);
         Assert.Null(none.TruncatedNote);
         Assert.DoesNotContain("⚠", none.InstancesDisplay);
+    }
+
+    [Fact]
+    public void Run_ClassTheBudgetRanOutIn_IsMarkedAndKeepsItsInstances()
+    {
+        var full = MakeEnv(MakeClass("Game.Bullet", "asm",
+            Inst("0x1", IntF("a", 1), IntF("b", 2)), Inst("0x2", IntF("a", 3), IntF("b", 4))));
+        var cut = MakeClass("Game.Bullet", "asm", Inst("0x1", IntF("a", 1), IntF("b", 2)));
+        cut.Truncated = "instance_budget";
+
+        var row = RowFor(ClassShortlistEngine.Run(
+            new ClassShortlistQuery { Snapshots = new[] { full, MakeEnv(cut) } }), "Game.Bullet");
+
+        Assert.Equal(new[] { 2, 1 }, row.InstancesPerSnap);
+        Assert.Equal("Not all instances captured in 1 of 2 snapshot(s): instance_budget.", row.TruncatedNote);
+        Assert.Contains("\u26A0", row.InstancesDisplay);
     }
 }

@@ -342,6 +342,18 @@ inline const typename Index::value_type* FindEnclosingMethodExact(const Index& i
     return &(*it);
 }
 
+// Where the code of the method at `start` ends at the latest: the next address in `idx`
+// (sorted as above), 0 when `start` is the last one. Identical methods are folded into one
+// body, so the entry after a method may have the same address.
+template <typename Index>
+inline std::uintptr_t NextMethodAddress(const Index& idx, std::uintptr_t start) {
+    using Entry = typename Index::value_type;
+    const auto it = std::upper_bound(
+        idx.begin(), idx.end(), start,
+        [](std::uintptr_t value, const Entry& e) { return value < e.address; });
+    return it != idx.end() ? it->address : 0u;
+}
+
 // IL2CPP `il2cpp_field_get_offset` includes the boxed Il2CppObject header
 // (`kObjectHeader`, 0x10 on x64 / 0x08 on x86) even on value types (structs),
 // whereas AOT instance methods on structs receive an UNBOXED `this` pointer.

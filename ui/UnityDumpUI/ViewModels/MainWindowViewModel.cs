@@ -119,11 +119,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         // Also receives the UserSettingsStore so the
         // per-game SQLite DB respects the user's custom directory /
         // auto-save / auto-prune preferences. Settings load is async
-        // so we kick it off as fire-and-forget; until LoadAsync
-        // returns, Snapshot uses the defaults baked into UserSettings.
+        // so we kick it off as fire-and-forget; until it is done,
+        // Snapshot uses the defaults and no size limit.
         SettingsStore   = new UserSettingsStore(logger: _logger);
-        _settings       = new UserSettings();
+        _settings       = new UserSettings { AutoPruneThresholdBytes = 0 };   // nothing is deleted before the user's own limit is known
         Snapshot        = new SnapshotViewModel(_backend, _logger, SettingsStore, _settings, BulkGate);
+        _settingsSave   = new SettingsAutoSave(SettingsStore, SettingsToSave,
+            () => ErrorMessage, text => ErrorMessage = text, _logger);
+        _settingsLoad   = new SettingsLoad(SettingsStore, SettingsToSave, ApplySettings, ScheduleSettingsSave,
+            () => Snapshot.FolderNotOfTheSettings, () => ErrorMessage, text => ErrorMessage = text);
+        // The hint stores that it was shown, and has to know the ones of earlier sessions.
+        _settingsLoad.Settled += () => AobMakerHint!.Start();
+        Snapshot.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(SnapshotViewModel.DbStatusLine)) _settingsLoad.OnFolderChanged();
+        };
         Snapshot.NavigateToInspectorRequested     += OnSnapshotNavigateToInspector;
         Snapshot.NavigateToAddressLookupRequested += OnSnapshotNavigateToAddressLookup;
 
@@ -421,37 +431,41 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private UserSettings _settings;
     // Gate so the Browser's ApplyExportSettings (which fires the change event for
-    // every knob it sets) doesn't trigger a redundant save storm before the
-    // initial load has even finished. Flipped true once load completes.
+    // every knob it sets) doesn't trigger a redundant save storm. False until the
+    // first settings are applied, and while others are.
     private bool _exportSettingsLoaded;
-    private CancellationTokenSource? _exportSaveDebounce;
+    private readonly SettingsAutoSave _settingsSave;
+    private readonly SettingsLoad     _settingsLoad;
 
     private async Task LoadUserSettingsAsync()
     {
         try
         {
-            _settings = await SettingsStore.LoadAsync().ConfigureAwait(true);
-            Snapshot.ApplyLoadedSettings(_settings);
-            // Apply through the SAME object the Snapshot tab now owns
-            // (ApplyLoadedSettings stored it as Snapshot.Settings) so both tabs
-            // mutate one settings instance — see OnBrowserExportOptionsChanged.
-            Browser.ApplyExportSettings(Snapshot.Settings);
-            _exportSettingsLoaded = true;
+            await _settingsLoad.RunAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
         {
             _exportSettingsLoaded = true;   // still allow saves of fresh defaults
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryInit,
                 $"UserSettings load failed: {ex.Message}");
+            AobMakerHint.Start();
         }
-        ApplyPushFolder();
-        AobMakerHint.Start();
     }
 
-    /// <summary>An Export-options knob changed — debounce-persist the full
-    /// settings (NumericUpDown fires per increment / keystroke, so coalesce a
-    /// burst into one atomic write ~400 ms after the last change). Fire-and-forget;
-    /// a save failure only logs.</summary>
+    private void ApplySettings(UserSettings loaded)
+    {
+        _exportSettingsLoaded = false;
+        _settings = loaded;
+        Snapshot.ApplyLoadedSettings(_settings);
+        // Apply through the SAME object the Snapshot tab now owns
+        // (ApplyLoadedSettings stored it as Snapshot.Settings) so both tabs
+        // mutate one settings instance — see OnBrowserExportOptionsChanged.
+        Browser.ApplyExportSettings(Snapshot.Settings);
+        _exportSettingsLoaded = true;
+        ApplyPushFolder();
+    }
+
+    /// <summary>An Export-options knob changed — persist the full settings.</summary>
     private void OnBrowserExportOptionsChanged() => ScheduleSettingsSave();
 
     /// <summary>The Auto-activate choice for scripts pushed into CE, kept across
@@ -514,34 +528,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ScheduleSettingsSave()
     {
         if (!_exportSettingsLoaded) return;
-        _exportSaveDebounce?.Cancel();
-        _exportSaveDebounce?.Dispose();
-        var cts = new CancellationTokenSource();
-        _exportSaveDebounce = cts;
-        _ = DebouncedSaveExportSettingsAsync(cts.Token);
+        if (!_settingsLoad.HoldsSaves) _settingsSave.Schedule();
     }
 
-    private async Task DebouncedSaveExportSettingsAsync(CancellationToken ct)
+    // Persist through Snapshot.Settings — the SINGLE live settings object.
+    // The Snapshot Settings dialog REPLACES its instance on Apply, so a
+    // cached local reference would go stale and a later export-knob save
+    // would clobber the snapshot keys the user just changed. Reading the
+    // live object each time keeps both tabs' keys intact (Clone copies
+    // export fields too, so the dialog's own save preserves ours).
+    private UserSettings SettingsToSave()
     {
-        try
-        {
-            await Task.Delay(400, ct).ConfigureAwait(true);
-            // Persist through Snapshot.Settings — the SINGLE live settings object.
-            // The Snapshot Settings dialog REPLACES its instance on Apply, so a
-            // cached local reference would go stale and a later export-knob save
-            // would clobber the snapshot keys the user just changed. Reading the
-            // live object each time keeps both tabs' keys intact (Clone copies
-            // export fields too, so the dialog's own save preserves ours).
-            UserSettings live = Snapshot.Settings;
-            Browser.WriteExportSettings(live);
-            await SettingsStore.SaveAsync(live, ct).ConfigureAwait(true);
-        }
-        catch (OperationCanceledException) { /* superseded by a newer change */ }
-        catch (Exception ex)
-        {
-            _logger.Write(UnityDumpUI.Core.Constants.LogCategoryInit,
-                $"Export-options save failed: {ex.Message}");
-        }
+        UserSettings live = Snapshot.Settings;
+        Browser.WriteExportSettings(live);
+        return live;
     }
 
     /// <summary>
@@ -786,6 +786,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private string? _errorMessage;
 
+    // Settings that were not loaded stay said: without them the snapshots of another folder show.
+    partial void OnErrorMessageChanged(string? value) => _settingsLoad?.TellAgain();
+
     // -----------------------------------------------------------------------
     // Auto-prompt "Enable runInBackground" banner.
     //
@@ -1008,20 +1011,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // GameBuildId the snapshot DB uses).
             Inspector.GameKey = string.IsNullOrEmpty(hs.GameBuildId) ? hs.GameModule : hs.GameBuildId;
 
-            // Mark snapshots from a different game build
-            // as stale: after a switch to another game they are still in
-            // the dropdown but not diffable against its snapshots. The
-            // snapshot's DisplayName carries the flag. Opening this game's
-            // DB drops the saved ones and keeps the unsaved.
-            if (!string.IsNullOrEmpty(hs.GameBuildId))
-            {
-                foreach (var s in Snapshot.Snapshots)
-                {
-                    s.IsStale = !string.Equals(
-                        s.GameBuildId, hs.GameBuildId, StringComparison.Ordinal);
-                }
-            }
-
             // Hand the game-process
             // bitness + current memory to the Snapshot VM. On 32-bit
             // targets this auto-clamps InstanceCap/ArrayCap downward
@@ -1045,11 +1034,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // Open (or switch to) the per-game SQLite DB.
             // Lazy-loads metadata from disk into Snapshot.Snapshots so
             // the user sees their saved snapshots from previous sessions
-            // immediately. Soft-fail — DB errors don't block the
+            // immediately, and marks those of another game or game
+            // version as stale. Soft-fail — DB errors don't block the
             // already-completed handshake.
             if (!string.IsNullOrEmpty(hs.GameBuildId))
             {
-                _ = InitSnapshotDbAndPivotAsync(hs.GameBuildId, hs.GameModule ?? "unknown");
+                _ = InitSnapshotDbAndPivotAsync(hs.GameBuildId, hs.GameModule ?? "unknown", hs.GameCodeId);
             }
 
             // Kick off assembly fetch so the left pane populates
@@ -1099,9 +1089,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// blob hydrate) so the FQN box suggests names immediately. Both
     /// steps soft-fail independently; a DB error doesn't block the
     /// already-completed handshake.</summary>
-    private async Task InitSnapshotDbAndPivotAsync(string buildId, string module)
+    private async Task InitSnapshotDbAndPivotAsync(string buildId, string module, string? codeId)
     {
-        await Snapshot.OnGameDbContextAsync(buildId, module).ConfigureAwait(true);
+        await Snapshot.OnGameDbContextAsync(buildId, module, gameCodeId: codeId).ConfigureAwait(true);
         await ClassPivot.SeedKnownClassesFromDbAsync().ConfigureAwait(true);
     }
 
@@ -1496,7 +1486,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             "Ghidra Symbols",
             ".txt",
             "symbols_ghidra.txt",
-            (rows, _, _) => SymbolExporter.RenderGhidraSymbols(rows));
+            (rows, _, modBase) => SymbolExporter.RenderGhidraSymbols(rows, modBase));
 
     [RelayCommand(CanExecute = nameof(CanExportSymbols))]
     private Task ExportSymbolsIdaAsync() =>
@@ -1504,7 +1494,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             "IDA Script",
             ".idc",
             "symbols_ida.idc",
-            (rows, _, _) => SymbolExporter.RenderIdaScript(rows));
+            (rows, _, modBase) => SymbolExporter.RenderIdaScript(rows, modBase));
 
     /// <summary>
     /// True only on IL2CPP connections with the View's save-file picker
@@ -1605,7 +1595,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
 
             string text = renderer(dump.Rows, dump.ModuleName, modBase);
-            await File.WriteAllTextAsync(path, text).ConfigureAwait(true);
+            await ExportFile.WriteAllTextAsync(path, text).ConfigureAwait(true);
 
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"export symbols {ext} -> {path} ({dump.Rows.Count} rows, " +
@@ -1690,7 +1680,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 .Run(() => Il2cppHeaderBatchExporter.RenderFromBulk(userAssemblies, bulk))
                 .ConfigureAwait(true);
 
-            await File.WriteAllTextAsync(path, text).ConfigureAwait(true);
+            await ExportFile.WriteAllTextAsync(path, text).ConfigureAwait(true);
 
             _logger.Write(
                 UnityDumpUI.Core.Constants.LogCategoryView,
@@ -1795,6 +1785,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // User-facing ask: drop assembly + class into the left-pane filter
             // inputs. Always works regardless of whether the assembly's class
             // list is loaded yet.
+            Browser.CloseClassOtherThan(req.Namespace, req.Class);
             Browser.AssemblyFilter = req.Assembly;
             Browser.ClassFilter    = req.Class;
 
@@ -2073,11 +2064,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _connectCts?.Cancel();
         _connectCts?.Dispose();
-        // Matches the _connectCts pattern — cancel/dispose the in-flight export
-        // settings debounce so its CTS doesn't leak on close. (A knob toggled in
-        // the final ~400 ms isn't flushed; it's a recoverable preference.)
-        _exportSaveDebounce?.Cancel();
-        _exportSaveDebounce?.Dispose();
+        _settingsLoad.Dispose();
+        _settingsSave.Dispose();
         Browser.ExportOptionsChanged -= OnBrowserExportOptionsChanged;
         _ = Inspector.DisposeAsync();
         _ = _pipe.DisposeAsync();

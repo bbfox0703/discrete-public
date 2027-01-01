@@ -65,6 +65,12 @@ local function _mayDefine(name)
   return type(src) == "string" and src:sub(-#kFileName) == kFileName
 end
 
+-- Is this answer of mono_compile_method an address? 0 is a method without code; nil
+-- is a request that failed, because the game closed or the user cancelled the wait.
+local function _isCode(addr)
+  return type(addr) == "number" and addr ~= 0
+end
+
 -- Start CE's Mono data collector for the opened process. Returns true when its
 -- pipe is up; otherwise says why, under `label`, and returns false.
 local function _launchCollector(label, pid)
@@ -171,7 +177,7 @@ if _mayDefine('mono_registerSymbol') then
     end
 
     local addr = mono_compile_method(m)
-    if addr == 0 then
+    if not _isCode(addr) then
       eprint(string.format("mono_registerSymbol: ERROR could not compile - %s.%s.%s",
                           namespace, classname, methodname))
       return false
@@ -251,7 +257,7 @@ if _mayDefine('mono_registerSymbolBySignatureMatch') then
 
           if matched then
             local addr = mono_compile_method(m.method)
-            if addr == 0 then
+            if not _isCode(addr) then
               eprint(string.format("mono_registerSymbolBySignatureMatch: ERROR matched but failed to compile - %s.%s.%s",
                                   namespace, classname, methodname))
               return false
@@ -551,7 +557,7 @@ local function _discrete_register_unique(symbolname, label, methodname, matches)
   local usable, ambiguous, lastErr = {}, false, nil
   for _, hit in ipairs(named) do
     local ok, addr = pcall(mono_compile_method, hit.method)
-    if ok and type(addr) == "number" and addr ~= 0 then
+    if ok and _isCode(addr) then
       hit.address = addr
       usable[#usable + 1] = hit
       if addr ~= usable[1].address then ambiguous = true end
@@ -636,7 +642,7 @@ _G.discrete_mono_registerSymbol = function(symbolname, namespace, classname, met
   end
 
   local addr = mono_compile_method(m)
-  if addr == 0 then
+  if not _isCode(addr) then
     eprint(string.format("[discrete] could not compile - %s.%s.%s",
                         namespace, classname, methodname))
     return false

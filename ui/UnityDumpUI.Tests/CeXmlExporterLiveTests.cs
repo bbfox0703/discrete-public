@@ -457,10 +457,10 @@ public class CeXmlExporterLiveTests
     }
 
     [Fact]
-    public async Task RenderFieldNodes_RootAsOffset_EmitsRelativeRoot()
+    public async Task RenderFieldNodes_ARelativeRoot_IsKept()
     {
-        // "Copy CE field (relative root)" — the top entry's Address is the field's
-        // +offset (paste under the parent struct in CE), not the absolute address.
+        // "Copy CE field (relative root)" — the top entry's Address is the one the caller
+        // gives (paste under the parent in CE), not the field's own absolute address.
         var live = new FakeLive();
         var field = new WalkedField { Name = "_value", Type = "System.Int32", Offset = 0x28,
                                       Address = "0x1000", Value = Json("58") };
@@ -469,10 +469,10 @@ public class CeXmlExporterLiveTests
             LiveData: true, PointerSize: 8);
 
         string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
-            new[] { (field, "0x1000") }, "Assembly-CSharp", options, live,
-            TestContext.Current.CancellationToken, progress: null, rootAsOffset: true);
+            new[] { (field, "+28") }, "Assembly-CSharp", options, live,
+            TestContext.Current.CancellationToken);
 
-        Assert.Contains("<Address>+28</Address>", xml);          // offset 0x28 → +28 (hex, no 0x)
+        Assert.Contains("<Address>+28</Address>", xml);
         Assert.DoesNotContain("<Address>0x1000</Address>", xml); // not the absolute addr
     }
 
@@ -1112,7 +1112,7 @@ public class CeXmlExporterLiveTests
         Assert.Equal(1, CountOccurrences(xml, "questId"));
         Assert.Equal(1, CountOccurrences(xml, "serial"));
         Assert.DoesNotContain("owner", xml);
-        Assert.Contains("MainGame.Pooled`1", report.UnresolvedTypes);
+        Assert.Contains("MainGame.Pooled`1", report.WithoutOffsets);
         Assert.Equal(1, CountOccurrences(xml, "amount"));
         Assert.Contains("<Address>+24</Address>", xml);
     }

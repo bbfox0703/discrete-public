@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -77,6 +76,22 @@ public sealed partial class SnapshotViewModel
         }
     }
 
+    // The snapshots that the results on screen, or those of the running search, are of.
+    private IReadOnlyList<SnapshotEnvelope> _groupOf = [];
+    private string? _groupStatus;
+
+    /// <summary>Empty the group grid and everything on screen that describes it. A search that
+    /// is running drops what it finds.</summary>
+    private void ClearGroup()
+    {
+        _groupOf = [];
+        _groupAll.Clear();
+        GroupResults.Clear();
+        SelectedGroupRow = null;
+        if (StatusMessage == _groupStatus) StatusMessage = string.Empty;
+        _groupStatus = null;
+    }
+
     private static bool IsSystemGroupRow(GroupCandidateRow r)
         => ValueSearchViewModel.IsSystemType(r.Assembly, r.Namespace, r.Class);
 
@@ -94,10 +109,10 @@ public sealed partial class SnapshotViewModel
         for (int i = 0; i < GroupInputs.Count; i++)
         {
             var s = GroupInputs[i];
-            double? t = null, t2 = null;
+            TypedNumber? t = null, t2 = null;
             if (s.RequiresTarget)
             {
-                if (!double.TryParse(s.Target, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv))
+                if (!TypedNumber.TryParse(s.Target, out TypedNumber tv))
                 {
                     ErrorMessage = $"Slot {i + 1}: '{s.Target}' is not a valid number.";
                     return;
@@ -105,7 +120,7 @@ public sealed partial class SnapshotViewModel
                 t = tv;
                 if (s.RequiresTarget2)
                 {
-                    if (!double.TryParse(s.Target2, NumberStyles.Float, CultureInfo.InvariantCulture, out double t2v))
+                    if (!TypedNumber.TryParse(s.Target2, out TypedNumber t2v))
                     {
                         ErrorMessage = $"Slot {i + 1}: upper bound '{s.Target2}' is not a valid number.";
                         return;
@@ -125,8 +140,8 @@ public sealed partial class SnapshotViewModel
 
         IsBusy = true; ErrorMessage = null;
         _bulkLease = _bulkGate?.TryEnter("Snapshot group");
-        GroupResults.Clear();
-        _groupAll.Clear();
+        ClearGroup();
+        _groupOf = snaps;
         using SnapshotLease lease = LeaseEnvelopes(snaps);
         try
         {
@@ -147,8 +162,8 @@ public sealed partial class SnapshotViewModel
             var cands = await Task.Run(() => SnapshotGroupEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
             EvictUnusedEnvelopes();
+            if (!ReferenceEquals(_groupOf, snaps)) return;   // cleared meanwhile
 
-            _groupAll.Clear();
             foreach (var c in cands) _groupAll.Add(new GroupCandidateRow(c));
             RefreshGroupView();
 
@@ -156,7 +171,7 @@ public sealed partial class SnapshotViewModel
             string filt = IgnoreSystemAssembliesGroup && cands.SystemMatches > 0
                 ? $" ({cands.SystemMatches} system hidden)" : string.Empty;
             string staticNote = staticsOnly ? " (statics-only — snapshots span sessions)" : string.Empty;
-            StatusMessage = $"Snapshot group [{mode}]: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) in {sw.ElapsedMilliseconds} ms{staticNote}.{cands.TruncationNote}";
+            StatusMessage = _groupStatus = $"Snapshot group [{mode}]: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) in {sw.ElapsedMilliseconds} ms{staticNote}.{cands.TruncationNote}";
         }
         catch (ArgumentException ax)
         {

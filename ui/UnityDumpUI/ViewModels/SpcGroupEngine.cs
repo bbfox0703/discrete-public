@@ -18,9 +18,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.ViewModels;
@@ -91,7 +89,7 @@ public static class SpcGroupEngine
                 continue;
 
             var values = new string[n];
-            var nums   = new double?[n];
+            var nums   = new CapturedNumber[n];
             bool inAll = true;
             for (int i = 0; i < n; i++)
             {
@@ -100,7 +98,7 @@ public static class SpcGroupEngine
                 else if (!indexes[i].TryGetValue(key, out var found)) { inAll = false; break; }
                 else fv = found;
                 values[i] = fv.ValueDisplay;
-                nums[i]   = GroupMatch.TryParseNumeric(fv.ValueDisplay);
+                nums[i]   = CapturedNumber.Read(anchorVal.FieldType, fv.ValueDisplay);
             }
             if (!inAll) continue;
 
@@ -127,7 +125,7 @@ public static class SpcGroupEngine
                 {
                     var f = fields[fi];
                     if (!GroupMatch.TypeInScope(f.Anchor.FieldType, slot.Scope)) continue;
-                    if (SpcQueryEngine.MatchesChain(slot.Predicates, f.Values, f.Nums))
+                    if (SpcQueryEngine.MatchesChain(slot.Predicates, f.Anchor.FieldType, f.Values, f.Nums))
                         hits.Add(fi);
                 }
                 perSlot[s] = hits;
@@ -152,11 +150,11 @@ public static class SpcGroupEngine
 
     private readonly struct FieldSeq
     {
-        public FieldSeq(SnapshotFieldValue anchor, string[] values, double?[] nums)
+        public FieldSeq(SnapshotFieldValue anchor, string[] values, CapturedNumber[] nums)
         { Anchor = anchor; Values = values; Nums = nums; }
         public SnapshotFieldValue Anchor { get; }
-        public string[]  Values { get; }
-        public double?[] Nums   { get; }
+        public string[]         Values { get; }
+        public CapturedNumber[] Nums   { get; }
     }
 
     private static GroupCandidate BuildCandidate(
@@ -177,12 +175,11 @@ public static class SpcGroupEngine
             {
                 var f = fields[rep];
                 string newest = f.Values[n - 1];      // last selected snapshot
-                double? num   = f.Nums[n - 1];
                 sm.FieldOffset  = f.Anchor.FieldOffset;
                 sm.Field        = f.Anchor.FieldName;
                 sm.FieldType    = f.Anchor.FieldType;
                 sm.FieldKind    = f.Anchor.IsStatic ? "static" : "leaf";
-                sm.CurrentValue = MakeValueElement(num, newest);
+                sm.CurrentValue = GroupMatch.ValueElement(newest);
             }
             slotMatches.Add(sm);
         }
@@ -195,17 +192,5 @@ public static class SpcGroupEngine
             Class        = first.ClassName,
             Slots        = slotMatches,
         };
-    }
-
-    private static JsonElement MakeValueElement(double? num, string display)
-    {
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms))
-        {
-            if (num.HasValue && double.IsFinite(num.Value)) w.WriteNumberValue(num.Value);
-            else w.WriteStringValue(display ?? string.Empty);
-        }
-        using var doc = JsonDocument.Parse(ms.ToArray());
-        return doc.RootElement.Clone();
     }
 }

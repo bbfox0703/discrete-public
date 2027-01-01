@@ -1,13 +1,16 @@
 // IL2CPPClassWalker.cpp — implementation.
 
 #include "IL2CPPClassWalker.h"
+#include "ClassTreeList.h"
 #include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
+#include "../shared/InstanceClassCheck.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
 #include "../shared/ManagedString.h"
+#include "../shared/Memory.h"
 #include "../shared/MethodSignatureFormat.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
@@ -254,6 +257,11 @@ void* ReadMethodPointer(const MethodInfo* m) {
 
 }  // namespace
 
+const Il2CppImage* ClassImage(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    return klass != nullptr && r.class_get_image != nullptr ? SehCall(r.class_get_image, klass) : nullptr;
+}
+
 std::string ClassLeafName(Il2CppClass* klass) {
     const auto& r = GetResolver();
     if (klass == nullptr || r.class_get_name == nullptr) return {};
@@ -270,6 +278,22 @@ bool ClassIsValueType(Il2CppClass* klass) {
     const auto& r = GetResolver();
     return klass != nullptr && r.class_is_valuetype != nullptr &&
            SehClassIsValueType(r.class_is_valuetype, klass) != 0;
+}
+
+bool ClassDerivesFrom(Il2CppClass* klass, const std::string& ns, const std::string& name) {
+    const auto& r = GetResolver();
+    Il2CppDomain* domain = (klass != nullptr && r.resolved) ? GetDomain() : nullptr;
+    if (domain == nullptr || r.class_get_parent == nullptr) return false;
+    ThreadAttachGuard guard(domain);
+    return guard.Attached() && Shared::DerivesFrom(klass, ns, name,
+        [&](Il2CppClass* k) { return SehParent(r.class_get_parent, k); },
+        [](Il2CppClass* k) { return std::make_pair(ClassNamespace(k), ClassLeafName(k)); });
+}
+
+bool IsObjectOfClass(std::uintptr_t address, Il2CppClass* klass) {
+    std::uintptr_t header = 0;
+    return Memory::SafeReadBytes(reinterpret_cast<const void*>(address), &header, sizeof(header)) &&
+           ExportHelpers::IsLiveIl2CppInstanceHeader(header, reinterpret_cast<std::uintptr_t>(klass));
 }
 
 bool ProbeKlassValid(Il2CppClass* klass) {
@@ -313,19 +337,19 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
     // Fallback path — Unity 2018.x IL2CPP runtimes don't export the two
     // image-iter APIs above. Walk the global TypeDefinitions table from
     // global-metadata.dat, attempt il2cpp_class_from_name for each
-    // (namespace, name) against the requested image. class_from_name
-    // returns null for types belonging to a different image, so we
-    // implicitly filter without needing class_get_image. Slower
-    // (O(N_global_typedefs) regardless of image size) but functional.
+    // (namespace, name) against the requested image, and keep the classes
+    // that are the image's own. Slower (O(N_global_typedefs) regardless of
+    // image size) but functional.
     //
     // Caveats:
     //   * Nested types are stored in metadata with their unqualified name
     //     and an empty namespace; class_from_name with that key won't find
-    //     them. They'll appear via their declaring outer class instead, so
-    //     the consumer still reaches them via class_get_nested_types.
+    //     them. Each class found brings the ones nested in it.
     //   * Generic type-defs whose runtime forms haven't been instantiated
     //     yet may also miss; that's a fundamental limitation of
     //     class_from_name and not specific to this fallback.
+    //   * Every image has types of the same name (`<Module>`), and the table
+    //     lists them all: this image's own answers each of them.
     if (r.class_from_name == nullptr) return out;
 
     const auto& mp = Metadata::Parser::Get();
@@ -342,14 +366,17 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
 
     const std::uint32_t typeCount = mp.TypeDefinitionCount();
     out.reserve(typeCount / 16);  // most types belong to OTHER images
+    OwnMemory::Set<const Il2CppClass*> listed;
+    const auto nextNested = [&r](Il2CppClass* outer, void** iter) {
+        return r.class_get_nested_types != nullptr ? SehNextNested(r.class_get_nested_types, outer, iter) : nullptr;
+    };
     for (std::uint32_t i = 0; i < typeCount; ++i) {
         auto td = mp.GetTypeDefinition(static_cast<std::int32_t>(i));
         if (!td || td->name.empty()) continue;
         Il2CppClass* k = SehClassFromName(
             r.class_from_name, image, td->ns.c_str(), td->name.c_str());
-        if (k == nullptr) continue;  // belongs to a different image
-        ClassEntry e;
-        if (DescribeClass(k, e)) out.push_back(std::move(e));
+        if (k == nullptr || !BelongsToImage(ClassImage(k), image)) continue;
+        AppendClassTree(k, out, listed, DescribeClass, nextNested);
     }
     return out;
 }

@@ -239,6 +239,63 @@ public static class ArrayPivotEngine
         return results;
     }
 
+    /// <summary>Why <paramref name="arrayField"/> brings no element that an inner field could
+    /// key, as a sentence for the user; null when the snapshots do hold such elements.</summary>
+    public static string? ExplainNoElements(
+        IReadOnlyList<SnapshotEnvelope> snapshots, string assembly, string classFqn, string arrayField)
+    {
+        bool anyInstance = false, anyArray = false, unread = false, anySlot = false, anyObject = false;
+        string? otherType = null, arrayError = null, classError = null, plainType = null;
+        foreach (var snap in snapshots)
+        foreach (var c in snap.Classes ?? [])
+        {
+            if (!string.Equals(c.Assembly, assembly, StringComparison.Ordinal)) continue;
+            string fqn = string.IsNullOrEmpty(c.Namespace) ? c.Name : $"{c.Namespace}.{c.Name}";
+            if (!SnapshotEnvelope.ClassFqnEquals(fqn, classFqn)) continue;
+            foreach (var inst in c.Instances ?? [])
+            {
+                anyInstance = true;
+                if (inst.Fields.Find(x => x.Name == arrayField) is not { } f) continue;
+                if (f.ArrayElements is null && f.ArrayError is null
+                    && !f.Type.EndsWith("[]", StringComparison.Ordinal))
+                {
+                    otherType ??= f.Type;
+                    continue;
+                }
+                anyArray = true;
+                arrayError ??= f.ArrayError;
+                if (f.ArrayElements is not { } arr)
+                {
+                    unread |= f.ArrayError is null && f.Ptr.AsSpan().Trim("0x").Length > 0;
+                    continue;
+                }
+                foreach (var el in arr.Elements)
+                {
+                    if (el.Fields is { Count: > 0 }) return null;
+                    anySlot = true;
+                    classError ??= el.SnapshotElementClassError;
+                    if (!arr.IsPointer || arr.ElementType == "System.String") plainType ??= arr.ElementType ?? "values";
+                    else anyObject |= el.Ptr.AsSpan().Trim("0x").Length > 0;
+                }
+            }
+        }
+
+        if (!anyInstance) return "The selected snapshots hold no instance of the class.";
+        if (!anyArray)
+            return otherType is null
+                ? $"The class has no field '{arrayField}'. Check the Array field name (case-sensitive)."
+                : $"'{arrayField}' is not an array ({otherType}).";
+        if (classError is not null) return $"The elements of '{arrayField}' could not be read ({classError}).";
+        if (anyObject)
+            return $"No captured element fields in '{arrayField}'. Re-take the snapshot with \"Capture array element fields\" enabled on the Snapshot tab.";
+        if (plainType is not null) return $"The elements of '{arrayField}' ({plainType}) have no fields of their own to pivot by.";
+        if (anySlot) return $"'{arrayField}' holds only null elements in the selected snapshots.";
+        if (arrayError is not null) return $"'{arrayField}' could not be read ({arrayError}).";
+        return unread
+            ? $"The selected snapshots hold no elements of '{arrayField}'."
+            : $"'{arrayField}' is empty or null in every captured instance.";
+    }
+
     private static Dictionary<string, SnapshotFieldEntry> BuildFieldMap(
         IReadOnlyList<SnapshotFieldEntry> fields)
     {

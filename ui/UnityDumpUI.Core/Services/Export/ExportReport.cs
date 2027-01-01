@@ -17,6 +17,7 @@ public sealed class ExportReport
 {
     private readonly SortedSet<string> _unresolved = new(StringComparer.Ordinal);
     private readonly SortedSet<string> _parameterLayouts = new(StringComparer.Ordinal);
+    private readonly SortedSet<string> _withoutOffsets = new(StringComparer.Ordinal);
     private int _depth;
     private int _arrayLimit;
 
@@ -70,6 +71,10 @@ public sealed class ExportReport
     /// an object whose type argument is a class. For a value type they can differ.</summary>
     public IReadOnlyCollection<string> ParameterLayouts => _parameterLayouts;
 
+    /// <summary>Generic definitions whose own fields were left out because IL2CPP lays no
+    /// definition out, or the single field where its class is not known.</summary>
+    public IReadOnlyCollection<string> WithoutOffsets => _withoutOffsets;
+
     internal void Begin(ExportOptions options)
     {
         _depth      = options.DrilldownDepth;
@@ -99,6 +104,8 @@ public sealed class ExportReport
 
     internal void ParameterLayout(string type) => _parameterLayouts.Add(type);
 
+    internal void WithoutOffset(string typeOrField) => _withoutOffsets.Add(typeOrField);
+
     /// <summary>One compact line, or an empty string when nothing was left out.</summary>
     public string Summary
     {
@@ -125,6 +132,8 @@ public sealed class ExportReport
                 parts.Add(Count(Unreadable, "object") + " not readable");
             if (_unresolved.Count > 0)
                 parts.Add($"{Count(_unresolved.Count, "type")} not resolved ({NameList(_unresolved)})");
+            if (_withoutOffsets.Count > 0)
+                parts.Add($"fields without an offset, as IL2CPP gives a generic definition none ({NameList(_withoutOffsets)})");
             if (_parameterLayouts.Count > 0)
                 parts.Add($"exact offsets for value-type arguments of {Count(_parameterLayouts.Count, "generic type")} ({NameList(_parameterLayouts)})");
             if (EnumListsShortened > 0)

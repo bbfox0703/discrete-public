@@ -323,6 +323,8 @@ public static class Il2cppHeaderBatchExporter
 
             bool isEnum  = TemplateExportHelpers.IsEnumClass(info);
             bool isValue = !isEnum && TemplateExportHelpers.IsValueTypeClass(info);
+            // An enum is its underlying type, which needs no offset.
+            bool unplaced = !isEnum && TemplateExportHelpers.HasNoLayout(info);
             string? declaration = null;
             CHeader.StructBody? layout = null;
             int headerAdj = 0;
@@ -338,7 +340,9 @@ public static class Il2cppHeaderBatchExporter
             else
             {
                 if (isValue) headerAdj = TemplateExportHelpers.ComputeValueTypeHeaderAdjust(info, _ptr);
-                List<FieldEntry> instance = info.Fields?.Where(f => !f.Static).ToList() ?? new List<FieldEntry>();
+                List<FieldEntry> instance = unplaced
+                    ? new List<FieldEntry>()
+                    : info.Fields?.Where(f => !f.Static).ToList() ?? new List<FieldEntry>();
                 List<CHeader.HeaderField> sorted = instance
                     .Where(f => f.Offset >= headerAdj)
                     .Select(f => new CHeader.HeaderField(f, f.Offset - headerAdj, fqn, info.Name ?? string.Empty, false))
@@ -351,7 +355,7 @@ public static class Il2cppHeaderBatchExporter
                 // push the members of every struct that holds it.
                 int size = 0;
                 int? limit = null;
-                if (isValue)
+                if (isValue && !unplaced)
                 {
                     TemplateExportHelpers.InlineLayout il = TemplateExportHelpers
                         .ComputeInlineStructLayoutAsync(info, assembly, _ptr, resolve, ct).GetAwaiter().GetResult();
@@ -392,9 +396,11 @@ public static class Il2cppHeaderBatchExporter
                          .Append(headerAdj.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
                 _body.Append("#pragma pack(push, 1)\n");
                 _body.Append("struct ").Append(_names[entry]).Append(" {\n");
-                if (layout!.Text.Length == 0)
+                if (unplaced)
+                    _body.Append(CHeader.WithoutOffsets(info));
+                else if (layout!.Text.Length == 0)
                     _body.Append("    // (no instance fields declared on this class)\n");
-                _body.Append(layout.Text);
+                _body.Append(layout!.Text);
                 if (invalid > 0)
                     _body.Append("    // (").Append(invalid.ToString(CultureInfo.InvariantCulture))
                          .Append(" field(s) without an instance offset omitted)\n");
@@ -479,6 +485,8 @@ public static class Il2cppHeaderBatchExporter
         sb.Append("//     `// inherits <Parent>` banner to walk the chain.\n");
         sb.Append("//   * A value type is its inline (unboxed) layout.\n");
         sb.Append("//   * Static / literal fields are omitted from the struct body.\n");
+        sb.Append("//   * A generic definition (`Pool_1`) has no layout in IL2CPP: its fields\n");
+        sb.Append("//     are listed in a comment.\n");
         sb.Append("//   * Method AOT addresses (IL2CPP only) trail each struct.\n\n");
         sb.Append("#pragma once\n");
         sb.Append("#include <cstdint>\n\n");

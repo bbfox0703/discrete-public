@@ -4,8 +4,8 @@
 // so you can jump back to it later, persisted per game across sessions. Mirrors
 // TeleportHotkeyStore: a small plaintext file under %LOCALAPPDATA%\discrete,
 // one bookmark per line, NO JSON / reflection so it's trivially Native-AOT safe
-// and loads synchronously. Corrupt / partial lines are skipped; a missing file
-// loads as an empty list.
+// and loads synchronously. Corrupt / partial lines are skipped; with neither
+// the file nor its backup the list is empty.
 //
 // Per-game keying: the file name embeds the game identity (GameBuildId, the same
 // key the snapshot DB uses) so two games' bookmarks never collide.
@@ -18,6 +18,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace UnityDumpUI.Core.Services;
 
@@ -49,6 +50,8 @@ public sealed class BookmarkStore
     private const string FilePrefix = "bookmarks.";
     private const string FileSuffix = ".txt";
     private const char   Sep        = '|';
+    private const string Header     =
+        "# Discrete Inspector bookmarks (label|assembly|namespace|class|address|isGameObject)";
 
     private readonly string _dir;
 
@@ -64,70 +67,83 @@ public sealed class BookmarkStore
     public string PathFor(string? gameKey) =>
         Path.Combine(_dir, FilePrefix + Sanitize(gameKey) + FileSuffix);
 
-    /// <summary>Games whose last Load() failed on an EXISTING file. Save() must
-    /// not overwrite those: the caller is holding the empty list we handed back,
-    /// and rewriting the file with it would delete bookmarks we simply could not
-    /// read. Absent files are not recorded here — "no file" really is "none".</summary>
-    private readonly HashSet<string> _unreadable = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Files that exist but could not be read, each with the identities the
+    /// caller has held since. Save() must not overwrite such a file: the caller's list
+    /// lacks what is in it. The identities tell a bookmark the user removed from one
+    /// the caller never saw. A game with neither a file nor a backup is not recorded here: it
+    /// has no bookmarks.</summary>
+    private readonly Dictionary<string, HashSet<string>> _unreadable = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Load the bookmarks for a game; empty list on absent / unreadable
-    /// file (best-effort — a corrupt file must not break the Inspector).</summary>
+    /// <summary>True while the game's saved bookmarks exist but are not in the lists this
+    /// store handed out; nothing is saved for the game as long as that holds.</summary>
+    public bool IsUnreadable(string? gameKey) => _unreadable.ContainsKey(PathFor(gameKey));
+
+    /// <summary>Lists that did not reach the disk, with the reason. They are handed out again
+    /// instead of the older file until a save works.</summary>
+    private readonly Dictionary<string, (string Why, List<InstanceBookmark> List)> _unsaved = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Why the last save of the game's bookmarks failed; null when it did not. A file
+    /// that <see cref="IsUnreadable"/> protects is not written at all, which is no failure.</summary>
+    public string? SaveError(string? gameKey) =>
+        _unsaved.TryGetValue(PathFor(gameKey), out var unsaved) ? unsaved.Why : null;
+
+    /// <summary>Load the bookmarks for a game; empty list when there is no file and no
+    /// backup, or the one there is unreadable (best-effort — a corrupt file must not break the Inspector).
+    /// <see cref="IsUnreadable"/> tells the two apart.</summary>
     public List<InstanceBookmark> Load(string? gameKey)
     {
         string path = PathFor(gameKey);
-        try
+        if (_unsaved.TryGetValue(path, out var unsaved)) return new List<InstanceBookmark>(unsaved.List);
+        if (TryRead(path) is { } bookmarks)
         {
-            if (!File.Exists(path))
-            {
-                _unreadable.Remove(path);
-                return new List<InstanceBookmark>();
-            }
-            List<InstanceBookmark> parsed = Parse(File.ReadAllLines(path));
             _unreadable.Remove(path);
-            return parsed;
+            return bookmarks;
         }
-        catch
-        {
-            // The file EXISTS but we could not read it — a transient lock (AV
-            // scan, backup agent, another process) or a half-written file.
-            // Returning an empty list is fine for display, but it must not be
-            // mistaken for "this game has no bookmarks", because the next Save()
-            // would then persist that emptiness and destroy them for good.
-            _unreadable.Add(path);
-            return new List<InstanceBookmark>();
-        }
+        _unreadable[path] = new HashSet<string>(StringComparer.Ordinal);
+        return new List<InstanceBookmark>();
     }
 
-    /// <summary>Rewrite the whole bookmark set for a game (best-effort; swallowed).</summary>
-    public void Save(string? gameKey, IReadOnlyList<InstanceBookmark> bookmarks)
+    // Null when the file is there but cannot be read: a transient lock (AV scan,
+    // backup agent, another process).
+    private static List<InstanceBookmark>? TryRead(string path)
+    {
+        try { return StateFile.Find(path) is { } file ? Parse(File.ReadAllLines(file)) : new List<InstanceBookmark>(); }
+        catch { return null; }
+    }
+
+    // What makes two bookmarks the same pin, in the form a field has after a round trip.
+    private static string Identity(InstanceBookmark b) => string.Join(Sep,
+        Clean(b.Assembly), Clean(b.Namespace), Clean(b.Class), Clean(b.Address).ToUpperInvariant());
+
+    /// <summary>Rewrite the whole bookmark set for a game. Never throws: see
+    /// <see cref="SaveError"/>.
+    /// After a failed Load the file is read again first and what the caller does not
+    /// know of is kept; while it stays unreadable nothing is written.</summary>
+    /// <returns>The kept bookmarks: the caller adds them to its list, or its next save
+    /// drops them.</returns>
+    public IReadOnlyList<InstanceBookmark> Save(string? gameKey, IReadOnlyList<InstanceBookmark> bookmarks)
     {
         string path = PathFor(gameKey);
-        // Refuse the destructive half of the read-fail → save-empty chain.
-        if (_unreadable.Contains(path) && bookmarks.Count == 0) return;
-        try
+        var recovered = new List<InstanceBookmark>();
+        if (_unreadable.TryGetValue(path, out HashSet<string>? known))
         {
-            Directory.CreateDirectory(_dir);
-            // Write-then-replace instead of writing in place. File.WriteAllLines
-            // truncates first, so a crash or a full disk mid-write left a
-            // truncated or zero-byte bookmark file with no way back.
-            string tmp = path + ".tmp";
-            File.WriteAllLines(tmp, Format(bookmarks));
-            if (File.Exists(path))
-            {
-                // Replace keeps a .bak of the previous good file, so even a
-                // logically-wrong overwrite is recoverable by hand.
-                File.Replace(tmp, path, path + ".bak", ignoreMetadataErrors: true);
-            }
-            else
-            {
-                File.Move(tmp, path);
-            }
+            known.UnionWith(bookmarks.Select(Identity));
+            if (TryRead(path) is not { } saved) return recovered;
+            recovered.AddRange(saved.Where(b => !known.Contains(Identity(b))));
             _unreadable.Remove(path);
         }
-        catch
+        List<InstanceBookmark> all = bookmarks.Concat(recovered).ToList();
+        try
         {
-            // best-effort persistence
+            // The backup also makes a logically wrong overwrite recoverable by hand.
+            StateFile.WriteAllLines(path, Format(all), keepBackup: true);
+            _unsaved.Remove(path);
         }
+        catch (Exception ex)
+        {
+            _unsaved[path] = (ex.Message, all);
+        }
+        return recovered;
     }
 
     // ── Pure (re)serialization — unit-tested, no IO ──────────────────────────
@@ -136,7 +152,7 @@ public sealed class BookmarkStore
     {
         var lines = new List<string>(bookmarks.Count + 1)
         {
-            "# Discrete Inspector bookmarks (label|assembly|namespace|class|address|isGameObject)",
+            Header,
         };
         foreach (InstanceBookmark b in bookmarks)
         {
@@ -153,7 +169,9 @@ public sealed class BookmarkStore
         foreach (string raw in lines)
         {
             string line = raw.Trim();
-            if (line.Length == 0 || line[0] == '#') continue;
+            // Only the header is a comment: a label may start with '#', and the header
+            // has as many fields as a bookmark.
+            if (line.Length == 0 || line == Header) continue;
             string[] p = line.Split(Sep);
             if (p.Length != 6) continue;
             string assembly = p[1].Trim();

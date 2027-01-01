@@ -17,6 +17,35 @@ namespace UnityDumpUI.Core.Services;
 public static class SetFieldValueParser
 {
     /// <summary>
+    /// Read a typed <c>System.Char</c>: one character is that character, a digit too, and two
+    /// or more digits are a UTF-16 code.
+    /// </summary>
+    public static bool TryParseChar(string? input, out char value)
+    {
+        string s = input ?? string.Empty;
+        // Not trimmed first: a space is a character.
+        if (s.Length != 1) s = s.Trim();
+        if (s.Length == 1)
+        {
+            value = s[0];
+            return true;
+        }
+        bool isCode = ushort.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out ushort code);
+        value = (char)code;
+        return isCode;
+    }
+
+    /// <summary>
+    /// The text <see cref="TryParseChar"/> reads back as <paramref name="value"/>: the character
+    /// when it can be seen, otherwise its code, in at least two digits so that it is not taken
+    /// for a digit.
+    /// </summary>
+    public static string FormatChar(char value) =>
+        char.IsLetterOrDigit(value) || char.IsPunctuation(value) || char.IsSymbol(value)
+            ? value.ToString()
+            : ((int)value).ToString("D2", CultureInfo.InvariantCulture);
+
+    /// <summary>
     /// Parse <paramref name="input"/> per <paramref name="info"/>'s editor kind
     /// into a <see cref="JsonElement"/> for <c>setInstanceField</c>. Returns false
     /// with <paramref name="error"/> set on an unparseable / unsupported value.
@@ -90,8 +119,13 @@ public static class SetFieldValueParser
             }
 
             case FieldWriteEditorKind.Char:
-                if (s.Length == 0) { error = "char cannot be empty"; return false; }
-                value = SetFieldValueFactory.Char(s[0]);
+                if (string.IsNullOrEmpty(input)) { error = "char cannot be empty"; return false; }
+                if (!TryParseChar(input, out char c))
+                {
+                    error = $"'{s}' is not one character or a character code of two or more digits (up to 65535)";
+                    return false;
+                }
+                value = SetFieldValueFactory.Char(c);
                 return true;
 
             default:

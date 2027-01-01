@@ -25,7 +25,8 @@
           <TextBlock Text="{Binding OffsetLabel}"
                      FontFamily="Consolas,Cascadia Mono,monospace" />
           <TextBlock Text="{StaticResource FieldAcross.TypeLabel}" Opacity="0.7" Margin="14,0,0,0" />
-          <TextBlock Text="{Binding FieldType}"
+          <!-- Text is set by the constructor. -->
+          <TextBlock x:Name="FieldTypeText"
                      FontFamily="Consolas,Cascadia Mono,monospace" />
           <TextBlock Text="{StaticResource FieldAcross.CountLabel}" Opacity="0.7" Margin="14,0,0,0" />
           <TextBlock Text="{Binding CountLabel}" />

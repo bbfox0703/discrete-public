@@ -579,6 +579,9 @@ void DecodeReturnValue(const ResolvedMethod& m,
     case Shared::ReturnDecodeAction::Void:
         out.kind = CallReturn::Kind::Void;
         return;
+    case Shared::ReturnDecodeAction::NullString:
+        out.kind = CallReturn::Kind::NullString;
+        return;
     case Shared::ReturnDecodeAction::NullReference:
         out.kind = CallReturn::Kind::Address;
         out.u64  = 0;
@@ -586,11 +589,14 @@ void DecodeReturnValue(const ResolvedMethod& m,
     case Shared::ReturnDecodeAction::Primitive:
         DecodePrimitiveUnbox(plan.primitiveType, unbox, out);
         return;
-    case Shared::ReturnDecodeAction::String:
+    case Shared::ReturnDecodeAction::String: {
         out.kind = CallReturn::Kind::String;
         out.u64  = reinterpret_cast<std::uintptr_t>(boxed);
-        out.s    = DecodeManagedString(reinterpret_cast<std::uintptr_t>(boxed));
+        Shared::StringText text = ReadStringText(reinterpret_cast<std::uintptr_t>(boxed));
+        out.s    = std::move(text.utf8);
+        out.note = std::move(text.problem);
         return;
+    }
     case Shared::ReturnDecodeAction::ValueStruct: {
         std::uint32_t size = sizeHint;
         if (vk != nullptr && r.class_value_size != nullptr) {

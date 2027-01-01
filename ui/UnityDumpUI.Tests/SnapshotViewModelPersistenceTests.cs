@@ -230,6 +230,71 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         Assert.Single(vm.Snapshots);
     }
 
+    private SnapshotEnvelope MakeVersion(string codeId, string sessionId)
+    {
+        var made = MakeFreshEnvelope("build1", sessionId, codeId);
+        return new SnapshotEnvelope
+        {
+            Label = codeId, CapturedAt = made.CapturedAt, CapturedAtUtc = made.CapturedAtUtc,
+            GameBuildId = "build1", GameCodeId = codeId, GameSessionId = sessionId,
+            TotalClasses = made.TotalClasses, TotalInstances = made.TotalInstances,
+            Classes = made.Classes, ClassesLoaded = true, IsDirty = true,
+        };
+    }
+
+    [Fact]
+    public async Task AfterAPatchOfTheGame_ItsOlderSnapshotsAreStale()
+    {
+        var vm = BuildVm(out var settings, out _);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct, "v1");
+        foreach (var env in new[] { MakeVersion("v1", "s1"), MakeVersion("", "s1") })
+        {
+            vm.Snapshots.Add(env);
+            await vm.SaveSnapshotAsync(env);
+        }
+        Assert.DoesNotContain(vm.Snapshots, s => s.IsStale);
+
+        // The program stays open and its DB stays the same one.
+        var store = vm.Store;
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct, "v2");
+        Assert.Same(store, vm.Store);
+        Assert.Equal(new[] { true, false }, vm.Snapshots.Select(s => s.IsStale));
+        Assert.Contains("other game version", vm.Snapshots[0].DisplayName);
+
+        // A DLL that does not say which version it is.
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        Assert.DoesNotContain(vm.Snapshots, s => s.IsStale);
+
+        // Read back from the DB.
+        var later = BuildVm(out var laterSettings, out _, vmTag: "later");
+        laterSettings.SnapshotDbDirectory = settings.SnapshotDbDirectory;
+        await later.OnGameDbContextAsync("build1", "Game.exe", Ct, "v2");
+        Assert.Equal(new[] { ("", false), ("v1", true) },
+            later.Snapshots.Select(s => (s.GameCodeId, s.IsStale)).Order());
+
+        await later.OnGameDbContextAsync("build2", "Game.exe", Ct, "v2");
+        var other = MakeVersion("v1", "s1");
+        other.CompareWithGame("build2", "v2");
+        Assert.Contains("different game)", other.DisplayName);
+    }
+
+    [Theory]
+    [InlineData("v1", "v2", "Cross-build")]
+    [InlineData("v1", "v1", "Cross-session")]
+    [InlineData("v1", "",   "Cross-session")]
+    public async Task Diff_AcrossAPatchOfTheGame_Warns(string codeA, string codeB, string banner)
+    {
+        var vm = BuildVm(out _, out _);
+        vm.Snapshots.Add(MakeVersion(codeA, "s1"));
+        vm.Snapshots.Add(MakeVersion(codeB, "s2"));
+        vm.SelectedSnapshotA = vm.Snapshots[0];
+        vm.SelectedSnapshotB = vm.Snapshots[1];
+
+        await vm.DiffAsync();
+
+        Assert.Contains(banner, vm.CrossSessionBanner);
+    }
+
     // ─── Save / Delete ─────────────────────────────────────────────────
 
     [Fact]
@@ -400,6 +465,97 @@ public class SnapshotViewModelPersistenceTests : IDisposable
     }
 
     // ─── ApplySettingsAsync ────────────────────────────────────────────
+
+    [Fact]
+    public async Task SettingsThatComeLate_LeaveTheOpenFolder_UntilTheUserSavesThem()
+    {
+        var vm = BuildVm(out UserSettings settings, out _);
+        Assert.Null(vm.FolderNotOfTheSettings);
+        await vm.OnGameDbContextAsync("build1", "mono-2.0-bdwgc.dll", Ct);
+        Assert.Null(vm.FolderNotOfTheSettings);
+        string open = vm.Store!.DatabasePath;
+
+        UserSettings late = settings.Clone();
+        late.SnapshotDbDirectory = Path.Combine(_tempDir, "my own");
+        vm.ApplyLoadedSettings(late);
+        Assert.Equal(open, vm.Store!.DatabasePath);
+        Assert.Equal(Path.GetDirectoryName(open), vm.FolderNotOfTheSettings);
+
+        await vm.ApplySettingsAsync(vm.Settings.Clone(), Ct);
+        Assert.StartsWith(late.SnapshotDbDirectory, vm.Store!.DatabasePath);
+        Assert.Null(vm.FolderNotOfTheSettings);
+    }
+
+    /// <summary>The folder is open only because the settings came late: its snapshots are not the limit's to delete.</summary>
+    [Fact]
+    public Task TheSizeLimitOfSettingsThatComeLate_LeavesTheOtherFolderAlone() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out UserSettings settings, out _);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        UserSettings late = settings.Clone();
+        late.SnapshotDbDirectory     = Path.Combine(_tempDir, "my own");
+        late.AutoPruneThresholdBytes = 1;
+        vm.ApplyLoadedSettings(late);
+        DateTime now = DateTime.Now;
+        vm.Snapshots.Add(MakeFreshEnvelope("build1", "s1", "older", capturedAtLocal: now.AddMinutes(-1)));
+        vm.Snapshots.Add(MakeFreshEnvelope("build1", "s1", "newer", capturedAtLocal: now));
+        Assert.Null(await vm.SaveAllUnsavedAsync());
+        Assert.Equal(2, vm.Snapshots.Count);
+        Assert.Equal(2, (await vm.Store!.ListSnapshotsAsync(Ct)).Count);
+
+        late.SnapshotDbDirectory = settings.SnapshotDbDirectory;   // now it is the user's folder
+        await vm.ApplySettingsAsync(late, Ct);
+        Assert.Equal("newer", Assert.Single(vm.Snapshots).Label);
+    });
+
+    [Fact]
+    public Task AFailedSaveOfTheSettings_IsNotSaidAnyMore_OnceTheyAreSaved() => UiThread.Run(async () =>
+    {
+        string path = Path.Combine(_tempDir, "held.json");
+        File.WriteAllText(path, "{}");
+        using var logger = new FileLogger(Path.Combine(_tempDir, "held-logs"));
+        var store = new UserSettingsStore(path);
+        var vm = new SnapshotViewModel(new BackendAdapter(new PipeClient("tests-never-connect")), logger, store);
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await store.LoadAsync(Ct);
+            await vm.ApplySettingsAsync(vm.Settings.Clone(), Ct);
+            Assert.StartsWith("Settings save failed", vm.ErrorMessage);
+        }
+        await store.LoadAsync(Ct);
+        vm.ErrorMessage += " Another error.";
+        await store.SaveAsync(vm.Settings, Ct);
+        await UiThread.Until(() => vm.ErrorMessage == "Another error.", "the message gone");
+    });
+
+    [Fact]
+    public Task AFailedSave_IsNotSaidAgain_WhenTheSettingsAreSavedWhileTheFolderOpens() => UiThread.Run(async () =>
+    {
+        string path = Path.Combine(_tempDir, "held.json");
+        File.WriteAllText(path, "{}");
+        using var logger = new FileLogger(Path.Combine(_tempDir, "held-logs"));
+        var store = new UserSettingsStore(path);
+        var vm = new SnapshotViewModel(new BackendAdapter(new PipeClient("tests-never-connect")), logger, store,
+            new UserSettings { SnapshotDbDirectory = Path.Combine(_tempDir, "a") });
+        await vm.OnGameDbContextAsync("build1", "game.exe", Ct);
+
+        var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        await store.LoadAsync(Ct);
+        bool saved = false;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (saved || e.PropertyName != nameof(vm.ErrorMessage) || vm.ErrorMessage?.StartsWith("Settings save failed") != true) return;
+            saved = true;
+            held.Dispose();
+            Task.Run(async () => { await store.LoadAsync(Ct); await store.SaveAsync(vm.Settings, Ct); }, Ct).GetAwaiter().GetResult();
+        };
+        UserSettings other = vm.Settings.Clone();
+        other.SnapshotDbDirectory = Path.Combine(_tempDir, "b");
+        await vm.ApplySettingsAsync(other, Ct);
+        Assert.True(saved);
+        await UiThread.Until(() => vm.ErrorMessage is null, "no message");
+        await vm.Store!.DisposeAsync();
+    });
 
     // ─── Auto-eviction ─────────────────────────────────────────────────
 
@@ -610,6 +766,22 @@ public class SnapshotViewModelPersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplySettingsAsync_NeitherSavedNorOpened_SaysBoth()
+    {
+        var vm = BuildVm(out _, out string settingsPath);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        string notAFolder = Path.Combine(_tempDir, "a-file");
+        await File.WriteAllTextAsync(notAFolder, "x", Ct);
+        await new UserSettingsStore(settingsPath).SaveAsync(new UserSettings(), Ct);
+        using (File.Open(settingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await vm.ApplySettingsAsync(new UserSettings { SnapshotDbDirectory = notAFolder }, Ct);
+
+        Assert.Contains("Settings save failed", vm.ErrorMessage);
+        Assert.Contains("Failed to open snapshot DB", vm.ErrorMessage);
+        Assert.Equal(notAFolder, vm.Settings.SnapshotDbDirectory);   // in use, and in the next save
+    }
+
+    [Fact]
     public async Task ApplySettingsAsync_AnotherFolder_KeepsUnsavedSnapshots()
     {
         var vm = BuildVm(out _, out _);
@@ -816,6 +988,24 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         return (long)(await cmd.ExecuteScalarAsync(Ct))!;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TakeSnapshot_RecordsTheVersionOfTheGame(bool autoSave)
+    {
+        string begin = BeginOk.Replace("\"gameSessionId\"", "\"gameCodeId\": \"v1\", \"gameSessionId\"");
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { begin, ChunkOk("A", done: true), """ { "ok": true, "snapshotId": "snap-1", "dropped": true } """ }, Ct);
+        var vm = BuildCaptureVm(fp.Adapter, autoSave);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+
+        await vm.TakeSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Equal("v1", Assert.Single(vm.Snapshots).GameCodeId);
+        if (!autoSave) await vm.SaveSnapshotAsync(vm.Snapshots[0]);
+        Assert.Equal("v1", Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct)).GameCodeId);
+    }
+
     [Fact]
     public async Task TakeSnapshot_CancelledBetweenChunks_LeavesNoSessionAndNoRow()
     {
@@ -886,5 +1076,47 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         Assert.Empty(fp.Unexpected);
         SnapshotEnvelope env = Assert.Single(vm.Snapshots);
         Assert.Equal(env.PersistedId, Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct)).Id);
+    }
+
+    [Fact]
+    public async Task TakeSnapshot_On32BitGame_KeepsCapsRaisedAfterConnecting()
+    {
+        const string ended = """ { "ok": true, "snapshotId": "snap-1", "dropped": true } """;
+        string begin = BeginOk.Replace("\"plan\"",
+            "\"gamePointerSize\": 4, \"gameWorkingSet\": 1000, \"gamePrivateUsage\": 2000, \"plan\"", StringComparison.Ordinal);
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { begin, ChunkOk("A", done: true), ended }, Ct);
+        var vm = BuildCaptureVm(fp.Adapter);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        vm.InstanceCap = 512;
+        vm.ArrayCap    = 512;
+        vm.OnGameConnected(4, 1, 2);
+        Assert.Equal((256, 64), (vm.InstanceCap, vm.ArrayCap));
+        vm.InstanceCap = 512;
+        vm.ArrayCap    = 256;
+
+        await vm.TakeSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal((512, 256), (vm.InstanceCap, vm.ArrayCap));
+        Assert.Equal((1000UL, 2000UL), (vm.GameWorkingSet, vm.GamePrivateUsage));
+        var saved = Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct));
+        Assert.Equal((512, 256), (saved.InstanceCap, saved.ArrayCap));
+    }
+
+    [Fact]
+    public async Task TakeSnapshot_ClampsCapsOfA32BitGameThatNoHandshakeNamed()
+    {
+        const string ended = """ { "ok": true, "snapshotId": "snap-1", "dropped": true } """;
+        string begin = BeginOk.Replace("\"plan\"", "\"gamePointerSize\": 4, \"plan\"", StringComparison.Ordinal);
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { begin, ChunkOk("A", done: true), ended }, Ct);
+        var vm = BuildCaptureVm(fp.Adapter);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        vm.InstanceCap = 512;
+
+        await vm.TakeSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Equal((256, 64), (vm.InstanceCap, vm.ArrayCap));
     }
 }

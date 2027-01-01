@@ -210,4 +210,21 @@ public class SpcGroupEngineTests
         Assert.Equal(2, r.Count(c => c.Class == "Thing"));
         Assert.Contains("2 of 3 game matches and 2 of 5 system matches", r.TruncationNote);
     }
+
+    [Fact]
+    public void FloatField_MatchesTheTypedDecimal()
+    {
+        SnapshotFieldEntry FloatF(string name, float v) => new()
+        {
+            Name = name, Type = "System.Single",
+            Value = JsonDocument.Parse(((double)v).ToString("R", CultureInfo.InvariantCulture)).RootElement.Clone(),
+        };
+        var snap = MakeEnv("sess", MakeClass("Game.Unit", Inst("0x1", FloatF("speed", 1.1f), IntF("hp", 100))));
+        var r = SpcGroupEngine.Run(new SpcGroupQuery
+        {
+            Snapshots = new[] { snap },
+            Slots = new[] { Slot(SpcPredicate.Exact(1.1)), Slot(SpcPredicate.Exact(100)) },
+        });
+        Assert.Equal("speed", Assert.Single(r).Slots[0].Field);
+    }
 }

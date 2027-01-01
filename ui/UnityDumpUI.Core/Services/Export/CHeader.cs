@@ -349,6 +349,21 @@ internal static class CHeader
 
     // ---------- Struct body -----------------------------------------------
 
+    /// <summary>What a struct says in place of the members of <paramref name="definition"/>, a
+    /// generic definition without a layout: why there are none, and which fields it declares.</summary>
+    public static string WithoutOffsets(GetClassInfoResult definition)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append("    // A generic definition: IL2CPP gives the fields it declares no offsets.\n");
+        foreach (FieldEntry f in definition.Fields ?? new List<FieldEntry>())
+        {
+            if (f.Static) continue;
+            sb.Append("    //   ").Append(CommentText(string.IsNullOrEmpty(f.Type) ? "?" : f.Type))
+              .Append(' ').Append(CommentText(f.Name)).Append('\n');
+        }
+        return sb.ToString();
+    }
+
     /// <param name="Text">The member declarations.</param>
     /// <param name="Size">sizeof of the struct they make up (with 1-byte packing).</param>
     /// <param name="Members">Declared members and their offsets, padding excluded.</param>

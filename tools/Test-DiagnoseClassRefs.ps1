@@ -156,7 +156,7 @@ try {
 
     Write-Host ""
     Write-Host ("heapClassPtrSlots       : {0}{1}" -f $r.heapClassPtrSlots.Count, `
-                $(if ($r.stats.heapCapHit) { ' (cap hit — more exist)' } else { '' })) -ForegroundColor Cyan
+                $(if ($r.stats.heapCapHit) { ' (cap hit — the list may be incomplete)' } else { '' })) -ForegroundColor Cyan
     foreach ($s in $r.heapClassPtrSlots) {
         $prot = '0x{0:X4}' -f [uint32]$s.regionProtect
         $typeStr = switch ($s.regionType) {
@@ -172,7 +172,7 @@ try {
 
     Write-Host ""
     Write-Host ("heapStaticFieldsSlots   : {0}{1}" -f $r.heapStaticFieldsSlots.Count, `
-                $(if ($r.stats.heapCapHit) { ' (cap hit — more exist)' } else { '' })) -ForegroundColor Cyan
+                $(if ($r.stats.heapCapHit) { ' (cap hit — the list may be incomplete)' } else { '' })) -ForegroundColor Cyan
     foreach ($s in $r.heapStaticFieldsSlots) {
         $prot = '0x{0:X4}' -f [uint32]$s.regionProtect
         $typeStr = switch ($s.regionType) {

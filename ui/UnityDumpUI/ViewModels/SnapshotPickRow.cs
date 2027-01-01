@@ -5,8 +5,9 @@ using CommunityToolkit.Mvvm.ComponentModel;
 namespace UnityDumpUI.ViewModels;
 
 /// <summary>One snapshot in a picker grid, with its Include tick. A snapshot of
-/// another game starts unticked and is unticked when it becomes one: a query over
-/// two games finds next to nothing. The user can still tick it.</summary>
+/// another game or game version starts unticked and is unticked when it becomes one:
+/// a query over two games finds next to nothing, and one over two versions may compare
+/// fields that moved. The user can still tick it.</summary>
 public abstract partial class SnapshotPickRow : ObservableObject
 {
     private readonly SnapshotEnvelope _snapshot = null!;
@@ -23,11 +24,15 @@ public abstract partial class SnapshotPickRow : ObservableObject
             value.PropertyChanged += (_, e) =>
             {
                 if (e.PropertyName == nameof(SnapshotEnvelope.IsStale)) OnStaleChanged();
+                else if (e.PropertyName == nameof(SnapshotEnvelope.DisplayName)) OnPropertyChanged(nameof(DisplayLabel));
             };
         }
     }
 
-    [ObservableProperty] private int  _index;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayLabel))]
+    private int _index;
+
     [ObservableProperty] private bool _include;
 
     /// <summary>UI label for the snapshot — mirrors
@@ -46,6 +51,5 @@ public abstract partial class SnapshotPickRow : ObservableObject
         {
             Include = true;
         }
-        OnPropertyChanged(nameof(DisplayLabel));
     }
 }

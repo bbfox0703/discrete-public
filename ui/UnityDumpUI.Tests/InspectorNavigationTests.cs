@@ -31,7 +31,8 @@ public class InspectorNavigationTests : IDisposable
         => UiThread.Run(async () =>
         {
             await using CommandPipe pipe = await CommandPipe.StartAsync((cmd, args) => Task.FromResult(game(cmd, args)));
-            var vm = new LiveInspectionViewModel(pipe.Adapter, _logger);
+            // A recall saves the pins, and the file without a game is one for all tests.
+            var vm = new LiveInspectionViewModel(pipe.Adapter, _logger) { GameKey = "tests-" + Guid.NewGuid().ToString("N") };
             await body(vm, pipe).ConfigureAwait(true);
             await vm.DisposeAsync().ConfigureAwait(true);
         });
@@ -94,7 +95,9 @@ public class InspectorNavigationTests : IDisposable
         {
             "readMemory"    => $"{{\"hex\":\"{(args.GetProperty("address").GetString()!.EndsWith("5010") ? native : "")}\"}}",
             "findInstances" => $"{{\"count\":1,\"limit\":2,\"matches\":{matches},\"filter\":{{\"applied\":true,\"raw_count\":{raw}}}}}",
-            "whatIsAt"      => $"{{\"found\":true,\"instance\":\"{instanceThere}\",\"namespace\":\"Game\",\"class\":\"{classThere}\"}}",
+            "whatIsAt"      => $"{{\"found\":true,\"instance\":\"{instanceThere}\",\"namespace\":\"Game\",\"class\":\"{classThere}\""
+                + (args.GetProperty("address").GetString()!.EndsWith("5010")
+                    ? ",\"field\":{\"name\":\"m_CachedPtr\",\"type\":\"System.IntPtr\",\"offset\":16,\"declaredIn\":\"Object\"}}" : "}"),
             _               => Walk(),
         },
         async (vm, _) =>
@@ -107,9 +110,62 @@ public class InspectorNavigationTests : IDisposable
             Assert.Equal(shown, pin.Address);
         });
 
+    private static InstanceBookmark Pin() => new()
+        { Label = "pin", Assembly = "Asm", Namespace = "Game", Class = "Save", Address = "0x5000" };
+
+    // A DLL that tests the word behind the header in every class drops a plain object whose
+    // first field is null. The object is there all the same.
+    [Theory]
+    [InlineData("[]", 1, "{\"name\":\"next\",\"type\":\"Game.Save\",\"offset\":16,\"declaredIn\":\"Save\"}", "0x5000")]
+    [InlineData("[\"0x1000\"]", 2, "{\"name\":\"next\",\"type\":\"Game.Save\",\"offset\":16,\"declaredIn\":\"Save\"}", "0x5000")]
+    [InlineData("[\"0x1000\"]", 2, "{\"name\":\"m_CachedPtr\",\"type\":\"System.IntPtr\",\"offset\":16,\"declaredIn\":\"Save\"}", "0x5000")]
+    [InlineData("[\"0x1000\"]", 2, "{\"name\":\"m_CachedPtr\",\"type\":\"System.IntPtr\",\"offset\":16,\"declaredIn\":\"Object\"}", "0x1000")]
+    public Task APlainObjectWithAnEmptyFirstField_IsStillThere(string matches, int raw, string field, string shown) => WithInspector(
+        (cmd, _) => cmd switch
+        {
+            "readMemory"    => "{\"hex\":\"0000000000000000\"}",
+            "findInstances" => $"{{\"count\":1,\"limit\":256,\"matches\":{matches},\"filter\":{{\"applied\":true,\"raw_count\":{raw}}}}}",
+            "whatIsAt"      => $"{{\"found\":true,\"instance\":\"0x5000\",\"namespace\":\"Game\",\"class\":\"Save\",\"field\":{field}}}",
+            _               => Walk(),
+        },
+        async (vm, _) =>
+        {
+            InstanceBookmark pin = Pin();
+            await vm.RecallBookmarkCommand.ExecuteAsync(pin);
+            Assert.Null(vm.ErrorMessage);
+            Assert.Equal(shown, vm.SelectedInstance?.Address);
+            Assert.Equal(shown, pin.Address);
+        });
+
+    // Behind the header of an object without fields starts the next object, which says nothing
+    // about this one. On a 32-bit game the header is 8 bytes.
+    [Theory]
+    [InlineData(8, "0x5010")]
+    [InlineData(4, "0x5008")]
+    public Task TheWordBehindTheHeader_IsAskedForOfThisObject(int pointerSize, string behind) => WithInspector(
+        (cmd, args) => cmd switch
+        {
+            "readMemory"    => "{\"hex\":\"0000000000000000\"}",
+            "findInstances" => "{\"count\":0,\"limit\":256,\"matches\":[],\"filter\":{\"applied\":true,\"raw_count\":1}}",
+            "whatIsAt"      => Convert.ToUInt64(args.GetProperty("address").GetString(), 16) == Convert.ToUInt64(behind, 16)
+                ? $"{{\"found\":true,\"instance\":\"{behind}\",\"namespace\":\"Game\",\"class\":\"Unit\",\"field\":{{\"name\":\"m_CachedPtr\",\"offset\":0,\"declaredIn\":\"Object\"}}}}"
+                : "{\"found\":true,\"instance\":\"0x5000\",\"namespace\":\"Game\",\"class\":\"Save\"}",
+            _               => Walk(),
+        },
+        async (vm, pipe) =>
+        {
+            vm.GamePointerSize = pointerSize;
+            await vm.RecallBookmarkCommand.ExecuteAsync(Pin());
+            Assert.Null(vm.ErrorMessage);
+            Assert.Equal("0x5000", vm.SelectedInstance?.Address);
+            Assert.Contains(pipe.Seen, r => r.Cmd == "whatIsAt"
+                && Convert.ToUInt64(r.Args.GetProperty("address").GetString(), 16) == Convert.ToUInt64(behind, 16));
+        });
+
     [Fact]
     public Task TwoClassesOfOneName_KeepTheirOwnPins() => WithInspector((_, _) => Walk(), (vm, _) =>
     {
+        vm.GameKey = "tests-" + Guid.NewGuid().ToString("N");
         foreach (string ns in new[] { "Game", "Editor", "Game" })
         {
             vm.SetTarget("Asm", ns, "Hero");

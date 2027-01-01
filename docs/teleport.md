@@ -176,10 +176,13 @@ player. Three corrections keep that from reading as a real hit:
 
 **Confidence.** Each candidate carries `PlayerConfidence` High/Medium/Low.
 Strong signals (tag / CharacterController / single-instance user class) or ≥2
-agreeing families → **High**; a lone name hit → **Medium**; camera-chain-only or
-a camera-rig name → **Low**. When the top pick is **Low**, the UI stops
+agreeing families → **High**; a lone name hit, or a user class with 2–4 live
+instances → **Medium**; camera-chain-only or a camera-rig name → **Low**. The
+ranking goes by score alone. When the top pick is **Low**, the UI stops
 pretending — it shows the "this looks like the camera, not the player; use
 Detect by movement or pick manually" guidance instead of a false "found it".
+When it is **Medium**, the status says it matches by name only and points to
+Detect by movement too.
 
 ### Cost & failure modes
 
@@ -291,7 +294,9 @@ Experimental-gated (flip the footer checkbox) until live-verified. Sections:
   a managed instance address (+ "GameObject" toggle) → Set Target.
 - **Current pose** — position + rotation, Refresh, Copy coords (clipboard).
 - **Markers** — 3 slots (Save / Recall / Clear) + one-way **Undo last jump**
-  (every jump auto-saves the pre-jump pose).
+  (every jump auto-saves the pre-jump pose). The undo belongs to the object that
+  jumped: another target, a target that fails to resolve, or a disconnect drops
+  it. The slots are coordinates and stay, across connections too.
 - **Teleport to coordinates** — accepts `(1,2,3)` / `x y z` / 6-number (with
   rotation) / pasted "Copy coords" output.
 - **Directional** — distance + horizontal (ground-plane) toggle + Forward/Back.
@@ -304,8 +309,17 @@ Experimental-gated (flip the footer checkbox) until live-verified. Sections:
   (`action=mods,vk`, AOT-safe plaintext). Defaults are the old numpad scheme
   (`Ctrl/Alt+Num1..3`, `Ctrl+Num0`; NumLock ON) — rebind to F-keys to drop the
   NumLock requirement. A combo already held by another app is reported and the
-  old binding kept. Registration is gated on the master **Enable** checkbox;
-  bindings survive it.
+  old binding kept; pressing a row's own combo again retries one that could not
+  be claimed. Windows hands a claimed combo to its registration and not to the
+  window, so while a row is capturing, `OnHotkeyPressed` gives the press to the
+  capture instead of running the action. Registration is gated on the master
+  **Enable** checkbox; bindings survive it. If the file is there but cannot be
+  read, the rows show the defaults and nothing is written; the next change, or
+  Enable, reads it again and keeps what it holds. A save replaces the file and
+  leaves the previous one as `.bak`, which is read when the file itself is not
+  there: to get the defaults back, delete both. A save that fails is said in the
+  status text; the bindings stay until the program closes, and the next change
+  (or the same combo again) tries to save all of them.
 
 Actions are disabled until a target resolves. Single-player only (online games
 rubber-band / may flag teleports — the tab says so).

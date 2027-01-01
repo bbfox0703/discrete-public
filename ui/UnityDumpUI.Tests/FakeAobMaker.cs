@@ -160,6 +160,10 @@ internal sealed class FakeAobMakerApp : IAobMakerAppClient
 /// text a handler returns. A null answer closes the connection without a reply.</summary>
 internal sealed class RawPipeServer : IAsyncDisposable
 {
+    /// <summary>A time limit for a request that gets its answer: on a loaded machine the
+    /// server can take seconds to answer, and to listen again after a connection.</summary>
+    public const int PatientMs = 60_000;
+
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
 

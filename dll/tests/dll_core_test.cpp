@@ -16,17 +16,20 @@
 
 #include "AddressBounds.h"
 #include "AobPattern.h"
+#include "CallReturnValue.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
 #include "GroupCandidates.h"
 #include "GroupProbeRule.h"
 #include "GroupScanSession.h"
+#include "GroupSlotProbes.h"
 #include "LateImages.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "ManagedLayout.h"
 #include "ManagedString.h"
 #include "Memory.h"
+#include "../il2cpp/ClassTreeList.h"
 #include "../il2cpp/MetadataLoadGate.h"
 #include "../proxy/HostFilter.h"
 #include "MethodInvokeValidation.h"
@@ -38,6 +41,7 @@
 #include "ParallelScanDriver.h"
 #include "PipeLineBuffer.h"
 #include "PipeSecurity.h"
+#include "RefineRange.h"
 #include "InstanceClassCheck.h"
 #include "RefreshingNameMap.h"
 #include "ReuseCache.h"
@@ -50,6 +54,7 @@
 #include "SehFilter.h"
 #include "SnapshotSession.h"
 #include "ThrottledRetry.h"
+#include "ValueRefine.h"
 #include "ValueScanSession.h"
 #include "runtime_core_test.h"
 
@@ -57,11 +62,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <new>
 #include <set>
@@ -72,6 +80,8 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "pipe_server_test.h"
 
@@ -708,6 +718,15 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
         CHECK(out["value"].is_null());
         CHECK(out["value_kind"].get<std::string>() == "infinity");
     }
+    {
+        // A decoded float says what it is when JSON has no number for it.
+        using Discrete::ExportHelpers::PutFloatValue;
+        const auto put = [](auto v) { json o; PutFloatValue(o, v); return o.dump(); };
+        CHECK(put(1.5f) == R"({"value":1.5})");
+        CHECK(put(std::numeric_limits<float>::infinity()) == R"({"value":null,"value_kind":"infinity"})");
+        CHECK(put(-std::numeric_limits<double>::infinity()) == R"({"value":null,"value_kind":"-infinity"})");
+        CHECK(put(std::numeric_limits<double>::quiet_NaN()) == R"({"value":null,"value_kind":"nan"})");
+    }
 }
 
 // ============================================================================
@@ -820,6 +839,32 @@ void Test_RpcNumericOperands() {
     CHECK(eval("System.Int32", std::int32_t{0}, "zero", nullptr));
     CHECK(eval("System.Int32", std::int32_t{7}, "nonzero", nullptr));
     CHECK(eval("System.Int32", std::int32_t{0}, "==", nullptr));
+    // A float field compares as the float nearest to the operand, at every operator.
+    struct Boundary { float field; const char* typed; };
+    for (const Boundary& b : {Boundary{0.1f, "0.1"}, Boundary{0.7f, "0.7"}, Boundary{3.3f, "3.3"},
+                              Boundary{-0.1f, "-0.1"}, Boundary{0.7f, "\"0.7\""},
+                              Boundary{16777216.0f, "16777217"}, Boundary{(std::numeric_limits<float>::max)(), "3.4028235e38"}}) {
+        CHECK(eval("System.Single", b.field, "==", b.typed) && !eval("System.Single", b.field, "!=", b.typed));
+        CHECK(eval("System.Single", b.field, "<=", b.typed) && eval("System.Single", b.field, ">=", b.typed));
+        CHECK(!eval("System.Single", b.field, "<", b.typed) && !eval("System.Single", b.field, ">", b.typed));
+        const float above = std::nextafter(b.field, INFINITY), below = std::nextafter(b.field, -INFINITY);
+        CHECK(eval("System.Single", above, ">", b.typed) && eval("System.Single", above, "!=", b.typed));
+        CHECK(eval("System.Single", below, "<", b.typed) && !eval("System.Single", below, ">=", b.typed));
+    }
+    // Beyond the float range, or too small for it, the operand stays what was typed.
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    CHECK(eval("System.Single", kInf, ">", "1e39") && !eval("System.Single", kInf, "==", "1e39"));
+    CHECK(eval("System.Single", kFloatMax, "<", "1e39") && eval("System.Single", -kFloatMax, ">", "-1e39"));
+    CHECK(eval("System.Single", 0.0f, "<", "1e-60") && !eval("System.Single", 0.0f, "==", "1e-60"));
+    CHECK(eval("System.Single", 0.0f, "==", "0") && eval("System.Single", -0.0f, "==", nullptr));
+    CHECK(eval("System.Single", std::nanf(""), "!=", "0.1") && !eval("System.Single", std::nanf(""), ">=", "0.1"));
+    CHECK(eval("System.Single", 1.0f, "==", "true") && eval("System.Single", 0.1f, "nonzero", nullptr));
+    CHECK(eval("System.Single", 0.0f, "zero", nullptr) && !eval("System.Single", 0.1f, "zero", nullptr));
+    CHECK(eval("System.Single", 0.1f, "==", "\"abc\""));
+    // A double or an integer field is not rounded with it.
+    CHECK(!eval("System.Double", static_cast<double>(0.1f), "==", "0.1") && eval("System.Double", 0.1, "==", "0.1"));
+    CHECK(eval("System.Int32", std::int32_t{16777216}, "<", "16777217"));
+
     // Malformed predicates keep the candidate.
     CHECK(eval("System.Int32", std::int32_t{7}, "==", "\"abc\""));
     CHECK(eval("Game.Custom", std::int32_t{7}, "==", "1"));
@@ -2552,6 +2597,9 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
 
         auto pNullRef = ClassifyReturnObject("UnityEngine.Transform", true, false, {}, false, false);
         CHECK(pNullRef.action == ReturnDecodeAction::NullReference);
+        // "0x0" is an address; as a string it would be text that the method never returned.
+        CHECK(ClassifyReturnObject("System.String", true, false, {}, false, false).action ==
+              ReturnDecodeAction::NullString);
     }
 }
 
@@ -2933,6 +2981,21 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
         refHint.layoutKnown = true;
         refHint.isValueType = false;
         refHint.valueSize = 0;
+        // The name of the element class says nothing about whether it can be read: one
+        // without a namespace is as good as any. Only the class that declares the field can.
+        using Discrete::ExportHelpers::ClassifySnapshotArrayField;
+        using Discrete::ExportHelpers::SnapshotArrayField;
+        for (const char* name : {"Item[]", "A[]", "Game.Item[]", "Outer/Item[]", "System.Int32[][]", "T[]"}) {
+            CHECK(ClassifySnapshotArrayField(name, false) == SnapshotArrayField::Walk);
+            CHECK(ClassifySnapshotArrayField(name, true) == SnapshotArrayField::OpenLayout);
+        }
+        for (const char* name : {"Item", "Item[,]", "[]", "", "System.Collections.Generic.List<Item>"}) {
+            CHECK(ClassifySnapshotArrayField(name, false) == SnapshotArrayField::None);
+            CHECK(ClassifySnapshotArrayField(name, true) == SnapshotArrayField::None);
+        }
+        CHECK(ResolveSnapshotArrayElementPlan("SlotState[]", enumHint, 8).decodeType == enumHint.underlyingTypeName);
+        CHECK(ResolveSnapshotArrayElementPlan("Item[]", refHint, 8).kind == SnapshotArrayElemDecodeKind::ObjectRef);
+
         auto pRef = ResolveSnapshotArrayElementPlan("Game.Enemy[]", refHint, 8);
         CHECK(pRef.kind == SnapshotArrayElemDecodeKind::ObjectRef);
         CHECK(pRef.elemSize == 8u && pRef.isPointer);
@@ -3207,6 +3270,19 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(ComputeX86PrivateUsageRefuseThreshold(2ULL * kGiB) == (1536ULL * 1024 * 1024));
         CHECK(ComputeX86PrivateUsageRefuseThreshold(4ULL * kGiB) == (3ULL * kGiB));
         CHECK(ComputeX86PrivateUsageRefuseThreshold(0ULL) == (1536ULL * 1024 * 1024));
+
+        // A snapshot stops before the address space of a 32-bit process ends, whatever
+        // headroom the machine's memory would allow.
+        using Discrete::ExportHelpers::ComputeSnapshotMemoryBudget;
+        for (const std::uint64_t space : {0ULL, 2ULL * kGiB, 3ULL * kGiB, 4ULL * kGiB}) {
+            const std::uint64_t real = space != 0 ? space : 2ULL * kGiB;
+            const std::uint64_t allowed = ComputeX86PrivateUsageRefuseThreshold(space) - 1;
+            const std::uint64_t budget = ComputeSnapshotMemoryBudget(allowed, 4ULL * kGiB, 4, space);
+            CHECK(budget > allowed + real / 25 && budget < real - real / 8);
+        }
+        CHECK(ComputeSnapshotMemoryBudget(kGiB, 100, 4, 4ULL * kGiB) == kGiB + 100);
+        CHECK(ComputeSnapshotMemoryBudget(6ULL * kGiB, 4ULL * kGiB, 8, 128ULL * 1024 * kGiB) == 10ULL * kGiB);
+        CHECK(ComputeSnapshotMemoryBudget(6ULL * kGiB, 4ULL * kGiB, 8, 0) == 10ULL * kGiB);
     }
 
     // 5. ComputeGameBuildId returns empty for a non-loaded module, non-empty for nullptr (host EXE)
@@ -3214,6 +3290,46 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(Discrete::Snapshot::ComputeGameBuildId(L"definitely_not_loaded_discrete_probe_12345.dll").empty());
         const std::string hostId = Discrete::Snapshot::ComputeGameBuildId(nullptr);
         CHECK(hostId.size() == 16u);
+        CHECK(Discrete::Snapshot::ComputeModuleCodeId(L"definitely_not_loaded_discrete_probe_12345.dll").empty());
+        CHECK(Discrete::Snapshot::ComputeModuleCodeId(nullptr).size() == 16u);
+    }
+
+    // 6. The fingerprint of a Mono game's own code
+    {
+        namespace fs = std::filesystem;
+        using Discrete::Snapshot::ComputeManagedCodeId;
+        const fs::path dir = fs::temp_directory_path() /
+            ("discrete-code-id-" + std::to_string(::GetCurrentProcessId()));
+        fs::create_directories(dir);
+        const auto write = [&dir](const char* name, const char* text) { std::ofstream(dir / name) << text; };
+        const auto id = [&dir] { return ComputeManagedCodeId(dir.wstring()); };
+        CHECK(id().empty());
+        CHECK(ComputeManagedCodeId((dir / "no-such-folder").wstring()).empty());
+
+        write("Assembly-CSharp.dll", "1");
+        write("Game.Core.dll", "1");
+        const std::string first = id();
+        CHECK(first.size() == 16u && id() == first);
+
+        // Any of the assemblies may be the one with the game's code.
+        for (const char* name : {"Assembly-CSharp.dll", "Game.Core.dll"}) {
+            const auto written = fs::last_write_time(dir / name);
+            fs::last_write_time(dir / name, written + std::chrono::hours(1));
+            const std::string later = id();
+            CHECK(later != first);
+            write(name, "22");
+            fs::last_write_time(dir / name, written);
+            CHECK(id() != first && id() != later);
+            write(name, "1");
+            fs::last_write_time(dir / name, written);
+            CHECK(id() == first);
+        }
+        write("Game.Ui.dll", "1");
+        CHECK(id() != first);
+        fs::remove(dir / "Game.Ui.dll");
+        CHECK(id() == first);
+        std::error_code ignored;
+        fs::remove_all(dir, ignored);
     }
 }
 
@@ -3732,6 +3848,14 @@ static void Test_InstanceClassCheck() {
     // A pointer with no class is not an object.
     CHECK(check(nullptr, &component) == InstanceClassVerdict::NotAnObject);
 
+    // Which classes have m_CachedPtr behind the header.
+    auto unityObject = [&](const Cls* k) {
+        return Discrete::Shared::DerivesFrom(k, "UnityEngine", "Object", parent, ident);
+    };
+    CHECK(unityObject(&player) && unityObject(&gameObject) && unityObject(&engineObject));
+    CHECK(!unityObject(&playerData) && !unityObject(&object) && !unityObject(&iface) && !unityObject(&loop));
+    CHECK(!unityObject(nullptr));
+
     // Names are copied only as far as they can be read.
     const char text[] = "Component";
     auto readAll = [](const char* q, char& c) { c = *q; return true; };
@@ -3853,6 +3977,59 @@ struct HeaderWords {
 };
 
 }  // namespace
+
+// What callMethod answers for a returned string and float.
+static void Test_CallReturnValue() {
+    using namespace Discrete::Shared;
+    struct Ret {
+        enum class Kind { Void, Bool, SignedInt, UnsignedInt, Float, Address, String, NullString, ValueStruct, Unsupported };
+        Kind kind = Kind::Void;
+        std::int64_t i64 = 0;
+        std::uint64_t u64 = 0;
+        double f = 0.0;
+        std::string s, note;
+    };
+    const auto json = [](const Ret& r) { return CallReturnValueJson(r).dump(); };
+    const auto of = [&json](double f) { Ret r; r.kind = Ret::Kind::Float; r.f = f; return json(r); };
+    CHECK(of(1.5) == "1.5" && of(0.0) == "0.0");
+    CHECK(of(std::numeric_limits<double>::infinity()) == "\"Infinity\"");
+    CHECK(of(-std::numeric_limits<float>::infinity()) == "\"-Infinity\"");
+    CHECK(of(std::numeric_limits<double>::quiet_NaN()) == "\"NaN\"");
+
+    Ret r;
+    CHECK(json(r) == "null");
+    r.kind = Ret::Kind::NullString;  CHECK(json(r) == "null");
+    r.kind = Ret::Kind::Address;     CHECK(json(r) == "\"0x0000000000000000\"");
+    r.kind = Ret::Kind::String;      CHECK(json(r) == "\"\"");
+    r.note = "why";                  CHECK(json(r) == "null");
+    r = {}; r.kind = Ret::Kind::Bool; r.i64 = 1;              CHECK(json(r) == "true");
+    r = {}; r.kind = Ret::Kind::SignedInt; r.i64 = -3;        CHECK(json(r) == "-3");
+    r = {}; r.kind = Ret::Kind::UnsignedInt; r.u64 = ~0ull;   CHECK(json(r) == "18446744073709551615");
+
+    const auto read = [](const StringObject& o) { return ReadStringText(o.At(), GuardedRead); };
+    StringObject text(0x10, u"A\u6E2C");
+    CHECK(read(text).utf8 == "A\xE6\xB8\xAC" && read(text).problem.empty());
+    CHECK(read(StringObject(0x10, u"")).utf8.empty() && read(StringObject(0x10, u"")).problem.empty());
+    // A NUL is part of the text here: the method says that it is a string.
+    CHECK(read(StringObject(0x10, std::u16string_view(u"a\0b", 3))).utf8 == std::string("a\0b", 3));
+    CHECK(!ReadStringText(0x10, GuardedRead).problem.empty());
+    text.length = -1;
+    CHECK(!read(text).problem.empty());
+
+    constexpr std::int32_t kLimit = Discrete::ManagedString::kMaxStringChars;
+    std::vector<std::uint16_t> big(Discrete::ManagedLayout::kStringCharsOffset / 2 + kLimit + 1, u'x');
+    const auto at = reinterpret_cast<std::uintptr_t>(big.data());
+    const auto sized = [&](std::int32_t length) {
+        std::memcpy(reinterpret_cast<void*>(at + Discrete::ManagedLayout::kStringLengthOffset), &length, sizeof(length));
+        return ReadStringText(at, GuardedRead);
+    };
+    CHECK(sized(kLimit).utf8.size() == static_cast<std::size_t>(kLimit) && sized(kLimit).problem.empty());
+    const StringText over = sized(kLimit + 1);
+    char hex[32];
+    std::snprintf(hex, sizeof(hex), "0x%016llX", static_cast<unsigned long long>(at));
+    CHECK(over.utf8.empty() && over.problem.find(std::to_string(kLimit + 1)) != std::string::npos &&
+          over.problem.find(hex) != std::string::npos);
+}
 
 static void Test_StringIdentity() {
     using namespace Discrete::ManagedString;
@@ -3999,6 +4176,48 @@ static void Test_StringSlots() {
     CHECK(!EvalStringSlotPredicate(0x10, id, GuardedRead, "empty", ""));
 }
 
+static void Test_ClassTreeList() {
+    struct Klass { std::string name; std::vector<Klass*> nested; };
+    struct Row { std::string name; Klass* klass = nullptr; };
+    Klass state1{"Outer1/State", {}}, deep{"Outer2/State/Deep", {}}, state2{"Outer2/State", {&deep}};
+    Klass outer1{"Outer1", {&state1}}, outer2{"Outer2", {&state2}};
+
+    std::vector<Row> out;
+    std::set<const Klass*> listed;
+    const auto describe = [](Klass* k, Row& row) { row.name = k->name; row.klass = k; return true; };
+    const auto next = [](Klass* outer, void** iter) -> Klass* {
+        const auto i = reinterpret_cast<std::uintptr_t>(*iter);
+        if (i >= outer->nested.size()) return nullptr;
+        *iter = reinterpret_cast<void*>(i + 1);
+        return outer->nested[i];
+    };
+    const auto names = [&] {
+        std::vector<std::string> n;
+        for (const Row& r : out) n.push_back(r.name);
+        return n;
+    };
+    const auto append = [&](Klass* k) { Discrete::IL2CPP::AppendClassTree(k, out, listed, describe, next); };
+
+    // Two nested classes of one leaf name are two classes.
+    append(&outer1);
+    append(&outer2);
+    const std::vector<std::string> all{"Outer1", "Outer1/State", "Outer2", "Outer2/State", "Outer2/State/Deep"};
+    CHECK(names() == all);
+    // A class the runtime gives again is not.
+    append(&outer1);
+    append(&state2);
+    append(nullptr);
+    CHECK(names() == all);
+
+    // An image that only forwards a type to the one that declares it does not list it.
+    struct Image {};
+    const Image engine{}, module{};
+    using Discrete::IL2CPP::BelongsToImage;
+    CHECK(BelongsToImage(&module, &module) && !BelongsToImage(&module, &engine));
+    // Without the export that names a class's image nothing is left out.
+    CHECK(BelongsToImage<Image>(nullptr, &engine));
+}
+
 // The assemblies that load after the class sets were built.
 static void Test_LateImages() {
     using Discrete::Shared::kImageRecheckMs;
@@ -4142,6 +4361,185 @@ static void Test_GroupCandidates() {
     CHECK(!ReadLeafValue(last, value));
 }
 
+// A range refine keeps a field by its value, whatever the width of the field.
+static void Test_RefineRange() {
+    using Discrete::Memory::ValueDataType;
+    using nlohmann::json;
+    auto inRange = [](ValueDataType dt, auto value, const char* lo, const char* hi) {
+        std::uint8_t cur[8] = {}, prev[8] = {}, a[8] = {}, b[8] = {};
+        std::memcpy(cur, &value, sizeof(value));
+        return Discrete::RefineRange::Fit(json::parse(lo), json::parse(hi), dt, a, b) &&
+               Discrete::ValueRefine::CompareCandidateForRefine(dt, "range", cur, prev, a, b, 0.0001);
+    };
+    const auto i16 = [&](std::int16_t v, const char* lo, const char* hi) { return inRange(ValueDataType::Int16, v, lo, hi); };
+    const auto u8  = [&](std::uint8_t v, const char* lo, const char* hi) { return inRange(ValueDataType::UInt8, v, lo, hi); };
+    const auto i64 = [&](std::int64_t v, const char* lo, const char* hi) { return inRange(ValueDataType::Int64, v, lo, hi); };
+    const auto u64 = [&](std::uint64_t v, const char* lo, const char* hi) { return inRange(ValueDataType::UInt64, v, lo, hi); };
+    const auto f32 = [&](float v, const char* lo, const char* hi) { return inRange(ValueDataType::Float, v, lo, hi); };
+
+    // A bound the type cannot hold is no bound for it.
+    CHECK(i16(150, "0", "50000") && i16(32767, "0", "50000") && !i16(-1, "0", "50000"));
+    CHECK(i16(-32768, "-50000", "0") && !i16(1, "-50000", "0"));
+    CHECK(u8(0, "-10", "200") && u8(200, "-10", "200") && !u8(201, "-10", "200"));
+    CHECK(inRange(ValueDataType::UInt16, std::uint16_t{5}, "-10", "200"));
+    CHECK(inRange(ValueDataType::UInt32, std::uint32_t{5}, "-10", "\"200\""));
+    CHECK(inRange(ValueDataType::Int8, std::int8_t{-5}, "-1e30", "1e30"));
+    CHECK(inRange(ValueDataType::Int32, std::int32_t{7}, "0", "18446744073709551615"));
+    // Fractions round inwards.
+    CHECK(i16(100, "99.5", "100.5") && !i16(99, "99.5", "100.5") && !i16(101, "99.5", "100.5"));
+    CHECK(i16(-100, "-100.5", "-99.5") && !i16(-101, "-100.5", "-99.5") && !i16(-99, "-100.5", "-99.5"));
+    CHECK(u8(0, "-0.5", "0.5") && !u8(1, "-0.5", "0.5"));
+    CHECK(i16(100, "\"99.5\"", "\"100.5\""));
+    // 64-bit bounds stay exact.
+    CHECK(i64(638000000000000001LL, "638000000000000001", "638000000000000001"));
+    CHECK(!i64(638000000000000000LL, "638000000000000001", "18446744073709551615"));
+    CHECK(i64(INT64_MAX, "0", "18446744073709551615") && i64(INT64_MIN, "-1e19", "0"));
+    CHECK(u64(UINT64_MAX, "18446744073709551615", "1e20") && !u64(UINT64_MAX - 1, "18446744073709551615", "1e20"));
+    CHECK(u64(0, "-9223372036854775808", "0"));
+    // Floats keep their rounding, and reach their own limits.
+    CHECK(f32(0.1f, "0.1", "0.1") && f32(0.7f, "0.7", "1e39") && f32(-1.0f, "-1e39", "0"));
+    CHECK(inRange(ValueDataType::Double, 0.1, "0.1", "1e300") && !inRange(ValueDataType::Double, 0.1, "0.2", "1e300"));
+
+    // No value of the type lies in it.
+    std::uint8_t a[8], b[8];
+    const auto fits = [&](ValueDataType dt, const char* lo, const char* hi) {
+        return Discrete::RefineRange::Fit(json::parse(lo), json::parse(hi), dt, a, b);
+    };
+    CHECK(!fits(ValueDataType::Int16, "40000", "50000") && !fits(ValueDataType::Int16, "-50000", "-40000"));
+    CHECK(!fits(ValueDataType::UInt64, "-10", "-1") && !fits(ValueDataType::Int64, "1e19", "1e20"));
+    CHECK(!fits(ValueDataType::Int32, "99.2", "99.8") && !fits(ValueDataType::Int32, "10", "5"));
+    CHECK(!fits(ValueDataType::Float, "1e39", "1e40") && !fits(ValueDataType::Float, "-1e40", "-1e39"));
+    // Not numbers.
+    CHECK(!fits(ValueDataType::Int32, "\"abc\"", "5") && !fits(ValueDataType::Int32, "0", "true"));
+    CHECK(!fits(ValueDataType::Float, "null", "5"));
+}
+
+// Which widths a slot of a group First Scan reads, and between which values.
+static void Test_GroupSlotProbes() {
+    using DT = Discrete::Memory::ValueDataType;
+    using Discrete::Memory::ValueScanType;
+    using nlohmann::json;
+    const std::vector<DT> all = {DT::Int8, DT::UInt8, DT::Int16, DT::UInt16, DT::Int32, DT::UInt32,
+                                 DT::Int64, DT::UInt64, DT::Float, DT::Double};
+    // A number that is a value of the width as it stands.
+    const auto pack = [](const json& v, DT width, std::uint8_t (&bytes)[8]) {
+        std::uint8_t same[8];
+        return Discrete::RefineRange::Fit(v, v, width, bytes, same);
+    };
+    Discrete::OwnMemory::Vector<Discrete::Memory::ValueScanRequest> out;
+    std::string why;
+    const auto scan = [&](const char* slot, ValueScanType type, const std::vector<DT>& widths) {
+        out.clear();
+        const char* error = Discrete::GroupScan::SlotProbes(json::parse(slot), type, widths, pack, out);
+        why = error != nullptr ? error : "";
+        return error == nullptr;
+    };
+    // Whether the slot finds `value` in a field of this width.
+    const auto finds = [&](DT width, auto value) {
+        std::uint8_t cur[8] = {};
+        std::memcpy(cur, &value, sizeof(value));
+        for (const auto& req : out) {
+            std::uint8_t prev[8] = {};
+            DT leaf{};
+            for (const char* name : {"System.SByte", "System.Byte", "System.Int16", "System.UInt16", "System.Int32",
+                                     "System.Int64", "System.Single", "System.Double"}) {
+                DT named{};
+                if (Discrete::GroupScan::ScalarWidth(name, named) && named == width &&
+                    Discrete::GroupScan::ProbeReadsScalar(req.dataType, cur, name, leaf) &&
+                    Discrete::ValueRefine::CompareCandidateForRefine(
+                        req.dataType, req.scanType == ValueScanType::Range ? "range" : "exact", cur, prev, req.lo, req.hi, req.tolerance))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    // A bound beyond a width leaves the width in the scan.
+    CHECK(scan(R"({"value":-10,"valueTo":40000})", ValueScanType::Range, all));
+    CHECK(finds(DT::Int16, std::int16_t{150}) && finds(DT::Int16, std::int16_t{-10}) && !finds(DT::Int16, std::int16_t{-11}));
+    CHECK(finds(DT::UInt16, std::uint16_t{40000}) && !finds(DT::UInt16, std::uint16_t{40001}));
+    CHECK(finds(DT::UInt8, std::uint8_t{255}) && finds(DT::Int8, std::int8_t{-10}) && !finds(DT::Int8, std::int8_t{-11}));
+    CHECK(finds(DT::Int32, 40000) && !finds(DT::Int32, 40001) && finds(DT::Double, 0.5));
+    // A fraction rounds inwards.
+    CHECK(scan(R"({"value":0.5,"valueTo":3.7})", ValueScanType::Range, all));
+    CHECK(finds(DT::Int32, 1) && finds(DT::Int32, 3) && !finds(DT::Int32, 0) && !finds(DT::Int32, 4));
+    CHECK(finds(DT::Float, 0.5f) && !finds(DT::Float, 0.25f));
+    // A width without a value in the range is not read.
+    CHECK(scan(R"({"value":3.2,"valueTo":3.7})", ValueScanType::Range, all));
+    CHECK(out.size() == 2u && out[0].dataType == DT::Float && out[1].dataType == DT::Double);
+    CHECK(scan(R"({"value":300,"valueTo":70000})", ValueScanType::Range, all));
+    CHECK(out.front().dataType == DT::Int16);
+    // The signed and the unsigned width read the same addresses between equal bounds.
+    CHECK(scan(R"({"value":1,"valueTo":100})", ValueScanType::Range, all) && out.size() == 6u);
+    CHECK(!scan(R"({"value":5,"valueTo":3})", ValueScanType::Range, all));
+    CHECK(why == "no numeric width has a value from slot 'value' to 'valueTo'");
+
+    // An exact value is never moved.
+    CHECK(scan(R"({"value":300})", ValueScanType::Exact, all));
+    CHECK(!finds(DT::UInt8, std::uint8_t{255}) && finds(DT::Int16, std::int16_t{300}) && finds(DT::Float, 300.0f));
+    CHECK(!scan(R"({"value":"abc"})", ValueScanType::Exact, all) && why == "slot 'value' fits no numeric width");
+
+    // A width asked for by name holds both bounds or is an error.
+    CHECK(scan(R"({"value":0,"valueTo":50,"tolerance":0.5})", ValueScanType::Range, {DT::Int16}));
+    CHECK(out.size() == 1u && out[0].tolerance == 0.5 && out[0].skipDenormals);
+    for (const char* slot : {R"({"value":0,"valueTo":50000})", R"({"value":0.5,"valueTo":3})", R"({"value":-50000,"valueTo":0})"}) {
+        CHECK(!scan(slot, ValueScanType::Range, {DT::Int16}));
+        CHECK(why == "slot 'value' fits no numeric width");
+    }
+    CHECK(scan(R"({"value":5,"valueTo":3})", ValueScanType::Range, {DT::Int16}));
+
+    CHECK(!scan("{}", ValueScanType::Exact, all) && why == "slot missing 'value'");
+    CHECK(!scan(R"({"value":1})", ValueScanType::Range, all) && why == "slot scanType=range requires 'valueTo'");
+}
+
+// The rows of a scan carry a float as a JSON number, which a NaN or an infinity is not.
+static void Test_ScansKeepFiniteFloatsOnly() {
+    using namespace Discrete::Memory;
+    const auto check = [](auto one, ValueDataType dt) {
+        using T = decltype(one);
+        constexpr T kMax = (std::numeric_limits<T>::max)(), kInf = std::numeric_limits<T>::infinity();
+        auto* page = static_cast<T*>(::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        CHECK(page != nullptr);
+        if (page == nullptr) return;
+        const T values[] = {kInf, -kInf, std::numeric_limits<T>::quiet_NaN(), one};
+        std::memcpy(page, values, sizeof(values));
+        for (const auto type : {ValueScanType::Exact, ValueScanType::Range}) {
+            ValueScanRequest req{};
+            req.dataType  = dt;
+            req.scanType  = type;
+            req.tolerance = std::numeric_limits<double>::infinity();
+            req.limit     = std::size_t{1} << 26;
+            const T lo = type == ValueScanType::Range ? -kMax : one;
+            std::memcpy(req.lo, &lo, sizeof(T));
+            std::memcpy(req.hi, &kMax, sizeof(T));
+            std::set<std::ptrdiff_t> found;
+            for (const auto& h : ScanForValue(req, nullptr)) {
+                const auto* at = static_cast<const T*>(h.addr);
+                if (at >= page && at < page + std::size(values)) found.insert(at - page);
+            }
+            CHECK(found == std::set<std::ptrdiff_t>{3});
+        }
+        ::VirtualFree(page, 0, MEM_RELEASE);
+
+        for (const T cur : {values[0], values[1], values[2]}) {
+            for (const T prev : {cur, one}) {
+                for (const char* mode : {"exact", "range", "newValue", "changed", "unchanged", "increased", "decreased"}) {
+                    std::uint8_t c[8] = {}, p[8] = {}, lo[8] = {}, hi[8] = {};
+                    std::memcpy(c, &cur, sizeof(T));
+                    std::memcpy(p, &prev, sizeof(T));
+                    const T low = -kInf;
+                    std::memcpy(lo, &low, sizeof(T));
+                    std::memcpy(hi, &kInf, sizeof(T));
+                    CHECK(!Discrete::ValueRefine::CompareCandidateForRefine(dt, mode, c, p, lo, hi,
+                                                                            std::numeric_limits<double>::infinity()));
+                }
+            }
+        }
+    };
+    check(1.0f, ValueDataType::Float);
+    check(1.0, ValueDataType::Double);
+}
+
 static void Test_AddDistinct() {
     std::vector<std::string> names;
     for (const char* n : {"Assembly-CSharp", "", "UI", "Assembly-CSharp", "assembly-csharp", "UI"})
@@ -4218,8 +4616,9 @@ static void Test_RefreshingNameMap() {
 
 // The resolver against the Mono runtimes games ship, which tools/verify/mono_runtime_samples.py
 // unpacks under out/ (where there is no private repository there are none, and nothing is checked).
-// Each is mapped without running it, so only its export table takes part.
-static void Test_MonoRuntimeSamplesPinWithV2Handles() {
+// Each is mapped without running it, so only its export table takes part. The sample.json beside it
+// says which DLL it is and whether it has the v2 gchandle pair.
+static void Test_MonoRuntimeSamplesBind() {
     using Discrete::Shared::MonoGcHandleApi;
     using Discrete::Shared::PickMonoGcHandleApi;
     const std::wstring root = std::wstring(L"" DISCRETE_REPO_ROOT) + L"/out/mono-runtime-samples";
@@ -4232,7 +4631,15 @@ static void Test_MonoRuntimeSamplesPinWithV2Handles() {
     int bound = 0, otherArch = 0;
     do {
         if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || fd.cFileName[0] == L'.') continue;
-        const std::wstring dll = root + L"/" + fd.cFileName + L"/mono-2.0-bdwgc.dll";
+        const std::wstring dir = root + L"/" + fd.cFileName + L"/";
+        std::ifstream in(dir + L"sample.json");
+        const nlohmann::json sample = nlohmann::json::parse(in, nullptr, false);
+        CHECK(sample.is_object());
+        if (!sample.is_object()) continue;
+        const std::string name = sample.value("dll", std::string{});
+        const bool hasV2 = sample.value("gchandle_v2", false);
+        const std::wstring dllName(name.begin(), name.end());
+        const std::wstring dll = dir + dllName;
         HMODULE mod = ::LoadLibraryExW(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
         if (mod == nullptr) {
             if (::GetLastError() == ERROR_BAD_EXE_FORMAT) { ++otherArch; continue; }
@@ -4241,11 +4648,12 @@ static void Test_MonoRuntimeSamplesPinWithV2Handles() {
         }
         const Discrete::Mono::Resolver r = Discrete::Mono::ResolveNow();
         CHECK(r.resolved);
-        CHECK(r.gchandle_new_v2 != nullptr);
-        CHECK(r.gchandle_free_v2 != nullptr);
+        CHECK(r.moduleName == dllName);
+        CHECK((r.gchandle_new_v2 != nullptr) == hasV2);
+        CHECK((r.gchandle_free_v2 != nullptr) == hasV2);
         CHECK(PickMonoGcHandleApi(r.gchandle_new_v2 != nullptr, r.gchandle_free_v2 != nullptr,
                                   r.gchandle_new != nullptr, r.gchandle_free != nullptr)
-              == MonoGcHandleApi::V2);
+              == (hasV2 ? MonoGcHandleApi::V2 : MonoGcHandleApi::Legacy));
         ::FreeLibrary(mod);
         ++bound;
     } while (::FindNextFileW(find, &fd));
@@ -4295,14 +4703,19 @@ int main(int argc, char** argv) {
     Test_DR1_AobAddressOperands();
     Test_DR5_MetadataLoadGate();
     Test_ProxyHostFilter();
-    Test_MonoRuntimeSamplesPinWithV2Handles();
+    Test_MonoRuntimeSamplesBind();
     Test_InstanceClassCheck();
     Test_RefreshingNameMap();
     Test_ReuseCache();
     Test_AddDistinct();
+    Test_RefineRange();
+    Test_GroupSlotProbes();
+    Test_ScansKeepFiniteFloatsOnly();
     Test_ReadRangeByPage();
+    Test_ClassTreeList();
     Test_LateImages();
     Test_StringIdentity();
+    Test_CallReturnValue();
     Test_StringSlots();
     Test_MonoInstanceCheck();
     Test_GroupCandidates();

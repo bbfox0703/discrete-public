@@ -100,11 +100,12 @@ onto cargo so the two halves can never disagree:
 - `build.cmd test` also runs `cargo test` for **both** triples — the i686 test
   exe runs under WOW64, which exercises 32-bit codegen and panic unwinding
   without a 32-bit game. The real-file parser test (and every harness under
-  `tools/verify/`) takes its games from `DISCRETE_METADATA_FIXTURES`
-  (semicolon-separated `global-metadata.dat` paths) or, when that is unset,
-  from the git-ignored `tools/verify/fixtures.local.txt` (one path per line;
-  template `fixtures.example.txt`) and the **golden samples** of the private
-  companion repository. Game files are never copied into this repo.
+  `tools/verify/`) takes its games from the **golden samples** of the private
+  companion repository and never from what is installed: a result must not
+  depend on the PC. An installed game is read only when its path is given to a
+  harness by hand. `build.cmd` sets `DISCRETE_METADATA_FIXTURES`, which the Rust
+  test reads, to the samples and replaces a value from the shell. Game files are
+  never copied into this repo.
 - **Golden samples** (`tools/verify/golden_samples.py`): a game updates, and its
   entry then has nothing to be compared with. So the two files an entry is keyed
   by are packed into the private repository's `golden-samples/` (`add`), and
@@ -112,9 +113,9 @@ onto cargo so the two halves can never disagree:
   The private repository is `DISCRETE_PRIVATE_DIR`, else `discrete-private`
   beside this checkout. The `check` gate requires a sample for every golden entry
   and the reverse; without the private repository it reports SKIPPED. To add a
-  game: `metadata_golden.py --record` and `r2_golden.py --record` on it, prove
-  the output as below, `golden_samples.py add <global-metadata.dat>`, then commit
-  both repositories.
+  game: `golden_samples.py add <global-metadata.dat>`, then
+  `metadata_golden.py --record` and `r2_golden.py --record` on the unpacked
+  sample's paths, prove the output as below, then commit both repositories.
 - `build.cmd test` builds the golden harness (`metadata-cli`, `r2-dump`,
   `xref-dump`) from the current sources before it runs `metadata_golden.py` and
   `r2_golden.py`, so neither can pass or fail on an older binary. The harness
@@ -214,17 +215,19 @@ the hardened harness.
 
 | Fixture | Metadata | Types | String literals |
 |---|---|---|---|
+| R-Type Dimensions EX | v24 (v24.0 stride) | 3,841 | 3,828 |
 | FINAL FANTASY VI PR | v24 (v24.2–5 stride) | 11,438 | 11,537 |
 | SaGa Frontier Remastered | v24 (v24.2–5 stride) | 7,514 | 15,182 |
 | SaGa Frontier 2 Remastered | v29 | 10,001 | 11,392 |
+| Farthest Frontier (IL2CPP) | v31 | 15,877 | 20,812 |
 | Heroes of Might and Magic: Olden Era | v31 | 25,551 | 15,895 |
 | Utawarerumono: Past and Present Rediscovered | v31 | 22,160 | 19,327 |
 | Iron Nest: Heavy Turret Simulator | v39 | 19,504 | 21,692 |
 | Songs of Silence | v39 | 40,507 | 44,048 |
 
 **Not in the corpus** (covered only by the synthetic-blob unit tests in
-`dll/rust/src/metadata/tests.rs`): v24.0 / v24.1 strides (R-Type Dimensions
-EX), v27 (Townscaper / Tianding), v35–v37. To add one of those games now
+`dll/rust/src/metadata/tests.rs`): the v24.1 stride, v27 (Townscaper /
+Tianding), v35–v38. To add one of those games now
 that the legacy parser is gone: `metadata_golden.py --record` it from the
 Rust build, then run `build.cmd cli` in a checkout of `5748299` (the last
 commit with the legacy parser) and pass its `metadata-cli-legacy.exe` to

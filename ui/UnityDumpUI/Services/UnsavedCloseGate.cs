@@ -1,4 +1,5 @@
-// UnsavedCloseGate.cs — asks before a window closes over work that is not saved.
+// UnsavedCloseGate.cs — asks before a window closes over work that is not saved, and stops
+// the capture that runs when it does close.
 //
 // A window's closing event has to be answered at once, and the question takes as long as
 // the user does. So the close is refused, the question is asked, and the window is closed
@@ -11,52 +12,77 @@ namespace UnityDumpUI.Services;
 
 /// <param name="hasUnsaved">Is there anything to ask about?</param>
 /// <param name="ask">Ask the user; true = close.</param>
+/// <param name="isCapturing">Is there a capture to stop?</param>
+/// <param name="stopCapture">Cancel it and let it clean up. Must end by itself, whatever the
+/// game does: the window stays open until then.</param>
 /// <param name="close">Close the window; comes back through <see cref="OnClosing"/>.</param>
 /// <param name="report">Tell the user that the question could not be asked.</param>
 public sealed class UnsavedCloseGate(
-    Func<bool> hasUnsaved, Func<Task<bool>> ask, Action close, Action<Exception> report)
+    Func<bool> hasUnsaved, Func<Task<bool>> ask,
+    Func<bool> isCapturing, Func<Task> stopCapture,
+    Action close, Action<Exception> report)
 {
-    private bool _asking;
+    private bool _handling;
+    private bool _agreed;       // the answer is in, or none was needed
+    private bool _letThrough;
     // For one close: what is captured after it has to be asked about again.
-    private bool _agreed;
+    private bool _cannotAsk;
 
     /// <summary>Call when the window is about to close. True = refuse this close.</summary>
-    public bool OnClosing()
+    /// <param name="sessionEnds">Windows signs out or shuts down. A refusal stops that, so
+    /// only the question is a reason for one.</param>
+    public bool OnClosing(bool sessionEnds = false)
     {
-        if (_agreed)
+        if (_letThrough) return false;
+        if (_handling) return !(sessionEnds && _agreed);
+
+        bool mayAsk = !_cannotAsk;
+        _cannotAsk = false;
+        if (!(mayAsk && hasUnsaved()))
         {
-            _agreed = false;
-            return false;
+            if (!isCapturing()) return false;
+            if (sessionEnds)
+            {
+                _ = StopCaptureAsync();
+                return false;
+            }
         }
-        if (_asking) return true;
-        if (!hasUnsaved()) return false;
-        _asking = true;
-        _ = AskAsync();
+        _handling = true;
+        _ = HandleAsync(mayAsk);
         return true;
     }
 
-    private async Task AskAsync()
+    private async Task HandleAsync(bool mayAsk)
     {
         try
         {
             // The close message must return first: Windows waits for it at sign-out.
             await Task.Yield();
-            if (!await ask().ConfigureAwait(true)) return;
+            if (mayAsk && hasUnsaved() && !await ask().ConfigureAwait(true)) return;
+            _agreed = true;
+            // Nothing is awaited between the answer and the cancel: a capture that finished
+            // there would be lost without a question.
+            if (isCapturing()) await StopCaptureAsync().ConfigureAwait(true);
             // The answer can arrive inside the dialog's own Closed event.
             await Task.Yield();
-            _agreed = true;
-            close();
-            _agreed = false;   // another window may have refused the close
+            _letThrough = true;
+            close();   // another window may refuse it
         }
         catch (Exception ex)
         {
             // A question that cannot be shown must not make the window impossible to close.
-            _agreed = true;
+            _cannotAsk = true;
             report(ex);
         }
         finally
         {
-            _asking = false;
+            _handling = _agreed = _letThrough = false;
         }
+    }
+
+    private async Task StopCaptureAsync()
+    {
+        try { await stopCapture().ConfigureAwait(true); }
+        catch (Exception) { /* the window closes either way */ }
     }
 }

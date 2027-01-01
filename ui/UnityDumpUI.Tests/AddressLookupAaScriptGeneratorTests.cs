@@ -8,6 +8,7 @@
 
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using UnityDumpUI.Core.Services;
 using UnityDumpUI.Core.Services.Export;
@@ -43,15 +44,36 @@ public class AddressLookupAaScriptGeneratorTests
         Assert.DoesNotContain("discrete_bridgeLoaded", p.ParentScript);
         Assert.DoesNotContain("{$lua}", p.ParentScript);
         // alloc + registersymbol + dq + matching unregister/dealloc on DISABLE.
-        Assert.Contains("alloc(DiscreteAt_PLY_WORK_000002201761E3D0, 8)", p.ParentScript);
-        Assert.Contains("registersymbol(DiscreteAt_PLY_WORK_000002201761E3D0)", p.ParentScript);
+        string symbol = Regex.Match(p.ParentScript, @"(?<=alloc\()\w+").Value;
+        Assert.Matches("^DiscreteAt_PLY_WORK_000002201761E3D0_[0-9A-F]{8}$", symbol);
+        Assert.Contains($"alloc({symbol}, 8)", p.ParentScript);
+        Assert.Contains($"registersymbol({symbol})", p.ParentScript);
         Assert.Contains("dq 0x000002201761E3D0", p.ParentScript);
-        Assert.Contains("unregistersymbol(DiscreteAt_PLY_WORK_000002201761E3D0)", p.ParentScript);
-        Assert.Contains("dealloc(DiscreteAt_PLY_WORK_000002201761E3D0)", p.ParentScript);
+        Assert.Contains($"unregistersymbol({symbol})", p.ParentScript);
+        Assert.Contains($"dealloc({symbol})", p.ParentScript);
 
         // ENABLE precedes DISABLE.
         Assert.True(p.ParentScript.IndexOf("[ENABLE]", StringComparison.Ordinal)
                   < p.ParentScript.IndexOf("[DISABLE]", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Build_EveryEntry_HasASymbolOfItsOwn_InEachPlaceThatNamesIt()
+    {
+        AddressLookupField hp = new() { Name = "hp", Type = "System.Int32", Offset = 0x10, Size = 4 };
+        AddressLookupField mp = new() { Name = "mp", Type = "System.String", Offset = 0x18, Size = 8 };
+        var payloads = new[] { hp, mp, hp }.Select(f => AddressLookupAaScriptGenerator.Build(BasicReq(f))).ToList();
+
+        // CE compares symbol names without regard to case.
+        Assert.Equal(3, payloads.Select(p => p.ChildRecords[0].Address).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        foreach (AddressLookupAaPayload p in payloads)
+        {
+            string symbol = Assert.Single(p.ChildRecords).Address;
+            Assert.Equal([symbol], Regex.Matches(p.ParentScript, @"DiscreteAt_\w+").Select(m => m.Value).Distinct());
+            Assert.Equal(5, Regex.Matches(p.ParentScript, symbol).Count);
+            Assert.Equal(symbol, p.ToRecordTree()[1].Address);
+            Assert.Contains($"<Address>{symbol}</Address>", p.ToCeXml());
+        }
     }
 
     [Fact]
@@ -111,7 +133,7 @@ public class AddressLookupAaScriptGeneratorTests
 
         var child = Assert.Single(p.ChildRecords);
         Assert.Equal("HP @+0x10  (System.Int32, 4B)", child.Description);
-        Assert.Equal("DiscreteAt_PLY_WORK_000002201761E3D0", child.Address);
+        Assert.StartsWith("DiscreteAt_PLY_WORK_000002201761E3D0_", child.Address);
         Assert.Equal(CeValueType.Dword, child.ValueType);
         Assert.True(child.IsSigned);
         Assert.Equal(new[] { 0x10 }, child.Offsets);

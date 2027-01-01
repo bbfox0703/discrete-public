@@ -4,8 +4,9 @@
 // pipe as a JSON integer (integer widths are range-checked and accept a `0x`
 // hex prefix). Floating-point widths serialize as a finite JSON double. The
 // group-scan aggregate keywords carry one operand for several widths: the
-// integer form when the text is an integer, else the double; the DLL packs it
-// per width and skips the widths it does not fit. Native AOT safe.
+// integer form when the text is an integer (or writes one that a double would
+// round, as 6.38000000000000001e17 does), else the double; the DLL packs it per
+// width and skips the widths it does not fit. Native AOT safe.
 
 using System;
 using System.Globalization;
@@ -85,24 +86,65 @@ public static class ValueScanWireEncoder
 
             case AggregateNoByte:
             case AggregateAll:
-                if (TryParseInt64(s, out long al))
-                    element = JsonSerializer.SerializeToElement(al, ProtocolJsonContext.Default.Int64);
-                else if (TryParseUInt64(s, out ulong aul))
-                    element = JsonSerializer.SerializeToElement(aul, ProtocolJsonContext.Default.UInt64);
-                else if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double ad)
-                         && double.IsFinite(ad))
-                    element = JsonSerializer.SerializeToElement(ad, ProtocolJsonContext.Default.Double);
-                else
+                if (LosesItsFraction(s, out string whole))
                 {
-                    error = $"Value '{s}' is not a valid number.";
+                    // Sent as a double it would match an integer field that holds the whole number.
+                    error = $"Value '{s}' would be rounded to {whole}. Leave out the fraction.";
                     return false;
                 }
-                return true;
+                return TryEncodeNumber(s, out element, out error);
 
             default:
                 error = $"Unsupported numeric dataType '{dataType}'.";
                 return false;
         }
+    }
+
+    /// <summary>A number of any width: as a JSON integer when it is one, otherwise as the
+    /// nearest double.</summary>
+    public static bool TryEncodeNumber(string? rawText, out JsonElement element, out string error)
+    {
+        element = default;
+        error = string.Empty;
+        string s = (rawText ?? string.Empty).Trim();
+        if (TryParseInt64(s, out long i))
+            element = JsonSerializer.SerializeToElement(i, ProtocolJsonContext.Default.Int64);
+        else if (TryParseUInt64(s, out ulong u))
+            element = JsonSerializer.SerializeToElement(u, ProtocolJsonContext.Default.UInt64);
+        else if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && double.IsFinite(d))
+            element = TryBigInteger(s, d, out JsonElement whole)
+                ? whole : JsonSerializer.SerializeToElement(d, ProtocolJsonContext.Default.Double);
+        else
+        {
+            error = s.Length == 0 ? "Value cannot be empty." : $"Value '{s}' is not a valid number.";
+            return false;
+        }
+        return true;
+    }
+
+    // From 2^53 on a double no longer tells two neighbouring integers apart.
+    private static bool TryBigInteger(string s, double rounded, out JsonElement element)
+    {
+        element = default;
+        if (Math.Abs(rounded) < 9007199254740992.0
+            || !decimal.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal exact)
+            || exact != decimal.Truncate(exact) || exact < long.MinValue || exact > ulong.MaxValue)
+            return false;
+        element = exact <= long.MaxValue
+            ? JsonSerializer.SerializeToElement((long)exact, ProtocolJsonContext.Default.Int64)
+            : JsonSerializer.SerializeToElement((ulong)exact, ProtocolJsonContext.Default.UInt64);
+        return true;
+    }
+
+    private static bool LosesItsFraction(string s, out string whole)
+    {
+        whole = string.Empty;
+        if (!double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) || d != Math.Truncate(d)
+            || !decimal.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal exact)
+            || exact == decimal.Truncate(exact))
+            return false;
+        whole = d.ToString("F0", CultureInfo.InvariantCulture);
+        return true;
     }
 
     private static bool TryEncodeSigned(

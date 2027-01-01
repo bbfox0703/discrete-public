@@ -2,6 +2,7 @@
 
 #include "IL2CPPMethodInvoker.h"
 
+#include "../shared/CallReturnValue.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
@@ -446,57 +447,10 @@ bool ResolveOverload(Il2CppClass* klass,
     return true;
 }
 
-// Decode the System.String at `strPtr` (a managed Il2CppString*) into UTF-8,
-// through ManagedLayout's pointer-scaled offsets.
-std::string DecodeManagedString(std::uintptr_t strPtr) {
-    if (strPtr == 0) return {};
-    auto rd = [](std::uintptr_t a, void* dst, std::size_t n) {
+Shared::StringText ReadStringText(std::uintptr_t object) {
+    return Shared::ReadStringText(object, [](std::uintptr_t a, void* dst, std::size_t n) {
         return Memory::SafeReadBytes(reinterpret_cast<void*>(a), dst, n);
-    };
-    std::int32_t len = 0;
-    if (!rd(strPtr + ManagedLayout::kStringLengthOffset, &len, 4)) return {};
-    if (len <= 0 || len > 65536) return {};
-
-    std::vector<std::uint16_t> chars(static_cast<std::size_t>(len));
-    if (!rd(strPtr + ManagedLayout::kStringCharsOffset, chars.data(),
-            static_cast<std::size_t>(len) * sizeof(std::uint16_t))) {
-        return {};
-    }
-
-    std::string utf8;
-    utf8.reserve(static_cast<std::size_t>(len));
-    auto pushCp = [&utf8](std::uint32_t cp) {
-        if (cp < 0x80u) utf8.push_back(static_cast<char>(cp));
-        else if (cp < 0x800u) {
-            utf8.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-            utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else if (cp < 0x10000u) {
-            utf8.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-            utf8.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        } else {
-            utf8.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-            utf8.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-            utf8.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-            utf8.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-        }
-    };
-    for (std::size_t i = 0; i < chars.size(); ++i) {
-        std::uint32_t cp = chars[i];
-        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < chars.size()) {
-            std::uint32_t lo = chars[i + 1];
-            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
-                ++i;
-            } else {
-                cp = 0xFFFDu;
-            }
-        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
-            cp = 0xFFFDu;
-        }
-        pushCp(cp);
-    }
-    return utf8;
+    });
 }
 
 // Format `Type: message` for a captured Il2CppException.
@@ -524,7 +478,7 @@ std::string FormatException(Il2CppException* exc) {
     if (rd(reinterpret_cast<std::uintptr_t>(exc) + ManagedLayout::kExceptionMessageOffset,
            &msgPtr, sizeof(msgPtr)) &&
         msgPtr != 0) {
-        std::string msg = DecodeManagedString(msgPtr);
+        const std::string msg = ReadStringText(msgPtr).utf8;
         if (!msg.empty()) return typeName + ": " + msg;
     }
     return typeName;
@@ -647,6 +601,9 @@ void DecodeReturnValue(const ResolvedMethod& m,
     case Shared::ReturnDecodeAction::Void:
         out.kind = CallReturn::Kind::Void;
         return;
+    case Shared::ReturnDecodeAction::NullString:
+        out.kind = CallReturn::Kind::NullString;
+        return;
     case Shared::ReturnDecodeAction::NullReference:
         out.kind = CallReturn::Kind::Address;
         out.u64  = 0;
@@ -654,11 +611,14 @@ void DecodeReturnValue(const ResolvedMethod& m,
     case Shared::ReturnDecodeAction::Primitive:
         DecodePrimitiveUnbox(plan.primitiveType, unbox, out);
         return;
-    case Shared::ReturnDecodeAction::String:
+    case Shared::ReturnDecodeAction::String: {
         out.kind = CallReturn::Kind::String;
         out.u64  = reinterpret_cast<std::uintptr_t>(boxed);
-        out.s    = DecodeManagedString(reinterpret_cast<std::uintptr_t>(boxed));
+        Shared::StringText text = ReadStringText(reinterpret_cast<std::uintptr_t>(boxed));
+        out.s    = std::move(text.utf8);
+        out.note = std::move(text.problem);
         return;
+    }
     case Shared::ReturnDecodeAction::ValueStruct: {
         std::uint32_t size = sizeHint;
         if (vk != nullptr && r.class_value_size != nullptr) {

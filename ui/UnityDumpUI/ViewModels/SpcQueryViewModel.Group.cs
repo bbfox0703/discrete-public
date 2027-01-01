@@ -18,7 +18,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -136,6 +135,7 @@ public sealed partial class SpcQueryViewModel
             var cands = await Task.Run(() => SpcGroupEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
 
+            _groupOf.ShowOf(lease);
             _groupAll.Clear();
             foreach (var c in cands) _groupAll.Add(new GroupCandidateRow(c));
             RefreshGroupView();
@@ -145,7 +145,7 @@ public sealed partial class SpcQueryViewModel
             string staticNote = anySessionMismatch ? " (statics-only — snapshots span sessions)" : string.Empty;
             int evicted = lease.Release();
             string evictionNote = evicted > 0 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)" : string.Empty;
-            StatusMessage = $"SPC group: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms{staticNote}{evictionNote}.{cands.TruncationNote}";
+            StatusMessage = _groupOf.Status = $"SPC group: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms{staticNote}{evictionNote}.{cands.TruncationNote}";
         }
         catch (ArgumentException ax)
         {
@@ -159,6 +159,8 @@ public sealed partial class SpcQueryViewModel
         finally
         {
             IsRunning = false;
+            // The grid was emptied at the start.
+            if (ErrorMessage.Length > 0 && StatusMessage == _groupOf.Status) StatusMessage = string.Empty;
         }
     }
 
@@ -195,11 +197,13 @@ public sealed partial class SpcGroupSlotInput : ObservableObject
         => Scope == ScopeAll ? GroupMatch.Scope.NumericAll : GroupMatch.Scope.NumericNoByte;
 
     /// <summary>Absolute predicate for snapshot 0. Throws ArgumentException on a
-    /// missing operand so the run surfaces a clear per-slot message.</summary>
+    /// missing or unreadable operand so the run surfaces a clear per-slot message.</summary>
     public SpcPredicate BuildFirst()
     {
-        double? op  = double.TryParse(Operand,  NumberStyles.Float, CultureInfo.InvariantCulture, out var v)  ? v  : (double?)null;
-        double? op2 = double.TryParse(Operand2, NumberStyles.Float, CultureInfo.InvariantCulture, out var v2) ? v2 : (double?)null;
+        if (!SpcSnapshotRow.TryParseOperand(Operand, out TypedNumber? op) && RequiresOperand)
+            throw new ArgumentException($"{FirstKind} value '{Operand}' is not a number.");
+        if (!SpcSnapshotRow.TryParseOperand(Operand2, out TypedNumber? op2) && RequiresOperand2)
+            throw new ArgumentException($"{FirstKind} upper bound '{Operand2}' is not a number.");
         return FirstKind switch
         {
             "Exact"    => op.HasValue  ? SpcPredicate.Exact(op.Value)    : throw new ArgumentException("Exact needs a value."),

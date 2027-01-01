@@ -101,6 +101,19 @@ struct ThreadStackRange {
 // check and would be findInstances false positives.
 std::vector<ThreadStackRange> CollectThreadStackRanges();
 
+// What a scan looks at: the committed regions, and the stacks to leave out of them.
+struct ScanMemory {
+    OwnMemory::Vector<CommittedRegion> regions;
+    std::vector<ThreadStackRange>      stacks;
+};
+
+// The stack of a thread that ends between the two lists is known as a region alone, and a
+// scan worker started next can be given the same addresses: the scan would read the stack
+// of its own worker. So what is gone of a region once the stacks are listed is dropped,
+// counted from its start: a stack goes as a whole, and the rest of a heap region stays.
+// `afterRegions` runs between the two lists.
+ScanMemory ListScanMemory(const std::function<void()>& afterRegions = {});
+
 // Worker thread count for parallel heap scans. Leaves headroom for the game + our
 // own threads and clamps to a memory-bandwidth-sane upper bound.
 unsigned int ScanThreadCount() noexcept;

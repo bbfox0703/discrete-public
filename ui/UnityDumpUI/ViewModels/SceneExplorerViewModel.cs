@@ -9,6 +9,7 @@
 //   * Pattern TextBox — substring filter; empty = "first N alphabetically"
 //   * Limit NumericUpDown — caps the initial heap-fetch (1..500, default 200)
 //   * Search command — fires the enumeration + filter pass
+//   * Cancel command — ends a running search, or the enable step, and keeps what was found
 //   * TreeView — Roots collection; each row has a lazy Children list
 //   * Right-click → Inspect (cross-tab handoff) / Copy address
 //
@@ -106,6 +107,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(SearchCommand))]
     [NotifyCanExecuteChangedFor(nameof(EnableRunInBackgroundCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CancelCommand))]
     private bool _isBusy;
 
     /// <summary>
@@ -141,7 +143,9 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     /// set.</summary>
     public void ResetForNewConnection()
     {
-        _searchCts?.Cancel();
+        CancellationTokenSource? running = _searchCts;
+        _searchCts = null;
+        running?.Cancel();
         SelectedNode = null;
         Roots.Clear();
         RunInBackgroundEnabled = false;
@@ -150,22 +154,53 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
         StatusMessage = IdleStatus;
     }
 
+    /// <summary>End the running search or enable step. No further call goes to the game. The
+    /// DLL has no way to take back the one that is out: it answers, or times out, and a
+    /// search begun before that waits for it.</summary>
+    [RelayCommand(CanExecute = nameof(CanCancel))]
+    private void Cancel() => _searchCts?.Cancel();
+
+    private bool CanCancel() => IsBusy;
+
+    /// <summary>False once the connection was reset under the operation of <paramref name="cts"/>:
+    /// the status line is not its own any more.</summary>
+    private bool IsCurrent(CancellationTokenSource cts) => ReferenceEquals(_searchCts, cts);
+
+    /// <summary>The answer to <paramref name="call"/>, or a cancel at once: the client keeps
+    /// waiting for a request that is on the wire, which a paused game holds for seconds.</summary>
+    private static Task<T> OrCancel<T>(Task<T> call, CancellationToken ct)
+    {
+        // Nobody looks at the failure of a call that was left behind.
+        _ = call.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return call.WaitAsync(ct);
+    }
+
+    private static string CancelledStatus(string pattern, int filtered, int scanned, int listed)
+    {
+        if (scanned == 0) return "Search cancelled.";
+        return string.IsNullOrEmpty(pattern)
+            ? $"Search cancelled: {filtered} GameObject(s) shown, {listed - scanned} not read."
+            : $"Search cancelled: {filtered} match(es) for \"{pattern}\" in the {scanned} name(s) read, {listed - scanned} not read.";
+    }
+
     [RelayCommand(CanExecute = nameof(CanSearch))]
     public async Task SearchAsync()
     {
         _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var ct = _searchCts.Token;
+        CancellationTokenSource cts = _searchCts = new();
+        CancellationToken ct = cts.Token;
 
         IsBusy        = true;
         ErrorMessage  = null;
         Roots.Clear();
 
         var sw = Stopwatch.StartNew();
+        string pattern = (Pattern ?? string.Empty).Trim();
+        int filtered = 0, scanned = 0, listed = 0;
         try
         {
             int limit = Math.Clamp(Limit, 1, 500);
-            string pattern = (Pattern ?? string.Empty).Trim();
 
             // Focus-pause workaround: countdown before issuing icalls so
             // the user can alt-tab back to the game window. See
@@ -182,7 +217,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
             if (delay == 0 && !RunInBackgroundEnabled)
             {
                 string? preflightErr =
-                    await _enumerator.PreflightDispatcherCheckAsync(ct).ConfigureAwait(true);
+                    await OrCancel(_enumerator.PreflightDispatcherCheckAsync(ct), ct).ConfigureAwait(true);
                 if (preflightErr is not null)
                 {
                     ErrorMessage  = preflightErr;
@@ -203,7 +238,7 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
                 : $"Enumerating up to {limit} GameObjects and filtering by \"{pattern}\"…";
 
             EnumerateResult enumResult =
-                await _enumerator.EnumerateGameObjectAddressesAsync(limit, ct).ConfigureAwait(true);
+                await OrCancel(_enumerator.EnumerateGameObjectAddressesAsync(limit, ct), ct).ConfigureAwait(true);
             if (!enumResult.Ok)
             {
                 ErrorMessage  = enumResult.Error;
@@ -217,15 +252,17 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
             // Names that fail to decode (destroyed wrappers / dead
             // pointers) get an empty string and are filtered out unless
             // the user's pattern is empty.
-            int filtered = 0;
-            int scanned  = 0;
+            listed = enumResult.Addresses.Count;
+            string? refusal = null;
             foreach (string addr in enumResult.Addresses)
             {
                 ct.ThrowIfCancellationRequested();
-                ++scanned;
-                string? name = await _enumerator.GetNameAsync(addr, ct).ConfigureAwait(true);
+                (string? name, refusal) = await OrCancel(_enumerator.ReadNameAsync(addr, ct), ct).ConfigureAwait(true);
                 // The answer can arrive after the reset that emptied the tree.
                 ct.ThrowIfCancellationRequested();
+                // Each further name would wait out the same timeout.
+                if (refusal is not null) break;
+                ++scanned;
                 string nameOrPlaceholder = name ?? string.Empty;
 
                 if (!string.IsNullOrEmpty(pattern)
@@ -245,11 +282,24 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
             }
 
             sw.Stop();
+            if (refusal is not null)
+            {
+                ErrorMessage  = $"The list is partial: the game stopped answering after {scanned} of {listed} names. {refusal}";
+                StatusMessage = string.IsNullOrEmpty(pattern)
+                    ? $"Partial: {filtered} GameObject(s) shown, {listed - scanned} not read ({enumResult.TotalInScene} in scene)."
+                    : $"Partial: {filtered} match(es) for \"{pattern}\" in the {scanned} name(s) read, {listed - scanned} not read ({enumResult.TotalInScene} in scene).";
+                _logger.Write(Constants.LogCategoryView,
+                    $"SceneExplorer: search '{Pattern}' stopped after {scanned} of {listed} names: {refusal}");
+                return;
+            }
             StatusMessage = string.IsNullOrEmpty(pattern)
                 ? $"{filtered} GameObject(s) shown of {enumResult.TotalInScene} in scene ({sw.ElapsedMilliseconds} ms; via {enumResult.UsedApiNote})."
                 : $"{filtered} match(es) for \"{pattern}\" of {scanned} scanned ({enumResult.TotalInScene} in scene, {sw.ElapsedMilliseconds} ms; via {enumResult.UsedApiNote}).";
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrent(cts)) StatusMessage = CancelledStatus(pattern, filtered, scanned, listed);
+        }
         catch (Exception ex)
         {
             ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";
@@ -279,11 +329,12 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
     public async Task EnableRunInBackgroundAsync()
     {
         _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var ct = _searchCts.Token;
+        CancellationTokenSource cts = _searchCts = new();
+        CancellationToken ct = cts.Token;
 
         IsBusy       = true;
         ErrorMessage = null;
+        bool sent    = false;
         try
         {
             int delay = Math.Clamp(FocusDelaySeconds, 0, 10);
@@ -295,8 +346,9 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
             }
             StatusMessage = "Calling Application.set_runInBackground(true)…";
 
+            sent = true;
             SetRunInBackgroundResult r =
-                await _enumerator.SetApplicationRunInBackgroundAsync(true, ct).ConfigureAwait(true);
+                await OrCancel(_enumerator.SetApplicationRunInBackgroundAsync(true, ct), ct).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (r.Ok)
             {
@@ -324,7 +376,13 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
                 StatusMessage = "runInBackground toggle failed.";
             }
         }
-        catch (OperationCanceledException) { /* superseded */ }
+        catch (OperationCanceledException)
+        {
+            if (IsCurrent(cts))
+                StatusMessage = sent
+                    ? "Cancelled. If the game already had the request, it still turns runInBackground on."
+                    : "Enabling runInBackground cancelled.";
+        }
         catch (Exception ex)
         {
             ErrorMessage  = $"{ex.GetType().Name}: {ex.Message}";

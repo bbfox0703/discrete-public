@@ -308,6 +308,101 @@ public class SnapshotValueLocatorEngineTests
         }));
     }
 
+    private static SnapshotFieldEntry NumF(string type, string raw)
+        => new() { Name = "v", Type = type, Value = JsonDocument.Parse(raw).RootElement.Clone() };
+
+    private static ValueLocatorHit? MovedFrom(string type, string from, string to, TypedNumber delta,
+                                              double? tolerance = null)
+        => Find(SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots = new[]
+            {
+                MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", NumF(type, from)))),
+                MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", NumF(type, to)))),
+            },
+            SnapA = 0, SnapB = 1, Delta = delta, NumericTolerance = tolerance,
+        }), "Game.Unit", "v");
+
+    private static string Raw(float f) => ((double)f).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
+    [Theory]
+    [InlineData(10.1f, 10.4f, 0.3, true)]
+    [InlineData(5000.1f, 5000.4f, 0.3, true)]
+    [InlineData(99.9f, 89.8f, -10.1, true)]
+    [InlineData(24.86f, 24.86f + 553.72f, 553.72, true)]
+    [InlineData(10.1f, 10.41f, 0.3, false)]
+    [InlineData(10.1f, 10.3999f, 0.3, false)]
+    [InlineData(5000.1f, 5000.4f, 0.301, false)]
+    [InlineData(5f, 5f, 0.0000005, false)]             // it did not move
+    [InlineData(0.0000001f, 0.0000003f, 0.0000005, false)]
+    [InlineData(10000000f, 9999998f, -1, false)]
+    public void Delta_OfAFloat_IsWhatItsTwoValuesShow(float from, float to, double delta, bool found)
+        => Assert.Equal(found, MovedFrom("System.Single", Raw(from), Raw(to), delta) is not null);
+
+    [Theory]
+    [InlineData("10.1", "10.4", 0.3, true)]
+    [InlineData("10000000000.1", "10000000000.4", 0.3, true)]
+    [InlineData("10.1", "10.4000005", 0.3, false)]
+    [InlineData("100", "99.70000000000002", -0.3, true)]    // three steps of -0.1
+    [InlineData("99.70000000000002", "100", 0.3, true)]
+    [InlineData("1000000000000000.5", "1000000000000001.25", 0.5, false)]
+    [InlineData("5", "5", 0.0000005, false)]
+    public void Delta_OfADouble_IsWhatItsTwoValuesShow(string from, string to, double delta, bool found)
+        => Assert.Equal(found, MovedFrom("System.Double", from, to, delta) is not null);
+
+    [Theory]
+    [InlineData("10.1", "10.4", 0.2, 0.1, true)]
+    [InlineData("0", "0.1", 0, 0.1, true)]
+    [InlineData("10.1", "10.4", 0.2, 0.09, false)]
+    [InlineData("10.1", "10.4", 0.3, 0, true)]
+    public void Delta_TheToleranceReachesItsTypedEnds(string from, string to, double delta, double tolerance, bool found)
+    {
+        string Held(string s) => Raw(float.Parse(s, System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(found, MovedFrom("System.Single", Held(from), Held(to), delta, tolerance) is not null);
+        Assert.Equal(found, MovedFrom("System.Double", from, to, delta, tolerance) is not null);
+    }
+
+    [Theory]
+    [InlineData("638000000000000001", "638000000000000002", 1, null, true)]
+    [InlineData("638000000000000001", "638000000000000003", 1, null, false)]
+    [InlineData("-9223372036854775808", "-9223372036854775807", 1, null, true)]
+    [InlineData("638000000000000001", "638000000000000004", 1, 2.0, true)]
+    [InlineData("638000000000000001", "638000000000000005", 1, 2.0, false)]
+    [InlineData("5", "6", 0.9999999, null, false)]
+    [InlineData("5", "6", 0.5, 0.5, true)]
+    public void Delta_OfIntegers_IsExact(string from, string to, double delta, double? tolerance, bool found)
+        => Assert.Equal(found, MovedFrom("System.Int64", from, to, delta, tolerance) is not null);
+
+    [Theory]
+    [InlineData("9007199254740993")]
+    [InlineData("9007199254740993.0")]
+    [InlineData("9.007199254740993e15")]
+    public void Delta_ABigTypedInteger_IsNotItsNeighbour(string text)
+    {
+        Assert.True(TypedNumber.TryParse(text, out TypedNumber typed));
+        ValueLocatorHit? hit = MovedFrom("System.Int64", "1", "9007199254740994", typed);
+        Assert.Equal("1 → 9007199254740994", hit?.SampleValue);
+        Assert.Null(MovedFrom("System.Int64", "1", "9007199254740993", typed));
+    }
+
+    [Fact]
+    public void Delta_OfAFloatArrayElement_AllowsItsRounding()
+    {
+        SnapshotEnvelope Snap(float held)
+        {
+            SnapshotFieldEntry arr = IntArrF("speeds", 0);
+            arr.ArrayElements!.ElementType = "System.Single";
+            arr.ArrayElements.Elements[0].Value = NumF("System.Single", Raw(held)).Value;
+            return MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", arr)));
+        }
+        ValueLocatorResult r = SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots = new[] { Snap(5000.1f), Snap(5000.4f) },
+            SnapA = 0, SnapB = 1, Delta = 0.3, IncludeArrayElements = true,
+        });
+        Assert.NotNull(Find(r, "Game.Unit", "speeds[]"));
+    }
+
     // ─── Struct components, and numbers written another way ────────────
 
     private static SnapshotFieldEntry StructF(string name, params SnapshotFieldEntry[] members)
@@ -356,8 +451,91 @@ public class SnapshotValueLocatorEngineTests
         {
             Name = name, Type = "System.Int64", Value = JsonDocument.Parse(v).RootElement.Clone(),
         };
-        ValueLocatorResult r = Exact("9007199254740993", Long("same", "9007199254740993"), Long("next", "9007199254740992"));
-        Assert.NotNull(Find(r, "Game.Unit", "same"));
-        Assert.Null(Find(r, "Game.Unit", "next"));
+        foreach (string typed in new[] { "9007199254740993", "9,007,199,254,740,993", "9007199254740993.0", "9.007199254740993e15" })
+        {
+            ValueLocatorResult r = Exact(typed, Long("same", "9007199254740993"), Long("next", "9007199254740992"));
+            Assert.NotNull(Find(r, "Game.Unit", "same"));
+            Assert.Null(Find(r, "Game.Unit", "next"));
+        }
+    }
+
+    [Theory]
+    [InlineData("638000000000000001", "638000000000000003", 2, true)]
+    [InlineData("638000000000000001", "638000000000000004", 2, false)]
+    [InlineData("9007199254740993",   "9007199254740991",   1, false)]
+    [InlineData("-9223372036854775807", "-9223372036854775808", 1, true)]
+    public void Exact_TheToleranceAroundABigInteger_IsExact(string typed, string held, double tolerance, bool found)
+    {
+        ValueLocatorResult r = SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots  = new[] { MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", NumF("System.Int64", held)))) },
+            ExactValue = typed, NumericTolerance = tolerance,
+        });
+        Assert.Equal(found, Find(r, "Game.Unit", "v") is not null);
+    }
+
+    [Fact]
+    public void Exact_ABigDouble_IsFoundByItsValue()
+    {
+        ValueLocatorResult r = Exact("1e20", NumF("System.Double", "100000000000000000000.0"));
+        Assert.NotNull(Find(r, "Game.Unit", "v"));
+    }
+
+    [Theory]
+    [InlineData("1.1", 1.1f)]
+    [InlineData("99.9", 99.9f)]
+    [InlineData("1e20", 1e20f)]
+    public void Exact_ATypedDecimal_FindsTheFloatItRoundsTo(string typed, float held)
+    {
+        SnapshotFieldEntry asDouble = FloatF("d", held);
+        asDouble.Type = "System.Double";
+        ValueLocatorResult r = Exact(typed, FloatF("f", held), asDouble);
+        Assert.NotNull(Find(r, "Game.Unit", "f"));
+        Assert.Null(Find(r, "Game.Unit", "d"));
+    }
+
+    [Fact]
+    public void Exact_ATypedDecimal_FindsAFloatArrayElement()
+    {
+        SnapshotFieldEntry arr = IntArrF("speeds", 0);
+        arr.ArrayElements!.ElementType = "System.Single";
+        arr.ArrayElements.Elements[0].Value = FloatF("x", 1.1f).Value;
+        Assert.NotNull(Find(Exact("1.1", arr), "Game.Unit", "speeds[]"));
+    }
+
+    [Fact]
+    public void Exact_ZeroTolerance_IsNoStricterThanNone()
+    {
+        ValueLocatorResult r = SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots  = new[] { MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", FloatF("f", 1.1f)))) },
+            ExactValue = "1.1", NumericTolerance = 0,
+        });
+        Assert.NotNull(Find(r, "Game.Unit", "f"));
+    }
+
+    [Theory]
+    [InlineData("0.9", 1.0f, true)]
+    [InlineData("0.9", 0.8f, true)]
+    [InlineData("0.9", 1.01f, false)]
+    [InlineData("10", 10.1f, true)]
+    [InlineData("10", 9.9f, true)]
+    [InlineData("10", 10.11f, false)]
+    public void Exact_TheToleranceReachesItsTypedEnds(string typed, float held, bool found)
+    {
+        ValueLocatorResult r = SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots  = new[] { MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", FloatF("f", held)))) },
+            ExactValue = typed, NumericTolerance = 0.1,
+        });
+        Assert.Equal(found, Find(r, "Game.Unit", "f") is not null);
+    }
+
+    [Fact]
+    public void Exact_AnArrayIsFoundByItsAddress_AndShownByItsLength()
+    {
+        SnapshotFieldEntry arr = IntArrF("slots", 7, 8);
+        arr.Ptr = "0xA0";
+        Assert.Equal("[2 elements, captured 2]", Find(Exact("0xA0", arr), "Game.Unit", "slots")?.SampleValue);
     }
 }

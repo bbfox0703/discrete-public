@@ -8,14 +8,14 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1646**（2026-12-29，publish 模式，修 BUG-1、3–5、7–8，BUG-2 待驗）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1653**（2027-01-02，publish 模式，修 BUG-93、BUG-94，`[BUG-93-94-2027-01-02]`）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 2235、Rust 128（x64）/ 129（x86）、C++ 2967 / 2956、CE Lua 87 + 480、golden 1617 + 33（樣本在 private repo）|
+| **Tests** | C# 3169、Rust 128（x64）/ 129（x86）、C++ 3368 / 3357、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
 | **Mid-flight** | 無 |
 
-**Last updated**: 2026-12-29
+**Last updated**: 2027-01-01
 
 ---
 
@@ -25,7 +25,7 @@
 >
 > - **新增**：取該類的下一號，寫一列（做什麼、怎樣算完成、細節在哪）。其他文件要提到未完成的事，就寫編號。
 > - **完成或決定不做**：刪掉那一列，結果寫進 [dev-log.md](dev-log.md)（決定不做的移到 [決定不做](#決定不做)）。號碼不重複使用。
-> - **下一號**：BUG-12、TEST-11、LIVE-46、WORK-23、IDEA-18。
+> - **下一號**：BUG-95、TEST-13、LIVE-57、WORK-23、IDEA-18。
 >
 > 「細節」欄：`[TAG]` 到 [dev-log.md](dev-log.md) 搜尋；「舊清單」是
 > [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md)，有完整步驟與背景；
@@ -37,7 +37,6 @@
 |---|---|---|
 | BUG-2 | 遊戲已因失焦暫停時才開 Keep Foreground，要先切回遊戲一次才會繼續跑。**修正已進 #1646，等 LIVE-43 確認後結案** | `[BUG-FIXES-2026-12-29]` |
 | BUG-6 | 舊 `mono.dll` 的 class library 若被 strip 掉 `GetFunctionPointer`，取方法位址仍可能讓遊戲關閉（log 警告一次）。還沒遇過這種遊戲。完整的修法會讓這種遊戲拿不到任何方法位址，也不能用 callMethod，所以等維護者決定或真的遇到 | `[MONO-COMPILE-GUARD-2026-12-23]` |
-| BUG-11 | 擷取還在跑、還沒有完成的未存檔 snapshot 時關閉程式，那次擷取直接結束，不會先問。要先決定：等它跑完，還是取消 | `[BUG-FIXES-2026-12-29]` |
 
 ### 測試缺口
 
@@ -47,8 +46,8 @@
 | TEST-2 | `MainWindowViewModel`：斷線時清空各分頁、Scene 分頁的接線、Export Symbols 送出的請求、C-R4 的兩個檢查 | `[UI-STATE-2026-12-24]`、`[ONE-ENGINE-DLL-2026-12-24]`、`[SYMBOL-METHODS-ONLY-2026-12-25]`、`[AUDIT-RESIDUAL-C-2026-11-29]` |
 | TEST-3 | 串流擷取途中 snapshot 資料庫被換掉；IL2CPP 的 `layout_open` | `[TARGET-AND-FIELDS-2026-12-24]` |
 | TEST-4 | enum 陣列的 Find 項目 | `[FIND-SKIP-FLAT-2026-12-13]` |
-| TEST-5 | 在真的 runtime 上擷取 Dictionary；x86 的 Mono runtime 樣本 | `[COUNT-RECORDS-2026-12-13]`、`[GCHANDLE-V2-2026-12-13]` |
-| TEST-6 | metadata 的 golden 缺 v24.0 / v24.1（R-Type Dimensions EX）、v27（Townscaper、廖添丁）、v35–37。裝到這些遊戲時錄 | [rust-core.md](rust-core.md) R1 gate；舊清單「Rust core」 |
+| TEST-5 | 在真的 runtime 上擷取 Dictionary | `[COUNT-RECORDS-2026-12-13]`、`[GCHANDLE-V2-2026-12-13]` |
+| TEST-6 | metadata 的 golden 缺 v24.1、v27（Townscaper、廖添丁）、v35–37。五個 Steam library 都沒有這些版本（2026-12-29 掃過）；裝到時用 `golden_samples.py add` 收進 private repo 再錄 | [rust-core.md](rust-core.md) R1 gate；舊清單「Rust core」 |
 | TEST-7 | v38 的 metadata 檔（列數 255 / 256、65535 / 65536）：沒有檔案 | `D-M3` |
 | TEST-8 | 被混淆或部分 strip 的遊戲（Beebyte、Eazfuscator）：確認警告橫幅與 `getMetadataStats` 的 `partial_strip` | [test-matrix.md](test-matrix.md#phase-coverage-gaps) |
 | TEST-9 | x86 的 proxy pre-CRT 測試：本機沒有 32-bit Python 直譯器 | [proxy-dlls.md](proxy-dlls.md)；`A-R11` |
@@ -70,6 +69,8 @@
 | LIVE-6 | 多個 overload 的方法：AA script 產生，以及 CE Lua 的 `registerMethodOverloads` | [test-matrix.md](test-matrix.md#phase-coverage-gaps) |
 | LIVE-7 | CE 內：NaN 參數、generic 參數的註冊、註冊失敗的 AA 不打勾、含 Vector3 的 template `.CT`、Mono 簽章字串的格式 | `E-R4` `E-R6` `E-R7` `E-R12` `E-L5` `E-M5` |
 | LIVE-8 | `unity_invoke.lua` 在 Mono 遊戲；`unity_symbols.lua` 在 Unity 6 的 Mono（Silksong）| [test-matrix.md](test-matrix.md#phase-coverage-gaps) |
+| LIVE-46 | 「Copy CE field (relative root)」：陣列、`List<T>`、字典的元素貼到原本的群組下，位址正確；Send to CE 的呼叫在 main thread 執行；`registerClassSymbols` 的每個 overload 各有符號 | `[OLD-CODE-BUGS-2027-01-01]` |
+| LIVE-49 | 部署與 CE Lua：`build deploy` 在需要提權的 CE 資料夾完成，按 Enter 後視窗關閉；複製失敗時回報失敗；`discrete\x86\` 有 `Discrete-Mono.dll`。humanSuffix 相同的 overload 註冊成 `_2`、`_3`。同一物件的兩個 Address Lookup 記錄各自開關 | `[OLD-CODE-LOW-2027-01-01]` |
 
 **任何遊戲（Mono 或 IL2CPP）**
 
@@ -93,6 +94,15 @@
 | LIVE-43 | BUG-2：遊戲已因失焦暫停時開 Keep Foreground，不點遊戲就會繼續跑，最前面的視窗不變；遊戲最小化時不會跳出來。Mono 與 IL2CPP 各一款 | [teleport.md](teleport.md) live-smoke 表 11；`[BUG-FIXES-2026-12-29]` |
 | LIVE-44 | 有未存檔的 snapshot 時關閉程式：X、Alt+F4、最小化時從工作列關、Capture 視窗開著、存檔中再按一次、存檔失敗。標題列的提醒文字不再與 AOBMaker App 重疊 | `[BUG-FIXES-2026-12-29]` |
 | LIVE-45 | **下次 release 前做**。字串辨識：string 欄位、`string[]`、string 為 key 的 Dictionary、`fieldFilter` 的 `contains` 都還有文字，沒有 `not a System.String object`；snapshot 時間沒變長。Mono x64、Mono x86、IL2CPP 各一款 | `[BUG-FIXES-2026-12-29]` |
+| LIVE-47 | 按速度或重力按鈕時關掉遊戲，程式不關閉；遊戲暫停時搜尋場景；char 與 enum 欄位的寫入與凍結；AOT 版點欄位標題排序、雙擊標題不動作；Pivot 對話框顯示錯誤 | `[OLD-CODE-BUGS-2027-01-01]` |
+| LIVE-48 | 沒有 namespace 的類別：snapshot 有陣列內容，時間與大小可接受；純 C# 類別用 Find instances 找得到；boxed struct 的欄位值正確；32-bit 遊戲的大型 snapshot 提早停止而不是讓遊戲關閉；Mono 的 snapshot 沒有少掉欄位 | `[OLD-CODE-BUGS-2027-01-01]` |
+| LIVE-50 | Inspector：排序、展開的列與錯誤訊息在 auto-refresh 後還在；NaN / 無限大看得到；struct 欄位的 across-instances 有值；關閉掃描中的欄位視窗後，遊戲裡的掃描停止；在設定熱鍵時按下已註冊的組合，動作不執行 | `[OLD-CODE-LOW-2027-01-01]` |
+| LIVE-51 | struct 當 key 的 Dictionary 顯示成員，繼承自 Dictionary 的欄位能展開；struct 陣列的命中寫出成員名稱；callMethod 回傳 null 字串、很長的字串與 NaN；額度用完的類別有 `truncated`。Mono 與 IL2CPP 各一款 | `[OLD-CODE-LOW-2027-01-01]` |
+| LIVE-52 | 用舊版的 snapshot 資料庫開啟後仍讀得到；遊戲更新後，更新前的 snapshot 標成「stale (other game version)」，Diff、SPC、Pivot 有警告。沒有更新時不能出現警告 | `[OLD-CODE-LOW-2027-01-01]` |
+| LIVE-53 | 展開鈕載入中再點一次就收回；換資料庫後 group 結果清空；沒有連線時看得到 `bookmarks.default.txt` 的書籤，連上遊戲後換成該遊戲的；aggregate group 掃描用 -10 ～ 40000 找得到 16-bit 欄位；Export Symbols 匯入 x64dbg、Ghidra 或 IDA，同名類別的方法都在 | `[BUG-85-86-2027-01-01]` |
+| LIVE-54 | SPC 與 Pivot：刪掉結果用到的 snapshot，結果和提示一起消失，其他 snapshot 不影響；之後再按 Run 看得到進度條。把書籤檔設成唯讀再加書籤，Inspector 會說沒有存到，取消唯讀後下一次就存進去 | `[BUG-87-2027-01-02]` |
+| LIVE-55 | 擷取中關閉程式：直接關閉、有未存檔的 snapshot 時按 Cancel（擷取繼續）與 Discard、遊戲暫停時（約 4 秒內關閉）；登出 Windows 時擷取中。Scene 搜尋與 Enable runInBackground 的 Cancel。IL2CPP 2018.1（R-Type Dimensions EX）的類別清單有 `Outer/Inner`，搜尋與 snapshot 的時間可以接受 | `[BUG-11-12-88-2027-01-02]` |
+| LIVE-56 | 啟動時讓別的程式占住 `settings.json`：橫幅有說明，放開後自己的設定與 snapshot 資料夾回來；把檔案改壞：橫幅有說明，改回來後幾秒內就套用；沒改回來而重選資料夾後連線，舊的 snapshot 一個都沒少。IL2CPP 2018.1 搜尋 `GameObject` 只出現一次。32-bit Mono 遊戲的 findInstances 結果正常。兩個遊戲同時開時，Connect 每次都詢問要連哪一個 | `[BUG-89-92-2027-01-02]` |
 
 **Mono x64**
 
@@ -257,6 +267,7 @@ Phase 之後的功能只記在 [dev-log.md](dev-log.md)。
 | **plan.md**（本檔）| 狀態、待辦、文件整理紀錄、phase 一覽 |
 | [dev-log.md](dev-log.md) | 出貨紀錄，最新在上；舊條目在 `archive/dev-log-*.md` |
 | [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md) | 整理前的狀態、待辦與 phase 長表（原文）|
+| [archive/old-code-scan-2027-01-01.md](archive/old-code-scan-2027-01-01.md) | 2027-01-01 掃描的 72 筆低度問題，build 1648 全部修完（原文，用 BUG 編號找）|
 | [archive/plan-batches-2026-06-to-2026-11.md](archive/plan-batches-2026-06-to-2026-11.md) | 2026-06-03 ～ 2026-11-19 的批次（原文）|
 | [archive/status-history.md](archive/status-history.md)、[STATUS-archive](archive/STATUS-archive-2026-05-29.md) | 更早的批次與交接 |
 | [audit-2026-11-23-control.md](audit-2026-11-23-control.md) | 最近一次稽核的狀態；[2026-08-13](audit-2026-08-13.md) 那次已結案 |

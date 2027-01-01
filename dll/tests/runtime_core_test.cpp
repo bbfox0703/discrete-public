@@ -5,6 +5,7 @@
 #include "runtime_core_test.h"
 
 #include "AddressBounds.h"
+#include "DictionaryWalk.h"
 #include "DynamicKlassMemo.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
@@ -208,6 +209,84 @@ struct FakeMetadata {
         return n;
     }
 };
+
+// Identical methods share one body, so a method may be listed many times at one address.
+void Test_NextMethodAddress() {
+    struct Method { std::uintptr_t address; };
+    const std::vector<Method> methods{{0x1000}, {0x1010}, {0x1010}, {0x1010}, {0x1040}};
+    CHECK(Discrete::FieldXref::NextMethodAddress(methods, 0x1000) == 0x1010u);
+    CHECK(Discrete::FieldXref::NextMethodAddress(methods, 0x1010) == 0x1040u);
+    CHECK(Discrete::FieldXref::NextMethodAddress(methods, 0x1040) == 0u);
+    CHECK(Discrete::FieldXref::NextMethodAddress(std::vector<Method>{}, 0x1000) == 0u);
+}
+
+void Test_DictionaryFields() {
+    struct Field { std::string name; std::int32_t offset; std::uint32_t flags; };
+    struct Info { std::vector<Field> fields; };
+    struct Result { bool ok; Info info; };
+    struct Klass { Result result; Klass* parent; };
+    const auto read = [](Klass* k) { return k->result; };
+    const auto parentOf = [](Klass* k) { return k->parent; };
+    Discrete::DictionaryWalk::FieldOffsets at;
+    const auto find = [&](Klass& k) { return Discrete::DictionaryWalk::FindFields(&k, read, parentOf, at); };
+
+    Klass object{{true, {}}, nullptr};
+    Klass dictionary{{true, {{{"_buckets", 16, 0}, {"_entries", 24, 0}, {"_count", 32, 0}, {"_freeCount", 44, 0}}}}, &object};
+    CHECK(find(dictionary) && at.Found() && at.entries == 24 && at.count == 32 && at.freeCount == 44);
+
+    Klass derived{{true, {{{"keys", 80, 0}}}}, &dictionary};
+    CHECK(find(derived) && at.entries == 24 && at.count == 32 && at.freeCount == 44);
+    Klass twice{{true, {}}, &derived};
+    CHECK(find(twice) && at.entries == 24);
+    // A list of its own beside the inherited one, as a serialized dictionary keeps.
+    Klass shadowing{{true, {{{"entries", 80, 0}, {"count", 88, 0}}}}, &dictionary};
+    CHECK(find(shadowing) && at.entries == 24 && at.count == 32);
+    Klass halfOwn{{true, {{{"entries", 80, 0}}}}, &dictionary};
+    CHECK(find(halfOwn) && at.entries == 24 && at.count == 32);
+
+    Klass older{{true, {{{"table", 16, 0}, {"count", 24, 0}, {"entries", 0, 0x10u}}}}, &object};
+    CHECK(find(older) && !at.Found());
+    Klass unreadable{{false, {}}, &dictionary};
+    CHECK(!find(unreadable) && !at.Found());
+    Klass loop{{true, {}}, nullptr};
+    loop.parent = &loop;
+    CHECK(find(loop) && !at.Found());
+}
+
+void Test_DictionaryKeyLabel() {
+    using nlohmann::json;
+    using Discrete::DictionaryWalk::KeyLabel;
+    const auto structOf = [](std::initializer_list<json> members) { return json{{"fields", json(json::array_t(members))}}; };
+    json nan = json::object(), half = json::object();
+    Discrete::ExportHelpers::PutFloatValue(nan, std::numeric_limits<float>::quiet_NaN());
+    Discrete::ExportHelpers::PutFloatValue(half, 0.5f);
+
+    CHECK(KeyLabel(json{{"string", "Sword"}, {"ptr", "0x10"}}, 3) == "Sword");
+    CHECK(KeyLabel(json{{"value", 7}}, 3) == "7" && KeyLabel(nan, 3) == "nan");
+    CHECK(KeyLabel(json{{"ptr", "0x10"}}, 3) == "0x10");
+
+    const json two{{"value", 2}}, three{{"value", -3}};
+    CHECK(KeyLabel(structOf({two, three}), 0) == "(2, -3)");
+    CHECK(KeyLabel(structOf({structOf({two, three}), nan, half}), 0) == "((2, -3), nan, 0.500000)");
+    CHECK(KeyLabel(structOf({json{{"string", ""}}, json{{"value", true}}, json{{"ptr", "0x10"}}}), 0) == "(, true, 0x10)");
+
+    // No member, or a struct that could not be read.
+    CHECK(KeyLabel(structOf({}), 5) == "#5" && KeyLabel(json{{"struct_error", "invalid struct class"}}, 6) == "#6");
+    CHECK(KeyLabel(json::object(), 7) == "#7");
+
+    // A long one is cut between members, and two with the same start stay apart.
+    json::array_t many(200, json{{"value", 255}});
+    const std::string cut = KeyLabel(json{{"fields", many}}, 8);
+    CHECK(cut.size() < 200 && cut.size() > 160 && cut.substr(cut.size() - 7) == "... #8)");
+    CHECK(cut != KeyLabel(json{{"fields", many}}, 9));
+}
+
+void Test_SnapshotCutReason() {
+    using Discrete::ExportHelpers::SnapshotCutReason;
+    CHECK(SnapshotCutReason(false, false) == nullptr);
+    CHECK(std::string(SnapshotCutReason(false, true)) == "instance_budget");
+    CHECK(std::string(SnapshotCutReason(true, true)) == "memory_budget");
+}
 
 void Test_BR2_MemberRefRows() {
     using namespace Discrete::FieldXref;
@@ -929,13 +1008,110 @@ void Test_ScanOmitsItsRegionLists() {
 
     const Discrete::Memory::RegionListScope scope;
     const auto word = reinterpret_cast<std::uintptr_t>(page);
-    CHECK(Discrete::Memory::ScanForPointer(word, 4096u).empty());
+    // In 32 bits the address may also equal a number: the thread snapshot a scan takes leaves
+    // the memory use of every process behind, in whole pages. An entry of a region list goes
+    // on with the region's size or end. It is looked at while the scan still has its lists.
+    const auto isANumber = [&](std::uintptr_t at) {
+        std::uintptr_t next = 0;
+        if (at == word || !Discrete::Memory::SafeReadBytes(reinterpret_cast<const void*>(at + sizeof(word)),
+                                                           &next, sizeof(next))) return false;
+        return next != kPage && next != word + kPage;
+    };
+    CHECK(Discrete::Memory::ScanForPointer(word, 4096u, nullptr, isANumber).empty());
     if (page != nullptr) {
         *static_cast<std::uintptr_t*>(page) = word;
-        const auto matches = Discrete::Memory::ScanForPointer(word, 4096u);
+        const auto matches = Discrete::Memory::ScanForPointer(word, 4096u, nullptr, isANumber);
         CHECK(matches.size() == 1u && matches.front() == page);
     }
     ::VirtualFree(reserved, 0, MEM_RELEASE);
+}
+
+// The stack of a thread that ends while a scan makes its lists is not scanned: the next worker
+// of that scan may be given the same addresses.
+void Test_ScanOmitsAStackThatIsGone() {
+    std::atomic<const void*> onStack{nullptr};
+    std::atomic<bool> end{false};
+    std::thread thread([&] {
+        volatile int here = 0;
+        onStack = const_cast<const int*>(&here);
+        while (!end) ::Sleep(1);
+    });
+    while (onStack == nullptr) ::Sleep(1);
+    CHECK(RegionListed(onStack));   // while it runs, its stack is a region like any other
+
+    const auto memory = Discrete::Memory::ListScanMemory([&] { end = true; thread.join(); });
+    const auto* at = static_cast<const std::uint8_t*>(onStack.load());
+    bool listed = false;
+    for (const auto& r : memory.regions) listed = listed || (at >= r.base && at < r.base + r.size);
+    CHECK(!listed || Discrete::Memory::IsReadable(at, 1));   // or something else is there by now
+}
+
+// A heap that gives back the first page of a region meanwhile does not take the rest off the list.
+void Test_ScanKeepsWhatIsLeftOfARegion() {
+    constexpr std::size_t kPage = 4096;
+    auto* block = static_cast<std::uint8_t*>(::VirtualAlloc(nullptr, 8 * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(block != nullptr);
+    if (block == nullptr) return;
+    const auto memory = Discrete::Memory::ListScanMemory([&] { ::VirtualFree(block, 2 * kPage, MEM_DECOMMIT); });
+    const auto listed = [&](const std::uint8_t* at) {
+        for (const auto& r : memory.regions) if (at >= r.base && at < r.base + r.size) return true;
+        return false;
+    };
+    CHECK(!listed(block) && !listed(block + 2 * kPage - 1));
+    CHECK(listed(block + 2 * kPage) && listed(block + 8 * kPage - 1));
+    ::VirtualFree(block, 0, MEM_RELEASE);
+}
+
+// When the start of a region is gone, what follows can be the stack of a thread that came since.
+void Test_ScanDropsAStackThatTookARegionsPlace() {
+    constexpr std::size_t kPage = 4096;
+    auto* block = static_cast<std::uint8_t*>(::VirtualAlloc(nullptr, 8 * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(block != nullptr);
+    if (block == nullptr) return;
+    DWORD old = 0;
+    const auto memory = Discrete::Memory::ListScanMemory([&] {
+        ::VirtualFree(block, 2 * kPage, MEM_DECOMMIT);
+        ::VirtualProtect(block + 2 * kPage, kPage, PAGE_READWRITE | PAGE_GUARD, &old);
+    });
+    bool listed = false;
+    for (const auto& r : memory.regions) listed = listed || (block < r.base + r.size && r.base < block + 8 * kPage);
+    CHECK(!listed);
+    ::VirtualFree(block, 0, MEM_RELEASE);
+}
+
+// Every stack of a thread is known, on 64-bit Windows also the one a 32-bit thread makes its system calls on.
+void Test_EveryThreadStackIsListed() {
+    std::atomic<const std::uint8_t*> onStack{nullptr};
+    std::atomic<const std::uint8_t*> teb{nullptr};
+    std::atomic<bool> end{false};
+    std::thread thread([&] {
+        volatile std::uint8_t here = 0;
+        teb = reinterpret_cast<const std::uint8_t*>(::NtCurrentTeb());
+        onStack = const_cast<const std::uint8_t*>(&here);
+        while (!end) ::Sleep(1);
+    });
+    while (onStack == nullptr) ::Sleep(1);
+    std::vector<const std::uint8_t*> in{onStack.load()};
+    BOOL wow64 = FALSE;
+    ::IsWow64Process(::GetCurrentProcess(), &wow64);
+    if (wow64) {
+        std::uint64_t base = 0;   // StackBase of the 64-bit TEB
+        CHECK(Discrete::Memory::SafeReadBytes(teb.load() - 0x2000 + 8, &base, sizeof(base)) && base != 0);
+        in.push_back(reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(base)) - 1);
+    }
+    const auto ranges = Discrete::Memory::CollectThreadStackRanges();
+    for (const std::uint8_t* at : in) {
+        const auto r = std::find_if(ranges.begin(), ranges.end(), [&](const auto& x) { return at >= x.low && at < x.high; });
+        CHECK(r != ranges.end());
+        if (r == ranges.end()) continue;
+        MEMORY_BASIC_INFORMATION top{}, below{};
+        CHECK(::VirtualQuery(r->high - 1, &top, sizeof(top)) != 0 && top.State == MEM_COMMIT && top.Type == MEM_PRIVATE);
+        // A stack grows into its own reservation: what is below is not ordinary memory in use.
+        CHECK(::VirtualQuery(r->low - 1, &below, sizeof(below)) != 0);
+        CHECK(below.State != MEM_COMMIT || (below.Protect & PAGE_GUARD) != 0 || below.AllocationBase != top.AllocationBase);
+    }
+    end = true;
+    thread.join();
 }
 
 void Test_RegionListScope() {
@@ -1177,6 +1353,10 @@ void Test_WalkInstancesBatch() {
 void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR1_ChainedUnwindFragments();
     Test_BR2_MemberRefRows();
+    Test_NextMethodAddress();
+    Test_DictionaryFields();
+    Test_DictionaryKeyLabel();
+    Test_SnapshotCutReason();
     Test_BR3_ThreadStaticReread();
     Test_BR4_BR7_DynamicKlassMemo();
     Test_BR5_OpenGenericGuard();
@@ -1188,6 +1368,10 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR12_LongKlassNames();
     Test_BR13_PublishOnce();
     Test_ScanOmitsItsRegionLists();
+    Test_ScanOmitsAStackThatIsGone();
+    Test_ScanKeepsWhatIsLeftOfARegion();
+    Test_ScanDropsAStackThatTookARegionsPlace();
+    Test_EveryThreadStackIsListed();
     Test_RegionListScope();
     Test_BR14_SystemEnum();
     Test_AR15_OwnMemoryIsNotScanned();

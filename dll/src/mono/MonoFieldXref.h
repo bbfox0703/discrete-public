@@ -56,7 +56,8 @@ struct FindFieldRefsResult {
 };
 
 // Resolves `image` + `ns` + `class` + `fieldName` to a MonoClassField, then
-// walks every class in `image` and every declared method's IL body looking
+// walks every class in the image that declares that class (`image` may only forward
+// it) and every declared method's IL body looking
 // for `ld/stfld` ops whose FieldDef (0x04) or MemberRef (0x0A) operand names the
 // target field.
 // Match cap: `limit` (caller validated against 5000).

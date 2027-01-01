@@ -6,16 +6,14 @@ and compares exit code, stdout and stderr (or the files it wrote), as SHA-256,
 with metadata_golden.json next to this file. How the recorded output was proven
 is in docs/rust-core.md ("Fallback / removal").
 
-    uv run python -I tools/verify/metadata_golden.py                    # fixtures from the list below
+    uv run python -I tools/verify/metadata_golden.py                    # every golden sample
     uv run python -I tools/verify/metadata_golden.py <global-metadata.dat> [...]
     uv run python -I tools/verify/metadata_golden.py --cli-dir build/cli-debug/bin -j 7
     uv run python -I tools/verify/metadata_golden.py --record           # add missing entries (see below)
 
-Fixtures: DISCRETE_METADATA_FIXTURES (';'-separated global-metadata.dat paths)
-or, when that is unset, the git-ignored tools/verify/fixtures.local.txt (one
-path per line; template fixtures.example.txt) and the golden samples of the
-private repository (golden_samples.py), which keep an entry testable after the
-game itself has updated. Build metadata-cli first with
+Fixtures: the golden samples of the private repository (golden_samples.py),
+which keep an entry testable after the game itself has updated or is gone. An
+installed game is read only when its path is given. Build metadata-cli first with
 `build.cmd cli` (build/cli-release/bin/); `build.cmd test` builds it itself.
 
 Entries are keyed by the SHA-256 of the global-metadata.dat file plus the
@@ -41,8 +39,14 @@ Coverage, per fixture:
   type <ns> <name>     well-known types + a deterministic sample of types, and a few
                        types with their GameAssembly, which decodes the default values
   method <ns> <t> <m>  a deterministic sample of methods (parameters)
+                       A name that several types have goes in as the index of its first
+                       type, which is the one the samples and the recorded output mean.
+  ambiguous names      no recorded hash: a sample of them is refused by `type` and
+                       `method` with every type listed, and each spelling listed leads
+                       to its type or to a shorter list that still has it
   symbols              the symbol pipeline: console output (output prefix
-                       masked) and its three output files
+                       masked) and its three output files; for v24.0 / v24.1,
+                       which have no codeGenModules, the refusal and no files
 
 --record adds the entries (and the `not_recorded` checks) that have no hash yet
 and refuses to touch a recorded one; --record --rebaseline overwrites those too
@@ -62,6 +66,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -71,7 +76,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))   # `python -I` leaves the script's own folder out
-from golden_samples import load_fixtures  # noqa: E402
+from golden_samples import unpacked_fixtures  # noqa: E402
 
 REPO = HERE.parents[1]
 GOLDEN = HERE / "metadata_golden.json"
@@ -87,7 +92,13 @@ WELL_KNOWN_TYPES = [
 ]
 # Their default values: an enum's, and constants of several widths where the game keeps them.
 TYPES_WITH_BINARY = [("System", "DayOfWeek"), ("System", "Int32"), ("System", "Double"), ("System", "Math")]
+AMBIGUOUS_NAMES = 5
+AMBIGUOUS_PICKS = 3     # listed types tried per ambiguous name
+# One type of the list that metadata-cli prints for an ambiguous name.
+CANDIDATE = re.compile(r'^  index:(\d+)  (.+?)  "(.*?)" "(.*)"$', re.M)
 SYMBOL_EXTS = (".dd64", ".ghidra.txt", ".idc")
+# metadata-cli's sub-version labels without codeGenModules, which the symbol pipeline needs.
+NO_SYMBOLS = ("v24.0", "v24.1")
 
 
 @dataclass
@@ -197,6 +208,30 @@ def apply_masks(data: bytes, masks: list[tuple[bytes, bytes]]) -> bytes:
     return data
 
 
+def ambiguity_errors(exe: Path, spec: str, rows_of: dict[tuple[str, str], list[int]]) -> list[str]:
+    """What is wrong with how an ambiguous type name is refused, and with the spellings offered for it."""
+    def ask(*args: str) -> tuple[int, bytes, dict[int, tuple[str, str]]]:
+        p = subprocess.run([str(exe), "--no-binary", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        text = p.stderr.decode("utf-8", "replace").replace("\r\n", "\n")
+        return p.returncode, p.stdout, {int(i): (ns, chain) for i, _, ns, chain in CANDIDATE.findall(text)}
+
+    bad = []
+    for (ns, name), rows in sample_evenly([x for x in rows_of.items() if len(x[1]) > 1], AMBIGUOUS_NAMES):
+        for args in (["type", spec, ns, name], ["method", spec, ns, name, ".ctor"]):
+            code, out, listed = ask(*args)
+            if code != 1 or out or sorted(listed) != rows:
+                bad.append(f"{args[0]} {ns}.{name}: {len(rows)} types, expected a refusal that lists them, got exit "
+                           f"code {code}, {len(out)} bytes of output and {len(listed)} types")
+        for row, (outer_ns, chain) in sample_evenly(sorted(listed.items()), AMBIGUOUS_PICKS):
+            code, out, again = ask("type", spec, "", f"index:{row}")
+            if code != 0 or json_lines(out)[0]["index"] != row:
+                bad.append(f"type index:{row}: does not lead to that type (exit code {code})")
+            code, out, again = ask("type", spec, outer_ns, chain)
+            if (json_lines(out)[0]["index"] != row) if code == 0 else (row not in again or len(again) > len(rows)):
+                bad.append(f"type {outer_ns}.{chain}: does not lead to type {row} (exit code {code})")
+    return bad
+
+
 def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
     res = Result(str(fixture))
     t0 = time.perf_counter()
@@ -219,24 +254,34 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
     p = subprocess.run([str(exe), "check-identity", spec], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
     if p.returncode != 0:
         res.errors.append(f"check-identity: exit code {p.returncode}: {p.stdout[:300]!r} {p.stderr[:300]!r}")
-    run("info", "info", ["info", spec], must_succeed=True)
+    info = json_lines(run("info", "info", ["info", spec], must_succeed=True))
+    refuses_symbols = bool(info) and info[0].get("v24_sub_version") in NO_SYMBOLS
     run("stats", "stats", ["stats", spec])
     run("types-no-binary", "types --no-binary", ["--no-binary", "types", spec])
     types_out = run("types", "types", ["types", spec])
     methods_out = run("methods", "methods", ["methods", spec])
     run("images", "images", ["images", spec])
 
-    types = [(t.get("namespace", ""), t.get("name", ""))
-             for t in json_lines(types_out) if t.get("field_count", 0) > 0]
+    type_rows = json_lines(types_out)
+    rows_of: dict[tuple[str, str], list[int]] = {}
+    for t in type_rows:
+        rows_of.setdefault((t.get("namespace", ""), t.get("name", "")), []).append(t["index"])
+    res.errors.extend(ambiguity_errors(exe, spec, rows_of))
+
+    def named(ns: str, name: str) -> list[str]:
+        rows = rows_of.get((ns, name), [])
+        return ["", f"index:{rows[0]}"] if len(rows) > 1 else [ns, name]
+
+    types = [(t.get("namespace", ""), t.get("name", "")) for t in type_rows if t.get("field_count", 0) > 0]
     for i, (ns, name) in enumerate(WELL_KNOWN_TYPES + sample_evenly(types, TYPE_SAMPLES)):
-        run(f"type[{i:03d}]", f"type {ns}.{name}", ["--no-binary", "type", spec, ns, name])
+        run(f"type[{i:03d}]", f"type {ns}.{name}", ["--no-binary", "type", spec, *named(ns, name)])
     for i, (ns, name) in enumerate(TYPES_WITH_BINARY):
-        run(f"type-binary[{i:03d}]", f"type {ns}.{name} (with GameAssembly)", ["type", spec, ns, name])
+        run(f"type-binary[{i:03d}]", f"type {ns}.{name} (with GameAssembly)", ["type", spec, *named(ns, name)])
 
     methods = [(m.get("declaring_namespace", ""), m.get("declaring_type", ""), m.get("name", ""))
                for m in json_lines(methods_out) if m.get("parameter_count", 0) > 0]
     for i, (ns, ty, mn) in enumerate(sample_evenly(methods, METHOD_SAMPLES)):
-        run(f"method[{i:03d}]", f"method {ns}.{ty}::{mn}", ["method", spec, ns, ty, mn])
+        run(f"method[{i:03d}]", f"method {ns}.{ty}::{mn}", ["method", spec, *named(ns, ty), mn])
 
     # symbols writes <prefix>.dd64 / .ghidra.txt / .idc; its console output
     # echoes the prefix (a temp path) and the game paths, masked like the rest.
@@ -244,13 +289,18 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
         Path(str(prefix) + ext).unlink(missing_ok=True)
     p = subprocess.run([str(exe), "symbols", spec, str(prefix)],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    if p.returncode != 0:
-        res.errors.append(f"symbols: expected success, exit code {p.returncode}: {p.stderr[:300]!r}")
+    if refuses_symbols != (p.returncode != 0):
+        res.errors.append(f"symbols: expected {'a refusal' if refuses_symbols else 'success'}, exit code "
+                          f"{p.returncode}: {p.stderr[-300:]!r}")
     res.checks.append(Check("symbols-console", "symbols (console)",
                             run_digest(p.returncode, apply_masks(p.stdout, masks),
                                        apply_masks(p.stderr, masks))))
     for ext in SYMBOL_EXTS:
         out = Path(str(prefix) + ext)
+        if refuses_symbols:
+            if out.exists():
+                res.errors.append(f"symbols {ext}: written although the pipeline refused")
+            continue
         if not out.exists():
             res.errors.append(f"symbols {ext}: missing output")
             continue
@@ -287,7 +337,7 @@ def judge(res: Result, golden: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("fixtures", nargs="*", help="global-metadata.dat paths (default: the fixture list)")
+    ap.add_argument("fixtures", nargs="*", help="global-metadata.dat paths (default: the golden samples)")
     ap.add_argument("--cli-dir", default=str(REPO / "build" / "cli-release" / "bin"),
                     help="directory holding metadata-cli.exe")
     ap.add_argument("--exe", help="check this binary instead (skips the Rust-marker guard; not with --record)")
@@ -312,10 +362,10 @@ def main() -> int:
     if not args.exe and RUST_MARKER not in exe.read_bytes():
         print(f"{exe} does not contain the Rust parser (marker {RUST_MARKER!r} missing)", file=sys.stderr)
         return 2
-    fixtures = args.fixtures or load_fixtures()
+    fixtures = args.fixtures or unpacked_fixtures()
     if not fixtures:
-        print("no fixtures: pass global-metadata.dat paths, set DISCRETE_METADATA_FIXTURES, "
-              "list them in tools/verify/fixtures.local.txt, or check out the private repository (golden_samples.py)", file=sys.stderr)
+        print("no fixtures: check out the private repository (golden_samples.py) or pass global-metadata.dat paths",
+              file=sys.stderr)
         return 2
     missing = [f for f in fixtures if not Path(f).is_file()]
     if missing:
@@ -332,7 +382,8 @@ def main() -> int:
     golden_doc["about"] = (
         "SHA-256 per metadata-cli check, recorded from the Rust parser after metadata_rust_diff.py "
         "proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299); "
-        "the symbols* checks were recorded again after method pointers were looked up by token RID. "
+        "the symbols* checks were recorded again after method pointers were looked up by token RID, and after "
+        "labels shared by several addresses got their assembly's name. "
         "Entries are keyed by sha256(global-metadata.dat)+sha256(GameAssembly.dll); checks by "
         "position, never by game names. Maintained by tools/verify/metadata_golden.py --record.")
     golden = golden_doc.setdefault("entries", {})

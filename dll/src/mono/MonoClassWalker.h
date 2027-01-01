@@ -102,6 +102,10 @@ struct ClassInfoResult {
 // class shows no fields, and the vtable is never touched.
 ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup = true);
 
+// Image that declares `klass`, which is not always one that finds it by name (a type
+// forwarder). nullptr when not known. The thread is attached.
+MonoImage*      ClassImage(MonoClass* klass);
+
 // Assembly that declares `klass`. Empty when not known.
 std::string     ClassAssembly(MonoClass* klass);
 
@@ -123,6 +127,14 @@ bool ProbeKlassValid(MonoClass* klass);
 std::string ClassLeafName(MonoClass* klass);
 std::string ClassNamespace(MonoClass* klass);
 bool        ClassIsValueType(MonoClass* klass);
+
+// Whether `klass` is, or derives from, the class `ns`.`name`. Attaches the thread.
+bool ClassDerivesFrom(MonoClass* klass, const std::string& ns, const std::string& name);
+
+// Whether an object of exactly the class `klass` starts at `address`. Only reads
+// memory, so any address may be asked about.
+bool IsObjectOfClass(std::uintptr_t address, MonoClass* klass);
+
 // mono_class_vtable in the root domain. Creates the vtable when the class has
 // none yet, which must not be done for thousands of classes in a row (see
 // ReadClassInfo). A fault latches RuntimeHealth. nullptr for a class with an open

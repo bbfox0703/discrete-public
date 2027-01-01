@@ -69,6 +69,9 @@ internal sealed class CommandPipe : IAsyncDisposable
         { /* the test is over */ }
     }
 
+    /// <summary>The game is gone: its end of the pipe breaks.</summary>
+    public void Exit() => _server.Dispose();
+
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync().ConfigureAwait(false);

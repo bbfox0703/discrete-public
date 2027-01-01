@@ -746,6 +746,22 @@ void NameStructComponent(const ResolvedField& parent, std::ptrdiff_t fieldOffset
                           static_cast<std::ptrdiff_t>(parent.offset), fh, depthLeft);
 }
 
+// Names the member a hit inside an array element lands in: "[3]" becomes "[3].count_". `fh`
+// holds the element. A primitive or an enum has one field, which is the whole element and
+// names nothing. Caller holds a ThreadAttachGuard.
+void NameArrayElementMember(Il2CppClass* elemClass, std::ptrdiff_t fieldOffset, FieldHit& fh) {
+    if (fh.interiorOffset == 0) return;
+    const auto& r = GetResolver();
+    if (r.class_is_enum != nullptr && SehIsEnumProbe(r.class_is_enum, elemClass)) return;
+    if (TypeNameIsPrimitive(ClassNamespace(elemClass) + "." + ClassLeafName(elemClass))) return;
+    ResolvedField element;
+    element.name           = fh.name;
+    element.offset         = fh.offset;
+    element.isValueType    = true;
+    element.valueTypeClass = elemClass;
+    NameStructComponent(element, fieldOffset, fh);
+}
+
 // Project a ResolvedField + classifier back into the public FieldHit shape.
 FieldHit MakeFieldHit(const ResolvedField& rf, std::ptrdiff_t fieldOffset, bool exact) {
     FieldHit fh;
@@ -1104,12 +1120,7 @@ void ResolveArrayElementSafe(std::uintptr_t addr, std::uintptr_t p,
     out.field.interiorOffset = static_cast<std::ptrdiff_t>(interior);
     out.field.typeName    = elemName;
     AddScalarsIn(elemClass, out.field.interiorOffset, 4, out.field.scalarTypes);
-    if (interior > 0) {
-        NameValueStructMember(elemClass, static_cast<std::ptrdiff_t>(interior),
-                              "[" + std::to_string(idx) + "].",
-                              dataOff + static_cast<std::ptrdiff_t>(idx * elemSize),
-                              out.field);
-    }
+    NameArrayElementMember(elemClass, out.fieldOffset, out.field);
 }
 
 void SealSets(KlassSets& sets) {
@@ -1332,6 +1343,7 @@ void ResolveInstanceLookup(std::uintptr_t addr, std::uintptr_t instance,
                 }
                 if (elemIsValueType) {
                     AddScalarsIn(elemClass, out.field.interiorOffset, 4, out.field.scalarTypes);
+                    NameArrayElementMember(elemClass, out.fieldOffset, out.field);
                 }
                 char meta[64];
                 std::snprintf(meta, sizeof(meta), "len=%zu idx=%zu",
@@ -1654,8 +1666,7 @@ OwnMemory::Vector<SweepChunk> CollectSweepChunks(BulkInstancesResult* stats) {
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     constexpr std::size_t kChunk = 1u * 1024u * 1024u;   // multiple of 8
 
-    auto regions = Memory::EnumerateCommittedRegions();
-    auto stacks  = Memory::CollectThreadStackRanges();
+    const auto [regions, stacks] = Memory::ListScanMemory();
     BulkInstancesResult ignored;
     BulkInstancesResult& st = (stats != nullptr) ? *stats : ignored;
 

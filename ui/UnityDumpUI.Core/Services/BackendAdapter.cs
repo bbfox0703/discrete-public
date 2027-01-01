@@ -125,7 +125,11 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
             if (ex.Reply is RpcEnvelope<TResult> { Result: { } result }
                 && sessionOf(result) is { Length: > 0 } id)
             {
-                try { await end(id).ConfigureAwait(false); }
+                // A paused game answers when it runs again: the request stays queued, the caller goes on.
+                Task ended = end(id);
+                _ = ended.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                try { await ended.WaitAsync(EndSessionWait, CancellationToken.None).ConfigureAwait(false); }
                 catch (Exception) { /* best-effort: the DLL drops an idle session */ }
             }
             throw;
@@ -151,6 +155,9 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
             return (RpcEnvelope<TResult>)ex.Reply;
         }
     }
+
+    /// <summary>The longest a cancelled caller waits for the end of the session it did not get.</summary>
+    internal TimeSpan EndSessionWait { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>The longest <see cref="CancelScanAsync"/> waits for the answer on a
     /// connection of its own.</summary>
@@ -1498,9 +1505,10 @@ public sealed class BackendAdapter : ILiveExportSource, IBatchWalkSource, IEnumV
         }
         if (captureStaticValues) args["captureStaticValues"] = Bool(true);
 
-        var env = await Send(
+        var env = await SendOpeningSession(
             PipeCommands.SnapshotBegin, args,
-            ProtocolJsonContext.Default.RpcEnvelopeSnapshotBeginResult, ct).ConfigureAwait(false);
+            ProtocolJsonContext.Default.RpcEnvelopeSnapshotBeginResult,
+            r => r.SnapshotId, id => SnapshotEndAsync(id), ct).ConfigureAwait(false);
         ThrowIfError(env.Error);
         return env.Result ?? throw new PipeProtocolException("snapshotBegin returned no result");
     }

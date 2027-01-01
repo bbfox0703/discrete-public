@@ -53,10 +53,12 @@ public partial class MainWindow : Window
         vm.ShowProxyDeploy                    = ShowProxyDeployWindow;
         DataContext = vm;
         _closeGate = new UnsavedCloseGate(
-            hasUnsaved: () => vm.Snapshot.GetUnsavedDirtySnapshots().Count > 0,
-            ask:        () => AskAboutUnsavedSnapshotsAsync(vm.Snapshot),
-            close:      Close,
-            report:     ex =>
+            hasUnsaved:  () => vm.Snapshot.GetUnsavedDirtySnapshots().Count > 0,
+            ask:         () => AskAboutUnsavedSnapshotsAsync(vm.Snapshot),
+            isCapturing: () => vm.Snapshot.IsCapturing,
+            stopCapture: vm.Snapshot.StopCaptureForCloseAsync,
+            close:       Close,
+            report:      ex =>
             {
                 vm.Logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                     $"unsaved-snapshots question FAILED: {ex}");
@@ -298,11 +300,14 @@ public partial class MainWindow : Window
 
     private readonly UnsavedCloseGate _closeGate;
 
-    /// <summary>Refuse the close while unsaved snapshots need an answer. The base call
-    /// raises <c>Closing</c>, so the placement is saved by the close that goes through.</summary>
+    /// <summary>Refuse the close while unsaved snapshots need an answer or a capture has to
+    /// stop. The base call raises <c>Closing</c>, so the placement is saved by the close that
+    /// goes through.</summary>
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (_closeGate.OnClosing())
+        // Avalonia reports a shutdown of Windows as the first and a sign-out as the second.
+        bool sessionEnds = e.CloseReason is WindowCloseReason.OSShutdown or WindowCloseReason.ApplicationShutdown;
+        if (_closeGate.OnClosing(sessionEnds))
         {
             e.Cancel = true;
             return;
@@ -570,6 +575,20 @@ public partial class MainWindow : Window
         // grid is on the tab itself.
         this.FindControl<DataGrid>("PivotResultsGrid")?
             .WireSortComparers(PivotResultsSortComparers);
+        this.FindControl<DataGrid>("RelatedObjectsGrid")?
+            .WireSortComparers(ResultGridSortComparers.RelatedObjects);
+        this.FindControl<DataGrid>("StatFindingsGrid")?
+            .WireSortComparers(ResultGridSortComparers.StatFindings);
+        this.FindControl<DataGrid>("MethodFindingsGrid")?
+            .WireSortComparers(ResultGridSortComparers.MethodFindings);
+        this.FindControl<DataGrid>("SpcResultsGrid")?
+            .WireSortComparers(ResultGridSortComparers.SpcResults);
+        this.FindControl<DataGrid>("GroupResultsGrid")?
+            .WireSortComparers(ResultGridSortComparers.GroupCandidates);
+        this.FindControl<DataGrid>("SnapshotGroupGrid")?
+            .WireSortComparers(ResultGridSortComparers.GroupCandidates);
+        this.FindControl<DataGrid>("SpcGroupGrid")?
+            .WireSortComparers(ResultGridSortComparers.GroupCandidates);
     }
 
     private static readonly IReadOnlyDictionary<string, IComparer> BrowserFieldsSortComparers =
@@ -595,10 +614,8 @@ public partial class MainWindow : Window
         };
 
     // Snapshot diff grid. SortMemberPath keys must match
-    // the XAML's <DataGridTextColumn SortMemberPath="…"> values. Note
-    // that Old/New/Delta sort as strings — they hold heterogeneous
-    // shapes (int/float/ptr/quoted string), and a single numeric
-    // comparer would mis-sort the non-numeric rows.
+    // the XAML's <DataGridTextColumn SortMemberPath="…"> values. Old/New/Delta
+    // hold heterogeneous shapes (int/float/ptr/quoted string).
     private static readonly IReadOnlyDictionary<string, IComparer> SnapshotDiffSortComparers =
         new Dictionary<string, IComparer>
         {
@@ -606,9 +623,9 @@ public partial class MainWindow : Window
             ["Field"]         = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.Field),
             ["FieldOffset"]   = DataGridSortComparers.Number <SnapshotDiffRow>(r => r.FieldOffset),
             ["InstanceLabel"] = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.InstanceLabel),
-            ["OldValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.OldValue),
-            ["NewValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.NewValue),
-            ["Delta"]         = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.Delta),
+            ["OldValue"]      = DataGridSortComparers.NumericOrString<SnapshotDiffRow>(r => r.OldValue),
+            ["NewValue"]      = DataGridSortComparers.NumericOrString<SnapshotDiffRow>(r => r.NewValue),
+            ["Delta"]         = DataGridSortComparers.NumericOrString<SnapshotDiffRow>(r => r.Delta),
             ["ChangeKind"]    = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.ChangeKind),
             ["FieldType"]     = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.FieldType),
         };
@@ -622,7 +639,7 @@ public partial class MainWindow : Window
             ["Field"]        = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.Field),
             ["FieldType"]    = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.FieldType),
             ["FieldOffset"]  = DataGridSortComparers.Number <ValueSearchRow>(r => r.FieldOffset),
-            ["CurrentValue"] = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.CurrentValue),
+            ["CurrentValue"] = DataGridSortComparers.NumericOrString<ValueSearchRow>(r => r.CurrentValue),
             ["InstanceAddr"] = DataGridSortComparers.Hex    <ValueSearchRow>(r => r.InstanceAddr),
             ["Address"]      = DataGridSortComparers.Hex    <ValueSearchRow>(r => r.Address),
             ["FieldKind"]    = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.FieldKind),
@@ -643,8 +660,9 @@ public partial class MainWindow : Window
     private static readonly IReadOnlyDictionary<string, IComparer> SnapshotFieldStatsSortComparers =
         new Dictionary<string, IComparer>
         {
-            ["FieldName"] = DataGridSortComparers.Ordinal<FieldNameStat>(r => r.FieldName),
-            ["Count"]     = DataGridSortComparers.Number <FieldNameStat>(r => r.Count),
+            ["FieldName"]  = DataGridSortComparers.Ordinal<FieldNameStat>(r => r.FieldName),
+            ["Count"]      = DataGridSortComparers.Number <FieldNameStat>(r => r.Count),
+            ["IsExcluded"] = DataGridSortComparers.Bool   <FieldNameStat>(r => r.IsExcluded),
         };
 
     // The shortlist / field-score / interest / locator dialogs wire their own
@@ -874,8 +892,7 @@ public partial class MainWindow : Window
     private void OnSpcResultDoubleTapped(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not Avalonia.Controls.DataGrid grid) return;
-        if (grid.SelectedItem is not UnityDumpUI.ViewModels.SpcMatch match) return;
+        if (DataGridHit.Row<UnityDumpUI.ViewModels.SpcMatch>(e.Source) is not { } match) return;
         vm.SpcQuery.RequestInspectInstance(match);
     }
 
@@ -933,8 +950,7 @@ public partial class MainWindow : Window
     private void OnPivotResultDoubleTapped(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not Avalonia.Controls.DataGrid grid) return;
-        if (grid.SelectedItem is not UnityDumpUI.ViewModels.PivotResultRow row) return;
+        if (DataGridHit.Row<UnityDumpUI.ViewModels.PivotResultRow>(e.Source) is not { } row) return;
         vm.ClassPivot.RequestInspectInstance(row);
     }
 
@@ -1023,17 +1039,7 @@ public partial class MainWindow : Window
     // glyph + direction toggle, AOT-safe). The Inspector grid is the sole
     // exception: it's an expand/collapse tree, so a flat comparer would
     // tear children from their parent. It stays on the Sorting-event path,
-    // routing to the tree-aware LiveInspectionViewModel.SortTree. Direction
-    // is tracked here (Avalonia 12 has no public DataGridColumn.SortDirection).
-
-    private (string? Member, bool Asc) _inspectorSort;
-
-    private static bool ToggleDir(ref (string? Member, bool Asc) state, string path)
-    {
-        bool asc = !(string.Equals(state.Member, path, StringComparison.Ordinal) && state.Asc);
-        state = (path, asc);
-        return asc;
-    }
+    // routing to the tree-aware LiveInspectionViewModel.ToggleSort.
 
     private void OnInspectorFieldsSorting(object? sender, Avalonia.Controls.DataGridColumnEventArgs e)
     {
@@ -1041,7 +1047,7 @@ public partial class MainWindow : Window
         if (DataContext is not MainWindowViewModel vm) return;
         var path = e.Column.SortMemberPath;
         if (string.IsNullOrEmpty(path)) return;
-        vm.Inspector.SortTree(path, ToggleDir(ref _inspectorSort, path));
+        vm.Inspector.ToggleSort(path);
     }
 
 
@@ -1118,12 +1124,13 @@ public partial class MainWindow : Window
         if (DataContext is not MainWindowViewModel vm) return;
         try
         {
-            var draft = vm.Snapshot.Settings.Clone();
-            var dialog = new SnapshotSettingsWindow(draft, this.StorageProvider);
+            UserSettings shown = vm.Snapshot.Settings.Clone();
+            var dialog = new SnapshotSettingsWindow(shown.Clone(), this.StorageProvider);
             var result = await dialog.ShowDialog<UserSettings?>(this);
             if (result is not null)
             {
-                await vm.Snapshot.ApplySettingsAsync(result).ConfigureAwait(true);
+                // The settings in use can have changed while the dialog was open.
+                await vm.Snapshot.ApplySettingsAsync(vm.Snapshot.Settings.WithChanges(shown, result)).ConfigureAwait(true);
             }
         }
         catch (Exception ex)
@@ -1717,20 +1724,14 @@ public partial class MainWindow : Window
 
         // Build the modal. The target class spec is the OUTER class the
         // inspector is walking — not the value-struct type that may live
-        // inside it. Field type comes from the row itself (e.g.
-        // System.Int32 for a primitive, UnityEngine.Vector3 if the user
-        // picked the struct row itself — though the most useful case is a
-        // primitive leaf).
-        var fieldVm = new FieldAcrossInstancesViewModel(
+        // inside it.
+        FieldAcrossInstancesViewModel fieldVm = FieldAcrossInstancesOf(
             vm.BackendAdapter, vm.Logger,
             inspector.TargetAssembly!,
             inspector.TargetNamespace,
             inspector.TargetName!,
-            fieldName:   node.Name,
-            fieldType:   node.Type ?? "System.Object",
-            fieldOffset: resolved.Offset,
-            bulkGate:    vm.BulkGate);
-        var win = new FieldAcrossInstancesWindow(fieldVm);
+            node, resolved.Offset, vm.BulkGate);
+        var win = new FieldAcrossInstancesWindow(fieldVm, FieldTypeLabelOf(node));
         await win.ShowDialog(this);
 
         // Double-click / "Inspect this instance" in the modal sets InspectRequest
@@ -1739,6 +1740,36 @@ public partial class MainWindow : Window
         if (win.InspectRequest is { } req)
             vm.InspectInstance(req);
     }
+
+    /// <summary>The list of one row's field over the instances of the class. The field
+    /// type comes from the row itself (e.g. System.Int32 for a primitive,
+    /// UnityEngine.Vector3 if the user picked the struct row itself — though the
+    /// most useful case is a primitive leaf).</summary>
+    internal static FieldAcrossInstancesViewModel FieldAcrossInstancesOf(
+        BackendAdapter backend, FileLogger logger,
+        string targetAssembly, string? targetNamespace, string targetName,
+        WalkedFieldNode node, long fieldOffset, BulkOperationGate? bulkGate)
+    {
+        string storageType = StorageTypeOf(node);
+        return new FieldAcrossInstancesViewModel(
+            backend, logger, targetAssembly, targetNamespace, targetName,
+            fieldName:   node.Name,
+            fieldType:   storageType.Length > 0 ? storageType : "System.Object",
+            fieldOffset: fieldOffset,
+            bulkGate:    bulkGate);
+    }
+
+    /// <summary>The type whose bytes the field holds. The pipe decodes and writes a
+    /// field by type name alone, and no enum's name tells it the width, so an enum
+    /// goes by its underlying type.</summary>
+    internal static string StorageTypeOf(WalkedFieldNode node)
+        => node.ToWalkedField() is { IsEnum: true, UnderlyingType: { Length: > 0 } underlying }
+            ? underlying : node.Type ?? string.Empty;
+
+    /// <summary>The declared type, and for an enum what its values are listed as.</summary>
+    internal static string FieldTypeLabelOf(WalkedFieldNode node)
+        => StorageTypeOf(node) is var storage && storage != (node.Type ?? string.Empty)
+            ? $"{node.Type} (enum, underlying {storage})" : node.Type ?? string.Empty;
 
     /// <summary>
     /// "Write value…" right-click handler. Opens the
@@ -1765,7 +1796,7 @@ public partial class MainWindow : Window
         var fieldVm = new FieldWriteViewModel(
             vm.BackendAdapter, vm.Logger,
             fieldName:   node.Name,
-            clrTypeName: node.Type ?? string.Empty,
+            clrTypeName: StorageTypeOf(node),
             declaredIn:  node.DeclaredIn ?? string.Empty,
             fieldAddress: node.Address!,
             currentDisplay: node.DisplayValue ?? string.Empty);
@@ -1988,8 +2019,7 @@ public partial class MainWindow : Window
     private void OnSymbolFinderResultDoubleTapped(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        var grid = this.FindControl<DataGrid>("SymbolFinderResultsGrid");
-        if (grid?.SelectedItem is SymbolFinderRow row)
+        if (DataGridHit.Row<SymbolFinderRow>(e.Source) is { } row)
             vm.SymbolFinder.Activate(row);
     }
 
@@ -2018,12 +2048,13 @@ public partial class MainWindow : Window
     }
 
     private void OnRelatedObjectActivated(object? sender, Avalonia.Input.TappedEventArgs e)
-        => GoToSelectedRelated();
+    {
+        if (DataContext is not MainWindowViewModel vm) return;
+        if (DataGridHit.Row<UnityDumpUI.Core.Services.RelatedObject>(e.Source) is { } row)
+            vm.Inspector.GoToRelated(row);
+    }
 
     private void OnRelatedObjectGoMenu(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-        => GoToSelectedRelated();
-
-    private void GoToSelectedRelated()
     {
         if (DataContext is not MainWindowViewModel vm) return;
         var grid = this.FindControl<DataGrid>("RelatedObjectsGrid");
@@ -2038,8 +2069,7 @@ public partial class MainWindow : Window
     private void OnValueSearchRowActivated(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        var grid = this.FindControl<DataGrid>("ValueSearchGrid");
-        if (grid?.SelectedItem is ValueSearchRow row)
+        if (DataGridHit.Row<ValueSearchRow>(e.Source) is { } row)
             vm.ValueSearch.Activate(row);
     }
 
@@ -2095,8 +2125,7 @@ public partial class MainWindow : Window
     private void OnGroupCandidateActivated(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        var grid = this.FindControl<DataGrid>("GroupResultsGrid");
-        if (grid?.SelectedItem is GroupCandidateRow row)
+        if (DataGridHit.Row<GroupCandidateRow>(e.Source) is { } row)
             vm.ValueSearch.ActivateGroup(row);
     }
 
@@ -2128,8 +2157,7 @@ public partial class MainWindow : Window
     private void OnSnapshotRowActivated(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        var grid = this.FindControl<DataGrid>("SnapshotDiffGrid");
-        if (grid?.SelectedItem is SnapshotDiffRow row)
+        if (DataGridHit.Row<SnapshotDiffRow>(e.Source) is { } row)
             vm.Snapshot.NavigateToInspector(row);
     }
 
@@ -2188,8 +2216,7 @@ public partial class MainWindow : Window
     private void OnSnapshotFieldStatActivated(object? sender, Avalonia.Input.TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        var grid = this.FindControl<DataGrid>("SnapshotFieldStatsGrid");
-        if (grid?.SelectedItem is FieldNameStat stat)
+        if (DataGridHit.Row<FieldNameStat>(e.Source) is { } stat)
             vm.Snapshot.ToggleFieldNameExclusion(stat.FieldName);
     }
 

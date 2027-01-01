@@ -82,6 +82,7 @@ public static partial class CeXmlExporter
         StringBuilder sb = rs.Sb;
         lookup = TemplateExportHelpers.Memoize(lookup);
         ancestors = TemplateExportHelpers.WithKnownLayout(ancestors, rs.Report);
+        self = TemplateExportHelpers.WithKnownLayout(self, rs.Report);
         var visited = new HashSet<string>();
 
         sb.Append("<CheatTable>\n");
@@ -332,6 +333,7 @@ public static partial class CeXmlExporter
         if (layout is not null) known.AddRange(layout);
         foreach (FieldEntry field in fields)
         {
+            if (LeaveOutWithoutOffset(field, declaringClass, rs.Report)) continue;
             await EmitOneFieldAsync(sb, "      ", rs, field,
                                     isInherited: false, assemblyName,
                                     options, lookup, visited,
@@ -345,6 +347,21 @@ public static partial class CeXmlExporter
         sb.Append("  </CheatEntries>\n");
         sb.Append("</CheatTable>\n");
         return rs.Build();
+    }
+
+    /// <summary>Whether <paramref name="field"/> belongs to a generic definition without a layout,
+    /// which <paramref name="report"/> is told. A field that <paramref name="declaringClass"/> does
+    /// not declare comes from another class of the same object: its offset alone tells, because an
+    /// object starts with its header.</summary>
+    private static bool LeaveOutWithoutOffset(
+        FieldEntry field, GetClassInfoResult declaringClass, ExportReport report)
+    {
+        if (field.Static || field.Offset > 0) return false;
+        if (declaringClass.Fields is not { } own || own.Contains(field))
+            return !TemplateExportHelpers.ReportLayout(declaringClass, report);
+        if (TemplateExportHelpers.IsValueTypeClass(declaringClass)) return false;
+        report.WithoutOffset(field.Name);
+        return true;
     }
 
     // ---------- Field emission -------------------------------------------

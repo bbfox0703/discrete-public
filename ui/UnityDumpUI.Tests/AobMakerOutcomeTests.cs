@@ -21,7 +21,7 @@ public class AobMakerOutcomeTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private static AobMakerBridge Bridge(RawPipeServer s, AobMakerBridge.Timeouts? timeouts = null) =>
-        new(logger: null, s.Name, timeouts);
+        new(logger: null, s.Name, timeouts, connectTimeoutMs: RawPipeServer.PatientMs);
 
     private static AobMakerBridge.Timeouts Fast => new() { Short = 200, Create = 200, Activate = 200 };
 
