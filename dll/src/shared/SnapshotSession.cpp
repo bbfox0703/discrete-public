@@ -2,12 +2,15 @@
 
 #include "SnapshotSession.h"
 
+#include "MagicStrings.h"
+
 #include <windows.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <cwchar>
 #include <random>
 
 namespace Discrete::Snapshot {
@@ -113,6 +116,37 @@ static std::uint64_t Fnv1a64(const void* data, std::size_t n) {
     return h;
 }
 
+namespace {
+
+// What tells one version of a file from another without reading it.
+struct FileStamp {
+    std::uint64_t size      = 0;
+    std::uint64_t lastWrite = 0;
+};
+
+// `Info` is any of the Win32 structures that carry a file's size and times.
+template <typename Info>
+FileStamp StampOf(const Info& info) {
+    return {(static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow,
+            (static_cast<std::uint64_t>(info.ftLastWriteTime.dwHighDateTime) << 32) |
+                info.ftLastWriteTime.dwLowDateTime};
+}
+
+bool ReadFileStamp(const wchar_t* path, FileStamp& out) {
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!::GetFileAttributesExW(path, GetFileExInfoStandard, &info)) return false;
+    out = StampOf(info);
+    return true;
+}
+
+std::string Hex16(std::uint64_t v) {
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(v));
+    return hex;
+}
+
+}  // namespace
+
 std::string ComputeGameBuildId(const wchar_t* moduleName) {
     // Resolve module → on-disk path → (size, write_time). FNV-1a over the
     // path+metadata triple gives us a stable per-build hash without paying
@@ -130,26 +164,38 @@ std::string ComputeGameBuildId(const wchar_t* moduleName) {
         ? ::GetModuleFileNameW(mod, pathBuf, MAX_PATH)
         : 0u;
 
-    std::uint64_t fileSize     = 0;
-    std::uint64_t lastWriteRaw = 0;
-    if (pathLen > 0 && pathLen < MAX_PATH) {
-        WIN32_FILE_ATTRIBUTE_DATA fa{};
-        if (::GetFileAttributesExW(pathBuf, GetFileExInfoStandard, &fa)) {
-            fileSize     = (static_cast<std::uint64_t>(fa.nFileSizeHigh) << 32) |
-                            static_cast<std::uint64_t>(fa.nFileSizeLow);
-            lastWriteRaw = (static_cast<std::uint64_t>(fa.ftLastWriteTime.dwHighDateTime) << 32) |
-                            static_cast<std::uint64_t>(fa.ftLastWriteTime.dwLowDateTime);
-        }
-    }
+    FileStamp file;
+    if (pathLen > 0 && pathLen < MAX_PATH) (void)ReadFileStamp(pathBuf, file);
 
     std::uint64_t h = Fnv1a64(pathBuf, static_cast<std::size_t>(pathLen) * sizeof(wchar_t));
-    h ^= Fnv1a64(&fileSize,     sizeof(fileSize));
-    h ^= Fnv1a64(&lastWriteRaw, sizeof(lastWriteRaw));
+    h ^= Fnv1a64(&file.size,      sizeof(file.size));
+    h ^= Fnv1a64(&file.lastWrite, sizeof(file.lastWrite));
+    return Hex16(h);
+}
 
-    char hex[17];
-    std::snprintf(hex, sizeof(hex), "%016llx",
-                  static_cast<unsigned long long>(h));
-    return std::string(hex);
+std::string ComputeManagedCodeId(const std::wstring& managedDir) {
+    // A game can keep its scripts in assemblies of any name, next to an Assembly-CSharp.dll that its
+    // patches never touch. A sum, because the order in which a folder is listed is up to the file system.
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = ::FindFirstFileW((managedDir + L"\\*.dll").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) return {};
+    std::uint64_t sum = 0;
+    do {
+        const FileStamp file = StampOf(fd);
+        sum += Fnv1a64(fd.cFileName, std::wcslen(fd.cFileName) * sizeof(wchar_t)) ^ Fnv1a64(&file, sizeof(file));
+    } while (::FindNextFileW(find, &fd));
+    ::FindClose(find);
+    return Hex16(sum);
+}
+
+std::string ComputeModuleCodeId(const wchar_t* moduleName) {
+    HMODULE mod = ::GetModuleHandleW(moduleName);
+    wchar_t path[MAX_PATH] = {};
+    if (mod == nullptr) return {};
+    const DWORD length = ::GetModuleFileNameW(mod, path, MAX_PATH);
+    FileStamp file;
+    if (length == 0 || length >= MAX_PATH || !ReadFileStamp(path, file)) return {};
+    return Hex16(Fnv1a64(&file, sizeof(file)));
 }
 
 std::string CapturedAtUtcNow() {

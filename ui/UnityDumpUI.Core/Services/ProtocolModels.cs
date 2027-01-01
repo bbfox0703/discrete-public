@@ -50,10 +50,14 @@ public sealed class HandshakeResult
     [JsonPropertyName("protocol")]          public int     Protocol        { get; set; }
     /// <summary>Fingerprint hash of the active game module
     /// (FNV-1a over file path + size + last-write-time). Same value
-    /// <see cref="SnapshotBeginResult.GameBuildId"/> carries; the UI
-    /// uses it to detect "reconnected to a different game build"
-    /// and mark old snapshots stale.</summary>
+    /// <see cref="SnapshotBeginResult.GameBuildId"/> carries: the key of
+    /// what the UI saves per game. On Mono the module is the runtime, so a
+    /// patch of the game can leave it as it is; see <see cref="GameCodeId"/>.</summary>
     [JsonPropertyName("game_build_id")]     public string? GameBuildId     { get; set; }
+
+    /// <summary>Fingerprint of the game's own code. Null or empty when the DLL
+    /// is older or could not tell.</summary>
+    [JsonPropertyName("game_code_id")]      public string? GameCodeId      { get; set; }
 
     /// <summary>sizeof(void*) inside the
     /// game process. 4 on WOW64 / x86 targets, 8 on x64. UI uses this
@@ -314,6 +318,9 @@ public sealed class WalkedField
 
     // Decoded payload — exactly one of these is meaningful per row.
     [JsonPropertyName("value")]         public JsonElement? Value        { get; set; }
+    /// <summary>What a float without a JSON number is (<c>nan</c> / <c>infinity</c> /
+    /// <c>-infinity</c>); null for any other value, and from a DLL that does not say.</summary>
+    [JsonPropertyName("value_kind")]    public string?      ValueKind    { get; set; }
     [JsonPropertyName("ptr")]           public string?      Ptr          { get; set; }
     [JsonPropertyName("string")]        public string?      String       { get; set; }
     [JsonPropertyName("string_length")] public int?         StringLength { get; set; }
@@ -456,6 +463,8 @@ public sealed class WalkedArrayElement
     [JsonPropertyName("index")]         public int          Index        { get; set; }
     [JsonPropertyName("address")]       public string?      Address      { get; set; }
     [JsonPropertyName("value")]         public JsonElement? Value        { get; set; }
+    /// <summary>As <see cref="WalkedField.ValueKind"/>.</summary>
+    [JsonPropertyName("value_kind")]    public string?      ValueKind    { get; set; }
     [JsonPropertyName("ptr")]           public string?      Ptr          { get; set; }
     [JsonPropertyName("string")]        public string?      String       { get; set; }
     [JsonPropertyName("string_length")] public int?         StringLength { get; set; }
@@ -506,15 +515,17 @@ public sealed class ListFieldValuesResult
 
 /// <summary>
 /// One decoded row from <see cref="ListFieldValuesResult.Rows"/>. Per-type
-/// payload mirrors <see cref="WalkedField"/> exactly — exactly one of
-/// <see cref="Value"/> / <see cref="Ptr"/> / <see cref="String"/> /
-/// <see cref="Error"/> is meaningful per row.
+/// payload mirrors <see cref="WalkedField"/>: a scalar, a pointer, a text, an
+/// error, or the <see cref="Fields"/> of a struct the DLL knows.
 /// </summary>
 public sealed class ListFieldValueRow
 {
     [JsonPropertyName("instance")]      public string?      Instance     { get; set; }
     [JsonPropertyName("fieldAddress")]  public string?      FieldAddress { get; set; }
     [JsonPropertyName("value")]         public JsonElement? Value        { get; set; }
+    /// <summary>As <see cref="WalkedField.ValueKind"/>.</summary>
+    [JsonPropertyName("value_kind")]    public string?      ValueKind    { get; set; }
+    [JsonPropertyName("fields")]        public List<WalkedField>? Fields { get; set; }
     [JsonPropertyName("ptr")]           public string?      Ptr          { get; set; }
     [JsonPropertyName("string")]        public string?      String       { get; set; }
     [JsonPropertyName("string_length")] public int?         StringLength { get; set; }
@@ -1167,9 +1178,11 @@ public sealed class CallMethodResult
     [JsonPropertyName("returnType")]  public string?               ReturnType  { get; set; }
     /// <summary>
     /// Polymorphic — number for primitives, string for System.String (decoded
-    /// UTF-8) and address-encoded reference types ("0x..."), null for void
-    /// or value-type-by-value returns. Caller should switch on
-    /// <see cref="ReturnType"/>, not on the JSON kind.
+    /// UTF-8) and address-encoded reference types ("0x..."), the strings
+    /// "NaN" / "Infinity" / "-Infinity" for a float JSON has no number for, null
+    /// for void, a null string, or a value that <see cref="Note"/> says was not
+    /// returned. Caller should switch on <see cref="ReturnType"/>, not on the
+    /// JSON kind.
     /// </summary>
     [JsonPropertyName("returnValue")] public JsonElement           ReturnValue { get; set; }
     /// <summary>"Type: message" if a managed exception was caught; null otherwise.</summary>
@@ -1184,10 +1197,8 @@ public sealed class CallMethodResult
     [JsonPropertyName("returnStructBytes")] public string?         ReturnStructBytes { get; set; }
     /// <summary>Byte length of <see cref="ReturnStructBytes"/> (0 when absent).</summary>
     [JsonPropertyName("returnStructSize")]  public int             ReturnStructSize  { get; set; }
-    /// <summary>
-    /// Diagnostic note (e.g. "value-type-by-value returns are not decoded
-    /// in 19a/19b/19c; pass an out-buffer in v2 or read the address").
-    /// </summary>
+    /// <summary>Why <see cref="ReturnValue"/> is null although the method
+    /// returned something.</summary>
     [JsonPropertyName("note")]        public string?               Note        { get; set; }
     [JsonPropertyName("method")]      public CallMethodMethodInfo? Method      { get; set; }
 }
@@ -1293,6 +1304,8 @@ public sealed class SnapshotBeginResult
     [JsonPropertyName("snapshotId")]      public string SnapshotId      { get; set; } = string.Empty;
     [JsonPropertyName("capturedAt")]      public string CapturedAt      { get; set; } = string.Empty;
     [JsonPropertyName("gameBuildId")]     public string GameBuildId     { get; set; } = string.Empty;
+    /// <summary>See <see cref="HandshakeResult.GameCodeId"/>.</summary>
+    [JsonPropertyName("gameCodeId")]      public string? GameCodeId     { get; set; }
     [JsonPropertyName("gameSessionId")]   public string GameSessionId   { get; set; } = string.Empty;
     [JsonPropertyName("instanceCap")]     public int    InstanceCap     { get; set; }
     [JsonPropertyName("arrayCap")]        public int    ArrayCap        { get; set; }
@@ -1688,7 +1701,8 @@ public sealed class SnapshotClassEntry
     [JsonPropertyName("instances")] public List<SnapshotInstanceEntry>? Instances { get; set; }
     [JsonPropertyName("error")]     public string?                      Error     { get; set; }
     /// <summary>Non-null when the DLL skipped/truncated this class under
-    /// budget pressure ("memory_budget" or "instance_budget").</summary>
+    /// budget pressure ("memory_budget" or "instance_budget"). <see cref="Instances"/> then
+    /// holds what was decoded before the cut, or is null.</summary>
     [JsonPropertyName("truncated")] public string?                      Truncated { get; set; }
 
     /// <summary>Deduped wire — field metadata emitted once per class.

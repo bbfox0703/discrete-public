@@ -522,16 +522,19 @@ Parent AA script (no bridge needed):
 ```
 [ENABLE]
 {$asm}
-alloc(DiscreteAt_PLY_WORK_000002201761E3D0, 8)
-registersymbol(DiscreteAt_PLY_WORK_000002201761E3D0)
-DiscreteAt_PLY_WORK_000002201761E3D0:
+alloc(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3, 8)
+registersymbol(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3)
+DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3:
 dq 0x000002201761E3D0
 
 [DISABLE]
 {$asm}
-unregistersymbol(DiscreteAt_PLY_WORK_000002201761E3D0)
-dealloc(DiscreteAt_PLY_WORK_000002201761E3D0)
+unregistersymbol(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3)
+dealloc(DiscreteAt_PLY_WORK_000002201761E3D0_5C0A91F3)
 ```
+
+The last eight digits are random: each entry has a symbol of its own, so unticking one
+leaves the other entries on the same object working.
 
 …with one child memory record per resolved field, e.g.:
 - `HP @+0x10  (System.Int32, 4B)` — Address `DiscreteAt_PLY_WORK_…`,

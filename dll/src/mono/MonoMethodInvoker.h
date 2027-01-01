@@ -59,6 +59,7 @@ struct CallReturn {
         Float,
         Address,
         String,
+        NullString,   // a null System.String
         ValueStruct,  // value-type-by-value return — raw unboxed bytes in `bytes`
         Unsupported,
     };
@@ -68,6 +69,7 @@ struct CallReturn {
     std::uint64_t u64  = 0;
     double        f    = 0.0;
     std::string   s;
+    std::string   note;  // why the value of a Kind::String is not in `s`; empty when it is
     std::vector<std::uint8_t> bytes;  // for Kind::ValueStruct — raw struct bytes
 };
 

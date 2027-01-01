@@ -38,7 +38,8 @@ ROWS = [
 ]
 
 
-def metadata() -> bytes:
+def metadata(rows: list[tuple] = ROWS) -> bytes:
+    """A v29 file with one field and one method `Run` per type. Tokens start again in every image."""
     heap = bytearray(b"\0")
 
     def name(text: str) -> int:
@@ -47,23 +48,23 @@ def metadata() -> bytes:
         heap.extend(text.encode() + b"\0")
         return len(heap) - len(text.encode()) - 1
 
-    children = [[i for i, r in enumerate(ROWS) if r[3] == t] for t in range(len(ROWS))]
+    children = [[i for i, r in enumerate(rows) if r[3] == t] for t in range(len(rows))]
     nested, types, fields, methods = [], b"", b"", b""
-    for t, (_, ns, leaf, _) in enumerate(ROWS):
+    for t, (_, ns, leaf, _) in enumerate(rows):
         row = bytearray(88)
         struct.pack_into("<iiii", row, 0, name(leaf), name(ns), 0, -1)
         struct.pack_into("<ii", row, 32, t, t)                  # first field, first method
         struct.pack_into("<i", row, 48, len(nested))
         struct.pack_into("<HHHHH", row, 64, 1, 0, 1, 0, len(children[t]))   # methods, -, fields, -, nested types
-        first_of_image = next(i for i, r in enumerate(ROWS) if r[0] == ROWS[t][0])
+        first_of_image = next(i for i, r in enumerate(rows) if r[0] == rows[t][0])
         struct.pack_into("<I", row, 84, 0x02000001 + t - first_of_image)
         types += row
         nested += children[t]
-        fields += struct.pack("<iiI", name(f"field{t}"), 0, 0x04000001 + t)
-        methods += struct.pack("<iiiiiIHHHH", name("Run"), t, 0, 0, -1, 0x06000001 + t, 0, 0, 0, 0)
+        fields += struct.pack("<iiI", name(f"field{t}"), 0, 0x04000001 + t - first_of_image)
+        methods += struct.pack("<iiiiiIHHHH", name("Run"), t, 0, 0, -1, 0x06000001 + t - first_of_image, 0, 0, 0, 0)
     images = b""
-    for image in dict.fromkeys(r[0] for r in ROWS):
-        own = [i for i, r in enumerate(ROWS) if r[0] == image]
+    for image in dict.fromkeys(r[0] for r in rows):
+        own = [i for i, r in enumerate(rows) if r[0] == image]
         images += struct.pack("<iiiI", name(image), 0, own[0], len(own)) + bytes(24)
 
     out = bytearray(HEADER_SIZE)

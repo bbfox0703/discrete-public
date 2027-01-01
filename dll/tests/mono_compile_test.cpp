@@ -4,6 +4,7 @@
 
 #include "mono_compile_test.h"
 
+#include "CallReturnValue.h"
 #include "ExportHelpers.h"
 #include "ManagedLayout.h"
 #include "MonoAddressFinder.h"
@@ -22,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -305,6 +307,65 @@ void Test_NothingIsInvokedAfterACompileFault() {
     Discrete::RuntimeHealth::ResetForTests();
 }
 
+MonoType* g_returnType = nullptr;
+MonoObject* g_returned = nullptr;
+
+// The value a method returned, as the reply carries it.
+void Test_ReturnedStringsAndFloats() {
+    int code = 0;
+    Resolver r = OldMono();
+    BindManagedCompiler(r);
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.runtime_invoke = [](MonoMethod* m, void* self, void** params, MonoObject** exc) -> MonoObject* {
+        return m == &g_getFunctionPointer ? Invoke(m, self, params, exc) : g_returned;
+    };
+    r.class_get_methods = [](MonoClass*, void** iter) -> MonoMethod* {
+        if (*iter != nullptr) return nullptr;
+        *iter = g_onlyMethod;
+        return g_onlyMethod;
+    };
+    r.method_get_name = [](MonoMethod*) -> const char* { return "Go"; };
+    r.method_signature = [](MonoMethod*) { return reinterpret_cast<MonoMethodSignature*>(&g_game); };
+    r.signature_get_return_type = [](MonoMethodSignature*) { return g_returnType; };
+    r.type_get_name = [](MonoType* t) { return const_cast<char*>(t->name); };
+    const PublishedResolver published(r);
+    Discrete::RuntimeHealth::ResetForTests();
+    MonoMethod method{0x06000002u, kStatic, &code, nullptr, false};
+    g_onlyMethod = &method;
+
+    MonoClass stringClass{"System", "String", nullptr, nullptr, 0}, singleClass{"System", "Single", nullptr, nullptr, 0};
+    const auto returned = [](const char* type, void* object) {
+        MonoType formal{type, nullptr};
+        g_returnType = &formal;
+        g_returned = static_cast<MonoObject*>(object);
+        const CallMethodResult called = CallMethod(&g_plainClass, "Go", "", 0, {});
+        CHECK(called.ok && called.ret.typeName == type);
+        g_returnType = nullptr;
+        return std::pair{Discrete::Shared::CallReturnValueJson(called.ret).dump(), called.ret.note};
+    };
+    CHECK(returned("System.String", nullptr).first == "null");
+    CHECK(returned("Game.Player", nullptr).first == "\"0x0000000000000000\"");
+
+    FakeString text("hero");
+    *reinterpret_cast<MonoClass**>(text.bytes) = &stringClass;
+    CHECK(returned("System.String", &text) == std::pair(std::string("\"hero\""), std::string()));
+    const std::int32_t tooLong = 70000;
+    std::memcpy(text.bytes + Discrete::ManagedLayout::kStringLengthOffset, &tooLong, sizeof(tooLong));
+    const auto refused = returned("System.String", &text);
+    CHECK(refused.first == "null" && refused.second.find("70000") != std::string::npos);
+
+    for (const auto& [value, sent] : {std::pair{1.5f, "1.5"}, {std::numeric_limits<float>::infinity(), "\"Infinity\""},
+                                      {-std::numeric_limits<float>::infinity(), "\"-Infinity\""},
+                                      {std::numeric_limits<float>::quiet_NaN(), "\"NaN\""}}) {
+        MonoObject boxed{&singleClass, nullptr, {}};
+        std::memcpy(boxed.data, &value, sizeof(value));
+        CHECK(returned("System.Single", &boxed).first == sent);
+    }
+    g_onlyMethod = nullptr;
+    g_returned = nullptr;
+}
+
 // The assemblies of the stand-in domain, and the two classes of each.
 std::vector<MonoImage*> g_loadedImages;
 alignas(16) MonoClass g_imageClasses[3][2];
@@ -458,6 +519,25 @@ void Test_ArrayElementLayout() {
     CHECK(startAt(items, kArrayDataOffset + 12 + 8) == Names{"System.Byte"});
     CHECK(startAt(items, kArrayDataOffset + 2).empty() && startAt(items, kArrayDataOffset + 12 + 10).empty());
 
+    // A hit past the first member of a struct element names the member; the element keeps its own
+    // name at its start, and so does a primitive or an enum anywhere inside.
+    MonoClassField kindValue{"value__", kHeader, &int32Type};
+    MonoClass kind{"Game", "Kind", nullptr, &kindValue, 1, 4, nullptr, true};
+    MonoClass ints{"System", "Int32[]", nullptr, nullptr, 0, 0, &int32};
+    MonoClass kinds{"Game", "Kind[]", nullptr, nullptr, 0, 0, &kind};
+    struct Named { MonoClass* klass; std::size_t offset; const char* name; const char* kind; };
+    for (const Named& n : {Named{&items, 12, "[1]", "array-element"}, Named{&items, 16, "[1].weight", "leaf"},
+                           Named{&items, 18, "[1].weight", "interior"}, Named{&items, 20, "[1].rarity", "leaf"},
+                           Named{&ints, 4, "[1]", "array-element"}, Named{&ints, 6, "[1]", "array-interior"},
+                           Named{&kinds, 6, "[1]", "array-interior"}}) {
+        AddressLookup hit;
+        ResolveInstanceLookup(at + kArrayDataOffset + n.offset, at, 0,
+                              reinterpret_cast<std::uintptr_t>(n.klass), hit);
+        CHECK(hit.field.name == n.name && hit.field.kind == n.kind);
+        CHECK(hit.field.declaredIn.rfind("len=", 0) == 0);
+        CHECK(static_cast<std::ptrdiff_t>(hit.field.offset) + hit.field.interiorOffset == hit.fieldOffset);
+    }
+
     // The same members in an array, in a struct field, and laid over each other in a class.
     const Names atFirst{"System.Int32", "System.Single", "System.Byte"}, atSecond{"System.Byte"};
     MonoClass mixes{"Game", "Mix[]", nullptr, nullptr, 0, 0, &mix};
@@ -601,6 +681,7 @@ void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_ManagedExceptionComesBack();
     Test_FaultInManagedCompilerIsRecorded();
     Test_NothingIsInvokedAfterACompileFault();
+    Test_ReturnedStringsAndFloats();
     Test_ClassesOfALateAssembly();
     Test_ArrayElementLayout();
     Test_TypeNameIsGivenBack();

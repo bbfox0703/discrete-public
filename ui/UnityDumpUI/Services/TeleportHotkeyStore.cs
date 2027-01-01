@@ -44,9 +44,10 @@ public sealed class TeleportHotkeyStore
     /// app-data root as <see cref="WindowStateStore"/> and the FileLogger.</summary>
     public static string DefaultPath() => System.IO.Path.Combine(AppDataPaths.AppFolder, FileName);
 
-    /// <summary>Load the saved bindings keyed by action id; empty on absent /
-    /// unreadable file (best-effort — a corrupt file must not break startup).</summary>
-    public Dictionary<string, TeleportHotkeyBinding> Load()
+    /// <summary>Load the saved bindings keyed by action id; empty on an absent file,
+    /// null when the file is there but cannot be read (held by another program). Null
+    /// is not "no bindings": a Save() on top of it drops what the file holds.</summary>
+    public Dictionary<string, TeleportHotkeyBinding>? Load()
     {
         try
         {
@@ -54,7 +55,7 @@ public sealed class TeleportHotkeyStore
         }
         catch
         {
-            return new(StringComparer.Ordinal);
+            return null;
         }
     }
 
@@ -65,7 +66,12 @@ public sealed class TeleportHotkeyStore
         {
             string? dir = System.IO.Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllLines(_path, Format(bindings));
+            // Write-then-replace: a write in place that fails half way leaves a
+            // truncated file.
+            string tmp = _path + ".tmp";
+            File.WriteAllLines(tmp, Format(bindings));
+            if (File.Exists(_path)) File.Replace(tmp, _path, _path + ".bak", ignoreMetadataErrors: true);
+            else                    File.Move(tmp, _path);
         }
         catch
         {

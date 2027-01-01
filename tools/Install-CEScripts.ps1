@@ -4,9 +4,9 @@
 
 .DESCRIPTION
     Copies every *.lua bridge script + the backend DLLs
-    (Discrete-Mono, Discrete-IL2CPP) into <CE-install>\discrete\ so
-    CE Lua's `dofile` can pick them up. Lua list is glob-driven, so new
-    scripts ship automatically without editing this file.
+    (Discrete-Mono, Discrete-IL2CPP and the 32-bit x86\Discrete-Mono) into
+    <CE-install>\discrete\ so CE Lua's `dofile` can pick them up. Lua list is
+    glob-driven, so new scripts ship automatically without editing this file.
 
     Two source modes:
       * release  Copy *.lua + DLLs from dist/ — use post-build.cmd. (Default.)
@@ -15,6 +15,8 @@
 
     CE typically lives in C:\Program Files\Cheat Engine which requires admin.
     The script detects this and self-elevates via Start-Process -Verb RunAs.
+
+    Exit code: 0 when every file was copied, by this process or the elevated one.
 
 .PARAMETER CePath
     Cheat Engine install directory. If omitted, the script tries (in order):
@@ -58,6 +60,28 @@ function Write-Ok  ([string]$Text) { Write-Host "   [OK] $Text" -ForegroundColor
 function Write-Fail([string]$Text) { Write-Host "   [FAIL] $Text" -ForegroundColor Red }
 function Write-Info([string]$Text) { Write-Host "   $Text" -ForegroundColor Gray }
 
+# The elevated window closes with the script, so its last message needs a pause.
+function Wait-ElevatedWindow {
+    Write-Host '  (Elevated window — press Enter to close)' -ForegroundColor DarkGray
+    [void](Read-Host)
+}
+
+trap {
+    if ($IsElevatedRelaunch) {
+        Write-Fail "$_"
+        Wait-ElevatedWindow
+        exit 1
+    }
+    break   # the caller gets the error
+}
+
+# One argument of a native command line. A backslash before the closing quote would
+# escape it, so trailing ones are doubled; D:\ stays a root that way.
+function Format-NativeArgument {
+    param([string]$Value)
+    return '"' + ($Value -replace '(\\+)$', '$1$1') + '"'
+}
+
 # ---------------------------------------------------------------------------
 # Resolve CE install directory
 # ---------------------------------------------------------------------------
@@ -94,19 +118,20 @@ Write-Info ("Source mode: {0}" -f $Mode)
 #
 # Lua scripts are picked up by glob (`*.lua`) — the same convention the dist
 # copy uses — so a new script is deployed without touching this file. DLL
-# names are enumerated since we
-# only ship two specific backend DLLs (the dist tree contains other DLLs
-# we don't want to deploy into CE — Skia, HarfBuzz, Avalonia native libs).
+# names are enumerated since the dist tree contains other DLLs
+# we don't want to deploy into CE — Skia, HarfBuzz, Avalonia native libs.
+# Name is the path below the target dir: the 32-bit DLL has the file name of the
+# 64-bit one, and discrete_utils.lua looks for it under x86\.
 # ---------------------------------------------------------------------------
-$sourceFiles = New-Object System.Collections.Generic.List[string]
+$sourceFiles = New-Object System.Collections.Generic.List[object]
 
-$dllNames = @('Discrete-Mono.dll', 'Discrete-IL2CPP.dll')
+$dllNames = @('Discrete-Mono.dll', 'Discrete-IL2CPP.dll', 'x86\Discrete-Mono.dll')
 
 function Add-LuaScriptsFromDir {
-    param([string]$Dir, [System.Collections.Generic.List[string]]$Sink)
+    param([string]$Dir, [System.Collections.Generic.List[object]]$Sink)
     if (-not (Test-Path $Dir)) { return 0 }
     $found = Get-ChildItem -Path $Dir -Filter '*.lua' -File -ErrorAction SilentlyContinue
-    foreach ($f in $found) { [void]$Sink.Add($f.FullName) }
+    foreach ($f in $found) { $Sink.Add([pscustomobject]@{ Path = $f.FullName; Name = $f.Name }) }
     return $found.Count
 }
 
@@ -121,7 +146,7 @@ switch ($Mode) {
         }
         foreach ($n in $dllNames) {
             $f = Join-Path $distDir $n
-            if (Test-Path $f) { [void]$sourceFiles.Add($f) }
+            if (Test-Path $f) { $sourceFiles.Add([pscustomobject]@{ Path = $f; Name = $n }) }
             else              { Write-Warning "Skipping missing $n in dist\" }
         }
     }
@@ -133,7 +158,7 @@ switch ($Mode) {
         }
         foreach ($n in $dllNames) {
             $f = Join-Path $distDir $n
-            if (Test-Path $f) { [void]$sourceFiles.Add($f) }
+            if (Test-Path $f) { $sourceFiles.Add([pscustomobject]@{ Path = $f; Name = $n }) }
             else              { Write-Warning "Skipping missing $n in dist\ (build the DLL first)" }
         }
     }
@@ -181,17 +206,21 @@ if (-not $writable) {
     Write-Step 'Need admin to write to Program Files — re-launching elevated...'
     $argList = @(
         '-NoProfile',
-        '-NoExit',
         '-ExecutionPolicy', 'Bypass',
-        '-File', $PSCommandPath,
-        '-CePath', "`"$cePath`"",
+        '-File', (Format-NativeArgument $PSCommandPath),
+        '-CePath', (Format-NativeArgument $cePath),
         '-Mode',   $Mode,
         '-IsElevatedRelaunch'
     )
     if ($Force) { $argList += '-Force' }
 
-    Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argList -Wait
-    exit 0
+    $elevated = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $argList -Wait -PassThru
+    $code = $elevated.ExitCode
+    if ($null -eq $code) { $code = 1 }   # "exit $null" would report success
+    if ($code -ne 0) {
+        Write-Fail "The elevated copy failed, or its window was closed before Enter (exit code $code)."
+    }
+    exit $code
 }
 
 # ---------------------------------------------------------------------------
@@ -205,11 +234,12 @@ if (-not (Test-Path $discreteDir)) {
 Write-Step ("Deploying {0} file(s) to {1}" -f $sourceFiles.Count, $discreteDir)
 $copied = 0
 foreach ($src in $sourceFiles) {
-    $name = Split-Path -Leaf $src
-    $dest = Join-Path $discreteDir $name
-    Copy-Item -Path $src -Destination $dest -Force
+    $dest = Join-Path $discreteDir $src.Name
+    $destDir = Split-Path -Parent $dest
+    if (-not (Test-Path $destDir)) { New-Item -Path $destDir -ItemType Directory -Force | Out-Null }
+    Copy-Item -Path $src.Path -Destination $dest -Force
     $sz = '{0:N1} KB' -f ((Get-Item $dest).Length / 1KB)
-    Write-Ok ("{0,-30}  {1}" -f $name, $sz)
+    Write-Ok ("{0,-30}  {1}" -f $src.Name, $sz)
     $copied++
 }
 
@@ -220,8 +250,8 @@ Write-Host '  Next step in CE:' -ForegroundColor Cyan
 Write-Host ('    dofile([[{0}\unity_dump.lua]])' -f $discreteDir) -ForegroundColor White
 Write-Host ''
 
-# Auto-close the elevated window after a short pause so the user can see results.
-if ($IsElevatedRelaunch) {
-    Write-Host '  (Elevated window — press Enter to close)' -ForegroundColor DarkGray
-    [void](Read-Host)
-}
+if ($IsElevatedRelaunch) { Wait-ElevatedWindow }
+
+# Said outright: without it a caller reads the exit code of whatever native
+# program it ran before.
+exit 0

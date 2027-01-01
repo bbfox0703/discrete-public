@@ -8,8 +8,10 @@
 
 #include "il2cpp_runtime_test.h"
 
+#include "CallReturnValue.h"
 #include "IL2CPPAddressFinder.h"
 #include "IL2CPPClassPointerScanner.h"
+#include "IL2CPPClassReferenceDiagnostic.h"
 #include "IL2CPPClassWalker.h"
 #include "IL2CPPDomain.h"
 #include "IL2CPPMetadataRegistration.h"
@@ -17,6 +19,7 @@
 #include "IL2CPPResolver.h"
 #include "IL2CPPStaticFieldsOffset.h"
 #include "IL2CPPThreadAttach.h"
+#include "DictionaryWalk.h"
 #include "ManagedLayout.h"
 #include "ManagedString.h"
 #include "Memory.h"
@@ -158,6 +161,28 @@ void CheckCallMethodThis() {
                                          reinterpret_cast<std::uintptr_t>(noObject), {});
     CHILD_CHECK(!none.ok);
     CHILD_CHECK(none.error == "instance_not_an_object");
+
+    // A returned string is its text, null, or a note that says why it is missing.
+    IL2CPP::CallArg length;
+    length.kind = IL2CPP::CallArgKind::Int32;
+    const auto blank = [&](std::int64_t to) {
+        length.i64 = to;
+        auto made = IL2CPP::CallMethod(stringClass, "FastAllocateString", "(System.Int32)", 0, {length});
+        // The name in the class library of the older runtimes.
+        if (!made.ok) made = IL2CPP::CallMethod(stringClass, "InternalAllocateStr", "(System.Int32)", 0, {length});
+        CHILD_CHECK(made.ok);
+        return made.ret;
+    };
+    CHILD_CHECK(Discrete::Shared::CallReturnValueJson(blank(3)) == std::string(3, '\0'));
+    CHILD_CHECK(Discrete::Shared::CallReturnValueJson(blank(70000)).is_null());
+    CHILD_CHECK(blank(70000).note.find("70000") != std::string::npos);
+    IL2CPP::CallArg name;
+    name.kind = IL2CPP::CallArgKind::String;
+    name.s = "DISCRETE_NO_SUCH_VARIABLE";
+    IL2CPP::Il2CppClass* environment = r.class_from_name(corlib, "System", "Environment");
+    const auto unset = IL2CPP::CallMethod(environment, "GetEnvironmentVariable", "(System.String)", 0, {name});
+    CHILD_CHECK(unset.ok);
+    CHILD_CHECK(Discrete::Shared::CallReturnValueJson(unset.ret).is_null() && unset.ret.note.empty());
 
     CHILD_CHECK(!Discrete::RuntimeHealth::HasFaulted());
 }
@@ -495,9 +520,29 @@ void CheckArrayElements(HMODULE ga) {
             IL2CPP::ResolveInstanceLookup(second + 1, at,
                                           reinterpret_cast<std::uintptr_t>(r.object_get_class(arr)), inside);
             CHILD_CHECK(inside.field.present && inside.field.scalarTypes.empty());
+            // A primitive or an enum has no member to name.
+            const bool scalar = elem.isEnum || Discrete::ExportHelpers::IsBuiltinScalar(elem.FullName());
+            if (scalar || !row.valueType) CHILD_CHECK(inside.field.name == "[1]" && inside.field.kind == "array-interior");
         }
     }
     CHILD_CHECK(seen >= 6);
+
+    // A hit past the first member of a struct element names the member, by either way to the array.
+    IL2CPP::Il2CppClass* guid = r.class_from_name(corlib, "System", "Guid");
+    CHILD_CHECK(guid != nullptr);
+    if (guid != nullptr) {
+        IL2CPP::Il2CppObject* arr = arrayNew(guid, 3);
+        r.gchandle_new(arr, true);
+        const auto at = reinterpret_cast<std::uintptr_t>(arr);
+        const std::uintptr_t second = at + Discrete::ManagedLayout::kArrayDataOffset + 16;
+        for (const auto& [offset, name] : {std::pair<std::size_t, const char*>{0, "[1]"}, {4, "[1]._b"}, {6, "[1]._c"}}) {
+            IL2CPP::AddressLookup hit;
+            IL2CPP::ResolveInstanceLookup(second + offset, at, reinterpret_cast<std::uintptr_t>(r.object_get_class(arr)), hit);
+            CHILD_CHECK(hit.field.name == name && hit.field.declaredIn == "len=3 idx=1");
+            CHILD_CHECK(hit.field.offset == second + offset - at);
+            CHILD_CHECK(IL2CPP::WhatIsAtAcceptingArrays(second + offset, 4096).field.name == name);
+        }
+    }
 
     Discrete::ExportHelpers::ArrayElementClass none;
     CHILD_CHECK(!IL2CPP::DescribeArrayElement(reinterpret_cast<std::uintptr_t>(r.string_new("no array")), none));
@@ -505,6 +550,62 @@ void CheckArrayElements(HMODULE ga) {
     CHILD_CHECK(!IL2CPP::DescribeArrayElement(reinterpret_cast<std::uintptr_t>(noObject), none));
     CHILD_CHECK(!IL2CPP::DescribeArrayElement(16, none));
     CHILD_CHECK(!Discrete::RuntimeHealth::HasFaulted());
+}
+
+// A class derived from Dictionary declares none of the fields the walk needs; its parent has them.
+void CheckDerivedDictionaries() {
+    namespace DW = Discrete::DictionaryWalk;
+    const auto& r = IL2CPP::GetResolver();
+    IL2CPP::ThreadAttachGuard guard(IL2CPP::GetDomain());
+    const auto read = [](IL2CPP::Il2CppClass* c) { return IL2CPP::ReadClassInfo(c); };
+    int derived = 0, found = 0;
+    for (const auto& assembly : IL2CPP::EnumerateAssemblies()) {
+        for (const auto& entry : IL2CPP::EnumerateClasses(assembly.image)) {
+            // A definition over type parameters has no offsets.
+            if (entry.klass == nullptr || entry.name.find('`') != std::string::npos) continue;
+            IL2CPP::Il2CppClass* parent = r.class_get_parent(entry.klass);
+            if (parent == nullptr || IL2CPP::ClassLeafName(parent) != "Dictionary`2") continue;
+            ++derived;
+            DW::FieldOffsets own, at;
+            CHILD_CHECK(DW::FindFields(entry.klass, read,
+                                       [](IL2CPP::Il2CppClass*) -> IL2CPP::Il2CppClass* { return nullptr; }, own));
+            CHILD_CHECK(!own.Found());
+            CHILD_CHECK(DW::FindFields(entry.klass, read,
+                                       [&](IL2CPP::Il2CppClass* c) { return r.class_get_parent(c); }, at));
+            if (at.Found() && at.entries >= static_cast<std::int32_t>(Discrete::ManagedLayout::kObjectHeader)) ++found;
+        }
+    }
+    CHILD_CHECK(found == derived);
+    std::printf("  derived dictionaries: %d, %d with entries and count\n", derived, found);
+}
+
+// The flag of a cut heap list: set whenever slots were left out, also when the list filled up with
+// the last slot of a region.
+void CheckHeapCapFlag() {
+    const auto& r = IL2CPP::GetResolver();
+    IL2CPP::ThreadAttachGuard guard(IL2CPP::GetDomain());
+    IL2CPP::Il2CppClass* k = r.class_from_name(IL2CPP::FindImageByName("mscorlib"), "System", "Object");
+    CHILD_CHECK(k != nullptr);
+    if (k == nullptr) return;
+    // One slot in a region of its own, so that the list can be full exactly at a region's end.
+    std::uintptr_t* slots[2] = {};
+    for (auto& slot : slots) {
+        slot = static_cast<std::uintptr_t*>(::VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        CHILD_CHECK(slot != nullptr);
+        if (slot == nullptr) return;
+        *slot = reinterpret_cast<std::uintptr_t>(k);
+    }
+    const auto all = IL2CPP::DiagnoseClassReferences(k, "", true, 1u << 20);
+    CHILD_CHECK(all.ok && !all.heapCapHit);
+    const auto& found = all.heapClassPtrSlots;
+    const auto first = std::find_if(found.begin(), found.end(), [&](const auto& s) {
+        return s.address == reinterpret_cast<std::uintptr_t>((std::min)(slots[0], slots[1]));
+    });
+    CHILD_CHECK(first != found.end() && first + 1 != found.end());
+    const auto upToFirst = static_cast<std::size_t>(first - found.begin()) + 1;
+    const auto cut = IL2CPP::DiagnoseClassReferences(k, "", true, upToFirst);
+    CHILD_CHECK(cut.heapClassPtrSlots.size() == upToFirst && cut.heapCapHit);
+    for (auto* slot : slots) ::VirtualFree(slot, 0, MEM_RELEASE);
 }
 
 // The text of a dialog `pid` shows, empty when it shows none. The collector reports a fatal
@@ -606,6 +707,8 @@ int RunIl2CppRuntimeChildMode(const char* folder) {
     if (started != 0) CheckBoxedStruct(ga);
     if (started != 0) CheckArrayElements(ga);
     if (started != 0) CheckObjectHeaders(ga);
+    if (started != 0) CheckDerivedDictionaries();
+    if (started != 0) CheckHeapCapFlag();
 
     std::printf("  IL2CPP runtime %s: %zu assemblies, %d checks, %d failed\n",
                 sample.value("game", std::string{"?"}).c_str(), assemblies, g_childChecks, g_childFailures);

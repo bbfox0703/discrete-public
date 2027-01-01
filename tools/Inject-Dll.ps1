@@ -20,9 +20,11 @@
 
 .PARAMETER DllPath
     Explicit DLL path. Overrides -Backend lookup. Useful for testing a build elsewhere.
+    It must be of the target's bitness.
 
 .PARAMETER BuildDir
-    Where to look for the built DLL. Default: build\dll-both-release\bin (matches build.ps1).
+    The only folder to look for the built DLL in, of the target's bitness.
+    Default: dist\ (dist\x86\ for a 32-bit target), then the x64 build folders.
 
 .EXAMPLE
     .\tools\Inject-Dll.ps1 -Target notepad
@@ -40,38 +42,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Definition)
-
-# ---------------------------------------------------------------------------
-# Resolve DLL path
-# ---------------------------------------------------------------------------
-# Search order:
-#   1. -DllPath (explicit override)
-#   2. -BuildDir (explicit override)
-#   3. dist\Discrete-{Backend}.dll                    (canonical, post-12d)
-#   4. build\dll-{both,backend}-release-x64\bin\...      (arch-suffixed, post-12d)
-#   5. build\dll-{both,backend}-release\bin\...          (pre-12d legacy)
-# Putting dist\ first means whichever DLL was most recently produced (by
-# `build.ps1 -Target DLL ...` of any arch/backend combo) wins — no stale
-# build/dll-both-release/bin/ from the pre-12d era can shadow it.
-if (-not $DllPath) {
-    if (-not $BuildDir) {
-        $candidates = @(
-            (Join-Path $RepoRoot                       "dist\Discrete-$Backend.dll"),
-            (Join-Path $RepoRoot                       "build\dll-both-release-x64\bin\Discrete-$Backend.dll"),
-            (Join-Path $RepoRoot "build\dll-$($Backend.ToLower())-release-x64\bin\Discrete-$Backend.dll"),
-            (Join-Path $RepoRoot                       "build\dll-both-release\bin\Discrete-$Backend.dll"),
-            (Join-Path $RepoRoot "build\dll-$($Backend.ToLower())-release\bin\Discrete-$Backend.dll")
-        )
-        $DllPath = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-    } else {
-        $DllPath = Join-Path $BuildDir "Discrete-$Backend.dll"
-    }
-}
-if (-not (Test-Path $DllPath)) {
-    throw "DLL not found: $DllPath`n  Build first:  .\build.ps1 -Target DLL -Backend $Backend"
-}
-$DllPath = (Resolve-Path $DllPath).Path
-Write-Host "DLL : $DllPath" -ForegroundColor Cyan
 
 # ---------------------------------------------------------------------------
 # Resolve target process
@@ -96,9 +66,7 @@ Write-Host "Proc: $($proc.ProcessName) (PID $($proc.Id))" -ForegroundColor Cyan
 # Bitness detection — route through inject-x86.exe for WOW64 targets.
 # An x64 process cannot inject into a 32-bit one reliably, so shell out to
 # the bundled x86 inject helper, matching DiscreteUI's WindowsDllInjector
-# behaviour. If the caller
-# passed -DllPath explicitly we honour it; otherwise auto-route to
-# dist\x86\Discrete-Mono.dll alongside the helper.
+# behaviour.
 # ---------------------------------------------------------------------------
 # Type guard — List-UnityProcs.ps1 defines the same probe type, and the
 # user may have already imported that script in this session. Add-Type
@@ -111,24 +79,45 @@ if (-not ('UCED.BitnessProbe' -as [type])) {
 }
 $wow = $false
 [void][UCED.BitnessProbe]::IsWow64Process($proc.Handle, [ref]$wow)
-if ($wow) {
-    if ($Backend -eq 'IL2CPP') {
-        throw "Target is 32-bit but -Backend IL2CPP requested. No shipping IL2CPP target is 32-bit; re-check the picker."
+if ($wow -and $Backend -eq 'IL2CPP') {
+    throw "Target is 32-bit but -Backend IL2CPP requested. No shipping IL2CPP target is 32-bit; re-check the picker."
+}
+
+# ---------------------------------------------------------------------------
+# Resolve DLL path
+# ---------------------------------------------------------------------------
+# dist\ comes before the build folders: every DLL build ends there, whatever
+# backend it was for, so an older build folder cannot shadow it.
+function Find-InjectDll([string]$Root, [string]$Backend, [bool]$Is32Bit, [string]$DllPath, [string]$BuildDir) {
+    $name = "Discrete-$Backend.dll"
+    $candidates = @(
+        if ($DllPath)      { $DllPath }
+        elseif ($BuildDir) { Join-Path $BuildDir $name }
+        elseif ($Is32Bit)  { Join-Path $Root "dist\x86\$name" }
+        else {
+            Join-Path $Root "dist\$name"
+            Join-Path $Root "build\dll-both-release-x64\bin\$name"
+            Join-Path $Root "build\dll-$($Backend.ToLower())-release-x64\bin\$name"
+            Join-Path $Root "build\dll-both-release\bin\$name"
+            Join-Path $Root "build\dll-$($Backend.ToLower())-release\bin\$name"
+        }
+    )
+    $found = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $found) {
+        $bits    = if ($Is32Bit) { '32-bit' } else { '64-bit' }
+        $archArg = if ($Is32Bit) { ' -Arch x86' } else { '' }
+        throw "No $name for a $bits target. Searched:`n    $($candidates -join "`n    ")`n  Build first:  .\build.ps1 -Target DLL -Backend $Backend$archArg"
     }
+    return (Resolve-Path -LiteralPath $found).ProviderPath
+}
+
+$DllPath = Find-InjectDll -Root $RepoRoot -Backend $Backend -Is32Bit $wow -DllPath $DllPath -BuildDir $BuildDir
+Write-Host "DLL : $DllPath" -ForegroundColor Cyan
+
+if ($wow) {
     $injectX86 = Join-Path $RepoRoot 'dist\x86\inject-x86.exe'
     if (-not (Test-Path $injectX86)) {
         throw "Target is 32-bit but $injectX86 is missing. Build with .\build.ps1 -Target DLL -Arch x86"
-    }
-    # Auto-route the DLL to dist\x86\ unless the caller passed -DllPath.
-    # The current $DllPath came from the x64 search above, which would be wrong.
-    if (-not $PSBoundParameters.ContainsKey('DllPath') -and
-        $DllPath -notlike '*dist\x86\*') {
-        $x86Dll = Join-Path $RepoRoot 'dist\x86\Discrete-Mono.dll'
-        if (-not (Test-Path $x86Dll)) {
-            throw "x86 Mono DLL not found at $x86Dll. Build with .\build.ps1 -Target DLL -Arch x86 -Backend Mono"
-        }
-        Write-Host "DLL : $x86Dll (auto-routed for 32-bit target)" -ForegroundColor Cyan
-        $DllPath = $x86Dll
     }
     Write-Host "Routing through $injectX86 (32-bit target)" -ForegroundColor Cyan
     & $injectX86 $proc.Id $DllPath

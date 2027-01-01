@@ -281,7 +281,8 @@ Identifies the runtime, the DLL build, and the backend it's compiled for.
   "assemblies_count": 57,
   "build": 1579,
   "protocol": 1,
-  "game_build_id": "7f3a2b1c89e44d10",  // changes when the game's files do
+  "game_build_id": "7f3a2b1c89e44d10",  // path, size and time of the runtime module; see below
+  "game_code_id": "1c89e44d107f3a2b",   // size and time of the game's own code; "" when there is none to read
   "game_pointer_size": 8,         // 4 in an x86 game
   "game_working_set": 1932735283, // bytes
   "game_private_usage": 2068054016,
@@ -296,6 +297,14 @@ Identifies the runtime, the DLL build, and the backend it's compiled for.
 ```
 
 It also installs the main-thread hook when that is not done yet.
+
+`game_build_id` says which game it is: the key that the UI files snapshots and bookmarks under. It
+is a hash of the path, size and last-write time of the runtime module, which on Mono is Unity's
+Mono DLL, so a patch of the game can leave it as it was. `game_code_id` says which version of the
+game it is, and with that whether field offsets may have moved. It is a hash of the size and
+last-write time of `GameAssembly.dll` (IL2CPP) or of every `*.dll` in `<game>_Data\Managed` (Mono),
+where a mod that adds or changes one changes it too. It stays the same while the game runs. A missing
+or empty one says nothing about the version.
 
 `commands` lists every sorted RPC command name registered on the active DLL
 variant so clients can probe optional capabilities without switching on the
@@ -783,7 +792,7 @@ Per-field decoding rules (an enum is decoded as its underlying type):
 | `System.Int16` / `System.UInt16` / `System.Char` | `value` (int) |
 | `System.Int32` / `System.UInt32` | `value` (int) |
 | `System.Int64` / `System.UInt64` | `value` (int) |
-| `System.Single` / `System.Double` | `value` (number) |
+| `System.Single` / `System.Double` | `value` (number); NaN and the infinities, which JSON has no number for: `value: null` + `value_kind` (`nan`, `infinity` or `-infinity`), which a finite value does not have |
 | `System.IntPtr` / `System.UIntPtr` | `ptr` (hex string) |
 | `System.String` | `ptr` + (`string` + `string_length`) on success, `string: null` for a null reference, or `string_error`: `header unreadable`, `not a System.String object` (the header names another class; checked once a first string was read whose header does name it), `implausible length` (negative or above 65536), `chars unreadable`, or `not text (pointer is not a real string)` (`implausible length` and `not text` with `string_length`) |
 | `UnityEngine.` `Vector2` / `Vector3` / `Vector4` / `Quaternion` / `Color` / `Color32` / `Vector2Int` / `Vector3Int` / `Rect` | `fields`, one entry per component |
@@ -820,6 +829,15 @@ A dictionary field:
 //     ...
 //   ] }
 ```
+
+A `System.Single` / `System.Double` key without a JSON number has its `value_kind` name as
+`dict_key`. A struct key is labelled with its members, each in the form it would have as a
+key of its own: `(2, 3)`, or `((1, 2), nan)` for a struct in a struct. A long one ends in
+`... #` and the entry slot, and a key without a readable value is `#` and the slot. The
+label is for people; the key itself is at `key_offset`.
+
+The object may be of a class derived from `Dictionary`: the walk reads the fields it
+inherits.
 
 A dictionary that never held a pair, or was cleared, has `dict_count: 0`, no pairs, layout
 values of 0 and no `dict_capacity` or count offsets. One emptied by removing its pairs has
@@ -955,7 +973,7 @@ instance has its `gold` set to 9999?".
 ```
 
 Per-row decoding uses the same per-type rules as `walkInstance` —
-primitives → `value`, `System.String` → `ptr` + `string` + `string_length`
+primitives → `value` (+ `value_kind`), `System.String` → `ptr` + `string` + `string_length`
 (or `string_error`), the listed `UnityEngine` structs → `fields`, everything else
 (other structs and dictionaries included) → pointer-sized raw `ptr`. Unreadable
 field memory for an instance lands on `row.error = "unreadable"` so the
@@ -1340,7 +1358,7 @@ pointer carries its raw bytes in `hex`, cut at 4096 bytes with
 `hex_truncated: true`.
 
 A decoded element has the shape of its type in `walkInstance.fields[]`: `value` for
-numbers and enums, `ptr` for `System.IntPtr` / `System.UIntPtr`, `fields` for the listed
+numbers and enums (with `value_kind` for a float that is not finite), `ptr` for `System.IntPtr` / `System.UIntPtr`, `fields` for the listed
 `UnityEngine` structs, or `error`; for `System.String` arrays `ptr` with `string` +
 `string_length`, `string: null`, or `string_error`. `is_pointer` is true for
 `System.String` arrays. One reply carries at most
@@ -1477,7 +1495,8 @@ for investigating lazy-initialized or compiler-generated static classes.
 //   // and where the region is known "regionBase", "regionSize", "regionProtect", "regionType"
 //   "navigationCandidates": [ { "methodPointer": "0x...", "slotAddress": "0x..." }, ... ],
 //   "stats": { "moduleBytesScanned": ..., "heapRegionsScanned": ..., "heapBytesScanned": ...,
-//              "heapRegionsSkipped": ..., "heapCapHit": false }
+//              "heapRegionsSkipped": ...,
+//              "heapCapHit": false }     // true: a heap list reached heapLimit before everything was searched
 // }
 ```
 
@@ -1721,6 +1740,7 @@ Response — managed instance found:
 - `value-struct` — value type at the field's exact offset (`Vector3`, `Color`, user struct, …).
 - `pointer` — reference type at the field's exact offset (`System.String`, an array, a class).
 - `interior` — queried offset falls inside the field's storage but not at its boundary; `interiorOffset` reports bytes from the field's start.
+- `array-element` / `array-interior` — start of an array element, or inside one. `name` is `[index]` and `declaredIn` is `len=<length> idx=<index>`. Past the first member of a struct element the member is named instead, `[3].count_`, with its own `type`, `offset`, `size` and kind (one of those above).
 
 When no declared field's range contains the queried offset (e.g. inside compiler padding or the unmanaged tail of a class), `field` is `null` and the closest declared field below the offset is returned in `nearestField` along with `nearestFieldDelta` (queriedOffset − field.offset).
 
@@ -1950,12 +1970,13 @@ Argument kinds must match the formal parameter type; anything else answers
 | unsigned ints / `Char` | unsigned int |
 | signed ints | signed int |
 | Enum types | underlying signed/unsigned int |
-| `System.Single` / `Double` | float |
-| `System.IntPtr` / `UIntPtr` / any reference type | hex string `"0x..."` |
-| `System.String` | UTF-8 string (decoded from the managed UTF-16 buffer) |
+| `System.Single` / `Double` | number. NaN and the infinities, which JSON has no number for, are the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, as in a float argument. (A *field* value has `value: null` + `value_kind` instead.) |
+| `System.IntPtr` / `UIntPtr` / any reference type but `System.String` | hex string `"0x..."`; `"0x0000000000000000"` for null |
+| `System.String` | UTF-8 string (decoded from the managed UTF-16 buffer). `null` for a null string. `null` + `note` when the text could not be read or has more than 65536 UTF-16 units; the note has the length and the address of the string object |
 | Value type by value (Vector3 etc.) | `returnValue:null`; with `returnStruct:true` in the request, raw little-endian bytes in `returnStructBytes` (hex) + `returnStructSize`. Without the flag, `null` + `note`. |
 
-Switch on `returnType`, not on the JSON type of `returnValue`.
+Switch on `returnType`, not on the JSON type of `returnValue`. A `note` beside a `null` says
+why a value that the method did return is not there.
 
 ---
 
@@ -2092,8 +2113,8 @@ reports is captured except the system / engine ones.
 | `includeSystemAssemblies` | bool | default `false`; keep system / engine assemblies in the default scope |
 | `instanceCap` | uint | instances per class; default `100`, max `8192` |
 | `arrayCap` | uint | elements per array; default `50`, max `4096` |
-| `instanceDecodeBudget` | uint | decoded instances in total; default `50000`, max `2000000`, `0` = unlimited. Low-population classes are decoded first; a class reached after the budget is listed with `truncated: "instance_budget"` and no instances |
-| `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. In a 32-bit game the decode also stops when the private memory reaches 80% of the address space. A class reached after it is listed with `truncated: "memory_budget"` |
+| `instanceDecodeBudget` | uint | decoded instances in total; default `50000`, max `2000000`, `0` = unlimited. Low-population classes are decoded first; the class it runs out in has `truncated: "instance_budget"` and the instances decoded so far, a class after it has the marker and no instances |
+| `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. In a 32-bit game the decode also stops when the private memory reaches 80% of the address space. `truncated: "memory_budget"` marks the class it stops in and those after it, as for `instanceDecodeBudget` |
 | `valueStructFields` | bool | default `true`; expand inline struct fields into `fields` |
 | `structMemberCap` | uint | members per expanded struct; default `32`, max `256` |
 | `captureStaticValues` | bool | default `false`; IL2CPP only. Mono never reads static values here. The reply does not echo it |
@@ -2111,7 +2132,8 @@ Response:
   "ok":             true,
   "snapshotId":     "3",                 // decimal uint64 string
   "capturedAt":     "2026-05-29T12:34:56Z",
-  "gameBuildId":    "7f3a2b1c89e44d10",  // FNV-1a(modulepath+size+writeTime)
+  "gameBuildId":    "7f3a2b1c89e44d10",  // game_build_id of the handshake
+  "gameCodeId":     "1c89e44d107f3a2b",  // game_code_id of the handshake
   "gameSessionId":  "5e8c1...",          // per-inject GUID
   "totalClasses":   3647,
   "totalInstances": 119370,
@@ -2228,8 +2250,10 @@ class in `schema`; each instance carries only the values, in the same order, in
 `decodeStats.skippedOpenGenericArrays`: the offsets of a definition are not those of an
 object.
 A `schema` entry has `is_enum` and `is_value_type` when they are true; an enum's value
-is decoded as its underlying type. A class that the budget cut has `truncated` and neither
-`schema` nor `instances`; one that could not be read has `error`.
+is decoded as its underlying type. A class that the budget cut has `truncated`. The one it
+ran out in keeps the `instances` decoded before, if any, so their number is no count of the
+objects there are; a class reached later has neither `schema` nor `instances`. One that
+could not be read has `error`.
 
 On IL2CPP the last chunk (`done=true`) also carries what is only known once the
 decode has run: `decodeStats`, `truncatedByMemory`, `truncatedByCount`,

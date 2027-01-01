@@ -59,6 +59,7 @@ struct CallReturn {
         Float,        // single or double — value in f
         Address,      // reference-type return, raw managed pointer in u64
         String,       // managed string decoded to UTF-8 in s
+        NullString,   // a null System.String
         ValueStruct,  // value-type-by-value return — raw unboxed bytes in `bytes`
         Unsupported,  // value-type-by-value return we can't decode
     };
@@ -68,6 +69,7 @@ struct CallReturn {
     std::uint64_t u64  = 0;
     double        f    = 0.0;
     std::string   s;               // for Kind::String
+    std::string   note;            // why the value of a Kind::String is not in `s`; empty when it is
     std::vector<std::uint8_t> bytes;  // for Kind::ValueStruct — raw struct bytes
 };
 

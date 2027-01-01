@@ -68,6 +68,32 @@ public class ClassFacetFilterTests
         Assert.False(f.IsHidden("Game.Player"));
     }
 
+    [Theory]
+    [InlineData("System.String", true)]
+    [InlineData("UnityEngine.UI.Slider/SliderEvent", true)]
+    [InlineData("UnityEngineInternal.MathfInternal", true)]
+    [InlineData("Unity.Collections.NativeArray`1", true)]
+    [InlineData("DG.Tweening.Tween", true)]
+    [InlineData("TMPro.TMP_Text", true)]
+    [InlineData("Spine", true)]
+    [InlineData("Spine/Bone", true)]
+    [InlineData("Spine`1", true)]
+    [InlineData("MonoMod.Utils.DynDll", true)]
+    [InlineData("CinemachineShot", true)]
+    [InlineData("CinemachineShotPlayable", true)]
+    [InlineData("CinemachineShake", false)]
+    [InlineData("SystemManager", false)]
+    [InlineData("SystemManager/System", false)]
+    [InlineData("MonoPlayer", false)]
+    [InlineData("MonoBehaviourEx`1", false)]
+    [InlineData("SpineController", false)]
+    [InlineData("Systems.Inventory", false)]
+    [InlineData("UnityEngineer", false)]
+    [InlineData("Unity", false)]
+    [InlineData("DGPlayer", false)]
+    public void IsNoise_TheEntryEndsWhereAPartOfTheNameEnds(string className, bool noise)
+        => Assert.Equal(noise, ClassFacetFilter.IsNoise(className));
+
     [Fact]
     public void ClearHidden_UnhidesEverything()
     {

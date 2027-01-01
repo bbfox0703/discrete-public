@@ -464,9 +464,9 @@
     "method[058]": "9e9b45ef938a516b8b7a6f86ebc3dbdc57b7d309ec631ad9805141b59277420b",
     "method[059]": "fa5d53756d29ae13ff4e8a5c96dc5bd3f0fc11ee1e23b974824483d1d2bc5172",
     "symbols-console": "2a02d3e8e4701a5fe9729a326b51c5171880cb0c4ddba7290bcf5bd1c6a9ef37",
-    "symbols.dd64": "e63fdca5795900001ff2557368d547874c453bfc28007b1e23dab1e453d0fdbd",
-    "symbols.ghidra.txt": "79287948018d66ea5c8780770dc32b18f110d81dc9bf06e78875c8760e4b92db",
-    "symbols.idc": "e85fd604f54cad1a256a240e30421827965428b2fa3f021e3b465b78cd5d495a"
+    "symbols.dd64": "4c036008bbcaab9dff774f66631eabf99ca0ad2e3af957bb77f7b67434e871aa",
+    "symbols.ghidra.txt": "a5ee0fa7897a509b2450c8fbde973cb272dfc85c9c295c62c133a8d999c265bc",
+    "symbols.idc": "581cf9cf7a328985e19c8df0c51c6ae9302f2d3b6d182bb116892d4482b9c3b6"
    }
   },
   "6367857b161f74d2d0e52b9d63e47e8f977513e10e39743f605ad8036bbab727+1658e3744d52daf8ce74bb0f4bf384600d985c3dcd640bbb32aa12992a40d3fd": {
@@ -700,9 +700,9 @@
     "method[058]": "ab956f81caad2414ed6422ca115691ee847834f691e311153f607d8b005d058a",
     "method[059]": "b61eb0cb9c86dc50d0366330450c18f6a9181e0414d5626aeaad0956768bc0e9",
     "symbols-console": "524b6e7b6124ba6aa5b40b53bd02c6af98cf6858c4ac89283a19a2a6ad4016f9",
-    "symbols.dd64": "e383b4a1ce8b76ce9bd10641a02843c27dc9a8b0a1c1ab2014cde361931b1a06",
-    "symbols.ghidra.txt": "9ac73fc3b6227133918265355d0598eb4bcf96eaac72e4f906477e021a28ac3e",
-    "symbols.idc": "174aa8fba26f088b7064a69306700174cd92eb6d1a31013f10bf16610172b5ae"
+    "symbols.dd64": "69934011b409f02365aa3ec2d4b3b1ce4cecbb600f7f8c1c6213eead62b24f6e",
+    "symbols.ghidra.txt": "b453f7930d7d71a16dca4e116e8978f0aad28d17751e6acc18a43e214ace2c72",
+    "symbols.idc": "2f65ac39f43fd91594d81d50825a01c2b8511bfddda697123d7554066f797d88"
    }
   },
   "7ae16143fafffc9303e764bb824aa229c888fc774c144cc0a761bdc7d65878ce+a9423e94385f57270d5ec0c49d6eac64a852de6d10b2a00be1352188d3cee665": {
@@ -936,9 +936,9 @@
     "method[058]": "6c05944ea186b6d7b412def3f8e65dcae863790477ab88252e16b3b0c85dfc63",
     "method[059]": "bec72b0d1a12c30b46e009f887125ae324069484ad59e17bffabb3ba6896d3d3",
     "symbols-console": "c4ce1fab42e03d515f3596aed1be50e95e3126d2734ced93bc6b7f098d77f31b",
-    "symbols.dd64": "1a46a77a3d11ca7b8ac29543146f6cf51480b546a8abc997ed32af7e0d05039a",
-    "symbols.ghidra.txt": "b14f95b9756768fdcfdcf51768ec46198e9fa544cddefe943b5859c27fdc5d23",
-    "symbols.idc": "d36211e990154625d15bc266a7467f9c70d5efe139fd1fd6ffb3db52460ef367"
+    "symbols.dd64": "0b2fdc6293878fa0dd7ed965966a515d69a70277ec4ddc4dd156784008957bba",
+    "symbols.ghidra.txt": "f0db62d9323c70ae1e1c39852e429be7b139a3faab74848e7ae67447dad0e5f6",
+    "symbols.idc": "74d07cbc4b003ef1aa98ab6ad0434478dfbf127d1e74ba50c70c07fed3175fb5"
    }
   },
   "88d531adc23a464a0f6afac8ecfdb8796a90e3af983c1ffb7e881172ea4bbc1e+d4c68a3699b5522817f6a425e278c52f8ca58dd97a438ec8f5b0e83a841a1495": {
@@ -1172,9 +1172,9 @@
     "method[058]": "764740aa3b9953bc5840bad35c984d56c8f82eba29bb03c975498d5f66e4d025",
     "method[059]": "e2539c588631bef86daf90159a6ab4b535ddee5404b48addc5878eb4f883af8c",
     "symbols-console": "70154a0b396a3a3fc879bd06b378aa981c07875b82095a75d850b1491659577b",
-    "symbols.dd64": "f950d33c4f510fa7f5f7c686e83a0d7f1fb690116f4d8d81f0f59c3318c5ac77",
-    "symbols.ghidra.txt": "979a2bf3b6be2a76ebcfc753053c8a762bbffab1c3a3925a9fdfeee9b98bf4a9",
-    "symbols.idc": "024bb0f0abb00d10fe9e203ea0831f29aafcbd23eb4072c6d9cb0e62793d190e"
+    "symbols.dd64": "18fdf0453af740181366d218f857ff16cea1bd37880ede5a8ddffcedb508b494",
+    "symbols.ghidra.txt": "3402438c6caeda8966b72eddf3f5e8b242a15939ef9ddec6664d67d3fd578a9c",
+    "symbols.idc": "2171754c8a23b8b9c8cb32a0f7ec256028972a36568d75750eb75400388699f6"
    }
   },
   "c58d2e1464b3abb55577a95807adcc2864c1ea1a57210ae73d8541756c0c5ff6+f157541f60fbf9824464968fc2b1545d7a15f59a06e39aae9c573fd9cedaa1ce": {
@@ -1408,9 +1408,9 @@
     "method[058]": "865de879d4c11a306e6adbb3af0b9b3692bc7e6ea9dede88c7aba96f297c86a7",
     "method[059]": "d2bd500525026c4b4813a8a49dd01cbe9bf8857ca8eaa79a2609b69a817ccdb2",
     "symbols-console": "e6748a4f66fa7a3b8f1d29a8383a35b5910fd597181811a5c2df8cb639f8bf83",
-    "symbols.dd64": "cd5b323950f716775ca8342b2bbd20d8578ecb325e95d52d001ae3a865f879ff",
-    "symbols.ghidra.txt": "d53c4ce294685671b52ef6963248489a3087b45533a9c42b40c8e52edd57d041",
-    "symbols.idc": "0805c6b905d328a9efd073da970fec1288c074879bad3016b600b277b5a58282"
+    "symbols.dd64": "71a29b8af14bc3cb64b4861331cee31094c56e377b03a65178d46b8ce43a0584",
+    "symbols.ghidra.txt": "1e838daf94924ec022a3e016c188a235eb217ef26a51557f5e75aa295202120f",
+    "symbols.idc": "cfda10cc4beeeb757a7951706324b0db34dbe13a3eccba6360e378b971ca0f9e"
    }
   },
   "e18ac4a6ccf481f95362ec911181524200706dac8b3e72314622144d506045a4+6da58fd81a5978c0898bf8d78433e10f95e6c6b90bd358d982fcf67ce0e9b40e": {
@@ -1644,9 +1644,9 @@
     "method[058]": "c3e6efc1df82d17b9944af37ce21f3c685928e105c46d203ae467f4a3bced72e",
     "method[059]": "46fbced6ad91b09a4be093deb71180a4039efacc7c206c1b59d9f125e238f4cf",
     "symbols-console": "671a179bd45ae3c88ac8f7941656d283398ea883853c674667083380d3e461ad",
-    "symbols.dd64": "3b5e619e36833ac9bb4df9ea1cd2219fd04777b4e29e0c8657433963c0f9da20",
-    "symbols.ghidra.txt": "f06ac5d1ca94da1e149541b9a85ded286897f136bf9ad3a7e4e0c44eaa978508",
-    "symbols.idc": "7dadf60b5d015b114de51e645cf0c3b8f3ea8789d21187b79ef98c8fa5c42cbf"
+    "symbols.dd64": "6a467a82c3dd0d836a1fcf79b71dbc37fc4994837182cef58f50c53cfb1b9688",
+    "symbols.ghidra.txt": "b542d1414b6576a73d271d9e55cc61c00106713f57992a46951ab3ed48559249",
+    "symbols.idc": "43bf96173183f00d701292b772b842410aae5fbe3201de27c0b0cdabf27088fd"
    }
   },
   "e6d56d08a7b0c6538bf32737affa26b172e6db9e1a244aa52b034c8a74759241+f503342f43731b232a9eba53f272ff7a87f96f63ca1ccd0390ddaa966b0e7448": {
@@ -1880,9 +1880,9 @@
     "method[058]": "1f7f449ed18b33eb55ddab22f9d9bd1dcdd9d1abf3b8852fce2834f332531912",
     "method[059]": "a86773b27d5f6f5b09104e63e8cc4a88f2c9261af5f83cb1c2d665e3fe158db4",
     "symbols-console": "8de0c0e7758df9e9cb4a505bd1a8149ee03b41c154db4865fe81e88db8fa88fb",
-    "symbols.dd64": "2fb82b839a50fd84e10b15b689af258422118b374ebbcd6332e350d28ea2af31",
-    "symbols.ghidra.txt": "23f275d7b79154c39ac9c902f7b3f9612ca7d3b25ea395d5757f943320f81148",
-    "symbols.idc": "fe42cbbf06947b594a81bd6f874c63be464a954d3ff22b473319dcf09d7da373"
+    "symbols.dd64": "df99a73389a74336af26c5ef2d51ae3465ad9ada654315068debe62ef9d51bb0",
+    "symbols.ghidra.txt": "daf3b1a4a3619d6e1088ed1ca145751c35b904c92a8cb7354cefa96b391d7812",
+    "symbols.idc": "68fb95e23da29c7c9db3a1585f298fa054d20c85b40efe66f05310337cb2150d"
    }
   },
   "f50d9d1ff84f8033b8acbdc6845ab3a0f2793dd253c36a4a7d212303980844dd+0029a22ed933aa3b6ea3b1290060502267f514d61ba6e6619308d844557f2ffd": {
@@ -2122,5 +2122,5 @@
    }
   }
  },
- "about": "SHA-256 per metadata-cli check, recorded from the Rust parser after metadata_rust_diff.py proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299); the symbols* checks were recorded again after method pointers were looked up by token RID. Entries are keyed by sha256(global-metadata.dat)+sha256(GameAssembly.dll); checks by position, never by game names. Maintained by tools/verify/metadata_golden.py --record."
+ "about": "SHA-256 per metadata-cli check, recorded from the Rust parser after metadata_rust_diff.py proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299); the symbols* checks were recorded again after method pointers were looked up by token RID, and after labels shared by several addresses got their assembly's name. Entries are keyed by sha256(global-metadata.dat)+sha256(GameAssembly.dll); checks by position, never by game names. Maintained by tools/verify/metadata_golden.py --record."
 }

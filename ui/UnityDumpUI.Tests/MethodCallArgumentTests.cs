@@ -172,6 +172,27 @@ public class MethodCallArgumentTests : IDisposable
     }
 
     [Theory]
+    [InlineData("\"returnType\":\"System.String\",\"returnValue\":null", "(null)", null)]
+    [InlineData("\"returnType\":\"System.String\",\"returnValue\":\"\"", "", null)]
+    [InlineData("\"returnType\":\"System.String\",\"returnValue\":null,\"note\":\"70000 characters\"",
+                "(not shown, see the note)", "70000 characters")]
+    [InlineData("\"returnType\":\"System.Single\",\"returnValue\":\"Infinity\"", "Infinity", null)]
+    public Task Call_ShowsWhatTheMethodReturned(string reply, string shown, string? note) => UiThread.Run(async () =>
+    {
+        await using CommandPipe game = await CommandPipe.StartAsync((_, _) => Task.FromResult($"{{\"ok\":true,{reply}}}"));
+        var vm = new MethodCallViewModel(
+            game.Adapter, new FileLogger(Path.Combine(_tempDir, "logs")),
+            "Assembly-CSharp", "Game", "Hero", "Read", "()", "()",
+            Array.Empty<string>(), Array.Empty<string>(), "System.String", isStatic: true);
+
+        await vm.CallCommand.ExecuteAsync(null);
+
+        Assert.True(vm.ResultOk);
+        Assert.Equal(shown, vm.ResultReturnValue);
+        Assert.Equal(note, vm.ResultNote);
+    });
+
+    [Theory]
     [InlineData(1.5, "1.5")]
     [InlineData(double.NaN, "\"NaN\"")]
     [InlineData(double.PositiveInfinity, "\"Infinity\"")]

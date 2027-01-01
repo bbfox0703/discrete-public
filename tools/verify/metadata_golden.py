@@ -382,7 +382,8 @@ def main() -> int:
     golden_doc["about"] = (
         "SHA-256 per metadata-cli check, recorded from the Rust parser after metadata_rust_diff.py "
         "proved it byte-identical to the legacy C++ MetadataParser.cpp (legacy last in 5748299); "
-        "the symbols* checks were recorded again after method pointers were looked up by token RID. "
+        "the symbols* checks were recorded again after method pointers were looked up by token RID, and after "
+        "labels shared by several addresses got their assembly's name. "
         "Entries are keyed by sha256(global-metadata.dat)+sha256(GameAssembly.dll); checks by "
         "position, never by game names. Maintained by tools/verify/metadata_golden.py --record.")
     golden = golden_doc.setdefault("entries", {})

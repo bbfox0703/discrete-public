@@ -92,8 +92,8 @@ public sealed class ClassShortlistRow
 
     public required bool IsSynthetic { get; init; }
 
-    /// <summary>Snaps in which the capture budget ran out before this class, so its
-    /// instances were not captured and a count of 0 means "unknown".</summary>
+    /// <summary>Snaps in which the capture budget ran out before or in this class, so its
+    /// count is a lower bound and 0 means "unknown".</summary>
     public int TruncatedSnaps { get; init; }
 
     /// <summary>The budgets that cut this class, as the DLL names them.</summary>
@@ -103,7 +103,7 @@ public sealed class ClassShortlistRow
 
     /// <summary>Tooltip for a cut class; null for a complete one.</summary>
     public string? TruncatedNote => IsTruncated
-        ? $"Instances not captured in {TruncatedSnaps} of {SnapCount} snapshot(s): {string.Join(", ", TruncatedBy)}."
+        ? $"Not all instances captured in {TruncatedSnaps} of {SnapCount} snapshot(s): {string.Join(", ", TruncatedBy)}."
         : null;
 
     /// <summary>Full field shape (first-seen order). Drives the
@@ -297,8 +297,7 @@ public static class ClassShortlistEngine
         => f.IsEnum == true || PrimitiveTypes.Contains(f.Type);
 
     /// <summary>Field carries no usable value: an error, a missing
-    /// payload, or a null pointer. Mirrors the "(no value)" / "(err:)"
-    /// tail of FormatFieldValue plus an explicit 0-pointer check.</summary>
+    /// payload, a null pointer, or a struct in which every member is so.</summary>
     private static bool IsNullish(SnapshotFieldEntry f)
     {
         if (!string.IsNullOrEmpty(f.Error)) return true;
@@ -309,7 +308,7 @@ public static class ClassShortlistEngine
         if (!string.IsNullOrEmpty(f.StringValue)) return false;
         if (f.ArrayElements is { Count: > 0 }) return false;
         if (!string.IsNullOrEmpty(f.Ptr) && !IsZeroPtr(f.Ptr)) return false;
-        return true;
+        return f.Fields is not { } members || members.All(IsNullish);
     }
 
     private static bool IsZeroPtr(string ptr)

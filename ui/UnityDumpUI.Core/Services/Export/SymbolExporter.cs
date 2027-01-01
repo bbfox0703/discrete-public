@@ -236,10 +236,17 @@ public static class SymbolExporter
         return sb.Length == 0 ? "unknown" : sb.ToString();
     }
 
+    /// <summary>The inside of an IDC string literal. An obfuscated name can hold a line break,
+    /// which would end the literal and fail the whole script: control characters become spaces.</summary>
     private static string EscapeIdcString(string s)
     {
-        // IDC string literals are C-style; escape backslash + double quote.
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        var sb = new StringBuilder(s.Length);
+        foreach (char c in s)
+        {
+            if (c is '\\' or '"') sb.Append('\\').Append(c);
+            else sb.Append(char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c);
+        }
+        return sb.ToString();
     }
 
     private static bool TryParseHex(string? addr, out ulong value)

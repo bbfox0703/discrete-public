@@ -65,6 +65,11 @@ public class PivotViewModelTests : IDisposable
     private static SnapshotEnvelope MakeEnv(
         string label, string buildId, string sessionId, string capturedAtUtc,
         params SnapshotClassEntry[] classes)
+        => MakeEnv(label, buildId, sessionId, capturedAtUtc, string.Empty, classes);
+
+    private static SnapshotEnvelope MakeEnv(
+        string label, string buildId, string sessionId, string capturedAtUtc, string codeId,
+        params SnapshotClassEntry[] classes)
     {
         return new SnapshotEnvelope
         {
@@ -73,6 +78,7 @@ public class PivotViewModelTests : IDisposable
             CapturedAt     = DateTime.UtcNow,
             CapturedAtUtc  = capturedAtUtc,
             GameBuildId    = buildId,
+            GameCodeId     = codeId,
             GameSessionId  = sessionId,
             TotalClasses   = classes.Length,
             TotalInstances = classes.Sum(c => c.Instances?.Count ?? 0),
@@ -304,6 +310,26 @@ public class PivotViewModelTests : IDisposable
         Assert.Contains("Cross-session pivot", pivot.ModeBanner);
         Assert.Contains("sidesteps address drift", pivot.ModeBanner);
         Assert.Single(pivot.Results);
+    }
+
+    [Theory]
+    [InlineData("v1", "v2", "Cross-build pivot")]
+    [InlineData("v1", "v1", "Cross-session pivot")]
+    [InlineData("",   "v2", "Cross-session pivot")]
+    public async Task Run_AcrossAPatchOfTheGame_Warns(string codeA, string codeB, string banner)
+    {
+        var (snap, pivot) = BuildVms();
+        var c1 = MakeClass("Game.Stat", "asm", MakeInstance("0x1", ("id", "System.Int32", 1), ("v", "System.Int32", 10)));
+        var c2 = MakeClass("Game.Stat", "asm", MakeInstance("0xff", ("id", "System.Int32", 1), ("v", "System.Int32", 20)));
+        snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z", codeA, c1));
+        snap.Snapshots.Add(MakeEnv("B", "b1", "s2", "2026-05-29T11:00:00Z", codeB, c2));
+        pivot.ClassFqn        = "Game.Stat";
+        pivot.KeyFieldsText   = "id";
+        pivot.ValueFieldsText = "v";
+
+        await pivot.RunAsync();
+
+        Assert.Contains(banner, pivot.ModeBanner);
     }
 
     [Fact]

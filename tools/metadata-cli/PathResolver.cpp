@@ -19,6 +19,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
@@ -88,12 +89,11 @@ bool IsDir(const fs::path& p) {
     return fs::is_directory(p, ec);
 }
 
-// Bounded child-directory listing. Steam's common\ can hold hundreds of
-// entries; a game root holds a handful. The cap only guards against a spec
-// pointed at something pathological (C:\ , a network share root).
+// A game root holds a handful of directories. The cap only guards against a
+// spec pointed at something pathological (C:\ , a network share root).
 constexpr std::size_t kMaxChildDirs = 256;
 
-std::vector<fs::path> ChildDirs(const fs::path& root) {
+std::vector<fs::path> ChildDirs(const fs::path& root, std::size_t limit = kMaxChildDirs) {
     std::vector<fs::path> out;
     std::error_code ec;
     fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
@@ -102,7 +102,7 @@ std::vector<fs::path> ChildDirs(const fs::path& root) {
         std::error_code ec2;
         if (!e.is_directory(ec2)) continue;
         out.push_back(e.path());
-        if (out.size() >= kMaxChildDirs) break;
+        if (out.size() >= limit) break;
     }
     return out;
 }
@@ -115,6 +115,20 @@ fs::path Absolute(const fs::path& p) {
     // path to exist; on failure keep the absolute form.
     fs::path c = fs::weakly_canonical(a, ec);
     return ec ? a : c;
+}
+
+// The spec as the resolver works on it: trimmed, and a directory absolute and
+// without a trailing separator, so that its last component is its name. Lexical:
+// a link is left as the user named it.
+std::wstring NormalizeSpec(const std::wstring& raw) {
+    std::wstring spec = TrimSpec(raw);
+    if (spec.empty() || !IsDir(spec)) return spec;
+    std::error_code ec;
+    fs::path p = fs::absolute(spec, ec);
+    if (ec) return spec;
+    // \\?\X: without its separator is no directory.
+    if (!p.has_filename() && IsDir(p.parent_path())) p = p.parent_path();
+    return p.wstring();
 }
 
 // ---------------------------------------------------------------------------
@@ -446,8 +460,9 @@ std::vector<SteamGame> EnumerateSteamGames(bool includeMissing) {
         }
 
         // Anything under common\ without a readable manifest (manual copies,
-        // partially-uninstalled entries) still gets indexed by folder name.
-        for (const fs::path& d : ChildDirs(common)) {
+        // partially-uninstalled entries) still gets indexed by folder name. A
+        // library can hold any number of games.
+        for (const fs::path& d : ChildDirs(common, SIZE_MAX)) {
             std::wstring folder = d.filename().wstring();
             if (fromManifest.count(LowerW(folder))) continue;
             games.push_back(SteamGame{folder, d.wstring(), lib.wstring(), L"", true});
@@ -547,7 +562,7 @@ std::string SteamNote(const SteamGame& g) {
 }  // namespace
 
 std::optional<Resolved> Resolve(const std::wstring& rawSpec, Target target, std::string* err) {
-    std::wstring spec = TrimSpec(rawSpec);
+    std::wstring spec = NormalizeSpec(rawSpec);
     if (spec.empty()) {
         if (err) *err = "empty path/name argument";
         return std::nullopt;
@@ -583,7 +598,7 @@ std::optional<Resolved> Resolve(const std::wstring& rawSpec, Target target, std:
 }
 
 std::optional<ResolvedPair> ResolvePair(const std::wstring& rawSpec, std::string* err) {
-    std::wstring spec = TrimSpec(rawSpec);
+    std::wstring spec = NormalizeSpec(rawSpec);
     if (spec.empty()) {
         if (err) *err = "empty path/name argument";
         return std::nullopt;

@@ -97,7 +97,7 @@
           <TextBlock Text="Array cap" VerticalAlignment="Center"
                      ToolTip.Tip="Per-field cap on captured array / List&lt;T&gt; elements (max 4096). Longer arrays are truncated."/>
           <NumericUpDown Value="{Binding ArrayCap, Mode=TwoWay}"
-                         Minimum="0" Maximum="4096" Increment="50" MinWidth="140"/>
+                         Minimum="1" Maximum="4096" Increment="50" MinWidth="140"/>
           <TextBlock Text="Decode budget" VerticalAlignment="Center"
                      ToolTip.Tip="Total decoded-instance budget across ALL classes (0 = unlimited; server hard-cap 2,000,000). The dominant speed/memory dial. The DLL decodes low-population classes FIRST, so when this budget is reached it truncates the high-population 'noise' classes. Default 50000. A truncated capture shows a ⚠ PARTIAL note in the status line."/>
           <NumericUpDown Value="{Binding InstanceDecodeBudget, Mode=TwoWay}"

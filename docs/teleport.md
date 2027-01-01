@@ -176,10 +176,13 @@ player. Three corrections keep that from reading as a real hit:
 
 **Confidence.** Each candidate carries `PlayerConfidence` High/Medium/Low.
 Strong signals (tag / CharacterController / single-instance user class) or ≥2
-agreeing families → **High**; a lone name hit → **Medium**; camera-chain-only or
-a camera-rig name → **Low**. When the top pick is **Low**, the UI stops
+agreeing families → **High**; a lone name hit, or a user class with 2–4 live
+instances → **Medium**; camera-chain-only or a camera-rig name → **Low**. The
+ranking goes by score alone. When the top pick is **Low**, the UI stops
 pretending — it shows the "this looks like the camera, not the player; use
 Detect by movement or pick manually" guidance instead of a false "found it".
+When it is **Medium**, the status says it matches by name only and points to
+Detect by movement too.
 
 ### Cost & failure modes
 
@@ -306,8 +309,14 @@ Experimental-gated (flip the footer checkbox) until live-verified. Sections:
   (`action=mods,vk`, AOT-safe plaintext). Defaults are the old numpad scheme
   (`Ctrl/Alt+Num1..3`, `Ctrl+Num0`; NumLock ON) — rebind to F-keys to drop the
   NumLock requirement. A combo already held by another app is reported and the
-  old binding kept. Registration is gated on the master **Enable** checkbox;
-  bindings survive it.
+  old binding kept; pressing a row's own combo again retries one that could not
+  be claimed. Windows hands a claimed combo to its registration and not to the
+  window, so while a row is capturing, `OnHotkeyPressed` gives the press to the
+  capture instead of running the action. Registration is gated on the master
+  **Enable** checkbox; bindings survive it. If the file is there but cannot be
+  read, the rows show the defaults and nothing is written; the next change, or
+  Enable, reads it again and keeps what it holds. A save replaces the file and
+  leaves the previous one as `.bak`.
 
 Actions are disabled until a target resolves. Single-player only (online games
 rubber-band / may flag teleports — the tab says so).

@@ -174,7 +174,7 @@ Identical shape to `MonoMethodInvoker` (and meant to stay that way):
 5. Decode return value:
      - void → no returnValue
      - bool / int* / uint* / float / double → il2cpp_object_unbox + read
-     - System.String → DecodeManagedString (UTF-16 → UTF-8)
+     - System.String → ReadStringText (UTF-16 → UTF-8)
      - reference types → returnValue: "0x..." (hex address)
 6. Decode managed exception (when *exc != null):
      - il2cpp_object_get_class(exc) → Il2CppClass* → namespace + name

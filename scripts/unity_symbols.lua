@@ -27,7 +27,8 @@
 --   Unity:{Asm}:{Ns}.{Cls}.m_{Method}__{HumanSuffix}
 --                                       -> the same for an overloaded name, which
 --                                          never gets the plain form: that would
---                                          name an arbitrary overload
+--                                          name an arbitrary overload. Overloads
+--                                          with the same suffix add _2, _3, ...
 --
 -- Method names use `.m_` and never `::`: CE's symbol resolver treats `::`
 -- as ambiguous and falls through to a slow Mono-runtime enumeration that
@@ -530,11 +531,23 @@ local function detectBackend()
     return backend
 end
 
+-- Why a reply carries no usable result, as text; nil when it reports no error.
+-- The pipe server answers an unknown command or a handler that threw with an
+-- object {code, message}, a handler's own refusal is a string in `result`.
+local function errText(resp)
+    local e = resp.error or (resp.result and resp.result.error)
+    if type(e) == "table" then e = e.message or e.code or "unspecified error" end
+    if e then return tostring(e) end
+    return nil
+end
+
 -- Registers every overload with code that `args` (of findMethodInstances) selects.
 -- Two overloads can share a human suffix: it drops namespaces, and the return type
--- is no part of it. Such a name would point at either, so it is an error and not
--- registered. Returns the symbols registered, the overloads without code and the
--- overloads seen, or nil after an error.
+-- is no part of it. The first keeps the name, the next ones get _2, _3 and so on,
+-- in metadata-token order, which is the same in every run of one game build. A
+-- number never takes the name another overload has by itself. Two overloads that
+-- share suffix and address are one symbol. Returns the symbols registered, the
+-- overloads without code and the overloads seen, or nil after an error.
 local function registerOverloads(args, verbose)
     local method = args.method
     local prefix = string.format("Unity:%s:%s%s.m_%s", args.assembly,
@@ -542,17 +555,17 @@ local function registerOverloads(args, verbose)
 
     local resp = rpc("findMethodInstances", args)
     local r = resp.result
-    local why = resp.error or (r and r.error)
-    if type(why) == "table" then why = why.message or why.code end
+    local why = errText(resp)
     if why == nil and (r == nil or r.matches == nil) then why = "no result" end
     if why then
-        err("%s: findMethodInstances failed: %s", prefix, tostring(why))
+        err("%s: findMethodInstances failed: %s", prefix, why)
         return nil
     end
     log("Registering %d overload(s) under '%s__*' (sigFilter=%s)",
         tonumber(r.count) or 0, prefix, tostring(args.signatureMatch or "—"))
 
-    local groups, bySuffix, skipped = {}, {}, 0
+    -- CE symbol names have no case: "object" is "Object".
+    local usable, taken, skipped = {}, {}, 0
     for i, m in ipairs(r.matches) do
         local addrInt = m.compiled and m.address and tonumber((m.address:gsub("^0x", "")), 16) or 0
         if addrInt == 0 then
@@ -560,30 +573,49 @@ local function registerOverloads(args, verbose)
             if verbose then warn("skip uncompiled overload: %s%s", method, m.signature or "") end
         else
             local suffix = m.humanSuffix or ("ovl" .. tostring(i))
-            local key = suffix:upper()   -- CE symbol names have no case: "object" is "Object"
-            local g = bySuffix[key]
-            if g == nil then
-                g = { sym = prefix .. "__" .. suffix, address = addrInt }
-                bySuffix[key] = g
-                groups[#groups + 1] = g
-            end
-            g.clash = g.clash or g.address ~= addrInt
-            g[#g + 1] = m
+            usable[#usable + 1] = { suffix = suffix, address = addrInt, match = m, index = i,
+                                    token = tonumber(m.token) or 0 }
+            taken[suffix:upper()] = true
         end
     end
+    table.sort(usable, function(a, b)
+        if a.token ~= b.token then return a.token < b.token end
+        return a.index < b.index
+    end)
 
-    local registered = 0
-    for _, g in ipairs(groups) do
-        if g.clash then
-            err("%s: %d overloads share this name, so it is not registered. Give one a name " ..
-                "of your own (registerMethodSymbol with its signature, or registerSymbol):", g.sym, #g)
-            for _, m in ipairs(g) do
-                err("  %s %s%s  @ %s", m.returnType or "?", method, m.signature or "", m.address)
+    local registered, bySuffix = 0, {}
+    for _, u in ipairs(usable) do
+        local key = u.suffix:upper()
+        local names = bySuffix[key]   -- address -> symbol
+        local shared = names ~= nil
+        if names == nil then
+            names = {}
+            bySuffix[key] = names
+        end
+        local sym = names[u.address]
+        if sym == nil then
+            local name = u.suffix
+            if shared then
+                local n = 2
+                while taken[(u.suffix .. "_" .. n):upper()] do n = n + 1 end
+                name = u.suffix .. "_" .. n
+                taken[name:upper()] = true
             end
-        elseif registerSymbol then
-            registerSymbol(g.sym, g.address, true)
-            registered = registered + 1
-            if verbose then log("  %s = %X  // %s%s", g.sym, g.address, method, g[1].signature or "") end
+            sym = prefix .. "__" .. name
+            names[u.address] = sym
+            if registerSymbol then
+                registerSymbol(sym, u.address, true)
+                registered = registered + 1
+            end
+        end
+        u.sym = sym
+    end
+
+    for _, u in ipairs(usable) do
+        local names = bySuffix[u.suffix:upper()]
+        if verbose or next(names, next(names)) ~= nil then
+            log("  %s = %X  // %s %s%s", u.sym, u.address, u.match.returnType or "?", method,
+                u.match.signature or "")
         end
     end
     return registered, skipped, #r.matches
@@ -610,8 +642,9 @@ function registerClassSymbols(assembly, ns, name, opts)
 
     local clsResp = rpc("getClassInfo",
                         { assembly = assembly, namespace = ns or "", name = name })
-    if clsResp.error or (clsResp.result and clsResp.result.error) then
-        err("getClassInfo failed: %s", clsResp.error or clsResp.result.error)
+    local why = errText(clsResp)
+    if why then
+        err("getClassInfo failed: %s", why)
         return 0, 0
     end
     local info = clsResp.result
@@ -637,8 +670,7 @@ function registerClassSymbols(assembly, ns, name, opts)
                     statics = statics + 1
                 end
             else
-                warn("static field %s: no address (%s)", f.name,
-                     (sd.result and sd.result.error) or "?")
+                warn("static field %s: no address (%s)", f.name, errText(sd) or "?")
             end
         end
     end
@@ -733,13 +765,18 @@ end
 ---   Unity:{Asm}:{Ns}.{Cls}.m_{Method}__{HumanSuffix}
 ---
 --- HumanSuffix is the symbol-safe parameter-type fingerprint emitted by
---- the DLL's MethodSignatureFormat.h. Overloads that share one are reported
---- as an error and not registered. Same convention the
+--- the DLL's MethodSignatureFormat.h. Same convention the
 --- DiscreteUI overload picker uses for AA-script symbols, e.g.:
 ---   Vector3.Set(float, float, float)   → __3float
 ---   Vector3.Set(Vector3)               → __Vector3
 ---   Foo.Bar()                          → __noargs
 ---   Foo.Bar(string, Card, Point)       → __string_Card_Point
+---
+--- Overloads that share a HumanSuffix are numbered: the first keeps the name,
+--- the next ones are __{HumanSuffix}_2, _3 and so on. They are numbered among the
+--- overloads this call registers, so a sigFilter that leaves one of them gives it
+--- the plain suffix. With DISCRETE_DEBUG = 1 the log shows the return type and
+--- signature behind each of these names.
 ---
 --- @param assembly  string
 --- @param ns        string|nil   Namespace ("" if top-level)
@@ -762,10 +799,10 @@ function registerMethodOverloads(assembly, ns, name, method, opts)
     if registered == nil then return 0 end
 
     if skipped > 0 then
-        log("Done: %d overload(s) registered, %d skipped (abstract / uncompilable).",
+        log("Done: %d overload symbol(s) registered, %d skipped (abstract / uncompilable).",
             registered, skipped)
     else
-        log("Done: %d overload(s) registered.", registered)
+        log("Done: %d overload symbol(s) registered.", registered)
     end
     return registered
 end
@@ -812,10 +849,9 @@ function registerMethodSymbol(symbolName, assembly, ns, className, methodName, s
         err("%s: %s", symbolName, tostring(resp))
         return false
     end
-    if resp.error or (resp.result and resp.result.error) then
-        local e = resp.error or resp.result.error
-        if type(e) == "table" then e = e.message or e.code end
-        err("findMethodInstances failed for %s: %s", symbolName, tostring(e))
+    local why = errText(resp)
+    if why then
+        err("findMethodInstances failed for %s: %s", symbolName, why)
         return false
     end
     local r = resp.result

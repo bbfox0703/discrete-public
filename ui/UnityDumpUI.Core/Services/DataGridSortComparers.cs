@@ -73,7 +73,8 @@ public static class DataGridSortComparers
     /// Smart comparer for a heterogeneous display column whose cells are
     /// stringified values that may be numbers OR text. Blank cells sort first,
     /// then the numbers (invariant culture, integer / decimal / exponent, incl.
-    /// leading sign) by value, then the text by ordinal compare. Lets a numeric
+    /// leading sign) by value, then the <c>0x</c> pointers by value, then the
+    /// text by ordinal compare. Lets a numeric
     /// field column (Int32 Hp, Single Avoid) sort 9 &lt; 54 &lt; 520 instead of
     /// lexicographically "520" &lt; "54" &lt; "9", while quoted strings /
     /// "true" / "null" still sort sanely.
@@ -116,13 +117,36 @@ public static class DataGridSortComparers
     // cyclic order leaves the rows in no order at all. So each kind has a rank.
     private static int Rank(string cell, bool parsed) => parsed ? 1 : cell.Length == 0 ? 0 : 2;
 
-    private static int CompareNumericOrString(string a, string b)
+    /// <summary>The order of <see cref="NumericOrString{TRow}"/>, for two cells.</summary>
+    public static int CompareNumericOrString(string a, string b)
     {
         bool na = TryParseNumber(a, out double da);
         bool nb = TryParseNumber(b, out double db);
-        if (na && nb) return da.CompareTo(db);
-        int byRank = Rank(a, na).CompareTo(Rank(b, nb));
+        if (na && nb)
+        {
+            int byValue = da.CompareTo(db);
+            return byValue != 0 ? byValue : WholePart(a, da).CompareTo(WholePart(b, db));
+        }
+        bool pa = TryParsePointer(a, out ulong ua);
+        bool pb = TryParsePointer(b, out ulong ub);
+        if (pa && pb) return ua.CompareTo(ub);
+        int byRank = CellRank(a, na, pa).CompareTo(CellRank(b, nb, pb));
         return byRank != 0 ? byRank : string.Compare(a, b, StringComparison.Ordinal);
+    }
+
+    private static int CellRank(string cell, bool number, bool pointer)
+        => cell.Length == 0 ? 0 : number ? 1 : pointer ? 2 : 3;
+
+    // Two 64-bit integers can be the same double.
+    private static Int128 WholePart(string s, double parsed)
+        => Int128.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out Int128 exact)
+            ? exact : (Int128)parsed;
+
+    private static bool TryParsePointer(string s, out ulong value)
+    {
+        value = 0;
+        return s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+            && ulong.TryParse(s.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
     }
 
     // NumberStyles.Float covers leading sign, decimal point, and exponent

@@ -16,6 +16,7 @@
 
 #include "AddressBounds.h"
 #include "AobPattern.h"
+#include "CallReturnValue.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
 #include "GroupCandidates.h"
@@ -59,11 +60,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <new>
@@ -712,6 +715,15 @@ void Test_CH3_Il2CppFieldDefaultDecoder() {
         CHECK(DecodeIl2CppFieldDefaultByTag(31, 0x0C, buf, 4, out));
         CHECK(out["value"].is_null());
         CHECK(out["value_kind"].get<std::string>() == "infinity");
+    }
+    {
+        // A decoded float says what it is when JSON has no number for it.
+        using Discrete::ExportHelpers::PutFloatValue;
+        const auto put = [](auto v) { json o; PutFloatValue(o, v); return o.dump(); };
+        CHECK(put(1.5f) == R"({"value":1.5})");
+        CHECK(put(std::numeric_limits<float>::infinity()) == R"({"value":null,"value_kind":"infinity"})");
+        CHECK(put(-std::numeric_limits<double>::infinity()) == R"({"value":null,"value_kind":"-infinity"})");
+        CHECK(put(std::numeric_limits<double>::quiet_NaN()) == R"({"value":null,"value_kind":"nan"})");
     }
 }
 
@@ -2583,6 +2595,9 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
 
         auto pNullRef = ClassifyReturnObject("UnityEngine.Transform", true, false, {}, false, false);
         CHECK(pNullRef.action == ReturnDecodeAction::NullReference);
+        // "0x0" is an address; as a string it would be text that the method never returned.
+        CHECK(ClassifyReturnObject("System.String", true, false, {}, false, false).action ==
+              ReturnDecodeAction::NullString);
     }
 }
 
@@ -3273,6 +3288,46 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(Discrete::Snapshot::ComputeGameBuildId(L"definitely_not_loaded_discrete_probe_12345.dll").empty());
         const std::string hostId = Discrete::Snapshot::ComputeGameBuildId(nullptr);
         CHECK(hostId.size() == 16u);
+        CHECK(Discrete::Snapshot::ComputeModuleCodeId(L"definitely_not_loaded_discrete_probe_12345.dll").empty());
+        CHECK(Discrete::Snapshot::ComputeModuleCodeId(nullptr).size() == 16u);
+    }
+
+    // 6. The fingerprint of a Mono game's own code
+    {
+        namespace fs = std::filesystem;
+        using Discrete::Snapshot::ComputeManagedCodeId;
+        const fs::path dir = fs::temp_directory_path() /
+            ("discrete-code-id-" + std::to_string(::GetCurrentProcessId()));
+        fs::create_directories(dir);
+        const auto write = [&dir](const char* name, const char* text) { std::ofstream(dir / name) << text; };
+        const auto id = [&dir] { return ComputeManagedCodeId(dir.wstring()); };
+        CHECK(id().empty());
+        CHECK(ComputeManagedCodeId((dir / "no-such-folder").wstring()).empty());
+
+        write("Assembly-CSharp.dll", "1");
+        write("Game.Core.dll", "1");
+        const std::string first = id();
+        CHECK(first.size() == 16u && id() == first);
+
+        // Any of the assemblies may be the one with the game's code.
+        for (const char* name : {"Assembly-CSharp.dll", "Game.Core.dll"}) {
+            const auto written = fs::last_write_time(dir / name);
+            fs::last_write_time(dir / name, written + std::chrono::hours(1));
+            const std::string later = id();
+            CHECK(later != first);
+            write(name, "22");
+            fs::last_write_time(dir / name, written);
+            CHECK(id() != first && id() != later);
+            write(name, "1");
+            fs::last_write_time(dir / name, written);
+            CHECK(id() == first);
+        }
+        write("Game.Ui.dll", "1");
+        CHECK(id() != first);
+        fs::remove(dir / "Game.Ui.dll");
+        CHECK(id() == first);
+        std::error_code ignored;
+        fs::remove_all(dir, ignored);
     }
 }
 
@@ -3921,6 +3976,59 @@ struct HeaderWords {
 
 }  // namespace
 
+// What callMethod answers for a returned string and float.
+static void Test_CallReturnValue() {
+    using namespace Discrete::Shared;
+    struct Ret {
+        enum class Kind { Void, Bool, SignedInt, UnsignedInt, Float, Address, String, NullString, ValueStruct, Unsupported };
+        Kind kind = Kind::Void;
+        std::int64_t i64 = 0;
+        std::uint64_t u64 = 0;
+        double f = 0.0;
+        std::string s, note;
+    };
+    const auto json = [](const Ret& r) { return CallReturnValueJson(r).dump(); };
+    const auto of = [&json](double f) { Ret r; r.kind = Ret::Kind::Float; r.f = f; return json(r); };
+    CHECK(of(1.5) == "1.5" && of(0.0) == "0.0");
+    CHECK(of(std::numeric_limits<double>::infinity()) == "\"Infinity\"");
+    CHECK(of(-std::numeric_limits<float>::infinity()) == "\"-Infinity\"");
+    CHECK(of(std::numeric_limits<double>::quiet_NaN()) == "\"NaN\"");
+
+    Ret r;
+    CHECK(json(r) == "null");
+    r.kind = Ret::Kind::NullString;  CHECK(json(r) == "null");
+    r.kind = Ret::Kind::Address;     CHECK(json(r) == "\"0x0000000000000000\"");
+    r.kind = Ret::Kind::String;      CHECK(json(r) == "\"\"");
+    r.note = "why";                  CHECK(json(r) == "null");
+    r = {}; r.kind = Ret::Kind::Bool; r.i64 = 1;              CHECK(json(r) == "true");
+    r = {}; r.kind = Ret::Kind::SignedInt; r.i64 = -3;        CHECK(json(r) == "-3");
+    r = {}; r.kind = Ret::Kind::UnsignedInt; r.u64 = ~0ull;   CHECK(json(r) == "18446744073709551615");
+
+    const auto read = [](const StringObject& o) { return ReadStringText(o.At(), GuardedRead); };
+    StringObject text(0x10, u"A\u6E2C");
+    CHECK(read(text).utf8 == "A\xE6\xB8\xAC" && read(text).problem.empty());
+    CHECK(read(StringObject(0x10, u"")).utf8.empty() && read(StringObject(0x10, u"")).problem.empty());
+    // A NUL is part of the text here: the method says that it is a string.
+    CHECK(read(StringObject(0x10, std::u16string_view(u"a\0b", 3))).utf8 == std::string("a\0b", 3));
+    CHECK(!ReadStringText(0x10, GuardedRead).problem.empty());
+    text.length = -1;
+    CHECK(!read(text).problem.empty());
+
+    constexpr std::int32_t kLimit = Discrete::ManagedString::kMaxStringChars;
+    std::vector<std::uint16_t> big(Discrete::ManagedLayout::kStringCharsOffset / 2 + kLimit + 1, u'x');
+    const auto at = reinterpret_cast<std::uintptr_t>(big.data());
+    const auto sized = [&](std::int32_t length) {
+        std::memcpy(reinterpret_cast<void*>(at + Discrete::ManagedLayout::kStringLengthOffset), &length, sizeof(length));
+        return ReadStringText(at, GuardedRead);
+    };
+    CHECK(sized(kLimit).utf8.size() == static_cast<std::size_t>(kLimit) && sized(kLimit).problem.empty());
+    const StringText over = sized(kLimit + 1);
+    char hex[32];
+    std::snprintf(hex, sizeof(hex), "0x%016llX", static_cast<unsigned long long>(at));
+    CHECK(over.utf8.empty() && over.problem.find(std::to_string(kLimit + 1)) != std::string::npos &&
+          over.problem.find(hex) != std::string::npos);
+}
+
 static void Test_StringIdentity() {
     using namespace Discrete::ManagedString;
     for (const HeaderWord word : {HeaderWord::Class, HeaderWord::VTable}) {
@@ -4434,6 +4542,7 @@ int main(int argc, char** argv) {
     Test_ReadRangeByPage();
     Test_LateImages();
     Test_StringIdentity();
+    Test_CallReturnValue();
     Test_StringSlots();
     Test_MonoInstanceCheck();
     Test_GroupCandidates();

@@ -73,7 +73,7 @@ For each class C present across the selected snapshots, compute:
 | `CV`             | StdDev / max(Avg, 1) — coefficient of variation            | **primary stability metric**   |
 | `FieldCount`     | distinct field names observed across all instances of C    | rule out tiny classes          |
 | `PrimitiveFieldRatio` | int/uint/long/ulong/float/double/bool/string field fraction | high = many key candidates |
-| `NullFieldRatio` | (instance-fields that are null/error/empty) / (total)      | high = noisy                   |
+| `NullFieldRatio` | (instance-fields that are null/error/empty) / (total); an inline struct counts when all its members do | high = noisy |
 | `StringFieldRatio` | quoted-string field fraction                             | neutral signal                 |
 | `ArrayFieldRatio`  | fields whose `SnapshotFieldEntry.ArrayElements` is non-null / total | hint: enable array expansion |
 | `IsSynthetic`    | name starts with `<` (mirrors existing `IsSyntheticClassName`) | hide by default            |
@@ -203,6 +203,19 @@ UI affordance: "+ Add key field" button next to the suggested K2.
 No candidate means no suggestion: *Suggest key & run* stops with a message
 instead of running with whatever key was typed before. *Apply suggested key*
 refuses a suggestion whose field has become a value field since the scoring.
+
+Key, value, array and element fields, the key filter and the scores belong to
+one class. Loading another class (another FQN, or the same FQN in another
+assembly) from a locator hit, a ranked row, the class list or another tab
+clears them first; loading the same class again keeps them, so several hits of
+one class add up. Typing another FQN by hand drops the scores and the
+suggestion and leaves the typed fields. A field picked in the field structure
+of *Browse classes* loads the class it is shown for.
+
+A run over array elements that finds no row names the reason: no instance, no
+such field, not an array, empty or null in every instance, elements that are
+plain values, elements captured without their fields (the one case in which a
+new snapshot helps), or a key filter that matches nothing.
 
 ---
 
@@ -415,10 +428,11 @@ matching breaks. On the **Class Pivot** tab, cross-session is the
 
 - Same session (all snaps same `session_id`)
   → no banner.
-- Cross-session, same build (different `session_id`, same `build_id`)
+- Cross-session, same build (different `session_id`, same `build_id`
+  and `code_id`)
   → blue banner: "Cross-session pivot — keying by `({k1}, {k2})`
     sidesteps address drift."
-- Cross-build (different `build_id`)
+- Cross-build (different `build_id`, or different known `code_id`)
   → yellow banner: "Cross-build pivot — field offsets may have
     shifted; key fields verified present on both sides
     (`{ok or warnings}`)." Engine warns if a chosen key field is

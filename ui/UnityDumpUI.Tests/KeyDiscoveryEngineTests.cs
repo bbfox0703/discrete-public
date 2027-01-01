@@ -464,8 +464,16 @@ public class KeyDiscoveryEngineTests
     [Fact]
     public void Suggest_AName_StaysUsable_WhenSomeInstancesHaveNone()
     {
-        // A null string, and an empty one that has only its address to show.
-        KeyDiscoveryResult r = RunOn(Colliding(i => TextF("_name", i == 0 ? null : i == 1 ? "" : $"n{i}")));
+        // A null string, an empty one, and an unreadable one that has only its address to show.
+        static SnapshotFieldEntry Unreadable()
+        {
+            SnapshotFieldEntry f = TextF("_name", "");
+            f.StringValue = null;
+            f.StringError = "chars unreadable";
+            return f;
+        }
+        KeyDiscoveryResult r = RunOn(Colliding(i => i == 2 ? Unreadable()
+            : TextF("_name", i == 0 ? null : i == 1 ? "" : $"n{i}")));
         Assert.Equal(new[] { "_name" }, r.SuggestedKey);
         Assert.Equal(0.85, ScoreOf(r, "_name").TypePrior, 3);
     }

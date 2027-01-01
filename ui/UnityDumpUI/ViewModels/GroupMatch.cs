@@ -29,6 +29,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Text.Json;
 
 namespace UnityDumpUI.ViewModels;
 
@@ -312,5 +314,25 @@ public static class GroupMatch
         return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
             ? d
             : (double?)null;
+    }
+
+    /// <summary>A snapshot value as the <c>currentValue</c> of a group row, in the shape the
+    /// live scan sends: a number keeps the text it was captured with, because a double
+    /// rounds a 64-bit integer; anything else becomes a string.</summary>
+    public static JsonElement ValueElement(string display)
+    {
+        if (TryParseNumeric(display) is double d && double.IsFinite(d))
+        {
+            try
+            {
+                using var number = JsonDocument.Parse(display);
+                return number.RootElement.Clone();
+            }
+            catch (JsonException) { /* a number, but not in JSON's notation */ }
+        }
+        using var ms = new MemoryStream();
+        using (var w = new Utf8JsonWriter(ms)) w.WriteStringValue(display);
+        using var doc = JsonDocument.Parse(ms.ToArray());
+        return doc.RootElement.Clone();
     }
 }

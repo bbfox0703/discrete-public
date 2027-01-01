@@ -5,6 +5,7 @@
 #include "runtime_core_test.h"
 
 #include "AddressBounds.h"
+#include "DictionaryWalk.h"
 #include "DynamicKlassMemo.h"
 #include "ExportHelpers.h"
 #include "FieldXrefHelpers.h"
@@ -208,6 +209,84 @@ struct FakeMetadata {
         return n;
     }
 };
+
+// Identical methods share one body, so a method may be listed many times at one address.
+void Test_NextMethodAddress() {
+    struct Method { std::uintptr_t address; };
+    const std::vector<Method> methods{{0x1000}, {0x1010}, {0x1010}, {0x1010}, {0x1040}};
+    CHECK(Discrete::FieldXref::NextMethodAddress(methods, 0x1000) == 0x1010u);
+    CHECK(Discrete::FieldXref::NextMethodAddress(methods, 0x1010) == 0x1040u);
+    CHECK(Discrete::FieldXref::NextMethodAddress(methods, 0x1040) == 0u);
+    CHECK(Discrete::FieldXref::NextMethodAddress(std::vector<Method>{}, 0x1000) == 0u);
+}
+
+void Test_DictionaryFields() {
+    struct Field { std::string name; std::int32_t offset; std::uint32_t flags; };
+    struct Info { std::vector<Field> fields; };
+    struct Result { bool ok; Info info; };
+    struct Klass { Result result; Klass* parent; };
+    const auto read = [](Klass* k) { return k->result; };
+    const auto parentOf = [](Klass* k) { return k->parent; };
+    Discrete::DictionaryWalk::FieldOffsets at;
+    const auto find = [&](Klass& k) { return Discrete::DictionaryWalk::FindFields(&k, read, parentOf, at); };
+
+    Klass object{{true, {}}, nullptr};
+    Klass dictionary{{true, {{{"_buckets", 16, 0}, {"_entries", 24, 0}, {"_count", 32, 0}, {"_freeCount", 44, 0}}}}, &object};
+    CHECK(find(dictionary) && at.Found() && at.entries == 24 && at.count == 32 && at.freeCount == 44);
+
+    Klass derived{{true, {{{"keys", 80, 0}}}}, &dictionary};
+    CHECK(find(derived) && at.entries == 24 && at.count == 32 && at.freeCount == 44);
+    Klass twice{{true, {}}, &derived};
+    CHECK(find(twice) && at.entries == 24);
+    // A list of its own beside the inherited one, as a serialized dictionary keeps.
+    Klass shadowing{{true, {{{"entries", 80, 0}, {"count", 88, 0}}}}, &dictionary};
+    CHECK(find(shadowing) && at.entries == 24 && at.count == 32);
+    Klass halfOwn{{true, {{{"entries", 80, 0}}}}, &dictionary};
+    CHECK(find(halfOwn) && at.entries == 24 && at.count == 32);
+
+    Klass older{{true, {{{"table", 16, 0}, {"count", 24, 0}, {"entries", 0, 0x10u}}}}, &object};
+    CHECK(find(older) && !at.Found());
+    Klass unreadable{{false, {}}, &dictionary};
+    CHECK(!find(unreadable) && !at.Found());
+    Klass loop{{true, {}}, nullptr};
+    loop.parent = &loop;
+    CHECK(find(loop) && !at.Found());
+}
+
+void Test_DictionaryKeyLabel() {
+    using nlohmann::json;
+    using Discrete::DictionaryWalk::KeyLabel;
+    const auto structOf = [](std::initializer_list<json> members) { return json{{"fields", json(json::array_t(members))}}; };
+    json nan = json::object(), half = json::object();
+    Discrete::ExportHelpers::PutFloatValue(nan, std::numeric_limits<float>::quiet_NaN());
+    Discrete::ExportHelpers::PutFloatValue(half, 0.5f);
+
+    CHECK(KeyLabel(json{{"string", "Sword"}, {"ptr", "0x10"}}, 3) == "Sword");
+    CHECK(KeyLabel(json{{"value", 7}}, 3) == "7" && KeyLabel(nan, 3) == "nan");
+    CHECK(KeyLabel(json{{"ptr", "0x10"}}, 3) == "0x10");
+
+    const json two{{"value", 2}}, three{{"value", -3}};
+    CHECK(KeyLabel(structOf({two, three}), 0) == "(2, -3)");
+    CHECK(KeyLabel(structOf({structOf({two, three}), nan, half}), 0) == "((2, -3), nan, 0.500000)");
+    CHECK(KeyLabel(structOf({json{{"string", ""}}, json{{"value", true}}, json{{"ptr", "0x10"}}}), 0) == "(, true, 0x10)");
+
+    // No member, or a struct that could not be read.
+    CHECK(KeyLabel(structOf({}), 5) == "#5" && KeyLabel(json{{"struct_error", "invalid struct class"}}, 6) == "#6");
+    CHECK(KeyLabel(json::object(), 7) == "#7");
+
+    // A long one is cut between members, and two with the same start stay apart.
+    json::array_t many(200, json{{"value", 255}});
+    const std::string cut = KeyLabel(json{{"fields", many}}, 8);
+    CHECK(cut.size() < 200 && cut.size() > 160 && cut.substr(cut.size() - 7) == "... #8)");
+    CHECK(cut != KeyLabel(json{{"fields", many}}, 9));
+}
+
+void Test_SnapshotCutReason() {
+    using Discrete::ExportHelpers::SnapshotCutReason;
+    CHECK(SnapshotCutReason(false, false) == nullptr);
+    CHECK(std::string(SnapshotCutReason(false, true)) == "instance_budget");
+    CHECK(std::string(SnapshotCutReason(true, true)) == "memory_budget");
+}
 
 void Test_BR2_MemberRefRows() {
     using namespace Discrete::FieldXref;
@@ -1177,6 +1256,10 @@ void Test_WalkInstancesBatch() {
 void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR1_ChainedUnwindFragments();
     Test_BR2_MemberRefRows();
+    Test_NextMethodAddress();
+    Test_DictionaryFields();
+    Test_DictionaryKeyLabel();
+    Test_SnapshotCutReason();
     Test_BR3_ThreadStaticReread();
     Test_BR4_BR7_DynamicKlassMemo();
     Test_BR5_OpenGenericGuard();

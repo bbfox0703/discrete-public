@@ -375,8 +375,13 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     private AssemblyItem? _selectedAssembly;
     public bool HasSelectedAssembly => SelectedAssembly is not null;
 
+    // While a filtered list is rebuilt: its ListBox writes null into the selection when the
+    // list empties, and the selection is put back afterwards. Nothing is to be cleared or loaded.
+    private bool _refiltering;
+
     partial void OnSelectedAssemblyChanged(AssemblyItem? value)
     {
+        if (_refiltering) return;
         // Cascade: clear class list and load fresh. A load still running would fill
         // the list for an assembly that is no longer selected.
         _classesCts?.Cancel();
@@ -406,6 +411,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     partial void OnSelectedClassChanged(ClassItem? value)
     {
+        if (_refiltering) return;
         // Drop any prior class's chain immediately and cancel in-flight
         // detail loads so export commands disable until the newly selected
         // class actually finishes loading (never export the previous class).
@@ -419,6 +425,14 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         ParentChain = string.Empty;
         if (value is null || SelectedAssembly is null) return;
         _ = LoadClassDetailAsync(SelectedAssembly.Name, value.Namespace, value.Name);
+    }
+
+    /// <summary>Close the open class unless it is this one. For a handoff that filters for a
+    /// class and shows the Fields tab: the filter leaves the open class open, and its fields
+    /// would pass for those of the class that was asked for.</summary>
+    public void CloseClassOtherThan(string @namespace, string name)
+    {
+        if (SelectedClass is { } open && (open.Name != name || open.Namespace != @namespace)) SelectedClass = null;
     }
 
     private void NotifyExportCommandsCanExecuteChanged()
@@ -488,9 +502,13 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     // ---------- Commands --------------------------------------------------
 
+    // The newest load: the progress bar is its own.
+    private int _assembliesLoad;
+
     [RelayCommand]
     private async Task RefreshAssembliesAsync()
     {
+        int load = ++_assembliesLoad;
         ErrorMessage = null;
         IsLoadingAssemblies = true;
         try
@@ -503,6 +521,8 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                     $"refreshAssemblies error: {result.Error}");
                 return;
             }
+            // The rows are made anew, so the selected one is about to be gone.
+            SelectedAssembly = null;
             Assemblies.Clear();
             // Sort alphabetically (case-insensitive). Backend order is image-load
             // order which is engine-implementation-defined; the user expects
@@ -524,15 +544,15 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
         finally
         {
-            IsLoadingAssemblies = false;
+            if (load == _assembliesLoad) IsLoadingAssemblies = false;
         }
     }
 
     private async Task LoadClassesAsync(string assembly)
     {
         _classesCts?.Cancel();
-        _classesCts = new CancellationTokenSource();
-        CancellationToken ct = _classesCts.Token;
+        var cts = _classesCts = new CancellationTokenSource();
+        CancellationToken ct = cts.Token;
 
         ErrorMessage = null;
         IsLoadingClasses = true;
@@ -569,7 +589,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
         finally
         {
-            IsLoadingClasses = false;
+            if (ReferenceEquals(_classesCts, cts)) IsLoadingClasses = false;
         }
     }
 
@@ -1068,7 +1088,36 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
 
     // ---------- Filtering -------------------------------------------------
 
+    // A filter says what is listed, not what is open: the selection stays when its row is
+    // filtered out, and its row is selected again, and scrolled to, when the filter shows it.
     private void RefilterAssemblies()
+    {
+        AssemblyItem? selected = SelectedAssembly;
+        _refiltering = true;
+        try
+        {
+            FillFilteredAssemblies();
+            // By way of null: the ListBox takes the item from a change, not from the same value.
+            SelectedAssembly = null;
+            SelectedAssembly = selected;
+        }
+        finally { _refiltering = false; }
+    }
+
+    private void RefilterClasses()
+    {
+        ClassItem? selected = SelectedClass;
+        _refiltering = true;
+        try
+        {
+            FillFilteredClasses();
+            SelectedClass = null;
+            SelectedClass = selected;
+        }
+        finally { _refiltering = false; }
+    }
+
+    private void FillFilteredAssemblies()
     {
         FilteredAssemblies.Clear();
         string filter = AssemblyFilter ?? string.Empty;
@@ -1085,7 +1134,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         }
     }
 
-    private void RefilterClasses()
+    private void FillFilteredClasses()
     {
         FilteredClasses.Clear();
         string filter = ClassFilter ?? string.Empty;
@@ -1235,7 +1284,8 @@ public sealed class FieldRow
     public string  Name               { get; }
     public string  Type               { get; }
     public int     Offset             { get; }
-    public string  OffsetHex          => $"0x{Offset:X}";
+    /// <summary>Empty for a thread-static field, which has no offset.</summary>
+    public string  OffsetHex          => Offset >= 0 ? $"0x{Offset:X}" : string.Empty;
     public uint    Flags              { get; }
     public string  FlagsHex           => $"0x{Flags:X4}";
     public bool    IsStatic           { get; }

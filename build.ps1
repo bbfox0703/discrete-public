@@ -580,9 +580,13 @@ function Build-DllForArch {
 }
 
 function Build-Dll {
-    # x86 IL2CPP isn't a real-world target (no shipping IL2CPP game is
-    # 32-bit), so when -Arch x86|Both we silently restrict the x86 leg
-    # to Mono. The user's selected Backend still drives the x64 leg.
+    # No shipping IL2CPP game is 32-bit: the x86 leg builds the Mono DLL, and
+    # nothing when the selected backend is IL2CPP alone.
+    if ($Arch -ne 'x64' -and $Backend -eq 'IL2CPP') {
+        Write-Info 'Skipping x86 build: IL2CPP has no 32-bit targets in the wild.'
+        if ($Arch -eq 'x86') { return $true }
+        return (Build-DllForArch -Arch x64 -BackendForArch $Backend)
+    }
     if ($Arch -eq 'Both') {
         # DevShell pins PATH / INCLUDE / LIB to the first arch it loads;
         # there's no clean way to swap mid-process. Spawn a child PS for
@@ -597,7 +601,7 @@ function Build-Dll {
         # same build number.
         $childArgs = @('-NoProfile','-ExecutionPolicy','Bypass',
                        '-File',$PSCommandPath,
-                       '-Target','DLL','-Mode',$Mode,'-Arch','x86',
+                       '-Target','DLL','-Backend',$Backend,'-Mode',$Mode,'-Arch','x86',
                        '-NoIdentityCheck','-NoBumpBuildNumber','-NoDistStamp')
         # Out-Host: without it the child's output would become part of this
         # function's return value, and a non-empty array reads as success
@@ -608,15 +612,7 @@ function Build-Dll {
         return ($x64Ok -and $x86Ok)
     }
 
-    $backendForArch = if ($Arch -eq 'x86') {
-        if ($Backend -eq 'IL2CPP') {
-            Write-Info 'Skipping x86 build: IL2CPP has no 32-bit targets in the wild.'
-            return $true
-        }
-        'Mono'
-    } else {
-        $Backend
-    }
+    $backendForArch = if ($Arch -eq 'x86') { 'Mono' } else { $Backend }
     return (Build-DllForArch -Arch $Arch -BackendForArch $backendForArch)
 }
 
@@ -756,7 +752,8 @@ function Run-Tests {
     $cppOk    = Run-CppTests
     $goldenOk = Run-GoldenTests
     $luaOk    = Run-LuaTests
-    return ($csOk -and $rustOk -and $cppOk -and $goldenOk -and $luaOk)
+    $scriptOk = Run-ScriptTests
+    return ($csOk -and $rustOk -and $cppOk -and $goldenOk -and $luaOk -and $scriptOk)
 }
 
 # Offline C++ DLL self-tests (dll/tests/dll_core_test.cpp), built and run on
@@ -903,6 +900,27 @@ function Run-LuaTests {
     return $allOk
 }
 
+# Tests of the build and tool scripts themselves. Nothing is built.
+function Run-ScriptTests {
+    Write-Banner 'Build script tests'
+    $py = Get-RepoPython
+    if ($py.Count -eq 0) {
+        Write-Warning 'Build script tests skipped: neither uv nor a Python interpreter is on PATH'
+        return $true
+    }
+    $allOk = $true
+    foreach ($name in 'test_build_scripts.py', 'test_install_ce_scripts.py') {
+        $pyArgs = @($py | Select-Object -Skip 1) + @('-I', (Join-Path $RepoRoot "tools\verify\$name"))
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & $py[0] @pyArgs | Out-Host; $code = $LASTEXITCODE }
+        finally { $ErrorActionPreference = $prevEap }
+        if ($code -eq 0) { Write-Ok "$name passed" }
+        else             { Write-Fail "$name failed (exit $code)"; $allOk = $false }
+    }
+    return $allOk
+}
+
 # Golden-hash regression gate (metadata_golden.py + r2_golden.py).
 # Exit 0 = PASS, exit 1 = FAIL (fails build), exit 2 = WARN (no matching fixtures).
 # Without the golden samples (e.g. CI), metadata_golden is skipped with a
@@ -970,6 +988,12 @@ function Run-GoldenTests {
         if (-not (& $runOne 'r2_golden (synthetic)' 'tools\verify\r2_golden.py' @('--no-images', '--cli-dir', $cliBinDir))) { $allOk = $false }
     }
     if (-not (& $runOne 'metadata-cli type names' 'tools\verify\test_metadata_cli_types.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
+    if (-not (& $runOne 'metadata-cli symbol labels' 'tools\verify\test_metadata_cli_symbols.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
+
+    Write-Step 'metadata-cli path resolver (path-resolver-test.exe)'
+    & (Join-Path $cliBinDir 'path-resolver-test.exe') | Out-Host
+    if ($LASTEXITCODE -eq 0) { Write-Ok 'path resolver tests passed'; $notes.Add('path resolver: PASS') }
+    else { Write-Fail "path resolver tests failed (exit $LASTEXITCODE)"; $notes.Add('path resolver: FAIL'); $allOk = $false }
 
     $script:GoldenSummary = $notes -join '; '
     return $allOk
@@ -988,9 +1012,9 @@ function Get-CliBuildDir {
     return (Join-Path $BUILD_DIR "cli-$($cfg.ToLower())")
 }
 
-# metadata-cli plus the two regression drivers, r2-dump and xref-dump (never
-# shipped), which tools\verify\metadata_golden.py and r2_golden.py run. x64-only:
-# the offline-analysis flow has no 32-bit target.
+# metadata-cli plus what its tests run and nothing ships: the regression drivers
+# of tools\verify\r2_golden.py and the path resolver's own test. x64-only: the
+# offline-analysis flow has no 32-bit target.
 $script:CliHarnessBuilt = $false
 function Build-CliHarness {
     if ($script:CliHarnessBuilt) { return $true }
@@ -1017,10 +1041,10 @@ function Build-CliHarness {
     if ($LASTEXITCODE -ne 0) { Write-Fail 'cmake configure failed'; return $false }
 
     Write-Step "Building metadata-cli + harness binaries ($cfg)"
-    & cmake --build $cliBuildDir --target metadata-cli r2-dump xref-dump --parallel | Out-Host
+    & cmake --build $cliBuildDir --target metadata-cli r2-dump xref-dump path-resolver-test --parallel | Out-Host
     if ($LASTEXITCODE -ne 0) { Write-Fail 'metadata-cli build failed'; return $false }
 
-    foreach ($name in 'metadata-cli.exe', 'r2-dump.exe', 'xref-dump.exe') {
+    foreach ($name in 'metadata-cli.exe', 'r2-dump.exe', 'xref-dump.exe', 'path-resolver-test.exe') {
         $exe = Join-Path $cliBuildDir "bin\$name"
         if (-not (Test-Path $exe)) { Write-Fail "$name not produced at: $exe"; return $false }
     }

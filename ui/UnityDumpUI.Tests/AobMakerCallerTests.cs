@@ -266,9 +266,9 @@ public class AobMakerCallerTests : IDisposable
         Assert.Empty(bridge.ScriptsWithRecords);
         IReadOnlyList<CeRecordNode> nodes = Assert.Single(bridge.Trees).Nodes;
         Assert.Equal(2, nodes.Count);
-        Assert.Contains("registersymbol(DiscreteAt_Hero_1000)", nodes[0].Script);
+        Assert.StartsWith("DiscreteAt_Hero_1000_", nodes[1].Address);
+        Assert.Contains($"registersymbol({nodes[1].Address})", nodes[0].Script);
         Assert.Equal(0, nodes[1].Parent);
-        Assert.Equal("DiscreteAt_Hero_1000", nodes[1].Address);
         Assert.Equal("String", nodes[1].Type);
         Assert.Equal(AddressLookupAaScriptGenerator.StringRecordLength, nodes[1].Length);
         Assert.True(nodes[1].Unicode);

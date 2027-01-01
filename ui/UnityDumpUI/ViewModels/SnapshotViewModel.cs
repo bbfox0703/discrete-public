@@ -88,6 +88,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     private          SnapshotStore?      _store;
     private          string?             _currentGameModule;
     private          string?             _currentGameBuildId;
+    private          string?             _currentGameCodeId;
 
     /// <summary>Active per-game SQLite DB, or <c>null</c> when not yet
     /// connected to a game (no handshake). Switched on every successful
@@ -117,7 +118,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
         _settings      = initialSettings ?? new UserSettings();
         _bulkGate      = bulkGate;
         if (_bulkGate is not null)
-            _bulkGate.PropertyChanged += (_, _) => TakeSnapshotCommand.NotifyCanExecuteChanged();
+        {
+            _bulkGate.PropertyChanged += (_, _) =>
+            {
+                TakeSnapshotCommand.NotifyCanExecuteChanged();
+                RunSnapshotGroupCommand.NotifyCanExecuteChanged();
+            };
+        }
         // Re-fire the rollup banner whenever the list mutates (Take /
         // Drop / ClearAll). DisplayName for each envelope is per-row
         // and doesn't need this — only the cumulative count + memory
@@ -136,9 +143,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// <para/>
     /// Unsaved snapshots stay in the list: memory is the one place they
     /// exist. Those of another game are marked stale, and
-    /// <see cref="SaveSnapshotAsync"/> puts them in that game's DB.</summary>
+    /// <see cref="SaveSnapshotAsync"/> puts them in that game's DB.
+    /// <para/>
+    /// <paramref name="gameCodeId"/> is the version of the game that runs now, or
+    /// null when the DLL does not say: snapshots of another one are marked stale.</summary>
     public async Task OnGameDbContextAsync(
-        string gameBuildId, string gameModule, CancellationToken ct = default)
+        string gameBuildId, string gameModule, CancellationToken ct = default, string? gameCodeId = null)
     {
         if (string.IsNullOrEmpty(gameBuildId))
         {
@@ -146,6 +156,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 "OnGameDbContextAsync: empty buildId — leaving snapshot store closed");
             return;
         }
+        _currentGameCodeId = gameCodeId;
+        RecomputeStaleFlags(gameBuildId, currentSessionId: null);
         if (_store is not null
             && string.Equals(_store.GameBuildId, gameBuildId, StringComparison.Ordinal)
             && string.Equals(_currentGameBuildId, gameBuildId, StringComparison.Ordinal))
@@ -293,8 +305,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     {
         SelectedSnapshotA = null;
         SelectedSnapshotB = null;
-        DiffRows.Clear();
-        FilteredDiffRows.ReplaceAll(null);
+        ClearDiff();
         for (int i = Snapshots.Count - 1; i >= 0; i--)
         {
             if (!Snapshots[i].IsDirty || Snapshots[i].PersistedId is not null) Snapshots.RemoveAt(i);
@@ -429,6 +440,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // still opening must not replace it.
             _storeSwitchRequest++;
             await AutoPruneAndMaybeVacuumAsync(ct).ConfigureAwait(true);
+            await RefreshDbStatusAsync(ct).ConfigureAwait(true);
         }
         OnPropertyChanged(nameof(DbStatusLine));
     }
@@ -516,6 +528,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             CapturedAt     = captured.ToLocalTime(),
             CapturedAtUtc  = meta.CapturedAtUtc,
             GameBuildId    = meta.GameBuildId,
+            GameCodeId     = meta.GameCodeId ?? string.Empty,
             GameSessionId  = meta.GameSessionId,
             TotalClasses   = meta.TotalClasses,
             TotalInstances = meta.TotalInstances,
@@ -597,19 +610,20 @@ public sealed partial class SnapshotViewModel : ObservableObject
         env.RecomputeFieldValueCount();
         env.ReleaseFieldIndex();   // one built before the classes arrived is empty
         env.ClassesLoaded = true;
+        NotifySnapshotMemoryChanged();
         _logger.Write(SnapshotStore.LogCategory,
             $"lazy-loaded snapshot id={id} → {env.FieldValueCount:N0} field-values (index lazy)");
     }
 
     /// <summary>Flip <see cref="SnapshotEnvelope.IsStale"/> on every
-    /// envelope whose <c>GameBuildId</c> differs from the active game.
+    /// envelope of another game, or of another version of the active one.
     /// Same-build envelopes from prior sessions stay NOT stale (cross-
     /// session diff still works for statics).</summary>
     private void RecomputeStaleFlags(string activeBuildId, string? currentSessionId)
     {
         foreach (var s in Snapshots)
         {
-            s.IsStale = !string.Equals(s.GameBuildId, activeBuildId, StringComparison.Ordinal);
+            s.CompareWithGame(activeBuildId, _currentGameCodeId);
         }
     }
 
@@ -710,6 +724,30 @@ public sealed partial class SnapshotViewModel : ObservableObject
         });
     }
 
+    /// <summary>The assemblies a scope text names, each once: its classes would be sent,
+    /// and saved, twice otherwise. Names are separated by commas, semicolons or white space,
+    /// and an assembly in <paramref name="known"/> can have spaces in its own name.</summary>
+    internal static List<string> ParseScopeAssemblies(string? text, IEnumerable<string> known)
+    {
+        // Longest first: one name can be the start of another.
+        var spaced = known.Where(n => n.Any(char.IsWhiteSpace)).OrderByDescending(n => n.Length).ToList();
+        var names = new List<string>();
+        foreach (string part in (text ?? string.Empty)
+                     .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            string rest = part;
+            while (rest.Length > 0)
+            {
+                string name = spaced.Find(n => rest.StartsWith(n, StringComparison.Ordinal)
+                                               && (rest.Length == n.Length || char.IsWhiteSpace(rest[n.Length])))
+                    ?? new string(rest.TakeWhile(c => !char.IsWhiteSpace(c)).ToArray());
+                if (!names.Contains(name)) names.Add(name);
+                rest = rest[name.Length..].TrimStart();
+            }
+        }
+        return names;
+    }
+
     /// <summary>Fetch the game's assemblies (post-connect) to populate the
     /// Scope picker and default the scope to "Assembly-CSharp" when present
     /// and the user hasn't set one. Soft-fails — a getAssemblies error must
@@ -761,6 +799,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// since the server already truncates beyond 256 and the user has
     /// no reason to artificially under-cap.</summary>
     [ObservableProperty] private int _arrayCap    = 256;
+
+    // With 0 elements asked for, the DLL reports every array as empty.
+    partial void OnArrayCapChanged(int value)
+    {
+        if (value < 1) ArrayCap = 1;
+    }
 
     /// <summary>Total decoded-instance budget across ALL classes
     /// (0 = unlimited; server hard-cap 2,000,000). The dominant speed/memory
@@ -1183,6 +1227,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
 
+        // The box stays editable during the capture: what is typed there meanwhile is
+        // for the next one.
+        string pendingLabel = PendingLabel;
+        string envLabel     = string.IsNullOrWhiteSpace(pendingLabel) ? string.Empty : pendingLabel.Trim();
+
         IsBusy = true; ErrorMessage = null;
         _bulkLease = _bulkGate?.TryEnter("Snapshot");
         _captureStartWorkingSet = GetWorkingSet();
@@ -1205,18 +1254,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
         var sw = Stopwatch.StartNew();
         try
         {
-            // Parse scope. Comma- or whitespace-separated → list. Empty → null (all).
-            IReadOnlyList<string>? scope = null;
-            if (!string.IsNullOrWhiteSpace(ScopeAssembliesText))
-            {
-                var parts = ScopeAssembliesText
-                    .Split(new[] { ',', ' ', '\t', ';' }, StringSplitOptions.RemoveEmptyEntries);
-                // A name typed twice is one assembly; its classes would be sent, and saved, twice.
-                if (parts.Length > 0) scope = parts.Distinct(StringComparer.Ordinal).ToList();
-            }
+            // Empty → null (all).
+            List<string> named = ParseScopeAssemblies(ScopeAssembliesText, KnownScopeAssemblies);
+            IReadOnlyList<string>? scope = named.Count > 0 ? named : null;
 
             int cap = InstanceCap > 0 ? InstanceCap : 512;
-            int arr = ArrayCap    > 0 ? ArrayCap    : 256;
+            int arr = ArrayCap;
             // 0 = unlimited (let the memory watchdog be the only backstop).
             int instBudget = InstanceDecodeBudget >= 0 ? InstanceDecodeBudget : 50000;
 
@@ -1229,10 +1272,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 if (parts.Length > 0) elemTargets = parts;
             }
 
+            bool elementFields = CaptureArrayElementFields;   // the box can change while the heap is walked
             var begin = await _backend.SnapshotBeginAsync(
                 scope, cap, arr, IncludeSystemAssemblies,
-                CaptureArrayElementFields,
-                CaptureArrayElementFields ? ElementFieldCap : (int?)null,
+                elementFields,
+                elementFields ? ElementFieldCap : (int?)null,
                 elemTargets,
                 CaptureStaticFieldValues,
                 instBudget,
@@ -1240,11 +1284,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
             // The DLL echoes the EFFECTIVE capture state after its x86
             // blanket gate. If the user asked for Layer B capture but the
-            // server disabled it (32-bit, no targets), say so plainly.
-            if (CaptureArrayElementFields && !begin.ArrayElementFields && string.IsNullOrEmpty(begin.Error))
+            // server disabled it (32-bit, no targets), say so plainly, in the final
+            // status: the progress line overwrites anything shown before it.
+            string elementFieldsNote = string.Empty;
+            if (elementFields && !begin.ArrayElementFields && string.IsNullOrEmpty(begin.Error))
             {
-                StatusMessage = "Note: array element-field capture was disabled by the DLL " +
-                    "(32-bit target needs explicit targets — set \"Array element targets\" to a " +
+                elementFieldsNote = "  ⚠ Array element-field capture was disabled by the DLL " +
+                    "(32-bit target needs explicit targets — set \"Targets\" to a " +
                     "class.field, e.g. Mortal.Core.GameStat._statAdditionData).";
             }
             StopElapsedTimer();  // snapshotBegin done; manual status from here.
@@ -1313,9 +1359,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
             {
                 var row = new SnapshotStreamBeginRequest
                 {
-                    Label             = string.IsNullOrWhiteSpace(PendingLabel) ? null : PendingLabel.Trim(),
+                    Label             = envLabel.Length == 0 ? null : envLabel,
                     CapturedAtUtc     = begin.CapturedAt,
                     GameBuildId       = begin.GameBuildId,
+                    GameCodeId        = begin.GameCodeId,
                     GameSessionId     = begin.GameSessionId,
                     TargetProcess     = _currentGameModule ?? string.Empty,
                     Backend           = GuessBackend(),
@@ -1474,7 +1521,6 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 }
             }
 
-            string envLabel = string.IsNullOrWhiteSpace(PendingLabel) ? string.Empty : PendingLabel.Trim();
             SnapshotEnvelope env;
             // Field-value count for the status line: streaming computed it per
             // chunk (the metadata-only envelope itself keeps 0 — it holds no
@@ -1499,6 +1545,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     CapturedAt     = DateTime.Now,
                     CapturedAtUtc  = begin.CapturedAt,
                     GameBuildId    = begin.GameBuildId,
+                    GameCodeId     = begin.GameCodeId ?? string.Empty,
                     GameSessionId  = begin.GameSessionId,
                     TotalClasses   = begin.TotalClasses,
                     TotalInstances = begin.TotalInstances,
@@ -1540,6 +1587,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     CapturedAt     = DateTime.Now,
                     CapturedAtUtc  = begin.CapturedAt,
                     GameBuildId    = begin.GameBuildId,
+                    GameCodeId     = begin.GameCodeId ?? string.Empty,
                     GameSessionId  = begin.GameSessionId,
                     TotalClasses   = begin.TotalClasses,
                     TotalInstances = begin.TotalInstances,
@@ -1580,7 +1628,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 }
             }
 
-            PendingLabel = string.Empty;
+            if (string.Equals(PendingLabel, pendingLabel, StringComparison.Ordinal)) PendingLabel = string.Empty;
             sw.Stop();
             string label = string.IsNullOrEmpty(env.Label) ? "(no label)" : $"\"{env.Label}\"";
             string excluded = begin.ExcludedSystemAssemblies > 0
@@ -1620,7 +1668,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 ? $", {begin.GenericClasses:N0} generic classes{(begin.GenericClassesTruncated ? " (capped)" : string.Empty)}"
                 : string.Empty;
             string streamNote = stream ? ", streamed to disk" : string.Empty;
-            StatusMessage = $"Snapshot #{Snapshots.Count} {label} — {env.TotalClasses:N0} classes, {env.TotalInstances:N0} instances, {fieldValueCountForStatus:N0} field-values (captured in {sw.Elapsed.TotalSeconds:F1}s across {chunkCount} chunks{excluded}{genericNote}{cacheNote}{memNote}{gameMemNote}{streamNote}).{truncNote}{elsewhereNote}";
+            StatusMessage = $"Snapshot #{Snapshots.Count} {label} — {env.TotalClasses:N0} classes, {env.TotalInstances:N0} instances, {fieldValueCountForStatus:N0} field-values (captured in {sw.Elapsed.TotalSeconds:F1}s across {chunkCount} chunks{excluded}{genericNote}{cacheNote}{memNote}{gameMemNote}{streamNote}).{truncNote}{elementFieldsNote}{elsewhereNote}";
             _logger.Write(Constants.LogCategoryView,
                 $"Snapshot: id={begin.SnapshotId} classes={env.TotalClasses} instances={env.TotalInstances} fieldValues={fieldValueCountForStatus} streamed={stream} elapsed={sw.Elapsed.TotalSeconds:F1}s excluded={begin.ExcludedSystemAssemblies} workingSet={wsEnd} workingSetDelta={wsEnd - _captureStartWorkingSet} gameWorkingSet={GameWorkingSet} gamePrivateUsage={GamePrivateUsage}");
             // Per-capture cost split (always one line) so a perf
@@ -1713,7 +1761,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
     /// <summary>Classify a Diff pair into Live (same
     /// session), CrossSession (same build, different session id), or
-    /// CrossBuild (different game-build hash entirely). Drives the
+    /// CrossBuild (another version of the game, or another game). Drives the
     /// statics-only auto-filter + banner copy.</summary>
     public enum DiffSessionMode { Live, CrossSession, CrossBuild }
 
@@ -1893,7 +1941,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
     private static DiffSessionMode ClassifySessionMode(SnapshotEnvelope a, SnapshotEnvelope b)
     {
-        if (!string.Equals(a.GameBuildId, b.GameBuildId, StringComparison.Ordinal))
+        if (SnapshotEnvelope.SpanBuilds([a, b]))
             return DiffSessionMode.CrossBuild;
         if (!string.Equals(a.GameSessionId, b.GameSessionId, StringComparison.Ordinal))
             return DiffSessionMode.CrossSession;
@@ -1911,7 +1959,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             DiffSessionMode.CrossSession =>
                 "ℹ Cross-session diff — instance fields included (Force-include is ON). Expect add/remove noise from rebased addresses.",
             DiffSessionMode.CrossBuild when staticsOnly =>
-                $"⚠ Cross-build diff — game build_id differs. Static field offsets may have shifted between versions; {suppressed:N0} instance rows suppressed.",
+                $"⚠ Cross-build diff — the snapshots are from different game versions. Static field offsets may have shifted; {suppressed:N0} instance rows suppressed.",
             DiffSessionMode.CrossBuild =>
                 "⚠ Cross-build diff — instance fields included AND offsets may have shifted between game versions. Result is best-effort only.",
             _ => string.Empty,
@@ -1929,6 +1977,15 @@ public sealed partial class SnapshotViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanDropSnapshotB))]
     public void DropSnapshotB() => DropOne(SelectedSnapshotB, "B");
 
+    /// <summary>Empty the diff grid and everything on screen that describes it.</summary>
+    private void ClearDiff()
+    {
+        DiffRows.Clear();
+        FieldNameStats.Clear();
+        RebuildFilteredRows();
+        CrossSessionBanner = string.Empty;
+    }
+
     private void DropOne(SnapshotEnvelope? env, string slotLabel)
     {
         if (env is null) return;
@@ -1940,9 +1997,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         if (ReferenceEquals(SelectedSnapshotA, env)) SelectedSnapshotA = null;
         if (ReferenceEquals(SelectedSnapshotB, env)) SelectedSnapshotB = null;
         // Diff result targeted this envelope — clear it.
-        DiffRows.Clear();
-        FieldNameStats.Clear();
-        RebuildFilteredRows();
+        ClearDiff();
         OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
         StatusMessage = $"Snapshot {slotLabel} dropped (~{FormatMemory(freed)} freed). {Snapshots.Count:N0} remaining.";
     }
@@ -2058,6 +2113,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                                         ? env.CapturedAt.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture)
                                         : env.CapturedAtUtc,
                 GameBuildId       = env.GameBuildId,
+                GameCodeId        = env.GameCodeId.Length == 0 ? null : env.GameCodeId,
                 GameSessionId     = env.GameSessionId,
                 TargetProcess     = store.TargetProcess,
                 Backend           = otherGame is null ? GuessBackend() : "unknown",
@@ -2202,10 +2258,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
         Snapshots.Clear();
         SelectedSnapshotA = null;
         SelectedSnapshotB = null;
-        DiffRows.Clear();
-        FieldNameStats.Clear();
         ExcludedFieldNames.Clear();
-        RebuildFilteredRows();
+        ClearDiff();
         OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
         StatusMessage = count > 0
             ? $"All {count:N0} snapshots cleared (~{FormatMemory(freed)} freed)."
@@ -2411,13 +2465,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// OtherChanged so it's still reachable via a single checkbox.</summary>
     private static DiffRowKindSubclass ClassifyChangedDirection(SnapshotDiffRow r)
     {
-        if (r.Kind == DiffRowKind.Numeric &&
-            r.NumericOld is double oldN &&
-            r.NumericNew is double newN)
-        {
-            if (newN > oldN) return DiffRowKindSubclass.Increased;
-            if (newN < oldN) return DiffRowKindSubclass.Decreased;
-        }
+        if (r.Direction > 0) return DiffRowKindSubclass.Increased;
+        if (r.Direction < 0) return DiffRowKindSubclass.Decreased;
         return DiffRowKindSubclass.OtherChanged;
     }
 
@@ -2916,6 +2965,9 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     public DateTime CapturedAt     { get; init; }
     public string   CapturedAtUtc  { get; init; } = string.Empty;
     public string   GameBuildId    { get; init; } = string.Empty;
+    /// <summary>Version of the game's own code; empty when it is not known, which
+    /// says nothing about whether it is another one.</summary>
+    public string   GameCodeId     { get; init; } = string.Empty;
     public string   GameSessionId  { get; init; } = string.Empty;
     /// <summary>Main module of the game it was captured from; with
     /// <see cref="GameBuildId"/> it names the DB the snapshot belongs in. Empty on
@@ -2943,7 +2995,9 @@ public sealed partial class SnapshotEnvelope : ObservableObject
 
     /// <summary>Bytes occupied on disk for this snapshot (sum of its
     /// class-blob payload_bytes). 0 for in-memory-only envelopes.</summary>
-    public long PersistedBytes { get; set; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PersistenceStatus))]
+    private long _persistedBytes;
 
     /// <summary>Mirrors <see cref="PersistedId"/> for binding clarity:
     /// <c>true</c> = in-memory only, the user could lose it on app close.</summary>
@@ -2968,7 +3022,10 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     /// its <see cref="Classes"/> / <see cref="FieldIndex"/> haven't
     /// been hydrated from disk yet. Diff path calls
     /// <c>SnapshotViewModel.EnsureLoadedAsync</c> before reading these.</summary>
-    public bool ClassesLoaded { get; set; } = true;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayName))]
+    [NotifyPropertyChangedFor(nameof(PersistenceStatus))]
+    private bool _classesLoaded = true;
 
     /// <summary>Queries that hold this envelope; see <see cref="SnapshotLease"/>.</summary>
     internal int LeaseCount { get; set; }
@@ -2992,12 +3049,37 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
     }
 
-    /// <summary>Flipped by MainWindowViewModel when the
-    /// current handshake's gameBuildId doesn't match this snapshot's
-    /// gameBuildId (user reconnected to a different game). Visible in
-    /// the snapshot dropdown via <see cref="DisplayName"/>.</summary>
+    /// <summary>The connected game is another one than this snapshot's, or another
+    /// version of it (<see cref="CompareWithGame"/>). Visible in the snapshot
+    /// dropdown via <see cref="DisplayName"/>.</summary>
     [ObservableProperty]
     private bool _isStale;
+
+    /// <summary>Stale because of the version alone.</summary>
+    [ObservableProperty]
+    private bool _isOtherVersion;
+
+    public void CompareWithGame(string gameBuildId, string? gameCodeId)
+    {
+        bool otherGame = !string.Equals(GameBuildId, gameBuildId, StringComparison.Ordinal);
+        IsOtherVersion = !otherGame && GameCodeId.Length > 0 && !string.IsNullOrEmpty(gameCodeId)
+                         && !string.Equals(GameCodeId, gameCodeId, StringComparison.Ordinal);
+        IsStale        = otherGame || IsOtherVersion;
+    }
+
+    /// <summary>Whether the snapshots are of more than one game or game version, so
+    /// that a field may have another offset in each.</summary>
+    public static bool SpanBuilds(IEnumerable<SnapshotEnvelope> snapshots)
+    {
+        string? build = null, code = null;
+        foreach (var s in snapshots)
+        {
+            if (!string.Equals(build ??= s.GameBuildId, s.GameBuildId, StringComparison.Ordinal)) return true;
+            if (s.GameCodeId.Length == 0) continue;
+            if (!string.Equals(code ??= s.GameCodeId, s.GameCodeId, StringComparison.Ordinal)) return true;
+        }
+        return false;
+    }
 
     /// <summary>Backing store for the lazily-built FieldIndex.
     /// <c>null</c> until the first content consumer (Diff / SPC /
@@ -3086,7 +3168,6 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         Classes = new List<SnapshotClassEntry>();
         _fieldIndex   = null;
         ClassesLoaded = false;
-        OnPropertyChanged(nameof(PersistenceStatus));
     }
 
     /// <summary>Short label for status messages / dropdown display.
@@ -3096,7 +3177,8 @@ public sealed partial class SnapshotEnvelope : ObservableObject
             ? CapturedAt.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
             : $"\"{Label}\"";
 
-    /// <summary>Heuristic UI-side memory cost of this envelope, in bytes.
+    /// <summary>Heuristic UI-side memory cost of this envelope, in bytes; 0 while
+    /// its classes are not in memory.
     /// Empirical ratio from build #646 live-smoke on 活俠傳 / Mortal:
     /// 1.13M field-values consumed ~1.62 GB of UI WorkingSet delta →
     /// ~1500 bytes per field-value once you account for the dictionary's
@@ -3111,7 +3193,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     /// upper bound on the snapshot's actual footprint — conservative, which
     /// is the safe direction for the RAM advisories that read it.</summary>
     public long EstimatedMemoryBytes
-        => (long)_fieldValueCount * 1500L;
+        => ClassesLoaded ? _fieldValueCount * 1500L : 0;
 
     public string DisplayName
     {
@@ -3123,10 +3205,10 @@ public sealed partial class SnapshotEnvelope : ObservableObject
             // Prefix a "● unsaved" badge when the
             // envelope is in-memory only, so the snapshot dropdown shows
             // at a glance which entries would be lost on app close.
-            // Stale flag (different game build) takes precedence — both
+            // Stale flag (different game or version) takes precedence — both
             // prefixes can coexist but stale is the bigger warning.
             if (IsDirty) body = $"● unsaved · {body}";
-            return IsStale ? $"⚠ stale (different game) — {body}" : body;
+            return IsStale ? $"⚠ stale ({(IsOtherVersion ? "other game version" : "different game")}) — {body}" : body;
         }
     }
 
@@ -3146,6 +3228,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     }
 
     partial void OnIsStaleChanged(bool value) => OnPropertyChanged(nameof(DisplayName));
+    partial void OnIsOtherVersionChanged(bool value) => OnPropertyChanged(nameof(DisplayName));
 
     /// <summary>Walk classes / statics / instance fields and stash each
     /// observed value in <see cref="FieldIndex"/>. Key shape:
@@ -3453,7 +3536,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
                 _ => ev.GetRawText(),
             };
         }
-        if (!string.IsNullOrEmpty(el.String)) return $"\"{el.String}\"";
+        if (el.String is not null)            return $"\"{el.String}\"";
         if (!string.IsNullOrEmpty(el.Hex))    return $"hex={el.Hex}";
         if (!string.IsNullOrEmpty(el.Ptr))    return $"ptr={el.Ptr}";
         return "(no value)";
@@ -3527,7 +3610,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
                 _ => fev.GetRawText(),
             };
         }
-        if (!string.IsNullOrEmpty(f.StringValue))
+        if (f.StringValue is not null)
             return $"\"{f.StringValue}\"";
         // Before the pointer, which an array's entry carries as well, and without it:
         // the address moves with every launch and collection while the array stays
@@ -3679,6 +3762,11 @@ public sealed class SnapshotDiffRow
     /// non-numeric rows.</summary>
     public required double? NumericNew     { get; init; }
 
+    /// <summary>Sign of New − Old when a "changed" row has a number on each side, 0
+    /// otherwise. Exact for integers, which <see cref="NumericOld"/> and
+    /// <see cref="NumericNew"/> are not beyond 2^53.</summary>
+    public int Direction { get; init; }
+
     /// <summary>max(Old.Length, New.Length). Used only for the
     /// "hide large strings" filter so the threshold stays dynamic.</summary>
     public required int    MaxValueLength  { get; init; }
@@ -3688,6 +3776,9 @@ public sealed class SnapshotDiffRow
     public static SnapshotDiffRow Changed(SnapshotFieldValue a, SnapshotFieldValue b)
     {
         var (kind, oldNum, newNum) = ClassifyValues(a.ValueDisplay, b.ValueDisplay);
+        var (delta, direction) = oldNum is double o && newNum is double n
+            ? ComputeDelta(a.ValueDisplay, b.ValueDisplay, o, n)
+            : ("…", 0);
         return new()
         {
             Assembly        = a.Assembly,
@@ -3699,7 +3790,8 @@ public sealed class SnapshotDiffRow
             FieldOffset     = a.FieldOffset,
             OldValue        = a.ValueDisplay,
             NewValue        = b.ValueDisplay,
-            Delta           = ComputeDelta(oldNum, newNum),
+            Delta           = delta,
+            Direction       = direction,
             ChangeKind      = "changed",
             IsSynthetic     = a.IsSynthetic || b.IsSynthetic,
             Kind            = kind,
@@ -3839,21 +3931,28 @@ public sealed class SnapshotDiffRow
         return new SideClassification(false, false, false, null);
     }
 
-    /// <summary>Best-effort numeric delta using the pre-classified numeric
-    /// values. Returns sign-prefixed decimal for numeric pairs, "+" /
-    /// "-" sentinels for added / removed, "…" otherwise.</summary>
-    private static string ComputeDelta(double? oldNum, double? newNum)
+    /// <summary>Sign-prefixed New − Old of a numeric pair, and its sign. Integers are
+    /// subtracted as such, from their text: a double holds them exactly up to 2^53 only,
+    /// and the difference of an Int64 and a UInt64 fits neither type.</summary>
+    private static (string Delta, int Direction) ComputeDelta(
+        string oldText, string newText, double oldNum, double newNum)
     {
-        if (oldNum.HasValue && newNum.HasValue)
+        if (TryInteger(oldText, out Int128 oldInt) && TryInteger(newText, out Int128 newInt))
         {
-            double d = newNum.Value - oldNum.Value;
-            return d switch
-            {
-                > 0 => $"+{d.ToString("0.######", CultureInfo.InvariantCulture)}",
-                < 0 =>  d.ToString("0.######",  CultureInfo.InvariantCulture),
-                _   => "0",
-            };
+            Int128 diff = newInt - oldInt;
+            string text = diff.ToString(CultureInfo.InvariantCulture);
+            return (diff > 0 ? $"+{text}" : text, Int128.Sign(diff));
         }
-        return "…";
+        double d = newNum - oldNum;
+        return d switch
+        {
+            > 0 => ($"+{d.ToString("0.######", CultureInfo.InvariantCulture)}", 1),
+            < 0 => (d.ToString("0.######", CultureInfo.InvariantCulture), -1),
+            _   => ("0", 0),
+        };
+
+        static bool TryInteger(string s, out Int128 value)
+            => Int128.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value)
+               && value >= long.MinValue && value <= ulong.MaxValue;
     }
 }

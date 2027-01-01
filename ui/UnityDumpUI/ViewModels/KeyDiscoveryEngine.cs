@@ -170,7 +170,7 @@ public static class KeyDiscoveryEngine
             }
             double sCard = snapsWithInst > 0 ? cardSum / snapsWithInst : 0;
 
-            // An empty or undecodable string has only its address, which must not rule out a
+            // An undecodable string has only its address, which must not rule out a
             // field that holds text in other instances.
             bool addrLike = IsAddressLike(name, type, isEnum)
                          || (holdsHandle.Contains(name) && !holdsText.Contains(name));
@@ -409,7 +409,7 @@ public static class KeyDiscoveryEngine
     {
         if (!string.IsNullOrEmpty(f.Error)) return false;
         if (f.ArrayElements is not null || !string.IsNullOrEmpty(f.ArrayError)) return true;
-        if (f.ValueRaw is not (null or "null") || !string.IsNullOrEmpty(f.StringValue)) return false;
+        if (f.ValueRaw is not (null or "null") || f.StringValue is not null) return false;
         if (!string.IsNullOrEmpty(f.Ptr))
             return f.Type != "System.String" || f.Ptr.AsSpan().Trim("0x").Length > 0;
         return f.Fields is { } members && members.Any(HoldsHandle);

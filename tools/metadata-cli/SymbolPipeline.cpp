@@ -8,6 +8,7 @@
 #include <cstring>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Discrete::Phase_D::Symbols {
 
@@ -44,8 +45,7 @@ std::string BuildMethodLabel(const ResolvedMethod& m) {
     raw += m.className.empty() ? std::string("Anon") : m.className;
     raw += "__";
     raw += m.methodName.empty() ? std::string("Anon") : m.methodName;
-    // Token disambiguates overloads — see header note on
-    // humanSuffix deferred from offline.
+    // The token tells overloads apart. It is unique in its image only.
     char buf[32];
     ::_snprintf_s(buf, sizeof(buf), _TRUNCATE, "_t%08X", m.token);
     raw += buf;
@@ -82,16 +82,37 @@ std::string EscapeJsonString(const std::string& s) {
     return out;
 }
 
-// Strip a trailing ".dll" so we can match codeGenModule names ("X.dll")
-// against Image names ("X"). Matches the Unity convention — metadata
-// Image table stores names without suffix; codeGenModule.moduleName
-// always includes ".dll".
 std::string StripDllSuffix(const std::string& s) {
     if (s.size() >= 4 &&
         s.compare(s.size() - 4, 4, ".dll") == 0) {
         return s.substr(0, s.size() - 4);
     }
     return s;
+}
+
+// A debugger keeps one address per name, so a label that stands for several
+// addresses gets the image of each row, and the RVA where sanitising made two
+// image names equal. A label whose rows share one (folded) address stays.
+void AssignLabels(std::vector<ResolvedMethod>& methods) {
+    for (auto& m : methods) m.label = BuildMethodLabel(m);
+    auto tellApart = [&](auto&& suffix) {
+        std::unordered_map<std::string, std::uint64_t> addressOf;
+        std::unordered_set<std::string> shared;
+        for (const auto& m : methods) {
+            auto [it, isNew] = addressOf.emplace(m.label, m.addressRva);
+            if (!isNew && it->second != m.addressRva) shared.insert(m.label);
+        }
+        for (auto& m : methods) {
+            if (shared.contains(m.label)) m.label += suffix(m);
+        }
+    };
+    tellApart([](const ResolvedMethod& m) { return "_" + Sanitize(StripDllSuffix(m.assembly)); });
+    tellApart([](const ResolvedMethod& m) {
+        char buf[32];
+        ::_snprintf_s(buf, sizeof(buf), _TRUNCATE, "_rva%llX",
+                      static_cast<unsigned long long>(m.addressRva));
+        return std::string(buf);
+    });
 }
 
 // v0.2.2 — walk the declaring-type chain to build a fully-qualified
@@ -288,6 +309,7 @@ std::optional<PipelineResult> ResolveSymbols(const std::wstring& metadataPath,
         }
     }
 
+    AssignLabels(res.methods);
     return res;
 }
 
@@ -323,7 +345,7 @@ std::string RenderDd64(const PipelineResult& r,
     // Class labels are best-effort: classRva is 0 in offline mode, so they
     // are skipped here. Method labels carry the load.
     for (const auto& m : r.methods) {
-        emitLabel(BuildMethodLabel(m), m.addressRva);
+        emitLabel(m.label, m.addressRva);
     }
 
     out << "\n  ],\n  \"comments\": [\n";
@@ -358,7 +380,7 @@ std::string RenderGhidra(const PipelineResult& r, std::uint64_t moduleBase) {
         char hex[32];
         ::_snprintf_s(hex, sizeof(hex), _TRUNCATE, "0x%llX",
                       static_cast<unsigned long long>(moduleBase + m.addressRva));
-        out << BuildMethodLabel(m) << ' ' << hex << " f\n";
+        out << m.label << ' ' << hex << " f\n";
     }
     return out.str();
 }
@@ -376,7 +398,7 @@ std::string RenderIda(const PipelineResult& r, std::uint64_t moduleBase) {
         ::_snprintf_s(hex, sizeof(hex), _TRUNCATE, "0x%llX",
                       static_cast<unsigned long long>(moduleBase + m.addressRva));
         out << "    MakeName(" << hex << ", \""
-            << EscapeJsonString(BuildMethodLabel(m)) << "\");\n";
+            << EscapeJsonString(m.label) << "\");\n";
         std::string qualifier = m.assembly + ":";
         if (!m.ns.empty()) qualifier += m.ns + ".";
         qualifier += m.className;

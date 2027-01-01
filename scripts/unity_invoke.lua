@@ -48,8 +48,10 @@
 -- ---
 --   callUnityMethod(asm, ns, class, method, args, opts) -> result
 --       opts = { instance = "0x...", signatureMatch = "(System.Int32)" }
---       result = { ok, returnType, returnValue, exception, error,
+--       result = { ok, returnType, returnValue, exception, error, note,
 --                  elapsedMs, method = { address, signature, humanSuffix } }
+--       returnValue is nil for a null string; with a note, the method returned
+--       something that could not be sent, and the note says why.
 --
 --   pcallUnityMethod(...)  -> ok, result    -- never throws; ok=false on RPC error
 --
@@ -783,6 +785,9 @@ function argQuaternion(x, y, z, w) return argValueStruct(floatsToHex(x, y, z, w)
 
 -- ---------- Public API --------------------------------------------------
 
+-- A float reply that JSON has no number for comes as the tag that an argument takes.
+local NON_FINITE = { ["NaN"] = 0/0, ["Infinity"] = math.huge, ["-Infinity"] = -math.huge }
+
 --- Invoke a managed method. Returns the parsed result table; throws on
 --- pipe / dispatch errors (use `pcallUnityMethod` for non-throwing form).
 ---
@@ -847,7 +852,11 @@ function callUnityMethod(assembly, namespace, class, method, args, opts)
         error(TAG .. " pipe error " .. tostring(resp.error.code or "?") ..
               ": " .. tostring(resp.error.message or "?"))
     end
-    return resp.result or {}
+    local result = resp.result or {}
+    if result.returnType == "System.Single" or result.returnType == "System.Double" then
+        result.returnValue = NON_FINITE[result.returnValue] or result.returnValue
+    end
+    return result
 end
 
 -- ---------- Teleport helpers (wave 1) -----------------------------------
@@ -1000,14 +1009,15 @@ function prettyPrint(r)
     local rt = r.returnType or "?"
     local rendered
     if rv == nil then
-        rendered = "(null)"
+        rendered = (r.note and r.note ~= "") and "(not shown, see the note)" or "(null)"
     elseif type(rv) == "number" then
         if rt == "System.UInt64" and math.type(rv) == "integer" then
             rendered = uint64Text(rv)
         elseif rv == math.floor(rv) and math.abs(rv) < 1e15 then
             rendered = string.format("%d", rv)
         else
-            rendered = tostring(rv)
+            -- floatValue: how Lua spells a NaN is up to the C library.
+            rendered = tostring(floatValue(rv, "returnValue"))
         end
     elseif type(rv) == "boolean" then
         rendered = rv and "true" or "false"

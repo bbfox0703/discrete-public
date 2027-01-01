@@ -230,6 +230,71 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         Assert.Single(vm.Snapshots);
     }
 
+    private SnapshotEnvelope MakeVersion(string codeId, string sessionId)
+    {
+        var made = MakeFreshEnvelope("build1", sessionId, codeId);
+        return new SnapshotEnvelope
+        {
+            Label = codeId, CapturedAt = made.CapturedAt, CapturedAtUtc = made.CapturedAtUtc,
+            GameBuildId = "build1", GameCodeId = codeId, GameSessionId = sessionId,
+            TotalClasses = made.TotalClasses, TotalInstances = made.TotalInstances,
+            Classes = made.Classes, ClassesLoaded = true, IsDirty = true,
+        };
+    }
+
+    [Fact]
+    public async Task AfterAPatchOfTheGame_ItsOlderSnapshotsAreStale()
+    {
+        var vm = BuildVm(out var settings, out _);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct, "v1");
+        foreach (var env in new[] { MakeVersion("v1", "s1"), MakeVersion("", "s1") })
+        {
+            vm.Snapshots.Add(env);
+            await vm.SaveSnapshotAsync(env);
+        }
+        Assert.DoesNotContain(vm.Snapshots, s => s.IsStale);
+
+        // The program stays open and its DB stays the same one.
+        var store = vm.Store;
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct, "v2");
+        Assert.Same(store, vm.Store);
+        Assert.Equal(new[] { true, false }, vm.Snapshots.Select(s => s.IsStale));
+        Assert.Contains("other game version", vm.Snapshots[0].DisplayName);
+
+        // A DLL that does not say which version it is.
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        Assert.DoesNotContain(vm.Snapshots, s => s.IsStale);
+
+        // Read back from the DB.
+        var later = BuildVm(out var laterSettings, out _, vmTag: "later");
+        laterSettings.SnapshotDbDirectory = settings.SnapshotDbDirectory;
+        await later.OnGameDbContextAsync("build1", "Game.exe", Ct, "v2");
+        Assert.Equal(new[] { ("", false), ("v1", true) },
+            later.Snapshots.Select(s => (s.GameCodeId, s.IsStale)).Order());
+
+        await later.OnGameDbContextAsync("build2", "Game.exe", Ct, "v2");
+        var other = MakeVersion("v1", "s1");
+        other.CompareWithGame("build2", "v2");
+        Assert.Contains("different game)", other.DisplayName);
+    }
+
+    [Theory]
+    [InlineData("v1", "v2", "Cross-build")]
+    [InlineData("v1", "v1", "Cross-session")]
+    [InlineData("v1", "",   "Cross-session")]
+    public async Task Diff_AcrossAPatchOfTheGame_Warns(string codeA, string codeB, string banner)
+    {
+        var vm = BuildVm(out _, out _);
+        vm.Snapshots.Add(MakeVersion(codeA, "s1"));
+        vm.Snapshots.Add(MakeVersion(codeB, "s2"));
+        vm.SelectedSnapshotA = vm.Snapshots[0];
+        vm.SelectedSnapshotB = vm.Snapshots[1];
+
+        await vm.DiffAsync();
+
+        Assert.Contains(banner, vm.CrossSessionBanner);
+    }
+
     // ─── Save / Delete ─────────────────────────────────────────────────
 
     [Fact]
@@ -814,6 +879,24 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         await using var cmd = c.CreateCommand();
         cmd.CommandText = "SELECT COUNT(*) FROM snapshots;";
         return (long)(await cmd.ExecuteScalarAsync(Ct))!;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TakeSnapshot_RecordsTheVersionOfTheGame(bool autoSave)
+    {
+        string begin = BeginOk.Replace("\"gameSessionId\"", "\"gameCodeId\": \"v1\", \"gameSessionId\"");
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { begin, ChunkOk("A", done: true), """ { "ok": true, "snapshotId": "snap-1", "dropped": true } """ }, Ct);
+        var vm = BuildCaptureVm(fp.Adapter, autoSave);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+
+        await vm.TakeSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Equal("v1", Assert.Single(vm.Snapshots).GameCodeId);
+        if (!autoSave) await vm.SaveSnapshotAsync(vm.Snapshots[0]);
+        Assert.Equal("v1", Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct)).GameCodeId);
     }
 
     [Fact]

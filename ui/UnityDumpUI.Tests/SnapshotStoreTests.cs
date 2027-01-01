@@ -428,6 +428,7 @@ public class SnapshotStoreTests : IDisposable
         Assert.Equal(req.Label,                meta.Label);
         Assert.Equal(req.CapturedAtUtc,        meta.CapturedAtUtc);
         Assert.Equal(req.GameBuildId,          meta.GameBuildId);
+        Assert.Equal(req.GameCodeId,           meta.GameCodeId);
         Assert.Equal(req.GameSessionId,        meta.GameSessionId);
         Assert.Equal(req.TargetProcess,        meta.TargetProcess);
         Assert.Equal(req.Backend,              meta.Backend);
@@ -465,6 +466,60 @@ public class SnapshotStoreTests : IDisposable
         long looseUpperBound = (classes * 200) + (fields * 80);
         Assert.True(meta.PayloadBytes < looseUpperBound,
             $"Expected gzipped payload < {looseUpperBound} B but got {meta.PayloadBytes} B");
+    }
+
+    // The schema without game_code_id, and the INSERT of a program that does not know the column.
+    private const string SchemaWithoutCodeId = """
+        CREATE TABLE snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT, captured_at_utc TEXT NOT NULL,
+            game_build_id TEXT NOT NULL, game_session_id TEXT NOT NULL, target_process TEXT NOT NULL,
+            backend TEXT NOT NULL, unity_version TEXT, ptr_size INTEGER, total_classes INTEGER NOT NULL,
+            total_instances INTEGER NOT NULL, field_value_count INTEGER NOT NULL, instance_cap INTEGER,
+            array_cap INTEGER, include_unchanged INTEGER NOT NULL DEFAULT 0, asm_filter TEXT,
+            payload_bytes INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE snapshot_classes (
+            snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE, assembly TEXT NOT NULL,
+            class_fqn TEXT NOT NULL, instance_count INTEGER NOT NULL, static_count INTEGER NOT NULL,
+            payload_gzip BLOB NOT NULL, PRIMARY KEY (snapshot_id, assembly, class_fqn));
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO meta VALUES ('schema_version', '1'), ('target_process', 'Game.exe'), ('game_build_id', 'build1');
+        """;
+    private const string InsertWithoutCodeId = """
+        INSERT INTO snapshots (label, captured_at_utc, game_build_id, game_session_id, target_process, backend,
+            unity_version, ptr_size, total_classes, total_instances, field_value_count, instance_cap, array_cap,
+            include_unchanged, asm_filter, payload_bytes)
+        VALUES ('old', '2026-05-29T12:00:00Z', 'build1', 's1', 'Game.exe', 'mono', NULL, NULL, 0, 0, 0, NULL, NULL, 0, NULL, 0);
+        """;
+
+    private static async Task<object?> SqlAsync(string path, string sql)
+    {
+        await using var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={path};Pooling=False");
+        await c.OpenAsync(Ct);
+        await using var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        return await cmd.ExecuteScalarAsync(Ct);
+    }
+
+    [Fact]
+    public async Task ADatabaseWithoutCodeIds_OpensAndTakesRowsOfAProgramWithoutThem()
+    {
+        var path = TempDb();
+        await SqlAsync(path, SchemaWithoutCodeId + InsertWithoutCodeId);
+
+        for (int open = 0; open < 2; open++)
+        {
+            await using var store = await SnapshotStore.OpenAsync(path, "build1", "Game.exe", ct: Ct);
+            PersistedSnapshotMeta old = (await store.ListSnapshotsAsync(Ct)).Single(m => m.Label == "old");
+            Assert.Null(old.GameCodeId);
+            await store.SaveSnapshotAsync(MakeRequest($"new{open}"), Ct);
+        }
+
+        Assert.Equal("1", await SqlAsync(path, "SELECT value FROM meta WHERE key = 'schema_version';"));
+        await SqlAsync(path, InsertWithoutCodeId);
+        Assert.Equal(4L, await SqlAsync(path, "SELECT COUNT(*) FROM snapshots;"));
+        await using var again = await SnapshotStore.OpenAsync(path, "build1", "Game.exe", ct: Ct);
+        Assert.Equal(new[] { null, null, "code1", "code1" },
+            (await again.ListSnapshotsAsync(Ct)).Select(m => m.GameCodeId).Order());
     }
 
     [Fact]
@@ -742,6 +797,7 @@ public class SnapshotStoreTests : IDisposable
             Label            = label,
             CapturedAtUtc    = capturedAt,
             GameBuildId      = "build1",
+            GameCodeId       = "code1",
             GameSessionId    = "session1",
             TargetProcess    = "Game.exe",
             Backend          = "mono",

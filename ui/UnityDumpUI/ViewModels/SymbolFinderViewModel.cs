@@ -49,6 +49,8 @@ public sealed partial class SymbolFinderViewModel : ObservableObject
         _statFinder = new StatFinderService(backend, logger);
         // Ticking a class facet re-runs the client-side refilter (no re-query).
         ClassFacets.Changed += RefilterMatches;
+        // The list fills after connecting, and CanSearch counts it.
+        Assemblies.CollectionChanged += (_, _) => SearchCommand.NotifyCanExecuteChanged();
     }
 
     /// <summary>Reusable "hide these noise classes" histogram over the current
@@ -541,7 +543,7 @@ public sealed class SymbolFinderRow
         IsStatic  = m.IsStatic;
 
         ClassDisplay = string.IsNullOrEmpty(Namespace) ? Class : $"{Namespace}.{Class}";
-        OffsetLabel  = m.Offset is { } off ? $"0x{off:X}" : string.Empty;
+        OffsetLabel  = m.Offset is { } off and >= 0 ? $"0x{off:X}" : string.Empty;
         // Kind+static badge: e.g. "field" / "static method".
         KindLabel    = IsStatic ? $"static {Kind}" : Kind;
     }

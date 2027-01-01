@@ -1,0 +1,155 @@
+// BookmarkRecoveryTests.cs — bookmarks whose file could not be read when the game connected,
+// and labels that look like a comment line.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using UnityDumpUI.Core.Services;
+using UnityDumpUI.ViewModels;
+using Xunit;
+
+namespace UnityDumpUI.Tests;
+
+public sealed class BookmarkRecoveryTests : IDisposable
+{
+    private const string Key = "game";
+
+    private readonly string _dir =
+        Path.Combine(Path.GetTempPath(), "BookmarkRecovery_" + Guid.NewGuid().ToString("N"));
+    private readonly BookmarkStore _store;
+
+    public BookmarkRecoveryTests()
+    {
+        Directory.CreateDirectory(_dir);
+        _store = new BookmarkStore(_dir);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { /* best-effort */ }
+    }
+
+    private static InstanceBookmark Pin(string cls, string address, string label = "") => new()
+    {
+        Label = label, Assembly = "Assembly-CSharp", Namespace = "Game", Class = cls, Address = address,
+    };
+
+    private static FileStream Hold(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+    private void LoadWhileHeld()
+    {
+        new BookmarkStore(_dir).Save(Key, new[] { Pin("Hero", "0xA1", "old hero"), Pin("Boss", "0xB1", "old boss") });
+        using (Hold(_store.PathFor(Key))) Assert.Empty(_store.Load(Key));
+        Assert.True(_store.IsUnreadable(Key));
+    }
+
+    private string[] OnDisk() => new BookmarkStore(_dir).Load(Key).Select(b => $"{b.Class}@{b.Address}").ToArray();
+
+    [Fact]
+    public void ASaveAfterAFailedLoad_KeepsWhatTheFileHolds()
+    {
+        LoadWhileHeld();
+
+        IReadOnlyList<InstanceBookmark> kept = _store.Save(Key, new[] { Pin("New", "0xC1") });
+
+        Assert.Equal(new[] { "New@0xC1", "Hero@0xA1", "Boss@0xB1" }, OnDisk());
+        Assert.Equal(new[] { "old hero", "old boss" }, kept.Select(b => b.Label));
+        Assert.False(_store.IsUnreadable(Key));
+        // The caller has them now, so leaving one out is a removal again.
+        Assert.Empty(_store.Save(Key, new[] { kept[0] }));
+        Assert.Equal(new[] { "Hero@0xA1" }, OnDisk());
+    }
+
+    [Fact]
+    public void TheSamePin_IsNotKeptTwice()
+    {
+        LoadWhileHeld();
+        _store.Save(Key, new[] { Pin("Hero", "0xa1", "new hero") });
+        Assert.Equal(new[] { "Hero@0xa1", "Boss@0xB1" }, OnDisk());
+    }
+
+    [Fact]
+    public void WhileTheFileStaysUnreadable_NothingIsWritten_AndARemovedPinStaysRemoved()
+    {
+        LoadWhileHeld();
+        string path = _store.PathFor(Key);
+        string before = File.ReadAllText(path);
+
+        using (Hold(path))
+        {
+            Assert.Empty(_store.Save(Key, new[] { Pin("New", "0xC1"), Pin("Boss", "0xB1") }));
+            Assert.Empty(_store.Save(Key, new[] { Pin("New", "0xC1") }));   // "Boss" removed
+            Assert.True(_store.IsUnreadable(Key));
+        }
+        Assert.Equal(before, File.ReadAllText(path));
+
+        _store.Save(Key, Array.Empty<InstanceBookmark>());   // "New" removed too
+        Assert.Equal(new[] { "Hero@0xA1" }, OnDisk());
+    }
+
+    [Fact]
+    public void ASecondFailedLoad_ForgetsWhatTheEarlierListHeld()
+    {
+        LoadWhileHeld();
+        using (Hold(_store.PathFor(Key)))
+        {
+            _store.Save(Key, new[] { Pin("Boss", "0xB1") });
+            _store.Load(Key);   // a reconnect: the list starts over, nobody removed "Boss"
+        }
+        _store.Save(Key, Array.Empty<InstanceBookmark>());
+        Assert.Equal(new[] { "Hero@0xA1", "Boss@0xB1" }, OnDisk());
+    }
+
+    [Theory]
+    [InlineData("#1 boss")]
+    [InlineData("# Discrete Inspector bookmarks")]
+    public void ALabelThatStartsWithAHash_IsLoadedAgain(string label)
+    {
+        _store.Save(Key, new[] { Pin("Boss", "0x1", label), Pin("Hero", "0x2", "ok") });
+        Assert.Equal(new[] { label, "ok" }, _store.Load(Key).Select(b => b.Label));
+    }
+
+    // The header of the released versions, as they wrote it.
+    [Fact]
+    public void AFileOfAReleasedVersion_LoadsWithoutItsHeader()
+    {
+        File.WriteAllLines(_store.PathFor(Key), new[]
+        {
+            "# Discrete Inspector bookmarks (label|assembly|namespace|class|address|isGameObject)",
+            "#1 boss|Assembly-CSharp|Game|Boss|0x4000|1",
+        });
+        InstanceBookmark b = Assert.Single(_store.Load(Key));
+        Assert.Equal("#1 boss", b.Label);
+        Assert.True(b.IsGameObject);
+    }
+
+    [Fact]
+    public Task TheInspector_SaysSo_AndShowsTheKeptPins() => UiThread.Run(async () =>
+    {
+        string game = "tests-" + Guid.NewGuid().ToString("N");
+        var store = new BookmarkStore();
+        Assert.StartsWith(TestAppData.Root, store.PathFor(game), StringComparison.OrdinalIgnoreCase);
+        store.Save(game, new[] { Pin("Hero", "0xA1") });
+        using var logger = new FileLogger(Path.Combine(_dir, "logs"));
+        await using CommandPipe pipe = await CommandPipe.StartAsync((_, _) => Task.FromResult("{}"));
+        await using var vm = new LiveInspectionViewModel(pipe.Adapter, logger);
+
+        using (Hold(store.PathFor(game)))
+        {
+            vm.GameKey = game;
+            Assert.Contains("can't be read", vm.ErrorMessage);
+            vm.SetTarget("Asm", "Game", "Boss");
+            vm.BookmarkCurrentCommand.Execute(null);
+            Assert.Contains("can't be read", vm.ErrorMessage);
+        }
+        vm.SetTarget("Asm", "Game", "Npc");
+        vm.BookmarkCurrentCommand.Execute(null);
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal(new[] { "Npc", "Boss", "Hero" }, vm.Bookmarks.Select(b => b.Class));
+        vm.DeleteBookmarkCommand.Execute(vm.Bookmarks[0]);
+        Assert.Equal(new[] { "Boss", "Hero" }, store.Load(game).Select(b => b.Class));
+    });
+}

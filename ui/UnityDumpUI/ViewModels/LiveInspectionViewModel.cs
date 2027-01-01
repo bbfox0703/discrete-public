@@ -145,8 +145,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// Bulk-mutation re-entry guard. >0 means a caller is in the middle
     /// of adding / removing many rows at once and prefers to refilter
     /// once at the end. Counter (not bool) so nested batches compose
-    /// correctly — e.g. WalkInstanceAsync's repopulate loop wrapping
-    /// ToggleExpandAsync's InsertChildrenIntoFields during expansion replay.
+    /// correctly.
     /// </summary>
     private int _refilterSuppressionDepth;
 
@@ -265,6 +264,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     public void SetTarget(string assembly, string? @namespace, string name)
     {
         _autoRefreshGen++;   // invalidate any in-flight restart before we stop
+        _unreadRoots.Clear();
         _ = StopAutoRefreshAsync();
         CancelTargetWork();
         // When the inspected class actually changes, reset the per-class filters
@@ -290,6 +290,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (AutoRefreshIntervalMs > 0) _ = RestartAutoRefreshAsync();
         if (classChanged)
         {
+            _sort = null;
             FieldFilterJson = string.Empty;   // "Field filter" JSON predicate box
             Filter          = string.Empty;   // "filter walked fields" keyword box
             // Filter builder (numeric-field picker + value boxes): clear at the
@@ -426,6 +427,17 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (string.IsNullOrEmpty(value)) return;   // disconnected — just clear
         foreach (InstanceBookmark b in _bookmarkStore.Load(value))
             Bookmarks.Add(b);
+        ReportUnreadableBookmarks();
+    }
+
+    private const string BookmarksUnreadableText =
+        "The saved bookmarks of this game can't be read right now (is another program using the file?). "
+        + "They are kept, but changes are not saved until the file can be read; the next change tries again.";
+
+    private void ReportUnreadableBookmarks()
+    {
+        if (_bookmarkStore.IsUnreadable(GameKey))        ErrorMessage = BookmarksUnreadableText;
+        else if (ErrorMessage == BookmarksUnreadableText) ErrorMessage = null;
     }
 
     /// <summary>Saved Inspector pins for the connected game.</summary>
@@ -629,7 +641,12 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (bookmark is not null && Bookmarks.Remove(bookmark)) PersistBookmarks();
     }
 
-    private void PersistBookmarks() => _bookmarkStore.Save(GameKey, Bookmarks);
+    private void PersistBookmarks()
+    {
+        foreach (InstanceBookmark b in _bookmarkStore.Save(GameKey, Bookmarks))
+            Bookmarks.Add(b);
+        ReportUnreadableBookmarks();
+    }
 
     // ---------- Related objects (scene-graph navigation) ------------------
 
@@ -754,7 +771,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// picker reflects the inspected class's schema.</summary>
     private void RebuildFilterFieldOptions()
     {
-        var prev = SelectedFilterField?.Name;
+        FilterFieldOption? prev = SelectedFilterField;
         FilterFieldOptions.Clear();
         // Collect numeric top-level fields, then sort by name (case-insensitive)
         // so the picker is alphabetical — far easier to locate a field by name
@@ -768,10 +785,13 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             if (!string.IsNullOrEmpty(n.Type) && s_filterNumericTypes.Contains(n.Type))
                 opts.Add(new FilterFieldOption(n.Name, n.Offset, n.Type));
         }
-        opts.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        opts.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase) is var byName && byName != 0
+            ? byName : a.Offset.CompareTo(b.Offset));
         foreach (var o in opts) FilterFieldOptions.Add(o);
         if (prev is not null)
-            SelectedFilterField = FilterFieldOptions.FirstOrDefault(o => o.Name == prev);
+            // A field can have the name of a base field it hides; the offset tells them apart.
+            SelectedFilterField = FilterFieldOptions.FirstOrDefault(o => o.Name == prev.Name && o.Offset == prev.Offset)
+                               ?? FilterFieldOptions.FirstOrDefault(o => o.Name == prev.Name);
     }
 
     /// <summary>Append the composed predicate(s) to <see cref="FieldFilterJson"/>.
@@ -790,19 +810,18 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (cur.Length != 0 && !(cur.StartsWith('[') && cur.EndsWith(']')))
         { ErrorMessage = "The current field filter isn't a JSON array — clear it before using the builder."; return; }
 
-        bool isFloat = f.Type is "System.Single" or "System.Double";
         var preds = new List<string>(2);
         if (IsRangeOp)
         {
-            if (!TryFormatFilterValue(FilterValue1, isFloat, out string lo) ||
-                !TryFormatFilterValue(FilterValue2, isFloat, out string hi))
+            if (!TryFormatFilterValue(FilterValue1, f.Type, out string lo) ||
+                !TryFormatFilterValue(FilterValue2, f.Type, out string hi))
             { ErrorMessage = "Range needs two numeric bounds (low and high)."; return; }
             preds.Add(PredicateJson(f, ">=", lo));
             preds.Add(PredicateJson(f, "<=", hi));
         }
         else
         {
-            if (!TryFormatFilterValue(FilterValue1, isFloat, out string v))
+            if (!TryFormatFilterValue(FilterValue1, f.Type, out string v))
             { ErrorMessage = $"Enter a numeric value for {f.Name}."; return; }
             preds.Add(PredicateJson(f, FilterOp, v));
         }
@@ -825,13 +844,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         s.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
 
     /// <summary>Validate + normalise a user-entered value into a bare JSON
-    /// number literal. Integer types parse as Int64, float types as Double.</summary>
-    private static bool TryFormatFilterValue(string? s, bool isFloat, out string literal)
+    /// number literal. Integer types parse as Int64 (UInt64 up to its own maximum), float
+    /// types as Double.</summary>
+    private static bool TryFormatFilterValue(string? s, string type, out string literal)
     {
         literal = "0";
         s = (s ?? string.Empty).Trim();
         if (s.Length == 0) return false;
-        if (isFloat)
+        if (type is "System.Single" or "System.Double")
         {
             if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
                 && !double.IsNaN(d) && !double.IsInfinity(d))
@@ -840,6 +860,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         }
         if (long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out long l))
         { literal = l.ToString(CultureInfo.InvariantCulture); return true; }
+        if (type == "System.UInt64"
+            && ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong u))
+        { literal = u.ToString(CultureInfo.InvariantCulture); return true; }
         return false;
     }
 
@@ -953,6 +976,11 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     [ObservableProperty] private bool    _isLoadingInstances;
     [ObservableProperty] private bool    _isLoadingWalk;
     [ObservableProperty] private string? _errorMessage;
+    // The last error of a walk itself, as opposed to one of something the user did.
+    private string? _walkError;
+    private (string Path, string Message)? _failedExpand;
+    // Top-level rows that were open until a walk could not read them: the next walk tries again.
+    private HashSet<string> _unreadRoots = new(StringComparer.Ordinal);
 
     // ---------- Commands --------------------------------------------------
 
@@ -1071,9 +1099,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     /// <summary>Slash-joined path of field names / array-index labels from the
-    /// root to <paramref name="n"/> — a stable identity for replaying which
-    /// nodes were expanded across a re-walk (field names are unique per class;
-    /// array slots are unique by index label).</summary>
+    /// root to <paramref name="n"/> — the same for the row a re-walk makes of the
+    /// same member or array slot.</summary>
     private static string NodePath(WalkedFieldNode n)
     {
         var segs = new List<string>(4);
@@ -1110,6 +1137,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         Instances.Clear();
         SelectedInstance = null;
         Fields.Clear();
+        _unreadRoots.Clear();
         RelatedObjects.Clear();
         RelatedStatus = RelatedHint;
         WalkSummary  = string.Empty;
@@ -1143,13 +1171,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
     /// <summary>
     /// Walk the instance and replace the entire <see cref="Fields"/> list with
-    /// top-level rows. Subtrees that were expanded before are re-walked by field
-    /// path, so auto-refresh does not collapse the drilldown on every tick. Returns false only on a
+    /// its rows, in the chosen sort order. Subtrees that are expanded are re-walked by field
+    /// path, so auto-refresh does not collapse the drilldown on every tick. An
+    /// <paramref name="autoRefresh"/> tick keeps an error message of something else. Returns false only on a
     /// genuine walk failure (DLL error or thrown exception) — the auto-refresh
     /// loop uses this to stop itself instead of re-hitting the same error every
     /// tick. Cancellation / no-target return true (not an error).
     /// </summary>
-    private async Task<bool> WalkInstanceAsync(string address, bool deepReplay = false)
+    internal async Task<bool> WalkInstanceAsync(string address, bool deepReplay = false, bool autoRefresh = false)
     {
         if (!HasTarget) return true;
 
@@ -1158,103 +1187,50 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         _walkCts = cts;
         CancellationToken ct = cts.Token;
 
-        ErrorMessage = null;
+        if (!autoRefresh || ErrorMessage == _walkError) ErrorMessage = null;
+        _walkError = null;
         IsLoadingWalk = true;
         try
         {
-            // Snapshot which nodes were expanded so we can replay. Auto-refresh /
-            // instance-switch replay only the ROOT level (bounded cost). A manual
-            // Re-walk does a DEEP replay (every expanded node, by path) so nested
-            // array sizes are re-read — e.g. Team→Item growing 4→8 after an
-            // in-game purchase shows the new slots.
-            HashSet<string> expandedRoots = new(StringComparer.Ordinal);
-            HashSet<string> expandedPaths = new(StringComparer.Ordinal);
-            foreach (WalkedFieldNode n in Fields)
-            {
-                if (!n.IsExpanded) continue;
-                if (n.IndentLevel == 0) expandedRoots.Add(n.Name);
-                if (deepReplay) expandedPaths.Add(NodePath(n));
-            }
             WalkInstanceResult result = await _backend
                 .WalkInstanceAsync(address, TargetAssembly!, TargetNamespace, TargetName!, ct)
                 .ConfigureAwait(true);
             if (ct.IsCancellationRequested) return true;
             if (!string.IsNullOrEmpty(result.Error))
             {
-                ErrorMessage = $"walkInstance: {result.Error}";
+                ErrorMessage = _walkError = $"walkInstance: {result.Error}";
                 return false;
             }
-            // Taken after the RPC, not before it: a row picked while the walk was
-            // in flight is the one the user means. Same class = same field schema,
-            // so the paths match again unless the class changed entirely.
+            var roots = new List<WalkedFieldNode>(result.Fields?.Count ?? 0);
+            foreach (WalkedField f in result.Fields ?? new List<WalkedField>())
+                roots.Add(WalkedFieldNode.FromInstanceField(f, indent: 0, actions: _actions));
+            NumberInWireOrder(roots);
+
+            // The old rows stay until the new ones are complete, and are asked again after
+            // every load: what the user opens, closes or picks while the game answers counts.
+            // A row is read once, so one that cannot be read stays closed.
+            var tried       = new HashSet<WalkedFieldNode>();
+            var unreadRoots = new HashSet<string>(StringComparer.Ordinal);
+            while (true)
+            {
+                var unread = new List<WalkedFieldNode>();
+                ApplyExpansion(roots, ExpandedKeys(deepReplay), tried, unread);
+                if (unread.Count == 0) break;
+                foreach (WalkedFieldNode n in unread)
+                {
+                    bool loaded = await EnsureLoadedAsync(n, ct, inWalk: true).ConfigureAwait(true);
+                    if (ct.IsCancellationRequested) return true;
+                    if (!loaded && n.IndentLevel == 0) unreadRoots.Add(SelectionKey(n));
+                }
+            }
+
+            // Same class = same field schema, so the paths match again unless the
+            // class changed entirely.
             List<string> selectedKeys = SelectionKeys();
-
-            // Bulk repopulate: suppress the per-Add CollectionChanged
-            // refilter so a 1350-field PlayerData walk doesn't trigger
-            // 1350 refilter passes + 1350 DataGrid layout passes (was
-            // making instance-switch take several seconds). Final
-            // refilter is invoked once after the loop AND any expansion
-            // replay completes.
-            _refilterSuppressionDepth++;
-            try
-            {
-                Fields.Clear();
-                if (result.Fields is { } fields)
-                {
-                    foreach (WalkedField f in fields)
-                    {
-                        Fields.Add(WalkedFieldNode.FromInstanceField(f, indent: 0,
-                                                                     actions: _actions));
-                    }
-                }
-                WalkSummary = $"depth={result.Depth} count={result.Count}";
-
-                if (deepReplay)
-                {
-                    // Deep replay: re-expand every node whose path was expanded
-                    // before, at all depths, re-reading nested array sizes along
-                    // the way. Each ToggleExpandAsync mutates Fields, so re-scan
-                    // after every expansion; the path set + IsExpanded guard make
-                    // it converge, and the counter backstops a pathological loop.
-                    int guard = 0;
-                    bool progressed = true;
-                    while (progressed && guard++ < 20000 && !ct.IsCancellationRequested)
-                    {
-                        progressed = false;
-                        foreach (WalkedFieldNode n in Fields.ToArray())
-                        {
-                            if (n.CanExpand && !n.IsExpanded && expandedPaths.Contains(NodePath(n)))
-                            {
-                                await ToggleExpandAsync(n).ConfigureAwait(true);
-                                progressed = true;
-                                break;   // Fields changed — restart the scan
-                            }
-                        }
-                    }
-                }
-                // Replay top-level expansions only. Deeper-than-one expansions
-                // come back collapsed — keeping the auto-refresh cost bounded
-                // (one extra pipe RPC per expanded root, not the whole tree).
-                else if (expandedRoots.Count > 0)
-                {
-                    foreach (WalkedFieldNode n in Fields.ToArray())
-                    {
-                        if (ct.IsCancellationRequested) break;
-                        if (n.IndentLevel == 0 && expandedRoots.Contains(n.Name) && n.CanExpand)
-                        {
-                            await ToggleExpandAsync(n).ConfigureAwait(true);
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                _refilterSuppressionDepth--;
-            }
-            // Before the check: a newer walk that finished during the replay could
-            // not refilter while this one held the suppression.
-            RefilterFields();
-            if (ct.IsCancellationRequested) return true;
+            unreadRoots.IntersectWith(ExpandedKeys(deep: false));   // closed by the user meanwhile: stays closed
+            ShowTree(roots);
+            _unreadRoots = unreadRoots;
+            WalkSummary = $"depth={result.Depth} count={result.Count}";
             RebuildFilterFieldOptions();
 
             RestoreSelection(selectedKeys);
@@ -1279,7 +1255,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             _logger.Write(Constants.LogCategoryView,
                 $"walkInstance({address}) failed: {ex.GetType().Name}: {ex.Message}");
             if (ct.IsCancellationRequested) return true;
-            ErrorMessage = ex.Message;
+            ErrorMessage = _walkError = ex.Message;
             return false;
         }
         finally
@@ -1287,6 +1263,37 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             // A newer walk has its own indicator to clear.
             if (ReferenceEquals(_walkCts, cts)) IsLoadingWalk = false;
         }
+    }
+
+    /// <summary>Keys of the rows that are open, or about to be: one that still waits for its
+    /// children counts. Top-level rows alone unless <paramref name="deep"/>, which keeps the
+    /// cost of an auto-refresh tick at one request per open root.</summary>
+    private HashSet<string> ExpandedKeys(bool deep)
+    {
+        var keys = new HashSet<string>(_unreadRoots, StringComparer.Ordinal);
+        foreach (WalkedFieldNode n in Fields)
+            if ((n.IsExpanded || n.IsLoading) && (deep || n.IndentLevel == 0)) keys.Add(SelectionKey(n));
+        return keys;
+    }
+
+    /// <summary>Open the nodes whose key is in <paramref name="keys"/> and close the others.
+    /// One without its children goes to <paramref name="unread"/> instead, unless it was
+    /// <paramref name="tried"/> before.</summary>
+    private static void ApplyExpansion(List<WalkedFieldNode> nodes, HashSet<string> keys,
+                                       HashSet<WalkedFieldNode> tried, List<WalkedFieldNode> unread)
+    {
+        foreach (WalkedFieldNode n in nodes)
+        {
+            bool open = n.CanExpand && keys.Contains(SelectionKey(n));
+            n.IsExpanded = open && n.IsLoaded;
+            if (n.IsExpanded) ApplyExpansion(n.Children, keys, tried, unread);
+            else if (open && tried.Add(n)) unread.Add(n);
+        }
+    }
+
+    private static void NumberInWireOrder(List<WalkedFieldNode> nodes)
+    {
+        for (int i = 0; i < nodes.Count; i++) nodes[i].WireIndex = i;
     }
 
     /// <summary>
@@ -1347,34 +1354,24 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// <summary>
     /// Find the collapsed, expandable VALUE-STRUCT row whose inline storage span
     /// contains <paramref name="target"/>. A value struct lives contiguously at
-    /// its own address, so its members fall in [node.Address, nextRowAtSameOr
-    /// ShallowerIndent). Reference / collection nodes are skipped — their data
-    /// lives in deref'd memory, not in this contiguous range.
+    /// its own address, so that is the row with the nearest address at or below the
+    /// target, in whatever order the rows are shown. Null when another kind of row is
+    /// nearer: the data of a reference / collection lives in deref'd memory.
     /// </summary>
     private WalkedFieldNode? FindStructContainerCovering(ulong target)
     {
-        var rows = Fields;
-        for (int i = 0; i < rows.Count; ++i)
+        WalkedFieldNode? nearest = null;
+        ulong nearestStart = 0;
+        bool nearestIsContainer = false;
+        foreach (WalkedFieldNode n in Fields)
         {
-            WalkedFieldNode n = rows[i];
-            if (n.Kind != WalkedFieldKind.ValueStruct || n.IsExpanded || !n.CanExpand) continue;
-            if (!TryParseHexAddr(n.Address, out ulong start) || target < start) continue;
-
-            // Upper bound = the next row at the same-or-shallower indent (where
-            // n's subtree ends); infinity if n is the last such row.
-            ulong end = ulong.MaxValue;
-            for (int j = i + 1; j < rows.Count; ++j)
-            {
-                if (rows[j].IndentLevel <= n.IndentLevel)
-                {
-                    if (TryParseHexAddr(rows[j].Address, out ulong nextStart) && nextStart > start)
-                        end = nextStart;
-                    break;
-                }
-            }
-            if (target < end) return n;
+            if (!TryParseHexAddr(n.Address, out ulong start) || start > target) continue;
+            bool isContainer = n is { Kind: WalkedFieldKind.ValueStruct, IsExpanded: false, CanExpand: true };
+            if (nearest is not null
+                && (start < nearestStart || (start == nearestStart && (nearestIsContainer || !isContainer)))) continue;
+            (nearest, nearestStart, nearestIsContainer) = (n, start, isContainer);
         }
-        return null;
+        return nearestIsContainer ? nearest : null;
     }
 
     private static bool AddrEquals(string? hex, ulong target)
@@ -1397,7 +1394,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// fields expand via <c>walkArray</c> with one synthetic child row per
     /// slot (slots that themselves point at managed objects are
     /// recursively expandable). Expansion is idempotent — re-expanding a
-    /// previously-expanded subtree does not re-issue pipe calls.
+    /// previously-expanded subtree does not re-issue pipe calls. A node whose
+    /// children cannot be read stays closed, and the next toggle reads them again.
     /// </summary>
     public async Task ToggleExpandAsync(WalkedFieldNode node)
     {
@@ -1409,39 +1407,65 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             return;
         }
 
-        if (!node.IsLoaded)
-        {
-            node.IsLoading = true;
-            CancellationToken ct = _targetCts.Token;
-            try
-            {
-                await LoadChildrenAsync(node, ct).ConfigureAwait(true);
-                if (ct.IsCancellationRequested) { node.IsLoading = false; return; }
-                node.IsLoaded = true;
-            }
-            catch (Exception ex)
-            {
-                if (!ct.IsCancellationRequested) ErrorMessage = $"expand {node.Name}: {ex.Message}";
-                _logger.Write(Constants.LogCategoryView,
-                    $"expand({node.Name}) failed: {ex.GetType().Name}: {ex.Message}");
-                node.IsLoading = false;
-                return;
-            }
-            node.IsLoading = false;
-        }
+        _unreadRoots.Remove(SelectionKey(node));
+        if (!await EnsureLoadedAsync(node, _targetCts.Token).ConfigureAwait(true)) return;
         InsertChildrenIntoFields(node);
         node.IsExpanded = true;
     }
 
-    private async Task LoadChildrenAsync(WalkedFieldNode node, CancellationToken ct)
+    /// <summary>Read the children of a node once, and put them in the chosen sort order.
+    /// False = they are not there: the error is on screen, or <paramref name="ct"/> ended it.
+    /// An error <paramref name="inWalk"/> counts as the walk's own, and gives way to a message
+    /// about something the user did.</summary>
+    private async Task<bool> EnsureLoadedAsync(WalkedFieldNode node, CancellationToken ct, bool inWalk = false)
+    {
+        if (node.IsLoaded) return true;
+        node.IsLoading = true;
+        string? error;
+        try
+        {
+            error = await LoadChildrenAsync(node, ct).ConfigureAwait(true);
+        }
+        catch (Exception ex)
+        {
+            _logger.Write(Constants.LogCategoryView,
+                $"expand({node.Name}) failed: {ex.GetType().Name}: {ex.Message}");
+            error = ex.Message;
+        }
+        finally
+        {
+            node.IsLoading = false;
+        }
+        if (ct.IsCancellationRequested) return false;
+        if (error is not null)
+        {
+            if (inWalk && ErrorMessage is not null && ErrorMessage != _walkError) return false;
+            ErrorMessage = $"expand {node.Name} ({node.Type}): {error}";
+            _walkError = inWalk ? ErrorMessage : null;
+            _failedExpand = (NodePath(node), ErrorMessage);
+            return false;
+        }
+        // The message of this row's own failure is out of date; an auto-refresh tick leaves it.
+        if (_failedExpand is { } failed && failed.Path == NodePath(node))
+        {
+            if (ErrorMessage == failed.Message) ErrorMessage = null;
+            _failedExpand = null;
+        }
+        NumberInWireOrder(node.Children);
+        if (CurrentOrder() is { } order) SortSiblingsRecursive(node.Children, order);
+        node.IsLoaded = true;
+        return true;
+    }
+
+    /// <summary>Fill <c>node.Children</c>. Returns why it could not, or null.</summary>
+    private async Task<string?> LoadChildrenAsync(WalkedFieldNode node, CancellationToken ct)
     {
         node.Children.Clear();
 
         switch (node.Kind)
         {
             case WalkedFieldKind.PointerToClass:
-                await LoadPointerChildrenAsync(node, ct).ConfigureAwait(true);
-                break;
+                return await LoadPointerChildrenAsync(node, ct).ConfigureAwait(true);
 
             // Inline value-type substruct: same RPC as PointerToClass —
             // walkInstance(addr, type) — but EffectiveAddress is the field's
@@ -1450,16 +1474,13 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             // dereference, so this works for both class instances (with
             // header) and inline value types (without).
             case WalkedFieldKind.ValueStruct:
-                await LoadPointerChildrenAsync(node, ct).ConfigureAwait(true);
-                break;
+                return await LoadPointerChildrenAsync(node, ct).ConfigureAwait(true);
 
             case WalkedFieldKind.Collection:
-                await LoadArrayChildrenAsync(node, ct).ConfigureAwait(true);
-                break;
+                return await LoadArrayChildrenAsync(node, ct).ConfigureAwait(true);
 
             case WalkedFieldKind.ArraySlotPointer:
-                await LoadPointerChildrenAsync(node, ct).ConfigureAwait(true);
-                break;
+                return await LoadPointerChildrenAsync(node, ct).ConfigureAwait(true);
 
             // Dictionary<K,V> — the DLL already decoded the key→value pairs
             // into the wire payload (CaptureMono/Il2cppDictionary). Build the
@@ -1486,11 +1507,12 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 }
                 break;
         }
+        return null;
     }
 
-    private async Task LoadPointerChildrenAsync(WalkedFieldNode node, CancellationToken ct)
+    private async Task<string?> LoadPointerChildrenAsync(WalkedFieldNode node, CancellationToken ct)
     {
-        if (InstanceFieldClassifier.IsNullPointer(node.EffectiveAddress)) return;
+        if (InstanceFieldClassifier.IsNullPointer(node.EffectiveAddress)) return null;
 
         // Header-resolve preferred path (IL2CPP only, but harmless for Mono —
         // its walkInstance handler ignores the extra arg and errors out, after
@@ -1557,15 +1579,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 if (res is not null) break;
             }
         }
-        if (res is null || res.Fields is null)
-        {
-            if (ct.IsCancellationRequested) return;
-            // Surface the failure so the chevron-clicked-but-no-children
-            // case isn't silent.
-            ErrorMessage = $"expand {node.Name} ({node.Type}): "
-                         + (lastErr ?? "class not resolved");
-            return;
-        }
+        if (res is null || res.Fields is null) return lastErr ?? "class not resolved";
         // Diagnostic — when a drilldown returns suspiciously few fields (e.g.
         // only an inherited m_CachedPtr while the real class has many), this
         // line pinpoints whether the DLL resolved the WRONG class (res.Name !=
@@ -1582,6 +1596,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             child.Parent = node;
             node.Children.Add(child);
         }
+        return null;
     }
 
     /// <summary>
@@ -1639,11 +1654,11 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         return list.ToArray();
     }
 
-    private async Task LoadArrayChildrenAsync(WalkedFieldNode node, CancellationToken ct)
+    private async Task<string?> LoadArrayChildrenAsync(WalkedFieldNode node, CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(node.EffectiveAddress)) return;
+        if (string.IsNullOrEmpty(node.EffectiveAddress)) return null;
         if (!InstanceFieldClassifier.TryParseCollectionType(node.Type ?? string.Empty,
-                                     out string elementType, out bool isList)) return;
+                                     out string elementType, out bool isList)) return null;
 
         const int maxShown = 256;
         string arrayAddr = node.EffectiveAddress!;
@@ -1666,8 +1681,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 HexAdd(arrayAddr, itemsOff), ptrSize + 4, ct).ConfigureAwait(true);
             if (!string.IsNullOrEmpty(mem.Error) || string.IsNullOrEmpty(mem.Hex))
             {
-                node.LoadHint = $"List._items unreadable: {mem.Error ?? "no hex"}";
-                return;
+                return $"List._items unreadable: {mem.Error ?? "no hex"}";
             }
             // ParseLittleEndianHexQword byte-swaps whatever byte count it's
             // given, so the x86 4-byte blob parses to the right address.
@@ -1681,7 +1695,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             if (listCount == 0)
             {
                 node.LoadHint = $"[0 of {elementType}]";
-                return;
+                return null;
             }
         }
 
@@ -1697,10 +1711,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             ct).ConfigureAwait(true);
 
         if (!string.IsNullOrEmpty(result.Error))
-        {
-            node.LoadHint = $"walkArray: {result.Error}";
-            return;
-        }
+            return $"walkArray: {result.Error}";
 
         // Refresh the header label with the live count + element type.
         // The runtime's name of a generic class leaves out its type arguments.
@@ -1715,7 +1726,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         node.LoadHint = $"[{length} of {elemLabel}, showing {result.Count}]"
             + (guessed ? " (element size unknown, read as pointers)" : string.Empty);
 
-        if (result.Elements is null) return;
+        if (result.Elements is null) return null;
 
         foreach (WalkedArrayElement e in result.Elements)
         {
@@ -1728,6 +1739,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             child.Parent = node;
             node.Children.Add(child);
         }
+        return null;
     }
 
     /// <summary>
@@ -1746,9 +1758,9 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         // (RefilterFields → FilteredFields.Clear) reset the DataGrid's scroll
         // offset to the top on every expand — the "expanding charaInfo jumps
         // to page top" bug. An in-place Insert leaves the viewport untouched.
-        // bulk = an outer caller (walk repopulate / expansion replay) holds
-        // the suppression lock and will refilter once at the end; don't touch
-        // FilteredFields here in that case (it's stale mid-rebuild). A
+        // bulk = an outer caller holds the suppression lock and will refilter
+        // once at the end; don't touch FilteredFields here in that case (it's
+        // stale mid-rebuild). A
         // non-empty filter falls back to the full RefilterFields pass since
         // the visible set genuinely changes.
         bool bulk   = _refilterSuppressionDepth > 0;
@@ -2220,7 +2232,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 bool ok = await Dispatcher.UIThread
                     .InvokeAsync(() => ct.IsCancellationRequested || !ReferenceEquals(SelectedInstance, sel)
                         ? Task.FromResult(true)
-                        : WalkInstanceAsync(sel.Address))
+                        : WalkInstanceAsync(sel.Address, autoRefresh: true))
                     .ConfigureAwait(true);
                 if (ct.IsCancellationRequested) break;
                 // A genuine walk failure (e.g. the instance was freed, or a
@@ -2302,22 +2314,12 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// <see cref="Fields"/> in DFS order — descending only into expanded
     /// nodes, exactly like the live tree — and refilter. Children stay
     /// under their parent; a collapsed subtree keeps its sorted order for
-    /// when it's re-expanded. Direction is tracked by the view (Avalonia
-    /// 12 has no public DataGridColumn.SortDirection).</summary>
+    /// when it's re-expanded. Rows that are read later follow the same order,
+    /// until another class is inspected.</summary>
     public void SortTree(string member, bool ascending)
     {
-        Comparison<WalkedFieldNode>? cmp = member switch
-        {
-            "Name"         => (a, b) => string.CompareOrdinal(a.Name, b.Name),
-            "Offset"       => (a, b) => a.Offset.CompareTo(b.Offset),
-            "Address"      => (a, b) => string.CompareOrdinal(a.Address ?? string.Empty, b.Address ?? string.Empty),
-            "Type"         => (a, b) => string.CompareOrdinal(a.Type, b.Type),
-            "DisplayValue" => (a, b) => string.CompareOrdinal(a.DisplayValue, b.DisplayValue),
-            "DeclaredIn"   => (a, b) => string.CompareOrdinal(a.DeclaredIn, b.DeclaredIn),
-            _ => null,
-        };
-        if (cmp is null) return;
-        Comparison<WalkedFieldNode> eff = ascending ? cmp : (a, b) => cmp(b, a);
+        if (OrderBy(member, ascending) is null) return;
+        _sort = (member, ascending);
 
         // Roots are the only nodes with no Parent; every other node in
         // Fields is a descendant of an expanded chain (collapse removes
@@ -2326,9 +2328,54 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         var roots = new List<WalkedFieldNode>();
         foreach (WalkedFieldNode n in Fields)
             if (n.Parent is null) roots.Add(n);
-        if (roots.Count == 0) return;
+        if (roots.Count > 0) ShowTree(roots);
+    }
 
-        SortSiblingsRecursive(roots, eff);
+    /// <summary>A click on the header of <paramref name="member"/>: ascending, or descending
+    /// when the rows are in that ascending order already.</summary>
+    public void ToggleSort(string member)
+        => SortTree(member, _sort is not { Ascending: true } current || current.Member != member);
+
+    // Kept here, not in the grid: Avalonia 12 has no public DataGridColumn.SortDirection.
+    // Null = the order of the wire.
+    private (string Member, bool Ascending)? _sort;
+
+    private Comparison<WalkedFieldNode>? CurrentOrder()
+        => _sort is { } sort ? OrderBy(sort.Member, sort.Ascending) : null;
+
+    private static Comparison<WalkedFieldNode>? OrderBy(string member, bool ascending)
+    {
+        Comparison<WalkedFieldNode>? cmp = member switch
+        {
+            "Name"         => (a, b) => CompareNames(a.Name, b.Name),
+            "Offset"       => (a, b) => a.Offset.CompareTo(b.Offset),
+            "Address"      => (a, b) => string.CompareOrdinal(a.Address ?? string.Empty, b.Address ?? string.Empty),
+            "Type"         => (a, b) => string.CompareOrdinal(a.Type, b.Type),
+            "DisplayValue" => (a, b) => DataGridSortComparers.CompareNumericOrString(a.DisplayValue, b.DisplayValue),
+            "DeclaredIn"   => (a, b) => string.CompareOrdinal(a.DeclaredIn, b.DeclaredIn),
+            _ => null,
+        };
+        if (cmp is null) return null;
+        // Equal rows keep the order of the wire, so a refresh does not shuffle them.
+        return (a, b) => (ascending ? cmp(a, b) : cmp(b, a)) is var c && c != 0
+            ? c : a.WireIndex.CompareTo(b.WireIndex);
+    }
+
+    // "[10]" is the slot behind "[9]"; the key of a dictionary pair is written the same way.
+    private static int CompareNames(string a, string b)
+    {
+        bool sa = a.StartsWith('[') && a.EndsWith(']');
+        bool sb = b.StartsWith('[') && b.EndsWith(']');
+        return sa && sb ? DataGridSortComparers.CompareNumericOrString(a[1..^1], b[1..^1])
+             : sa != sb ? sb.CompareTo(sa)
+             : string.CompareOrdinal(a, b);
+    }
+
+    /// <summary>Make <see cref="Fields"/> the tree under <paramref name="roots"/>, in the chosen
+    /// sort order.</summary>
+    private void ShowTree(List<WalkedFieldNode> roots)
+    {
+        if (CurrentOrder() is { } order) SortSiblingsRecursive(roots, order);
 
         _refilterSuppressionDepth++;
         try
@@ -2540,6 +2587,9 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     /// <summary>Lazily-loaded child rows. Populated by the VM on first expand.</summary>
     public List<WalkedFieldNode> Children { get; } = new();
     public WalkedFieldNode? Parent { get; set; }
+
+    /// <summary>Place among its siblings as the DLL sent them.</summary>
+    public int WireIndex { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ExpandGlyph))]
@@ -2764,6 +2814,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             String       = e.String,
             StringLength = e.StringLength,
             Value        = e.Value,
+            ValueKind    = e.ValueKind,
             IsValueType  = !isPointerArray,
             IsEnum       = isEnum,
             UnderlyingType = underlyingType,
@@ -2803,6 +2854,31 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             _ => f.Address ?? f.Ptr,
         };
 
+    /// <summary>A decoded scalar as text, or null when there is none.</summary>
+    internal static string? FormatScalar(JsonElement? value, string? valueKind)
+    {
+        if (value is { } v)
+        {
+            return v.ValueKind switch
+            {
+                JsonValueKind.True   => "true",
+                JsonValueKind.False  => "false",
+                JsonValueKind.String => v.GetString() ?? string.Empty,
+                JsonValueKind.Null   => "null",
+                _                    => v.GetRawText(),
+            };
+        }
+        return valueKind switch
+        {
+            "nan"       => "NaN",
+            "infinity"  => "Infinity",
+            "-infinity" => "-Infinity",
+            _           => null,
+        };
+    }
+
+    internal static string FormatDisplay(WalkedField f) => FormatDisplay(f, out _);
+
     private static string FormatDisplay(WalkedField f, out bool isPointer)
     {
         isPointer = false;
@@ -2813,18 +2889,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             string len = f.StringLength is int sl ? $" (len {sl})" : string.Empty;
             return $"\"{f.String}\"{len}";
         }
-        if (f.Value is JsonElement v)
-        {
-            return v.ValueKind switch
-            {
-                JsonValueKind.True   => "true",
-                JsonValueKind.False  => "false",
-                JsonValueKind.Number => v.GetRawText(),
-                JsonValueKind.String => v.GetString() ?? string.Empty,
-                JsonValueKind.Null   => "null",
-                _                    => v.GetRawText(),
-            };
-        }
+        if (FormatScalar(f.Value, f.ValueKind) is { } scalar) return scalar;
         if (!string.IsNullOrEmpty(f.Ptr))
         {
             isPointer = true;
@@ -2842,17 +2907,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             string len = e.StringLength is int sl ? $" (len {sl})" : string.Empty;
             return $"\"{e.String}\"{len}";
         }
-        if (e.Value is JsonElement v)
-        {
-            return v.ValueKind switch
-            {
-                JsonValueKind.True   => "true",
-                JsonValueKind.False  => "false",
-                JsonValueKind.String => v.GetString() ?? string.Empty,
-                JsonValueKind.Null   => "null",
-                _                    => v.GetRawText(),
-            };
-        }
+        if (FormatScalar(e.Value, e.ValueKind) is { } scalar) return scalar;
         if (!string.IsNullOrEmpty(e.Ptr)) return e.Ptr!;
         if (!string.IsNullOrEmpty(e.Hex)) return e.Hex!;
         return string.Empty;

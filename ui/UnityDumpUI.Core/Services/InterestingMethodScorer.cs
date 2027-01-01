@@ -169,7 +169,7 @@ public static class InterestingMethodScorer
         // Match domain = method-name tokens UNION class-name tokens (UE folds the
         // class in). A keyword hits once even if present in both.
         HashSet<string> tokens = KeywordTokenizer.TokenizeAsSet(methodName);
-        foreach (string t in KeywordTokenizer.Tokenize(className)) tokens.Add(t);
+        foreach (string t in KeywordTokenizer.TokenizeClass(className)) tokens.Add(t);
 
         var bucket = new Dictionary<MethodCategory, int>();
         var matched = new List<string>();

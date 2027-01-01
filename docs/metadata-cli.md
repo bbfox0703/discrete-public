@@ -109,7 +109,8 @@ metadata-cli: using D:\...\global-metadata.dat  [steam 'SaGa Frontier Remastered
 
 **Layouts probed** from a directory spec — the spec may be the install
 root or any of its Unity sub-directories (`<Game>_Data`, `il2cpp_data`,
-`Metadata`), which are climbed out of first. One extra level below the
+`Metadata`), which are climbed out of first. A relative path, `.` and a
+trailing separator are fine. One extra level below the
 root is also searched, for installs that nest the payload:
 
 - `<root>\<Game>_Data\il2cpp_data\Metadata\global-metadata.dat`
@@ -617,8 +618,14 @@ bit-for-bit).
   suffix disambiguates overloads. (The live path also computes a
   human-readable `humanSuffix` from parameter types; the offline path
   uses tokens because parameter-type resolution requires the
-  `Il2CppType` table — deferred. Token suffix still guarantees
-  uniqueness, just less human-friendly.)
+  `Il2CppType` table — deferred.)
+- A token is unique in its assembly only. When methods at different
+  addresses would get the same label, each of them gets its assembly's
+  name behind it: `…__Get_t06000001_UnityEngine_UI`. The three files use
+  the same labels, and a label that needs no suffix has none. Two
+  assemblies whose names become equal when sanitised also get the RVA
+  (`…_rva9040`). Methods that share one label *and* one address (identical
+  code that the linker folded) keep the plain label.
 - **Nested types** (v0.2.2) — `<NS>_<Outer>_<Inner>__<Method>` via a
   parent-walk through `nestedTypeIndices[]`. SaGa F2R's
   `PLY_WORK.GetWazNat` (nested in `MainGame`) now emits as

@@ -307,10 +307,12 @@ public sealed partial class SpcQueryViewModel : ObservableObject
         // user sees "0 matches" and assumes no field hits, when in
         // reality they forgot to type the value. Same trap for NotEqual
         // / DeltaExact / Range / DeltaRange.
+        var predicates = new List<SpcPredicate>(selected.Count);
         for (int i = 0; i < selected.Count; i++)
         {
             var row = selected[i];
             var pred = row.BuildPredicate();
+            predicates.Add(pred);
             var k = pred.Kind;
             bool needsOperand =
                 k is SpcPredicateKind.Exact
@@ -323,6 +325,12 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             if (needsOperand && !pred.Operand.HasValue)
             {
                 ErrorMessage  = $"Snapshot [{row.Index}] predicate '{k}' needs a numeric Operand value. Type one into the Operand cell (e.g. 10160) or change the predicate.";
+                StatusMessage = string.Empty;
+                return;
+            }
+            if (needsAnyBound && row.UnreadableBound() is { } bound)
+            {
+                ErrorMessage  = $"Snapshot [{row.Index}] predicate '{k}': {bound} is not a number. Type it like 10000 or -2.5, or leave the box empty for an open bound.";
                 StatusMessage = string.Empty;
                 return;
             }
@@ -375,7 +383,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             var query = new SpcQuery
             {
                 Snapshots        = selected.Select(r => r.Snapshot).ToList(),
-                Predicates       = selected.Select(r => r.BuildPredicate()).ToList(),
+                Predicates       = predicates,
                 StaticsOnly      = StaticsOnly,
                 ExcludeSynthetic = ExcludeSynthetic,
                 NumericOnly      = NumericOnly,
@@ -427,16 +435,14 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     private void UpdateModeBanner(IReadOnlyList<SpcSnapshotRow> selected)
     {
         if (selected.Count == 0) { ModeBanner = string.Empty; return; }
-        var firstBuild   = selected[0].Snapshot.GameBuildId;
         var firstSession = selected[0].Snapshot.GameSessionId;
-        bool buildMismatch = selected.Skip(1)
-            .Any(r => !string.Equals(r.Snapshot.GameBuildId, firstBuild, StringComparison.Ordinal));
+        bool buildMismatch = SnapshotEnvelope.SpanBuilds(selected.Select(r => r.Snapshot));
         bool sessionMismatch = selected.Skip(1)
             .Any(r => !string.Equals(r.Snapshot.GameSessionId, firstSession, StringComparison.Ordinal));
 
         if (buildMismatch)
         {
-            ModeBanner = "⚠ Cross-build SPC query — game build_id differs across the selected snapshots. Static field offsets may have shifted between game versions; result is best-effort only.";
+            ModeBanner = "⚠ Cross-build SPC query — the selected snapshots are from different game versions. Static field offsets may have shifted; result is best-effort only.";
         }
         else if (sessionMismatch)
         {
@@ -478,8 +484,8 @@ public sealed partial class SpcSnapshotRow : SnapshotPickRow
     /// numeric input becomes <c>null</c> (engine treats as missing).</summary>
     public SpcPredicate BuildPredicate()
     {
-        double? op  = ParseOperand(OperandText);
-        double? op2 = ParseOperand(Operand2Text);
+        TryParseOperand(OperandText,  out double? op);
+        TryParseOperand(Operand2Text, out double? op2);
         return new SpcPredicate
         {
             Kind     = PredicateKind,
@@ -488,10 +494,24 @@ public sealed partial class SpcSnapshotRow : SnapshotPickRow
         };
     }
 
-    private static double? ParseOperand(string? s)
+    /// <summary>The operand box of a range that holds something other than a number, with its
+    /// text; null when there is none. An empty box is an open bound, which the predicate cannot
+    /// tell from an unreadable one.</summary>
+    public string? UnreadableBound()
+        => !TryParseOperand(OperandText, out _)  ? $"Operand '{OperandText}'"
+         : !TryParseOperand(Operand2Text, out _) ? $"Operand 2 '{Operand2Text}'"
+         : null;
+
+    /// <summary>Reads an operand box: <paramref name="value"/> is null for an empty one. False
+    /// when its text is not a finite number.</summary>
+    internal static bool TryParseOperand(string? text, out double? value)
     {
-        if (string.IsNullOrWhiteSpace(s)) return null;
-        return double.TryParse(s, System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out double d) ? d : null;
+        value = null;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (!double.TryParse(text, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double d)
+            || !double.IsFinite(d)) return false;
+        value = d;
+        return true;
     }
 }

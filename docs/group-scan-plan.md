@@ -49,7 +49,8 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
 `FloatRoundMode`**。輸入值與 `System.Single` 欄位比較時兩邊都先轉成 `float`(capture 存的是
 加寬後的 double,1.1f → 1.100000023841858),其他型別用 `double`;規則在 `FieldNumber.cs`,
 SPC 與 value locator 共用。欄位寬度只限制 Exact 的目標值,不限制 Bigger / Smaller / Between
-的邊界。`FieldType` 是 fully-qualified CLR 名
+的邊界。結果列顯示擷取時的原文,不經過 `double`:比對用的值在 2^53 以上會失真,顯示的不會。
+`FieldType` 是 fully-qualified CLR 名
 (`System.Int32` / `System.Single`…),width-scope gate 依此(對齊
 `ClassInterestEngine.NumericTypes`)。
 

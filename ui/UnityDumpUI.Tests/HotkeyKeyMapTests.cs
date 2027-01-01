@@ -101,7 +101,7 @@ public class TeleportHotkeyStoreTests : IDisposable
 
         store.Save(bindings);
         Assert.True(store.Exists);
-        Dictionary<string, TeleportHotkeyBinding> loaded = store.Load();
+        Dictionary<string, TeleportHotkeyBinding> loaded = store.Load()!;
 
         Assert.Equal(2, loaded.Count);
         Assert.Equal(0x74u, loaded["save0"].Vk);
@@ -114,7 +114,7 @@ public class TeleportHotkeyStoreTests : IDisposable
     {
         var store = new TeleportHotkeyStore(Path.Combine(_dir, "nope.txt"));
         Assert.False(store.Exists);
-        Assert.Empty(store.Load());
+        Assert.Empty(store.Load()!);
     }
 
     [Fact]

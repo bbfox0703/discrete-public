@@ -162,6 +162,16 @@ public class GameTweaksTests : IDisposable
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
 
+    [Theory]
+    [InlineData("\"Infinity\"")]
+    [InlineData("\"NaN\"")]
+    public async Task GetTimeScale_WithoutAFiniteNumber_IsNotKnown(string sent)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var fp = await TeleportFakePipe.StartAsync(new[] { NumOk(sent) }, ct);
+        Assert.Null(await new GameTweaksService(fp.Adapter).GetTimeScaleAsync(ct));
+    }
+
     // ── TeleportViewModel commands ───────────────────────────────────────────
 
     [Fact]

@@ -25,6 +25,57 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-01 (build 1648) — The other 72 findings of the old-code scan: messages that stay, files that survive, labels that differ `[OLD-CODE-LOW-2027-01-01]`
+
+The low findings of the scan behind `[OLD-CODE-BUGS-2027-01-01]`, BUG-13 to BUG-84. The original text of each is in
+[archive/old-code-scan-2027-01-01.md](archive/old-code-scan-2027-01-01.md).
+
+- **Teleport, bookmarks:** a bookmark or hotkey file that cannot be read is no longer replaced: nothing is written until it can be read again, and
+  what changed meanwhile is added. Bookmarks whose label starts with `#` come back. A registered combo pressed while one is being set goes to the
+  box. An action's own error stays when the pose cannot be read again. Auto-detect is sure of a class only when it has one instance.
+- **Inspector:** the sort, and rows opened or closed during a refresh, survive it. A message about something you did stays. A row that cannot be
+  read stays closed and can be tried again; one that was open comes back by itself. Value columns sort as numbers. NaN and the infinities are
+  shown (new reply key `value_kind`), a struct has a value across instances, and a fraction is refused for an integer.
+- **Browser, windows, exports:** filtering keeps what is open. Closing a field window stops its scan in the game. Two Address Lookup records of
+  one object have a symbol each. An `.idc` script survives a control character in a name.
+- **Snapshots:** "" is a text and not a pointer. An assembly name may hold spaces. Deltas of 64-bit integers are exact. Memory, size, status,
+  statistics and banner follow a load, an unload, a prune and a change of database.
+- **Pivot, SPC, Value Search:** another class clears the fields of the last one. An array pivot without rows says why. An SPC bound that cannot be
+  read stops the run. An aggregate width that cannot hold the value ends, and ranges are cut to each width. A scan uses the boxes as they were
+  when it started. Auto-hide no longer hides `SystemManager` and the like.
+- **DLL:** a struct key of a dictionary is shown by its members, and a class derived from `Dictionary` opens. A hit in a struct array names the
+  member. The class in which a snapshot's budget ran out is marked. `callMethod` tells a null string, a string it does not show (new key
+  `note`), NaN and the infinities apart.
+- **A patched game is noticed on Mono too:** new `game_code_id` / `gameCodeId`, from the size and time of `GameAssembly.dll` or of every DLL in
+  `Managed`. Older snapshots are marked "stale (other game version)", and Diff, SPC and Pivot warn. `game_build_id` stays the key of the saved
+  files, so none is orphaned. The database gets one nullable column when it is opened; its version number stays, so older programs still open it.
+- **CE Lua:** overloads that share a suffix are registered as `__Suffix`, `_2`, `_3` in the order of their tokens; before, none of them was. A
+  method without an address registers nothing. Pipe errors are readable.
+- **Tools:** `build /?` and `clean /?` print the help and do nothing else. `build.cmd` works in a folder whose name has a `)`. The elevated part
+  of a deploy closes at Enter, reports a failure, and copies the x86 Mono DLL. `Inject-Dll.ps1` needs the DLL of the target's bitness alone.
+  `metadata-cli` takes `.` and a trailing backslash, and finds games in a large Steam library.
+- **May need a change on your side:** `build il2cpp` builds no x86 files any more; use `mono` or `dll`. A `metadata-cli symbols` label that stood
+  for several addresses now ends in its assembly (332 labels in seven sample games, whose golden files were recorded again). `callMethod`
+  answers `null` where it sent `0x000…` or "" for a string, and Lua gets real NaN and infinity numbers.
+- **Rejected:** a cut-off text for a long string (a script cannot tell a part from the whole); `Assembly-CSharp.dll` alone as the version of a
+  Mono game (an installed game was patched twice without it changing; the price is that a mod in `Managed` counts as a new version); adding the
+  assembly to every label (it would rename all of them).
+- **How it was checked:** nine groups in separate worktrees, most fixes with the old behaviour put back to see their tests fail. Reviewers that
+  wrote none of it found 14 problems in the fixes, all corrected. The largest: `MoveNext` of a coroutine ranked above the methods worth calling,
+  a table of free blocks listed as the largest types of a dump, and the `Assembly-CSharp.dll` one above.
+- **Tests:** `build.ps1 -Target Test`: C# 2788, Rust 128 / 129, C++ 3230 / 3214, CE Lua 117 + 569, golden 2076 (9 games) + 41,
+  `metadata-cli` type names 38 and paths 145, build scripts 38, none failed or skipped. The symbol label and installer tests passed too. New in
+  `build.ps1`: `test_metadata_cli_symbols.py`, `path_resolver_test`, `test_build_scripts.py`, `test_install_ce_scripts.py`.
+  The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 60,969,472 bytes (AOT), sha256 `6549e34ca8a0a6f3…`; `Discrete-IL2CPP.dll` 2,234,880, `10e2d21c79f6dc2c…`;
+  `Discrete-Mono.dll` 1,686,016, `57778999d4f91d20…` (x86 1,516,032, `7c9219a8f20104ff…`); `metadata-cli.exe` 742,400, `0238cf79421c3580…`.
+- **Not verified:** nothing ran in a game or in Cheat Engine, the program was not started, and no deploy was run: LIVE-49 to LIVE-52. Both
+  dictionary walkers and both snapshot loops are in `ExportAPI.cpp`, which no test links (TEST-1). That older programs open the database was
+  tried with their SQL and not with a released binary. A test of the AOBMaker client failed now and then for a reason not found (TEST-11).
+  Problems seen next to the fixes and left alone are BUG-85 and BUG-86.
+
+-----
+
 ## 2027-01-01 (build 1647) — 31 bugs in code nobody had touched since August, one of which closed the app `[OLD-CODE-BUGS-2027-01-01]`
 
 Code last changed before 2026-09-01 was read for bugs. 103 were confirmed; these are the one high and the 30 medium ones.

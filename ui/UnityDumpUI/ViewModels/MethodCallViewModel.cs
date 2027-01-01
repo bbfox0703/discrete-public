@@ -256,13 +256,13 @@ public sealed partial class MethodCallViewModel : ObservableObject
             {
                 ResultOk         = false;
                 ResultException  = result.Exception;
-                ResultReturnValue = FormatJsonValue(result.ReturnValue);
+                ResultReturnValue = FormatReturnValue(result);
                 StatusMessage    = "Managed exception caught.";
             }
             else
             {
                 ResultOk          = result.Ok;
-                ResultReturnValue = FormatJsonValue(result.ReturnValue);
+                ResultReturnValue = FormatReturnValue(result);
                 StatusMessage     = result.Ok ? "OK." : "Call failed.";
             }
         }
@@ -688,12 +688,14 @@ public sealed partial class MethodCallViewModel : ObservableObject
     /// string for the result panel. Caller already has the typed
     /// <c>returnType</c> available — this is purely display.
     /// </summary>
-    private static string FormatJsonValue(JsonElement v)
+    private static string FormatReturnValue(CallMethodResult result)
     {
+        JsonElement v = result.ReturnValue;
         return v.ValueKind switch
         {
             JsonValueKind.Undefined => string.Empty,
-            JsonValueKind.Null      => "(null)",
+            // With a note the method did return something.
+            JsonValueKind.Null      => string.IsNullOrEmpty(result.Note) ? "(null)" : "(not shown, see the note)",
             JsonValueKind.String    => v.GetString() ?? string.Empty,
             JsonValueKind.Number    => v.GetRawText(),
             JsonValueKind.True      => "true",

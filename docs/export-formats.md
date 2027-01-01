@@ -620,9 +620,9 @@ static main() {
 
 - Absolute hex (IDA's IDC accepts that shape natively).
 - Method rows pair `MakeName` + `MakeComm` (declaring class
-  qualifier). Quotes inside the qualifier are escaped — though
-  sanitised labels can never produce them, the comment payload
-  isn't sanitised.
+  qualifier). Quotes and backslashes inside the qualifier are escaped and
+  control characters become spaces — though sanitised labels can never
+  produce them, the comment payload isn't sanitised.
 - Run from File → Script file… after loading `GameAssembly.dll`.
 
 ### Cost guidance

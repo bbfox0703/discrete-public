@@ -23,11 +23,14 @@ namespace UnityDumpUI.ViewModels;
 
 public sealed partial class ClassFacetFilter : ObservableObject
 {
-    // Engine / framework namespace prefixes the auto-hide button pre-ticks.
+    // Engine / framework names the auto-hide button pre-ticks: a name of its own or a
+    // namespace, or with a trailing dot a namespace alone.
     private static readonly string[] NoisePrefixes =
     {
-        "System", "UnityEngine", "Unity.", "Microsoft", "Mono", "TMPro",
+        "System", "UnityEngine", "UnityEngineInternal", "Unity.", "Microsoft", "Mono", "MonoMod", "TMPro",
         "Cinemachine", "Newtonsoft", "Sirenix", "DG.", "Spine", "Rewired",
+        // Cinemachine's Timeline classes have no namespace.
+        "CinemachineTrack", "CinemachineShot", "CinemachineMixer", "CinemachineShotPlayable",
     };
 
     private readonly HashSet<string> _hidden = new(StringComparer.Ordinal);
@@ -103,10 +106,14 @@ public sealed partial class ClassFacetFilter : ObservableObject
         Changed?.Invoke();
     }
 
+    /// <summary>True for an engine or framework type. The entry has to end where a part of the
+    /// name ends: a game's own "SystemManager" is no noise, whatever is nested in it.</summary>
     internal static bool IsNoise(string className)
     {
         foreach (string p in NoisePrefixes)
-            if (className.StartsWith(p, StringComparison.Ordinal)) return true;
+            if (className.StartsWith(p, StringComparison.Ordinal)
+                && (p[^1] == '.' || className.Length == p.Length
+                    || className[p.Length] is '.' or '/' or '+' or '`' or '<')) return true;
         return false;
     }
 }

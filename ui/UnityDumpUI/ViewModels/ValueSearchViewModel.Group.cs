@@ -155,6 +155,10 @@ public sealed partial class ValueSearchViewModel
         _groupAll.Clear();
         StartElapsedTimer("Group scanning");
 
+        // Read before the first wait: the boxes stay editable for the next scan.
+        int   limit = Limit, maxCandidates = MaxCandidates;
+        bool? parallel = ParallelArg;
+
         if (HasGroupSession)
             await CloseGroupSessionAsync().ConfigureAwait(true);
 
@@ -163,8 +167,8 @@ public sealed partial class ValueSearchViewModel
         {
             ThrowIfReset(cts);
             var result = await _backend.BeginGroupScanAsync(
-                slots, limit: Limit, retainCap: MaxCandidates,
-                parallel: ParallelArg, ct: ct).ConfigureAwait(true);
+                slots, limit: limit, retainCap: maxCandidates,
+                parallel: parallel, ct: ct).ConfigureAwait(true);
             ThrowIfReset(cts);
 
             if (string.Equals(result.Error, "cancelled", StringComparison.Ordinal) || result.Cancelled)

@@ -33,6 +33,25 @@ inline bool IsSystemEnum(std::string_view ns, std::string_view name) noexcept {
     return ns == "System" && name == "Enum";
 }
 
+// Name of a float that JSON has no number for (nlohmann writes null), as `value_kind`
+// carries it on the wire; null for a finite one.
+inline const char* NonFiniteKind(double v) noexcept {
+    if (std::isnan(v)) return "nan";
+    if (std::isinf(v)) return v > 0.0 ? "infinity" : "-infinity";
+    return nullptr;
+}
+
+template <typename T>
+inline void PutFloatValue(nlohmann::json& out, T v) {
+    static_assert(std::is_floating_point_v<T>);
+    if (const char* kind = NonFiniteKind(v)) {
+        out["value"]      = nullptr;
+        out["value_kind"] = kind;
+    } else {
+        out["value"] = v;
+    }
+}
+
 // Normalize a runtime field offset before emitting it to JSON.
 // IL2CPP encodes [ThreadStatic] fields with THREAD_STATIC_FIELD_OFFSET = -1
 // inside std::size_t (18446744073709551615 on x64, 4294967295 on x86);
@@ -962,6 +981,14 @@ inline bool ShouldChargeStreamingPlanRow(std::size_t idx,
     if (idx < highWaterCursor) return false;
     highWaterCursor = idx + 1;
     return true;
+}
+
+// What a snapshot class whose decode a budget stopped carries as `truncated`, whether or not
+// some of its instances were decoded before; null while there is budget.
+inline const char* SnapshotCutReason(bool memoryBudgetHit, bool instanceBudgetHit) noexcept {
+    if (memoryBudgetHit)   return "memory_budget";
+    if (instanceBudgetHit) return "instance_budget";
+    return nullptr;
 }
 
 // Strict address parser for JSON RPC args.

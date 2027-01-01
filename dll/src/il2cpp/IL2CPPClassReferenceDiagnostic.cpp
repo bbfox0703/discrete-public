@@ -325,45 +325,31 @@ DiagnosticResult DiagnoseClassReferences(Il2CppClass*       klass,
                 ++out.heapRegionsSkipped;
                 continue;
             }
+            // A list with no room left does not look into this region, which may hold more.
+            const auto takesMore = [&](std::uintptr_t target, const std::vector<DiagnosticSlot>& slots) {
+                if (target == 0) return false;
+                if (slots.size() < heapSlotLimitPerPointer) return true;
+                out.heapCapHit = true;
+                return false;
+            };
+            const bool wantClass = takesMore(out.classPtr, out.heapClassPtrSlots);
+            const bool wantSf    = takesMore(out.staticFieldsPtr, out.heapStaticFieldsSlots);
+            const bool wantFi    = takesMore(out.targetFieldInfoPtr, out.heapFieldInfoSlots);
+            if (!wantClass && !wantSf && !wantFi) break;
+
             // PAGE_NOACCESS / guard pages already filtered by EnumerateCommittedRegions.
             ++out.heapRegionsScanned;
-            bool capHitClass = false;
-            bool capHitSf    = false;
-            if (out.heapClassPtrSlots.size() < heapSlotLimitPerPointer) {
-                ScanRangeForPointer(base, reg.size, out.classPtr,
+            const auto scanFor = [&](std::uintptr_t target, std::vector<DiagnosticSlot>& slots) {
+                ScanRangeForPointer(base, reg.size, target,
                                     heapSlotLimitPerPointer,
                                     /*sectionName*/ "", reg.protect, reg.type,
                                     base, end,
-                                    &out.heapClassPtrSlots, &out.heapBytesScanned,
-                                    &capHitClass);
-            }
-            if (out.staticFieldsPtr != 0 &&
-                out.heapStaticFieldsSlots.size() < heapSlotLimitPerPointer) {
-                ScanRangeForPointer(base, reg.size, out.staticFieldsPtr,
-                                    heapSlotLimitPerPointer,
-                                    /*sectionName*/ "", reg.protect, reg.type,
-                                    base, end,
-                                    &out.heapStaticFieldsSlots, &out.heapBytesScanned,
-                                    &capHitSf);
-            }
-            bool capHitFi = false;
-            if (out.targetFieldInfoPtr != 0 &&
-                out.heapFieldInfoSlots.size() < heapSlotLimitPerPointer) {
-                ScanRangeForPointer(base, reg.size, out.targetFieldInfoPtr,
-                                    heapSlotLimitPerPointer,
-                                    /*sectionName*/ "", reg.protect, reg.type,
-                                    base, end,
-                                    &out.heapFieldInfoSlots, &out.heapBytesScanned,
-                                    &capHitFi);
-            }
-            if (capHitClass || capHitSf || capHitFi) out.heapCapHit = true;
-            if (out.heapClassPtrSlots.size() >= heapSlotLimitPerPointer &&
-                (out.staticFieldsPtr == 0 ||
-                 out.heapStaticFieldsSlots.size() >= heapSlotLimitPerPointer) &&
-                (out.targetFieldInfoPtr == 0 ||
-                 out.heapFieldInfoSlots.size() >= heapSlotLimitPerPointer)) {
-                break;  // all caps reached
-            }
+                                    &slots, &out.heapBytesScanned,
+                                    &out.heapCapHit);
+            };
+            if (wantClass) scanFor(out.classPtr, out.heapClassPtrSlots);
+            if (wantSf)    scanFor(out.staticFieldsPtr, out.heapStaticFieldsSlots);
+            if (wantFi)    scanFor(out.targetFieldInfoPtr, out.heapFieldInfoSlots);
         }
     }
 

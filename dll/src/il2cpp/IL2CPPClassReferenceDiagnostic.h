@@ -129,7 +129,8 @@ struct DiagnosticResult {
     std::size_t heapRegionsScanned = 0;
     std::size_t heapBytesScanned   = 0;
     std::size_t heapRegionsSkipped = 0;  // skipped due to per-region size cap or MEM_IMAGE filter
-    /// Set true if either heap-scan list hit its per-pointer cap.
+    /// A heap list reached its cap with slots or regions left to look at, so it may be
+    /// incomplete.
     bool        heapCapHit         = false;
 };
 

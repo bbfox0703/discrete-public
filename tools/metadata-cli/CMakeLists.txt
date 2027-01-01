@@ -49,3 +49,8 @@ function(add_metadata_cli TARGET_NAME)
 endfunction()
 
 add_metadata_cli(metadata-cli)
+
+# The resolver's own test; never shipped.
+add_executable(path-resolver-test path_resolver_test.cpp)
+target_link_libraries(path-resolver-test PRIVATE Advapi32)
+set_target_properties(path-resolver-test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

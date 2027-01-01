@@ -90,8 +90,13 @@ function Invoke-Analyze([string]$file, [int]$top, [string]$pattern) {
 
     # dumpheap -stat prints "MT Count TotalSize ClassName" sorted by TotalSize
     # ASCENDING, so the biggest types are at the BOTTOM. Show the tail.
+    # Both numbers carry the culture's group separators. Below the "Total" line can be a
+    # table of fragmented blocks, whose rows look the same and are no types.
     Write-Host "`n-- Largest $top types by TotalSize (tail of the histogram) --" -ForegroundColor White
-    $statRows = $lines | Where-Object { $_ -match '^\s*[0-9a-fA-F`]{6,}\s+\d+\s+\d+' }
+    $statRows = @(foreach ($line in $lines) {
+        if ($line -match '^\s*(Total|Fragmented)\s') { break }
+        if ($line -match '^\s*[0-9a-fA-F`]{6,}\s+\d\S*\s+\d') { $line }
+    })
     if ($statRows.Count -gt 0) {
         $statRows | Select-Object -Last $top | ForEach-Object { Write-Host $_ }
     }

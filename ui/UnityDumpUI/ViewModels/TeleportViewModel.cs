@@ -39,6 +39,14 @@ public sealed partial class TeleportViewModel : ObservableObject
     private readonly Dictionary<string, TeleportHotkeyBinding> _bindings       = new(StringComparer.Ordinal);
     private TeleportHotkeyRow? _capturingRow;
 
+    // The saved bindings exist but could not be read, so _bindings lacks them and must
+    // not be written over them. What the user changes meanwhile wins over the file later.
+    private bool _savedHotkeysUnread;
+    private readonly HashSet<string> _changedWhileUnread = new(StringComparer.Ordinal);
+    private const string HotkeysUnreadText =
+        "The saved hotkeys can't be read right now (is another program using the file?). "
+        + "They are kept, but changes are not saved until the file can be read; the next change tries again.";
+
     /// <param name="connectedGamePid">The process id of the connected game; the
     /// adapter's own answer when null.</param>
     public TeleportViewModel(BackendAdapter backend, FileLogger logger, Func<uint?>? connectedGamePid = null)
@@ -384,6 +392,7 @@ public sealed partial class TeleportViewModel : ObservableObject
         RefreshMarkerRows();
         HasTarget = false;
         ClearPose();
+        DriverText = string.Empty;
         TargetAddressInput = string.Empty;
         TargetIsGameObject = false;
         AutoDetectCandidates.Clear();
@@ -442,6 +451,12 @@ public sealed partial class TeleportViewModel : ObservableObject
                 // The camera-was-the-only-hit case — don't pretend we found the player.
                 StatusMessage = PlayerLocator.LowConfidenceHint;
             }
+            else if (r.TopConfidence == PlayerConfidence.Medium)
+            {
+                StatusMessage = $"Found {r.Candidates.Count} candidate(s) — the top one matches by name only and may "
+                    + "not be the player. Click Use, then verify with Refresh (position should change as you move in-game); "
+                    + "if it doesn't, try \"Detect by movement\".";
+            }
             else
             {
                 StatusMessage = $"Found {r.Candidates.Count} candidate(s) — best guess is on top. "
@@ -496,7 +511,6 @@ public sealed partial class TeleportViewModel : ObservableObject
             MovementStatus = "Measuring who moved…";
 
             PlayerLocateResult r = await locator.FinishMovementSampleAsync(sample).ConfigureAwait(true);
-            MovementStatus = string.Empty;
             if (_backend.ConnectionId != connection)
             {
                 StatusMessage = PlayerLocator.ConnectionChangedHint;
@@ -522,8 +536,8 @@ public sealed partial class TeleportViewModel : ObservableObject
                   + "teleports oddly — camera doesn't follow, moves too fast — Use the next row down "
                   + "(the model root) or its parent instead; games nest several controllers.";
         }
-        catch (Exception ex) { Fail("Detect by movement", ex); MovementStatus = string.Empty; }
-        finally { _busy = false; MovementDetecting = false; }
+        catch (Exception ex) { Fail("Detect by movement", ex); }
+        finally { _busy = false; MovementDetecting = false; MovementStatus = string.Empty; }
     }
 
     internal async Task UseCandidateAsync(PlayerCandidateRowViewModel row)
@@ -553,6 +567,7 @@ public sealed partial class TeleportViewModel : ObservableObject
             {
                 HasTarget = false;
                 ClearPose();
+                DriverText = string.Empty;
                 StatusMessage = $"Set target failed: {err}";
                 return;
             }
@@ -572,7 +587,7 @@ public sealed partial class TeleportViewModel : ObservableObject
                     + "If the character orbits / won't move, it may be physics-driven "
                     + "(CharacterController not found on it or its ancestors).";
             }
-            await RefreshPoseInternalAsync().ConfigureAwait(true);
+            if (await RefreshPoseInternalAsync().ConfigureAwait(true) is { } readErr) StatusMessage = readErr;
         }
         catch (Exception ex) { Fail("Set target", ex); }
         finally { _busy = false; }
@@ -584,7 +599,11 @@ public sealed partial class TeleportViewModel : ObservableObject
         if (_busy) return;
         if (!Guard()) return;
         _busy = true;
-        try { await RefreshPoseInternalAsync().ConfigureAwait(true); RefreshMarkerRows(); }
+        try
+        {
+            if (await RefreshPoseInternalAsync().ConfigureAwait(true) is { } readErr) StatusMessage = readErr;
+            RefreshMarkerRows();
+        }
         catch (Exception ex) { Fail("Refresh", ex); }
         finally { _busy = false; }
     }
@@ -661,13 +680,21 @@ public sealed partial class TeleportViewModel : ObservableObject
         if (_busy) return;
         if (!Guard()) return;
         _busy = true;
+        string? outcome = null;
         try
         {
             string? err = await action().ConfigureAwait(true);
-            StatusMessage = err is null ? $"{label}: OK." : $"{label} failed: {err}";
-            await RefreshPoseInternalAsync().ConfigureAwait(true);
+            StatusMessage = outcome = err is null ? $"{label}: OK." : $"{label} failed: {err}";
+            if (await RefreshPoseInternalAsync().ConfigureAwait(true) is { } readErr)
+                StatusMessage = $"{outcome} ({readErr})";
         }
-        catch (Exception ex) { Fail(label, ex); }
+        catch (Exception ex)
+        {
+            // The outcome can be a warning the user has to act on: the re-read never replaces it.
+            StatusMessage = outcome is null
+                ? DescribeFailure(label, ex)
+                : $"{outcome} ({DescribeFailure("Read pose", ex)})";
+        }
         finally
         {
             RefreshMarkerRows();   // the undo is saved before the jump, which can fail
@@ -682,20 +709,21 @@ public sealed partial class TeleportViewModel : ObservableObject
         return true;
     }
 
-    private async Task RefreshPoseInternalAsync()
+    // Null on success, else the error for a status line.
+    private async Task<string?> RefreshPoseInternalAsync()
     {
         TeleportPose pose = await _controller.ReadPoseAsync().ConfigureAwait(true);
         if (!pose.Ok)
         {
             ClearPose();
-            StatusMessage = $"Read pose failed: {pose.Error}";
-            return;
+            return $"Read pose failed: {pose.Error}";
         }
         _lastPose = pose;
         PositionText = TeleportCoordinateParser.Format(pose.X, pose.Y, pose.Z);
         RotationText = pose.HasRotation
             ? TeleportCoordinateParser.Format(pose.EulerX, pose.EulerY, pose.EulerZ)
             : "(rotation unavailable)";
+        return null;
     }
 
     private void RefreshMarkerRows()
@@ -710,7 +738,6 @@ public sealed partial class TeleportViewModel : ObservableObject
         _lastPose = null;
         PositionText = "—";
         RotationText = "—";
-        DriverText = string.Empty;
     }
 
     private void Fail(string label, Exception ex)
@@ -777,31 +804,51 @@ public sealed partial class TeleportViewModel : ObservableObject
 
     /// <summary>Load persisted bindings (called by MainWindow once the store is
     /// injected). An existing file — even an empty one — is respected verbatim
-    /// (the user may have cleared everything); only a MISSING file keeps the
-    /// seeded defaults and writes them out.</summary>
+    /// (the user may have cleared everything); a MISSING file keeps the seeded
+    /// defaults and writes them out, and an UNREADABLE one keeps them until it can
+    /// be read.</summary>
     public void LoadHotkeys()
     {
         if (HotkeyStore is not { } store) return;
-        if (store.Exists)
-        {
-            _bindings.Clear();
-            foreach (KeyValuePair<string, TeleportHotkeyBinding> kv in store.Load())
-                if (IsKnownAction(kv.Key)) _bindings[kv.Key] = kv.Value;
-            foreach (TeleportHotkeyRow row in HotkeyRows)
-                row.Label = _bindings.TryGetValue(row.ActionId, out TeleportHotkeyBinding b) ? b.Label : string.Empty;
-        }
-        else
-        {
-            store.Save(_bindings);   // persist the first-run defaults
-        }
+        _changedWhileUnread.Clear();
+        _savedHotkeysUnread = true;
+        ReadSavedHotkeys();
+        if (_savedHotkeysUnread) HotkeyStatus = HotkeysUnreadText;
+        else if (!store.Exists)  store.Save(_bindings);   // persist the first-run defaults
         if (GlobalHotkeysEnabled) RegisterAllHotkeys();
     }
 
-    private static bool IsKnownAction(string id)
+    // Take over the saved bindings if that is still to be done; true when it was done now.
+    private bool ReadSavedHotkeys()
     {
-        foreach ((string aid, _, _) in HotkeyActionDefs)
-            if (aid == id) return true;
-        return false;
+        if (!_savedHotkeysUnread || HotkeyStore is not { } store) return false;
+        if (store.Exists)
+        {
+            if (store.Load() is not { } saved) return false;
+            foreach (TeleportHotkeyRow row in HotkeyRows)
+            {
+                if (_changedWhileUnread.Contains(row.ActionId)) continue;
+                if (saved.TryGetValue(row.ActionId, out TeleportHotkeyBinding b)) _bindings[row.ActionId] = b;
+                else                                                              _bindings.Remove(row.ActionId);
+                row.Label = b.Vk != 0 ? b.Label : string.Empty;
+            }
+        }
+        _savedHotkeysUnread = false;
+        if (_changedWhileUnread.Count > 0) store.Save(_bindings);   // the user was told they are not saved yet
+        _changedWhileUnread.Clear();
+        return true;
+    }
+
+    // Persist a change to one action; the returned note goes behind the status text.
+    private string SaveHotkeys(string actionId)
+    {
+        if (_savedHotkeysUnread)
+        {
+            _changedWhileUnread.Add(actionId);
+            return " " + HotkeysUnreadText;
+        }
+        HotkeyStore?.Save(_bindings);
+        return string.Empty;
     }
 
     private void SetRowLabel(string actionId, string label)
@@ -812,13 +859,16 @@ public sealed partial class TeleportViewModel : ObservableObject
 
     partial void OnGlobalHotkeysEnabledChanged(bool value)
     {
-        if (value) { RegisterAllHotkeys(); return; }
+        if (value) { ReadSavedHotkeys(); RegisterAllHotkeys(); return; }
         UnregisterAllHotkeys();
         // No registrations left → no combo can be "in use", so drop any stale ⚠
         // badges (they'd otherwise imply a broken binding while the feature is off).
         foreach (TeleportHotkeyRow row in HotkeyRows) row.Conflicted = false;
         HotkeyStatus = "Off.";
     }
+
+    /// <summary>How a hotkey callback gets to the UI thread. Test seam.</summary>
+    internal Action<Action> PostToUi { get; set; } = action => Dispatcher.UIThread.Post(action);
 
     // Register every bound row. Hotkey callbacks fire on a BACKGROUND thread, so
     // marshal to the UI thread before touching VM state; the actions self-guard
@@ -865,7 +915,13 @@ public sealed partial class TeleportViewModel : ObservableObject
             return false;
         }
         IGlobalHotkeyRegistration? reg = svc.RegisterSpecific(
-            b.WinMods, b.Vk, b.Label, () => Dispatcher.UIThread.Post(() => OnHotkeyPressed(actionId)));
+            b.WinMods, b.Vk, b.Label, () =>
+            {
+                // What the press was for is settled when it happens, not when the UI
+                // thread gets to it: a capture can begin or end in between.
+                TeleportHotkeyRow? capturing = Volatile.Read(ref _capturingRow);
+                PostToUi(() => OnHotkeyPressed(actionId, b, capturing));
+            });
         if (reg is null) return false;   // combo taken → leave the old binding live
         if (_hotkeyRegs.Remove(actionId, out IGlobalHotkeyRegistration? old))
             try { old.Dispose(); } catch { /* best-effort */ }
@@ -880,6 +936,8 @@ public sealed partial class TeleportViewModel : ObservableObject
             status += $" In use elsewhere: {string.Join(", ", conflicts)}.";
         if (AnyNumpadBinding())
             status += " (Numpad combos need NumLock ON.)";
+        if (_savedHotkeysUnread)
+            status += " " + HotkeysUnreadText;
         HotkeyStatus = status;
     }
 
@@ -910,6 +968,7 @@ public sealed partial class TeleportViewModel : ObservableObject
     internal void ClearHotkey(TeleportHotkeyRow row)
     {
         if (ReferenceEquals(_capturingRow, row)) CancelCapture();
+        if (ReadSavedHotkeys() && GlobalHotkeysEnabled) RegisterAllHotkeys();
         if (_hotkeyRegs.Remove(row.ActionId, out IGlobalHotkeyRegistration? reg))
         {
             try { reg.Dispose(); } catch { /* best-effort */ }
@@ -917,9 +976,9 @@ public sealed partial class TeleportViewModel : ObservableObject
         _bindings.Remove(row.ActionId);
         row.Label = string.Empty;
         row.Conflicted = false;
-        HotkeyStore?.Save(_bindings);
+        string note = SaveHotkeys(row.ActionId);
         if (GlobalHotkeysEnabled) UpdateHotkeyStatus(Array.Empty<string>());
-        else HotkeyStatus = $"Cleared {row.DisplayName}.";
+        else HotkeyStatus = $"Cleared {row.DisplayName}." + note;
     }
 
     private void CancelCapture()
@@ -955,19 +1014,27 @@ public sealed partial class TeleportViewModel : ObservableObject
             return true;
         }
 
-        var binding = new TeleportHotkeyBinding(winMods, vk);
-        _capturingRow = null;
-        row.IsCapturing = false;
-        OnPropertyChanged(nameof(IsCapturingHotkey));
+        BindCaptured(row, new TeleportHotkeyBinding(winMods, vk), label);
+        return true;
+    }
+
+    // End the capture with a combo for its row.
+    private void BindCaptured(TeleportHotkeyRow row, TeleportHotkeyBinding binding, string label)
+    {
+        CancelCapture();
+        if (ReadSavedHotkeys() && GlobalHotkeysEnabled) RegisterAllHotkeys();
 
         // Re-binding to the combo this action ALREADY holds is a no-op — skip
         // re-registration (RegisterHotKey would reject our own still-live
-        // registration as a duplicate and falsely cry "conflict").
-        if (_bindings.TryGetValue(row.ActionId, out TeleportHotkeyBinding cur) && cur == binding)
+        // registration as a duplicate and falsely cry "conflict"). A combo that
+        // could not be claimed is not live, and is tried again.
+        bool live = !GlobalHotkeysEnabled || HotkeyService is null || _hotkeyRegs.ContainsKey(row.ActionId);
+        if (live && _bindings.TryGetValue(row.ActionId, out TeleportHotkeyBinding cur) && cur == binding)
         {
             row.Label = label;
-            HotkeyStatus = $"{row.DisplayName} is already {label}.";
-            return true;
+            HotkeyStatus = $"{row.DisplayName} is already {label}."
+                + (_savedHotkeysUnread ? SaveHotkeys(row.ActionId) : string.Empty);
+            return;
         }
 
         // If hotkeys are live, claim the combo NOW so a conflict is caught
@@ -975,21 +1042,20 @@ public sealed partial class TeleportViewModel : ObservableObject
         if (GlobalHotkeysEnabled && HotkeyService is not null && !TryRegister(row.ActionId, binding))
         {
             // The attempted combo is taken (another app, or another teleport
-            // action). The OLD binding is untouched and still live, so leave the
-            // row showing it — do NOT flag the working binding as broken.
-            row.Conflicted = false;
+            // action). The OLD binding is untouched, so leave the row showing it,
+            // flagged only if it is not live either.
+            row.Conflicted = row.HasBinding && !_hotkeyRegs.ContainsKey(row.ActionId);
             HotkeyStatus = $"'{label}' is already in use (another app, or another teleport action) — pick a different combo.";
-            return true;
+            return;
         }
 
         _bindings[row.ActionId] = binding;
         row.Label = label;
         row.Conflicted = false;
-        HotkeyStore?.Save(_bindings);
-        HotkeyStatus = GlobalHotkeysEnabled
+        string note = SaveHotkeys(row.ActionId);
+        HotkeyStatus = (GlobalHotkeysEnabled
             ? $"Bound {row.DisplayName} → {label}."
-            : $"Bound {row.DisplayName} → {label} (enable hotkeys to activate).";
-        return true;
+            : $"Bound {row.DisplayName} → {label} (enable hotkeys to activate).") + note;
     }
 
     // True for a "typing" virtual-key whose modifier-less global registration
@@ -1015,8 +1081,15 @@ public sealed partial class TeleportViewModel : ObservableObject
 
     // Dispatch a fired hotkey to its teleport action (already on the UI thread).
     // Each action self-guards on connection / target via RunActionAsync.
-    private void OnHotkeyPressed(string actionId)
+    private void OnHotkeyPressed(string actionId, TeleportHotkeyBinding pressed, TeleportHotkeyRow? capturing)
     {
+        // Windows gives a claimed combo to its registration and no key press to the
+        // window, so a capture gets to see it here.
+        if (capturing is not null)
+        {
+            if (ReferenceEquals(capturing, _capturingRow)) BindCaptured(capturing, pressed, pressed.Label);
+            return;
+        }
         switch (actionId)
         {
             case "save0":   _ = SaveMarkerAsync(0);      break;

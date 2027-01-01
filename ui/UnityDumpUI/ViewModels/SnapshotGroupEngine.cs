@@ -22,9 +22,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.ViewModels;
@@ -205,18 +203,16 @@ public static class SnapshotGroupEngine
                 // Show the NEWEST value: the last index of the per-snapshot sequence
                 // (snapshot B in Mode B). fv is always the snapshot-A row, so sourcing
                 // the display from fv.ValueDisplay alone showed the stale snapshot-A
-                // value in a Decreased/Unchanged workflow. leaf.Display/Num carry both
+                // value in a Decreased/Unchanged workflow. leaf.Display carries both
                 // snapshots (populated above); fall back to the anchor value if absent.
                 int last = snapCount - 1;
                 string display = (last >= 0 && last < leaf.Display.Count)
                     ? leaf.Display[last] : fv.ValueDisplay;
-                double? num = (last >= 0 && last < leaf.Num.Count)
-                    ? leaf.Num[last] : GroupMatch.TryParseNumeric(display);
                 sm.FieldOffset  = fv.FieldOffset;
                 sm.Field        = fv.FieldName;
                 sm.FieldType    = fv.FieldType;
                 sm.FieldKind    = fv.IsStatic ? "static" : "leaf";
-                sm.CurrentValue = MakeValueElement(num, display);
+                sm.CurrentValue = GroupMatch.ValueElement(display);
             }
             slotMatches.Add(sm);
         }
@@ -229,20 +225,5 @@ public static class SnapshotGroupEngine
             Class        = first.ClassName,
             Slots        = slotMatches,
         };
-    }
-
-    /// <summary>AOT-safe JsonElement from a numeric value (or a string fallback)
-    /// via Utf8JsonWriter — no reflection. Matches the live path's
-    /// <c>currentValue</c> shape so the UI row renders identically.</summary>
-    private static JsonElement MakeValueElement(double? num, string display)
-    {
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms))
-        {
-            if (num.HasValue && double.IsFinite(num.Value)) w.WriteNumberValue(num.Value);
-            else w.WriteStringValue(display ?? string.Empty);
-        }
-        using var doc = JsonDocument.Parse(ms.ToArray());
-        return doc.RootElement.Clone();
     }
 }

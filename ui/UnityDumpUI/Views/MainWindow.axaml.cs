@@ -609,10 +609,8 @@ public partial class MainWindow : Window
         };
 
     // Snapshot diff grid. SortMemberPath keys must match
-    // the XAML's <DataGridTextColumn SortMemberPath="…"> values. Note
-    // that Old/New/Delta sort as strings — they hold heterogeneous
-    // shapes (int/float/ptr/quoted string), and a single numeric
-    // comparer would mis-sort the non-numeric rows.
+    // the XAML's <DataGridTextColumn SortMemberPath="…"> values. Old/New/Delta
+    // hold heterogeneous shapes (int/float/ptr/quoted string).
     private static readonly IReadOnlyDictionary<string, IComparer> SnapshotDiffSortComparers =
         new Dictionary<string, IComparer>
         {
@@ -620,9 +618,9 @@ public partial class MainWindow : Window
             ["Field"]         = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.Field),
             ["FieldOffset"]   = DataGridSortComparers.Number <SnapshotDiffRow>(r => r.FieldOffset),
             ["InstanceLabel"] = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.InstanceLabel),
-            ["OldValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.OldValue),
-            ["NewValue"]      = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.NewValue),
-            ["Delta"]         = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.Delta),
+            ["OldValue"]      = DataGridSortComparers.NumericOrString<SnapshotDiffRow>(r => r.OldValue),
+            ["NewValue"]      = DataGridSortComparers.NumericOrString<SnapshotDiffRow>(r => r.NewValue),
+            ["Delta"]         = DataGridSortComparers.NumericOrString<SnapshotDiffRow>(r => r.Delta),
             ["ChangeKind"]    = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.ChangeKind),
             ["FieldType"]     = DataGridSortComparers.Ordinal<SnapshotDiffRow>(r => r.FieldType),
         };
@@ -636,7 +634,7 @@ public partial class MainWindow : Window
             ["Field"]        = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.Field),
             ["FieldType"]    = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.FieldType),
             ["FieldOffset"]  = DataGridSortComparers.Number <ValueSearchRow>(r => r.FieldOffset),
-            ["CurrentValue"] = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.CurrentValue),
+            ["CurrentValue"] = DataGridSortComparers.NumericOrString<ValueSearchRow>(r => r.CurrentValue),
             ["InstanceAddr"] = DataGridSortComparers.Hex    <ValueSearchRow>(r => r.InstanceAddr),
             ["Address"]      = DataGridSortComparers.Hex    <ValueSearchRow>(r => r.Address),
             ["FieldKind"]    = DataGridSortComparers.Ordinal<ValueSearchRow>(r => r.FieldKind),
@@ -1036,17 +1034,7 @@ public partial class MainWindow : Window
     // glyph + direction toggle, AOT-safe). The Inspector grid is the sole
     // exception: it's an expand/collapse tree, so a flat comparer would
     // tear children from their parent. It stays on the Sorting-event path,
-    // routing to the tree-aware LiveInspectionViewModel.SortTree. Direction
-    // is tracked here (Avalonia 12 has no public DataGridColumn.SortDirection).
-
-    private (string? Member, bool Asc) _inspectorSort;
-
-    private static bool ToggleDir(ref (string? Member, bool Asc) state, string path)
-    {
-        bool asc = !(string.Equals(state.Member, path, StringComparison.Ordinal) && state.Asc);
-        state = (path, asc);
-        return asc;
-    }
+    // routing to the tree-aware LiveInspectionViewModel.ToggleSort.
 
     private void OnInspectorFieldsSorting(object? sender, Avalonia.Controls.DataGridColumnEventArgs e)
     {
@@ -1054,7 +1042,7 @@ public partial class MainWindow : Window
         if (DataContext is not MainWindowViewModel vm) return;
         var path = e.Column.SortMemberPath;
         if (string.IsNullOrEmpty(path)) return;
-        vm.Inspector.SortTree(path, ToggleDir(ref _inspectorSort, path));
+        vm.Inspector.ToggleSort(path);
     }
 
 

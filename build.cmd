@@ -39,9 +39,9 @@ set "HAS_ARGS=0"
 if "%~1"=="" goto :run
 set "HAS_ARGS=1"
 
-set "ARG=%~1"
-:: Case-insensitive matching
-for %%A in ("%ARG%") do set "UPPER=%%~A"
+:: Case-insensitive matching. Not through a plain FOR: it takes /? for a file pattern
+:: and skips its body.
+set "UPPER=%~1"
 call :to_upper UPPER
 
 if "!UPPER!"=="DEBUG"   ( set "MODE=Debug"     & shift & goto :parse_args )
@@ -78,7 +78,7 @@ echo  Log:  %LOG%
 if "!HAS_ARGS!"=="0" (
     echo  Hint: No arguments -- using defaults. Available options:
     echo    build debug          Debug build
-    echo    build dll            DLLs only (both backends)
+    echo    build dll            DLLs only ^(both backends^)
     echo    build mono           Mono DLL only
     echo    build il2cpp         IL2CPP DLL only
     echo    build ui             UI only
@@ -96,11 +96,11 @@ set "EC=%ERRORLEVEL%"
 
 if %EC% neq 0 (
     echo.
-    echo  BUILD FAILED [exit code %EC%] -- see %LOG%
+    echo  BUILD FAILED [exit code %EC%] -- see !LOG!
     echo.
 ) else (
     echo.
-    echo  BUILD SUCCEEDED -- log: %LOG%
+    echo  BUILD SUCCEEDED -- log: !LOG!
     echo.
 )
 

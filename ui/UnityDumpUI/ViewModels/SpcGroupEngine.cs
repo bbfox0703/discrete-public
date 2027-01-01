@@ -18,9 +18,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Text.Json;
 using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.ViewModels;
@@ -177,12 +175,11 @@ public static class SpcGroupEngine
             {
                 var f = fields[rep];
                 string newest = f.Values[n - 1];      // last selected snapshot
-                double? num   = f.Nums[n - 1];
                 sm.FieldOffset  = f.Anchor.FieldOffset;
                 sm.Field        = f.Anchor.FieldName;
                 sm.FieldType    = f.Anchor.FieldType;
                 sm.FieldKind    = f.Anchor.IsStatic ? "static" : "leaf";
-                sm.CurrentValue = MakeValueElement(num, newest);
+                sm.CurrentValue = GroupMatch.ValueElement(newest);
             }
             slotMatches.Add(sm);
         }
@@ -195,17 +192,5 @@ public static class SpcGroupEngine
             Class        = first.ClassName,
             Slots        = slotMatches,
         };
-    }
-
-    private static JsonElement MakeValueElement(double? num, string display)
-    {
-        using var ms = new MemoryStream();
-        using (var w = new Utf8JsonWriter(ms))
-        {
-            if (num.HasValue && double.IsFinite(num.Value)) w.WriteNumberValue(num.Value);
-            else w.WriteStringValue(display ?? string.Empty);
-        }
-        using var doc = JsonDocument.Parse(ms.ToArray());
-        return doc.RootElement.Clone();
     }
 }

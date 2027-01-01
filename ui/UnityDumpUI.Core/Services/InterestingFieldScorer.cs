@@ -260,10 +260,10 @@ public static class InterestingFieldScorer
     // Unity class-location bias table.
     internal static int ClassBonus(string className)
     {
-        HashSet<string> classTokens = KeywordTokenizer.TokenizeAsSet(className);
+        string[] classTokens = KeywordTokenizer.TokenizeClass(className);
         int bonus = 0;
         foreach (ClassRule r in ClassRules)
-            if (classTokens.Contains(r.Token)) bonus += r.Bonus;
+            if (Array.IndexOf(classTokens, r.Token) >= 0) bonus += r.Bonus;
         return bonus;
     }
 

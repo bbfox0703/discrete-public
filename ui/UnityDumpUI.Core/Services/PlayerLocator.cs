@@ -1784,7 +1784,8 @@ public sealed class PlayerLocator
         bool strong = sources.Any(s =>
             s.StartsWith("tag", StringComparison.Ordinal) ||
             s.StartsWith("CharacterController", StringComparison.Ordinal) ||
-            s.StartsWith("class:", StringComparison.Ordinal));
+            // "class:Name(count)": several live instances are as likely NPCs.
+            (s.StartsWith("class:", StringComparison.Ordinal) && s.EndsWith("(1)", StringComparison.Ordinal)));
         if (strong) return PlayerConfidence.High;
 
         if (rigName || cameraOnly) return PlayerConfidence.Low;

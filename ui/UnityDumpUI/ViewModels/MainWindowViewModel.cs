@@ -1008,20 +1008,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // GameBuildId the snapshot DB uses).
             Inspector.GameKey = string.IsNullOrEmpty(hs.GameBuildId) ? hs.GameModule : hs.GameBuildId;
 
-            // Mark snapshots from a different game build
-            // as stale: after a switch to another game they are still in
-            // the dropdown but not diffable against its snapshots. The
-            // snapshot's DisplayName carries the flag. Opening this game's
-            // DB drops the saved ones and keeps the unsaved.
-            if (!string.IsNullOrEmpty(hs.GameBuildId))
-            {
-                foreach (var s in Snapshot.Snapshots)
-                {
-                    s.IsStale = !string.Equals(
-                        s.GameBuildId, hs.GameBuildId, StringComparison.Ordinal);
-                }
-            }
-
             // Hand the game-process
             // bitness + current memory to the Snapshot VM. On 32-bit
             // targets this auto-clamps InstanceCap/ArrayCap downward
@@ -1045,11 +1031,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // Open (or switch to) the per-game SQLite DB.
             // Lazy-loads metadata from disk into Snapshot.Snapshots so
             // the user sees their saved snapshots from previous sessions
-            // immediately. Soft-fail — DB errors don't block the
+            // immediately, and marks those of another game or game
+            // version as stale. Soft-fail — DB errors don't block the
             // already-completed handshake.
             if (!string.IsNullOrEmpty(hs.GameBuildId))
             {
-                _ = InitSnapshotDbAndPivotAsync(hs.GameBuildId, hs.GameModule ?? "unknown");
+                _ = InitSnapshotDbAndPivotAsync(hs.GameBuildId, hs.GameModule ?? "unknown", hs.GameCodeId);
             }
 
             // Kick off assembly fetch so the left pane populates
@@ -1099,9 +1086,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     /// blob hydrate) so the FQN box suggests names immediately. Both
     /// steps soft-fail independently; a DB error doesn't block the
     /// already-completed handshake.</summary>
-    private async Task InitSnapshotDbAndPivotAsync(string buildId, string module)
+    private async Task InitSnapshotDbAndPivotAsync(string buildId, string module, string? codeId)
     {
-        await Snapshot.OnGameDbContextAsync(buildId, module).ConfigureAwait(true);
+        await Snapshot.OnGameDbContextAsync(buildId, module, gameCodeId: codeId).ConfigureAwait(true);
         await ClassPivot.SeedKnownClassesFromDbAsync().ConfigureAwait(true);
     }
 
@@ -1795,6 +1782,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             // User-facing ask: drop assembly + class into the left-pane filter
             // inputs. Always works regardless of whether the assembly's class
             // list is loaded yet.
+            Browser.CloseClassOtherThan(req.Namespace, req.Class);
             Browser.AssemblyFilter = req.Assembly;
             Browser.ClassFilter    = req.Class;
 

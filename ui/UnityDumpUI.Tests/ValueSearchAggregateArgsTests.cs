@@ -86,13 +86,10 @@ public sealed class ValueSearchAggregateArgsTests : IDisposable
         Assert.Equal(2, Count(pipe, "refineValueScan"));
     });
 
-    // Sessions of some widths only: the number is fine, the widths are not.
     [Fact]
-    public Task AValueTooLargeForEveryScannedWidth_NamesTheWidth() => WithSearch(async (vm, pipe) =>
+    public Task AValueTooLargeForEveryNumber_KeepsTheRows() => WithSearch(async (vm, pipe) =>
     {
-        vm.SelectedScanType = "range";
-        vm.ValueText   = "0";
-        vm.ValueToText = "1e39";   // float cannot hold it, double can
+        vm.ValueText = "1e39";   // float cannot hold it, double can
         await vm.FirstScanAsync();
         Assert.Equal(1, Count(pipe, "beginValueScan"));
         Assert.Null(vm.ErrorMessage);

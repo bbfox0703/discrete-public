@@ -228,7 +228,7 @@ way). The shape:
 5. Decode return value:
      - void → no returnValue
      - bool / int* / uint* / float / double → mono_object_unbox + read
-     - System.String → DecodeManagedString (UTF-16 → UTF-8)
+     - System.String → ReadStringText (UTF-16 → UTF-8)
      - reference types → returnValue: "0x..." (hex address)
 6. Decode managed exception (when *exc != null):
      - mono_object_get_class(exc) → MonoClass* → namespace + name
@@ -275,7 +275,7 @@ MonoClass* excClass = res.object_get_class(exc);
 const char* ns      = res.class_get_namespace(excClass);
 const char* name    = res.class_get_name(excClass);
 MonoString* msg     = *(MonoString**)((uint8_t*)exc + 0x18);
-std::string utf8    = DecodeManagedString(msg);
+std::string utf8    = ReadStringText(msg).utf8;
 return "exception: \"" + std::string(ns) + "." + name + ": " + utf8 + "\"";
 ```
 

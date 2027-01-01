@@ -2,10 +2,12 @@
 
 #define DISCRETE_BUILDING_DLL
 #include "ExportAPI.h"
+#include "DictionaryWalk.h"
 #include "ExportHelpers.h"
 
 #include "AobPattern.h"
 #include "BackendDetector.h"
+#include "CallReturnValue.h"
 #include "ForegroundHook.h"
 #include "Logger.h"
 #include "MagicStrings.h"
@@ -112,6 +114,8 @@ std::atomic<bool> g_initialized{false};
 using Discrete::ExportHelpers::AddDistinct;
 using Discrete::ExportHelpers::AddFieldShape;
 using Discrete::ExportHelpers::NormalizeFieldOffset;
+using Discrete::ExportHelpers::SnapshotCutReason;
+namespace DictionaryWalk = Discrete::DictionaryWalk;
 #if defined(DISCRETE_BACKEND_IL2CPP)
 using Discrete::ExportHelpers::ClrTypeNameToIl2CppTag;
 using Discrete::ExportHelpers::DecodeIl2CppFieldDefaultByTag;
@@ -273,40 +277,6 @@ inline std::string DictFormatHex(std::uintptr_t v) {
     return std::string(buf);
 }
 
-// Case-insensitive field-name match tolerating one leading underscore.
-// referencesource uses `entries`/`count`/`hashCode`; some corlibs prefix `_`.
-inline bool DictNameIs(const std::string& s, const char* want) {
-    const char* p = s.c_str();
-    if (*p == '_') ++p;
-    for (; *p != '\0' && *want != '\0'; ++p, ++want) {
-        char a = (*p >= 'A' && *p <= 'Z') ? static_cast<char>(*p + 32) : *p;
-        char b = (*want >= 'A' && *want <= 'Z') ? static_cast<char>(*want + 32) : *want;
-        if (a != b) return false;
-    }
-    return *p == '\0' && *want == '\0';
-}
-
-// Short human-readable label from a decoded key field (string/number/bool/ptr).
-inline std::string DictKeyRepr(const json& kd, std::size_t i) {
-    if (kd.contains("string")) {
-        const json& s = kd["string"];
-        if (s.is_string()) return s.get<std::string>();
-        if (s.is_null())   return "null";
-    }
-    if (kd.contains("value")) {
-        const json& v = kd["value"];
-        // NB: is_number_integer() is also true for unsigned in nlohmann, so the
-        // unsigned check must come first to avoid get<long long> overflow.
-        if (v.is_boolean())         return v.get<bool>() ? "true" : "false";
-        if (v.is_number_unsigned()) return std::to_string(v.get<unsigned long long>());
-        if (v.is_number_integer())  return std::to_string(v.get<long long>());
-        if (v.is_number_float())    return std::to_string(v.get<double>());
-        return v.dump();
-    }
-    if (kd.contains("ptr") && kd["ptr"].is_string()) return kd["ptr"].get<std::string>();
-    return "#" + std::to_string(i);
-}
-
 #if defined(DISCRETE_BACKEND_MONO)
 // `forceSetup` as for ReadClassInfo: false from a decode that goes through many classes.
 json CaptureMonoStructFields(const StructDecodeFieldFn& decodeField,
@@ -392,32 +362,28 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     // 1. live dict class (SEH-guarded object_get_class) — fields are set up.
     Mono::MonoClass* dictClass = Mono::ClassOfObject(dictObj);
     if (dictClass == nullptr || !Mono::ProbeKlassValid(dictClass)) return json::object();
-    Mono::ClassInfoResult dr = Mono::ReadClassInfo(dictClass);
-    if (!dr.ok) return json::object();
-
-    // 2. locate `entries` (Entry[]) + `count` (Int32) by name. Missing → an
-    //    unsupported corlib layout (e.g. old mcs parallel-array dictionary).
-    const Mono::FieldEntry* entriesF = nullptr;
-    const Mono::FieldEntry* countF   = nullptr;
-    const Mono::FieldEntry* freeCountF = nullptr;
-    for (const auto& f : dr.info.fields) {
-        if (f.flags & 0x10u) continue;  // skip statics
-        if (entriesF == nullptr && DictNameIs(f.name, "entries")) entriesF = &f;
-        else if (countF == nullptr && DictNameIs(f.name, "count")) countF = &f;
-        else if (freeCountF == nullptr && DictNameIs(f.name, "freecount")) freeCountF = &f;
-    }
-    if (entriesF == nullptr || countF == nullptr)
-        return json{{"dict_error", "unsupported dict layout"}};
+    // 2. `entries` (Entry[]) + `count` (Int32) by name. Missing → an unsupported corlib
+    //    layout (e.g. old mcs parallel-array dictionary).
+    DictionaryWalk::FieldOffsets at;
+    const bool readable = DictionaryWalk::FindFields(
+        dictClass,
+        [](Mono::MonoClass* c) { return Mono::ReadClassInfo(c); },
+        [&r](Mono::MonoClass* c) -> Mono::MonoClass* {
+            return r.class_get_parent != nullptr ? SehGetParent(r.class_get_parent, c) : nullptr;
+        },
+        at);
+    if (!readable) return json::object();
+    if (!at.Found()) return json{{"dict_error", "unsupported dict layout"}};
 
     // 3. read count + entries pointer. The dict is a reference object, so its
     //    field offsets are header-inclusive → no -header here.
     std::int32_t count = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(countF->offset), &count, 4))
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.count), &count, 4))
         return json{{"dict_error", "count unreadable"}};
     if (count <= 0) return json{{"dict_count", 0}, {"fields", json::array()}};
     if (count > (1 << 20)) count = (1 << 20);  // sanity clamp on torn data
     std::uintptr_t entriesPtr = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(entriesF->offset), &entriesPtr,
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.entries), &entriesPtr,
             sizeof(std::uintptr_t)) || entriesPtr == 0)
         return json{{"dict_count", 0}, {"fields", json::array()}};
     // clamp count to the entries array's real length.
@@ -443,10 +409,10 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     const Mono::FieldEntry* nextF = nullptr;
     for (const auto& f : er.info.fields) {
         if (f.flags & 0x10u) continue;
-        if      (keyF  == nullptr && DictNameIs(f.name, "key"))      keyF  = &f;
-        else if (valF  == nullptr && DictNameIs(f.name, "value"))    valF  = &f;
-        else if (hashF == nullptr && DictNameIs(f.name, "hashCode")) hashF = &f;
-        else if (nextF == nullptr && DictNameIs(f.name, "next"))     nextF = &f;
+        if      (keyF  == nullptr && DictionaryWalk::NameIs(f.name, "key"))      keyF  = &f;
+        else if (valF  == nullptr && DictionaryWalk::NameIs(f.name, "value"))    valF  = &f;
+        else if (hashF == nullptr && DictionaryWalk::NameIs(f.name, "hashCode")) hashF = &f;
+        else if (nextF == nullptr && DictionaryWalk::NameIs(f.name, "next"))     nextF = &f;
     }
     if (keyF == nullptr || valF == nullptr)
         return json{{"dict_error", "entry key/value not found"}};
@@ -490,7 +456,14 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
             elemBase + static_cast<std::uintptr_t>(static_cast<long>(valF->offset) - hdr);
         json kd = decodeField(keyDecType, keyAddr);
         json vd = decodeField(valDecType, valAddr);
-        const std::string keyRepr = DictKeyRepr(kd, static_cast<std::size_t>(i));
+        // A struct that cannot be expanded is named by its slot: its first word is no pointer.
+        if (ShouldExpandValueStruct(keyF->isValueType, keyF->isEnum, keyF->valueTypeClass,
+                                    keyF->typeName, kd)) {
+            kd = CaptureMonoStructFields(decodeField, keyF->valueTypeClass, keyAddr,
+                                         kStructMaxDepth, kStructDefaultMemberCap,
+                                         /*forceSetup=*/true);
+        }
+        const std::string keyRepr = DictionaryWalk::KeyLabel(kd, static_cast<std::size_t>(i));
 
         json pair = {
             {"name",     "[" + keyRepr + "]"},
@@ -544,7 +517,7 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     // SZARRAY data start; stride is the Entry value-type size.
     json out = {
         {"dict_count",          emitted},
-        {"dict_entries_offset", static_cast<long>(entriesF->offset)},
+        {"dict_entries_offset", static_cast<long>(at.entries)},
         {"dict_data_offset",    static_cast<long>(ML::kArrayDataOffset)},
         {"dict_stride",         stride},
         {"fields",              std::move(pairs)},
@@ -553,8 +526,8 @@ json CaptureMonoDictionary(const StructDecodeFieldFn& decodeField,
     // can lay out the slots a later save fills.
     if (arrLen > 0 && arrLen <= (1u << 24)) out["dict_capacity"] = static_cast<long>(arrLen);
     // Where the dictionary keeps its counters, so an export can show them as records.
-    out["dict_count_offset"] = static_cast<long>(countF->offset);
-    if (freeCountF != nullptr) out["dict_free_count_offset"] = static_cast<long>(freeCountF->offset);
+    out["dict_count_offset"] = static_cast<long>(at.count);
+    if (at.freeCount >= 0) out["dict_free_count_offset"] = static_cast<long>(at.freeCount);
     if (truncated) out["dict_truncated"] = true;
     return out;
 }
@@ -645,28 +618,26 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
 
     IL2CPP::Il2CppClass* dictClass = IL2CPP::ClassOfObject(dictObj);
     if (dictClass == nullptr || !IL2CPP::ProbeKlassValid(dictClass)) return json::object();
-    IL2CPP::ClassInfoResult dr = IL2CPP::ReadClassInfo(dictClass);
-    if (!dr.ok) return json::object();
-
-    const IL2CPP::FieldEntry* entriesF = nullptr;
-    const IL2CPP::FieldEntry* countF   = nullptr;
-    const IL2CPP::FieldEntry* freeCountF = nullptr;
-    for (const auto& f : dr.info.fields) {
-        if (f.flags & 0x10u) continue;
-        if (entriesF == nullptr && DictNameIs(f.name, "entries")) entriesF = &f;
-        else if (countF == nullptr && DictNameIs(f.name, "count")) countF = &f;
-        else if (freeCountF == nullptr && DictNameIs(f.name, "freecount")) freeCountF = &f;
-    }
-    if (entriesF == nullptr || countF == nullptr)
-        return json{{"dict_error", "unsupported dict layout"}};
+    // `entries` (Entry[]) + `count` (Int32) by name. Missing → an unsupported corlib
+    // layout (e.g. old mcs parallel-array dictionary).
+    DictionaryWalk::FieldOffsets at;
+    const bool readable = DictionaryWalk::FindFields(
+        dictClass,
+        [](IL2CPP::Il2CppClass* c) { return IL2CPP::ReadClassInfo(c); },
+        [&r](IL2CPP::Il2CppClass* c) -> IL2CPP::Il2CppClass* {
+            return r.class_get_parent != nullptr ? SehGetParent(r.class_get_parent, c) : nullptr;
+        },
+        at);
+    if (!readable) return json::object();
+    if (!at.Found()) return json{{"dict_error", "unsupported dict layout"}};
 
     std::int32_t count = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(countF->offset), &count, 4))
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.count), &count, 4))
         return json{{"dict_error", "count unreadable"}};
     if (count <= 0) return json{{"dict_count", 0}, {"fields", json::array()}};
     if (count > (1 << 20)) count = (1 << 20);
     std::uintptr_t entriesPtr = 0;
-    if (!rd(dictObj + static_cast<std::uintptr_t>(entriesF->offset), &entriesPtr,
+    if (!rd(dictObj + static_cast<std::uintptr_t>(at.entries), &entriesPtr,
             sizeof(std::uintptr_t)) || entriesPtr == 0)
         return json{{"dict_count", 0}, {"fields", json::array()}};
     std::uintptr_t arrLen = 0;
@@ -690,10 +661,10 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
     const IL2CPP::FieldEntry* nextF = nullptr;
     for (const auto& f : er.info.fields) {
         if (f.flags & 0x10u) continue;
-        if      (keyF  == nullptr && DictNameIs(f.name, "key"))      keyF  = &f;
-        else if (valF  == nullptr && DictNameIs(f.name, "value"))    valF  = &f;
-        else if (hashF == nullptr && DictNameIs(f.name, "hashCode")) hashF = &f;
-        else if (nextF == nullptr && DictNameIs(f.name, "next"))     nextF = &f;
+        if      (keyF  == nullptr && DictionaryWalk::NameIs(f.name, "key"))      keyF  = &f;
+        else if (valF  == nullptr && DictionaryWalk::NameIs(f.name, "value"))    valF  = &f;
+        else if (hashF == nullptr && DictionaryWalk::NameIs(f.name, "hashCode")) hashF = &f;
+        else if (nextF == nullptr && DictionaryWalk::NameIs(f.name, "next"))     nextF = &f;
     }
     if (keyF == nullptr || valF == nullptr)
         return json{{"dict_error", "entry key/value not found"}};
@@ -735,7 +706,13 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
             elemBase + static_cast<std::uintptr_t>(static_cast<long>(valF->offset) - hdr);
         json kd = decodeField(keyDecType, keyAddr);
         json vd = decodeField(valDecType, valAddr);
-        const std::string keyRepr = DictKeyRepr(kd, static_cast<std::size_t>(i));
+        // A struct that cannot be expanded is named by its slot: its first word is no pointer.
+        if (ShouldExpandValueStruct(keyF->isValueType, keyF->isEnum, keyF->valueTypeClass,
+                                    keyF->typeName, kd)) {
+            kd = CaptureIl2cppStructFields(decodeField, keyF->valueTypeClass, keyAddr,
+                                           kStructMaxDepth, kStructDefaultMemberCap);
+        }
+        const std::string keyRepr = DictionaryWalk::KeyLabel(kd, static_cast<std::size_t>(i));
 
         json pair = {
             {"name",     "[" + keyRepr + "]"},
@@ -783,7 +760,7 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
     // See CaptureMonoDictionary for the chain-offset rationale.
     json out = {
         {"dict_count",          emitted},
-        {"dict_entries_offset", static_cast<long>(entriesF->offset)},
+        {"dict_entries_offset", static_cast<long>(at.entries)},
         {"dict_data_offset",    static_cast<long>(ML::kArrayDataOffset)},
         {"dict_stride",         stride},
         {"fields",              std::move(pairs)},
@@ -792,8 +769,8 @@ json CaptureIl2cppDictionary(const StructDecodeFieldFn& decodeField,
     // can lay out the slots a later save fills.
     if (arrLen > 0 && arrLen <= (1u << 24)) out["dict_capacity"] = static_cast<long>(arrLen);
     // Where the dictionary keeps its counters, so an export can show them as records.
-    out["dict_count_offset"] = static_cast<long>(countF->offset);
-    if (freeCountF != nullptr) out["dict_free_count_offset"] = static_cast<long>(freeCountF->offset);
+    out["dict_count_offset"] = static_cast<long>(at.count);
+    if (at.freeCount >= 0) out["dict_free_count_offset"] = static_cast<long>(at.freeCount);
     if (truncated) out["dict_truncated"] = true;
     return out;
 }
@@ -1088,12 +1065,12 @@ private:
         }
         // Budget tripped (memory watchdog or total-instance budget) — emit
         // class metadata only so the snapshot still lists it.
-        if (memBudgetHit_ || (recordStats && countBudgetHit_)) {
+        if (const char* cut = SnapshotCutReason(memBudgetHit_, recordStats && countBudgetHit_)) {
             return Snapshot::ClassPayload{
                 {"assembly", item.assembly},
                 {"namespace", item.ns},
                 {"name", item.name},
-                {"truncated", memBudgetHit_ ? "memory_budget" : "instance_budget"},
+                {"truncated", cut},
             };
         }
 
@@ -1238,7 +1215,10 @@ private:
                 memCheckCounter_ = 0;
                 CheckMemBudget();
             }
-            if (memBudgetHit_ || (recordStats && countBudgetHit_)) break;
+            if (const char* cut = SnapshotCutReason(memBudgetHit_, recordStats && countBudgetHit_)) {
+                classEntry["truncated"] = cut;
+                break;
+            }
 
             // Revalidate live object header before decoding fields. Between Begin
             // and Chunk, GC may have collected or repurposed this address for a
@@ -1921,6 +1901,24 @@ static Discrete::BackendDetector::DetectionResult CachedDetect(const std::string
     return d;
 }
 
+// The fingerprint of the game's own code. Empty when it has none to read. Kept once it is known:
+// the code that runs stays the same, whatever is done to the files meanwhile.
+static std::string CurrentGameCodeId([[maybe_unused]] const std::wstring& gameDataDir) {
+    using namespace Discrete;
+    static std::mutex mu;
+    static std::string known;
+    std::lock_guard<std::mutex> lock(mu);
+    if (!known.empty()) return known;
+#if defined(DISCRETE_BACKEND_MONO)
+    known = gameDataDir.empty()
+        ? std::string{}
+        : Snapshot::ComputeManagedCodeId(gameDataDir + L"\\" + MagicStrings::DirManaged);
+#else
+    known = Snapshot::ComputeModuleCodeId(MagicStrings::ModuleIL2CPP);
+#endif
+    return known;
+}
+
 json BuildHandshakeJson() {
     using namespace Discrete;
     // Compute the cheap build-id fingerprint first, then reuse it both as the
@@ -1963,6 +1961,7 @@ json BuildHandshakeJson() {
     // once above (also the detection cache key); FNV-1a over module path + file
     // size + last-write-time.
     j["game_build_id"] = gameBuildId;
+    j["game_code_id"]  = CurrentGameCodeId(d.gameDataDir);
     // Game-process memory + bitness so UI can auto-clamp snapshot caps
     // on x86 targets (where DLL-side JSON cache can push past 4 GB
     // user space). pointer_size is sizeof(void*) in the game's
@@ -2572,10 +2571,10 @@ void RegisterCoreHandlers() {
             if (rd(addr, &v, 8)) out["value"] = v; else out["error"] = "unreadable";
         } else if (typeName == "System.Single") {
             float v = 0.f;
-            if (rd(addr, &v, 4)) out["value"] = v; else out["error"] = "unreadable";
+            if (rd(addr, &v, 4)) Discrete::ExportHelpers::PutFloatValue(out, v); else out["error"] = "unreadable";
         } else if (typeName == "System.Double") {
             double v = 0.0;
-            if (rd(addr, &v, 8)) out["value"] = v; else out["error"] = "unreadable";
+            if (rd(addr, &v, 8)) Discrete::ExportHelpers::PutFloatValue(out, v); else out["error"] = "unreadable";
         } else if (typeName == "System.IntPtr" || typeName == "System.UIntPtr") {
             std::uintptr_t v = 0;
             if (rd(addr, &v, sizeof(std::uintptr_t))) out["ptr"] = formatHex(v); else out["error"] = "unreadable";
@@ -2609,7 +2608,8 @@ void RegisterCoreHandlers() {
                     std::uintptr_t maddr = addr + static_cast<std::uintptr_t>(m.offset);
                     if (m.width == 4) {            // float
                         float v = 0.f;
-                        if (rd(maddr, &v, 4)) mf["value"] = v; else mf["error"] = "unreadable";
+                        if (rd(maddr, &v, 4)) Discrete::ExportHelpers::PutFloatValue(mf, v);
+                        else mf["error"] = "unreadable";
                     } else if (m.width == 40) {    // int32 (Vector2Int/Vector3Int)
                         std::int32_t v = 0;
                         if (rd(maddr, &v, 4)) mf["value"] = v; else mf["error"] = "unreadable";
@@ -4143,6 +4143,7 @@ void RegisterCoreHandlers() {
         auto session = std::make_unique<Snapshot::Session>();
         session->capturedAt    = Snapshot::CapturedAtUtcNow();
         session->gameBuildId   = CurrentGameBuildId();
+        session->gameCodeId    = CurrentGameCodeId(CachedDetect(session->gameBuildId).gameDataDir);
         session->gameSessionId = Snapshot::SessionManager::GameSessionId();
         session->instanceCap   = instanceCap;
         session->arrayCap      = arrayCap;
@@ -4391,12 +4392,12 @@ void RegisterCoreHandlers() {
                 }
                 // Budget tripped (memory watchdog or total-instance budget) —
                 // emit class metadata only.
-                if (memBudgetHitMono || countBudgetHitMono) {
+                if (const char* cut = SnapshotCutReason(memBudgetHitMono, countBudgetHitMono)) {
                     session->classes.push_back(Snapshot::ClassPayload{
                         {"assembly", item.assembly},
                         {"namespace", item.ns},
                         {"name", item.name},
-                        {"truncated", memBudgetHitMono ? "memory_budget" : "instance_budget"},
+                        {"truncated", cut},
                     });
                     return;
                 }
@@ -4537,7 +4538,10 @@ void RegisterCoreHandlers() {
                         memCheckCounterMono = 0;
                         checkMemBudgetMono();
                     }
-                    if (memBudgetHitMono || countBudgetHitMono) break;
+                    if (const char* cut = SnapshotCutReason(memBudgetHitMono, countBudgetHitMono)) {
+                        classEntry["truncated"] = cut;
+                        break;
+                    }
 
                     // The game runs on between the heap walk and this decode.
                     if (!instanceCheck.IsLive(instAddr, readHeader)) {
@@ -4647,6 +4651,7 @@ void RegisterCoreHandlers() {
         const std::size_t totalInst    = session->totalInstances;
         const std::string capturedAt   = session->capturedAt;
         const std::string buildId      = session->gameBuildId;
+        const std::string codeId       = session->gameCodeId;
         const std::string sessionGuid  = session->gameSessionId;
 
         json planArr = json::array();
@@ -4715,7 +4720,7 @@ void RegisterCoreHandlers() {
             " instBudget=" + std::to_string(instanceDecodeBudget) +
             " memBudget=" + std::to_string(memBudgetBytesMono) +
             " peakPriv=" + std::to_string(peakPrivateMono) +
-            " buildId=" + buildId +
+            " buildId=" + buildId + " codeId=" + codeId +
             " gameWorkingSet=" + std::to_string(memAfter.workingSet) +
             " gamePrivateUsage=" + std::to_string(memAfter.privateUsage));
 
@@ -4724,6 +4729,7 @@ void RegisterCoreHandlers() {
             {"snapshotId",              std::to_string(sid)},
             {"capturedAt",              capturedAt},
             {"gameBuildId",             buildId},
+            {"gameCodeId",              codeId},
             {"gameSessionId",           sessionGuid},
             {"instanceCap",             instanceCap},
             {"arrayCap",                arrayCap},
@@ -7007,19 +7013,6 @@ void RegisterCoreHandlers() {
             cr = Mono::CallMethod(k, methodName, sigMatch, instance, typedArgs, wantStructRet, structRetSize);
         }
 
-        json returnValue = nullptr;
-        switch (cr.ret.kind) {
-        case Mono::CallReturn::Kind::Void:        returnValue = nullptr; break;
-        case Mono::CallReturn::Kind::Bool:        returnValue = (cr.ret.i64 != 0); break;
-        case Mono::CallReturn::Kind::SignedInt:   returnValue = cr.ret.i64; break;
-        case Mono::CallReturn::Kind::UnsignedInt: returnValue = cr.ret.u64; break;
-        case Mono::CallReturn::Kind::Float:       returnValue = cr.ret.f; break;
-        case Mono::CallReturn::Kind::Address:     returnValue = formatHex(static_cast<std::uintptr_t>(cr.ret.u64)); break;
-        case Mono::CallReturn::Kind::String:      returnValue = cr.ret.s; break;
-        case Mono::CallReturn::Kind::ValueStruct: returnValue = nullptr; break;
-        case Mono::CallReturn::Kind::Unsupported: returnValue = nullptr; break;
-        }
-
         json result;
         if (!cr.error.empty()) {
             result["ok"]    = false;
@@ -7028,7 +7021,8 @@ void RegisterCoreHandlers() {
         }
         result["ok"]          = cr.ok;
         result["returnType"]  = cr.ret.typeName;
-        result["returnValue"] = std::move(returnValue);
+        result["returnValue"] = Discrete::Shared::CallReturnValueJson(cr.ret);
+        if (!cr.ret.note.empty()) result["note"] = cr.ret.note;
         result["exception"]   = cr.exception.empty() ? json(nullptr) : json(cr.exception);
         result["elapsedMs"]   = cr.elapsedMs;
         result["method"] = json{
@@ -8194,6 +8188,7 @@ void RegisterCoreHandlers() {
         auto session = std::make_unique<Snapshot::Session>();
         session->capturedAt    = Snapshot::CapturedAtUtcNow();
         session->gameBuildId   = CurrentGameBuildId();
+        session->gameCodeId    = CurrentGameCodeId(CachedDetect(session->gameBuildId).gameDataDir);
         session->gameSessionId = Snapshot::SessionManager::GameSessionId();
         session->instanceCap   = instanceCap;
         session->arrayCap      = arrayCap;
@@ -8319,6 +8314,7 @@ void RegisterCoreHandlers() {
         const std::size_t totalInst    = session->totalInstances;
         const std::string capturedAt   = session->capturedAt;
         const std::string buildId      = session->gameBuildId;
+        const std::string codeId       = session->gameCodeId;
         const std::string sessionGuid  = session->gameSessionId;
 
         json planArr = json::array();
@@ -8358,7 +8354,7 @@ void RegisterCoreHandlers() {
             " streaming=1 (decode deferred to snapshotChunk)" +
             " instBudget=" + std::to_string(instanceDecodeBudget) +
             " memBudget=" + std::to_string(memBudgetBytesIl) +
-            " buildId=" + buildId +
+            " buildId=" + buildId + " codeId=" + codeId +
             " gameWorkingSet=" + std::to_string(memAfterIl.workingSet) +
             " gamePrivateUsage=" + std::to_string(memAfterIl.privateUsage));
 
@@ -8367,6 +8363,7 @@ void RegisterCoreHandlers() {
             {"snapshotId",              std::to_string(sid)},
             {"capturedAt",              capturedAt},
             {"gameBuildId",             buildId},
+            {"gameCodeId",              codeId},
             {"gameSessionId",           sessionGuid},
             {"instanceCap",             instanceCap},
             {"arrayCap",                arrayCap},
@@ -10309,22 +10306,6 @@ void RegisterCoreHandlers() {
             cr = IL2CPP::CallMethod(k, methodName, sigMatch, instance, typedArgs, wantStructRet, structRetSize);
         }
 
-        // Render the typed return into a JSON-friendly value. The discriminator
-        // chooses how returnValue is encoded — null for Void / Unsupported,
-        // numeric for ints/floats, hex string for addresses.
-        json returnValue = nullptr;
-        switch (cr.ret.kind) {
-        case IL2CPP::CallReturn::Kind::Void:        returnValue = nullptr; break;
-        case IL2CPP::CallReturn::Kind::Bool:        returnValue = (cr.ret.i64 != 0); break;
-        case IL2CPP::CallReturn::Kind::SignedInt:   returnValue = cr.ret.i64; break;
-        case IL2CPP::CallReturn::Kind::UnsignedInt: returnValue = cr.ret.u64; break;
-        case IL2CPP::CallReturn::Kind::Float:       returnValue = cr.ret.f; break;
-        case IL2CPP::CallReturn::Kind::Address:     returnValue = formatHex(cr.ret.u64); break;
-        case IL2CPP::CallReturn::Kind::String:      returnValue = cr.ret.s; break;
-        case IL2CPP::CallReturn::Kind::ValueStruct: returnValue = nullptr; break;
-        case IL2CPP::CallReturn::Kind::Unsupported: returnValue = nullptr; break;
-        }
-
         json result;
         if (!cr.error.empty()) {
             result["ok"]    = false;
@@ -10333,7 +10314,8 @@ void RegisterCoreHandlers() {
         }
         result["ok"]          = cr.ok;
         result["returnType"]  = cr.ret.typeName;
-        result["returnValue"] = std::move(returnValue);
+        result["returnValue"] = Discrete::Shared::CallReturnValueJson(cr.ret);
+        if (!cr.ret.note.empty()) result["note"] = cr.ret.note;
         result["exception"]   = cr.exception.empty() ? json(nullptr) : json(cr.exception);
         result["elapsedMs"]   = cr.elapsedMs;
         result["method"] = json{

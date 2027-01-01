@@ -1,8 +1,8 @@
 # 久未改版程式碼的掃描：低度問題（2027-01-01，`dev` @ `d61fc27`）
 
-> 狀態只看 [plan.md](../plan.md#舊程式碼掃描的低度問題)：還列在那裡的才是未修。本檔是掃描時的原文，不再更新；行號指 `d61fc27`。
+> 72 筆全部在 build 1648 修正（`[OLD-CODE-LOW-2027-01-01]`）。本檔是掃描時的原文，不再更新；行號指 `d61fc27`。
 >
-> 掃描共確認 103 筆。1 筆高度與 30 筆中度已在 build 1647 修正（`[OLD-CODE-BUGS-2027-01-01]`），這裡是其餘 72 筆低度問題。
+> 掃描共確認 103 筆。1 筆高度與 30 筆中度已在 build 1647 修正（`[OLD-CODE-BUGS-2027-01-01]`）；這裡是其餘 72 筆低度問題。
 > 查核：executed = 執行程式碼重現；traced = 沿程式碼逐步確認；documented_api = 依官方文件。「修法」若與「查核修正」不同，以後者為準。
 
 ### BUG-13 · The pose re-read after an action overwrites the action's own error, including the 'character may be frozen' warning

@@ -400,7 +400,7 @@ public static class SnapshotValueLocatorEngine
             return (rendered, fv.GetRawText(), d);
         if (f.Value is { } fs && fs.ValueKind == JsonValueKind.String)
             return (rendered, fs.GetString() ?? rendered, null);
-        if (!string.IsNullOrEmpty(f.StringValue)) return (rendered, f.StringValue, null);
+        if (f.StringValue is not null)            return (rendered, f.StringValue, null);
         if (!string.IsNullOrEmpty(f.Ptr))         return (rendered, f.Ptr, null);
         return (rendered, rendered, null);
     }
@@ -412,7 +412,7 @@ public static class SnapshotValueLocatorEngine
             return (ev.GetRawText(), ev.GetRawText(), d);
         if (el.Value is { } es && es.ValueKind == JsonValueKind.String)
         { string sv = es.GetString() ?? "(null)"; return (sv, sv, null); }
-        if (!string.IsNullOrEmpty(el.String)) return ($"\"{el.String}\"", el.String, null);
+        if (el.String is not null)            return ($"\"{el.String}\"", el.String, null);
         if (!string.IsNullOrEmpty(el.Hex))    return ($"hex={el.Hex}", el.Hex, null);
         if (!string.IsNullOrEmpty(el.Ptr))    return ($"ptr={el.Ptr}", el.Ptr, null);
         return ("(no value)", "(no value)", null);

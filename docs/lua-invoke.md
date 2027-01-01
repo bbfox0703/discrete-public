@@ -42,7 +42,7 @@ is painful:
 | Class / method discovery | `mono_findImage` → `mono_image_findClass` → `mono_class_findMethod` (+ `_findMethodWithSignature` for overloads); each call needs a fresh `LaunchMonoDataCollector` if the previous session was torn down | One `callMethod` RPC with `(assembly, namespace, name, method, signatureMatch)`; resolution is server-side and stateless |
 | Overload disambiguation | Build the comma-separated CLR signature by hand (`"Int32,String"`) and hope your spelling matches what Mono reports | Substring filter against the formatted signature; matches the exact same shape `findMethodInstances` uses (Phase 18) |
 | Argument marshaling | Caller picks how to pass each arg — primitives directly, strings via `mono_string_new`, objects as `MonoObject*` etc. — and gets it wrong silently when the convention differs across CE versions | Wire `type` tags resolve the convention per arg; the DLL handles the IL2CPP/Mono non-uniform pointer indirection that bit our own first impl |
-| String return decode | Manual: `mono_string_toCSharpString(returnValue)` — assumes the return is in fact a managed string | Auto: `returnType == "System.String"` triggers UTF-16 → UTF-8 decode in `DecodeManagedString` |
+| String return decode | Manual: `mono_string_toCSharpString(returnValue)` — assumes the return is in fact a managed string | Auto: `returnType == "System.String"` triggers UTF-16 → UTF-8 decode in `ReadStringText` |
 | Exception capture | Faults bubble up as Lua errors; type + message extraction is on the user | `Type: message` populated automatically from `Il2CppException + 0x18` / `MonoException + 0x18` |
 | Works while CE is detached | No (CE must be attached to use mono_*) | Yes — pipe is hosted by the injected DLL, any client can drive it (UI, PowerShell, Lua, custom tools) |
 | Phase 18 symbol naming integration | Manual | `humanSuffix` already in `findMethodInstances` response — same shape as registerSymbol AA scripts |
@@ -204,10 +204,10 @@ method, etc.) — note no `ok` / `returnType` keys, only `error`:
 | `System.Byte` / `UInt16` / `UInt32` / `UInt64` / `Char` | unsigned int |
 | `System.SByte` / `Int16` / `Int32` / `Int64` | signed int |
 | Enum types | underlying signed/unsigned int |
-| `System.Single` / `Double` | float |
+| `System.Single` / `Double` | number. NaN and the infinities, which JSON has no number for, are the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, as in a float argument; `callUnityMethod` turns them into Lua numbers |
 | `System.IntPtr` / `UIntPtr` | hex string `"0x..."` |
-| `System.String` | UTF-8 string (decoded from the managed UTF-16 buffer at `+0x14`) |
-| Other reference type | hex string `"0x..."` — caller chains `whatIsAt` / `walkInstance` |
+| `System.String` | UTF-8 string (decoded from the managed UTF-16 buffer at `+0x14`). `null` for a null string. `null` + `note` when the text could not be read or has more than 65536 UTF-16 units; the note has the length and the address of the string object. In Lua, `null` is `nil` |
+| Other reference type | hex string `"0x..."` (all zeros for null) — caller chains `whatIsAt` / `walkInstance` |
 | Value type by value (Vector3, Color, ...) | `returnValue:null`. When the request set `returnStruct:true`, the raw little-endian struct bytes come back in `returnStructBytes` (hex) + `returnStructSize` (byte count). Without the flag, `returnValue:null` + a `note`. |
 
 The discriminator is `returnType`; UI / Lua callers should switch on that

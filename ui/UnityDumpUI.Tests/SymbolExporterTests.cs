@@ -17,6 +17,42 @@ namespace UnityDumpUI.Tests;
 
 public class SymbolExporterTests
 {
+    // ---- names an obfuscator made ------------------------------------------
+
+    [Theory]
+    [InlineData('\n')]
+    [InlineData('\r')]
+    [InlineData('\0')]
+    [InlineData('\t')]
+    [InlineData('\u007F')]
+    [InlineData('\u0085')]
+    [InlineData('\u2028')]
+    [InlineData('\u2029')]
+    public void ControlCharacters_InAName_BreakNoFormat(char c)
+    {
+        string evil = $"a{c}\"\\b";
+        var rows = new List<SymbolDumpRow>
+        {
+            new()
+            {
+                Kind = "method", Assembly = evil, Namespace = evil, Class = evil, Name = evil, HumanSuffix = evil,
+                Address = "0x00007FF600000010",
+            },
+        };
+
+        string idc = SymbolExporter.RenderIdaScript(rows);
+        Assert.DoesNotContain(idc.ReplaceLineEndings(""), x => char.IsControl(x) || x is '\u2028' or '\u2029');
+        string comment = Assert.Single(idc.Split('\n'), l => l.Contains("MakeComm")).TrimEnd('\r');
+        const string name = "a \\\"\\\\b";   // a "\b, escaped
+        Assert.Equal($"    MakeComm(0x00007FF600000010, \"{name}:{name}.{name}\");", comment);
+
+        string line = Assert.Single(SymbolExporter.RenderGhidraSymbols(rows).ReplaceLineEndings("\n").TrimEnd('\n').Split('\n'));
+        Assert.Matches("^[A-Za-z0-9_]+ 0x00007FF600000010 f$", line);
+
+        using JsonDocument db = JsonDocument.Parse(SymbolExporter.RenderX64dbgDatabase(rows, "GameAssembly.dll", 0));
+        Assert.Equal($"{evil}:{evil}.{evil}", db.RootElement.GetProperty("comments")[0].GetProperty("text").GetString());
+    }
+
     // ---- label sanitisation -----------------------------------------------
 
     [Theory]

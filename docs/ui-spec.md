@@ -306,7 +306,11 @@ The Inspector grid's Name/Type/Value floors were trimmed (220/160/320 →
   addresses sort by value. Any other column says `CanUserSort="False"`, or its
   grid `CanUserSortColumns="False"`. Why all three are needed:
   [aot-pitfalls.md §4.5](aot-pitfalls.md#45-datagrid-sort-the-three-layer-trap).
-  The Inspector's fields grid is a tree and sorts in its view model instead.
+  The Inspector's fields grid is a tree and sorts in its view model instead;
+  the chosen order is kept over refreshes and expansions until another class is
+  inspected.
+- **Value columns** mix kinds: blank cells first, then numbers by value, then
+  `0x` pointers by address, then text (`DataGridSortComparers.NumericOrString`).
 - **Double-click** acts on the row under the pointer, `DataGridHit.Row<T>(e.Source)`,
   never on `SelectedItem`: the grid raises `DoubleTapped` for its headers and
   scroll bars too, while the selection is still some other row.

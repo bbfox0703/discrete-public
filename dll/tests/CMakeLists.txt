@@ -48,6 +48,7 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoTypeParser.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPAddressFinder.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPClassPointerScanner.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPClassReferenceDiagnostic.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPClassWalker.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPDomain.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPMetadataRegistration.cpp

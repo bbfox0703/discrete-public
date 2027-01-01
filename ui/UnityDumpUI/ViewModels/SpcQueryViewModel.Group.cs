@@ -18,7 +18,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -195,11 +194,13 @@ public sealed partial class SpcGroupSlotInput : ObservableObject
         => Scope == ScopeAll ? GroupMatch.Scope.NumericAll : GroupMatch.Scope.NumericNoByte;
 
     /// <summary>Absolute predicate for snapshot 0. Throws ArgumentException on a
-    /// missing operand so the run surfaces a clear per-slot message.</summary>
+    /// missing or unreadable operand so the run surfaces a clear per-slot message.</summary>
     public SpcPredicate BuildFirst()
     {
-        double? op  = double.TryParse(Operand,  NumberStyles.Float, CultureInfo.InvariantCulture, out var v)  ? v  : (double?)null;
-        double? op2 = double.TryParse(Operand2, NumberStyles.Float, CultureInfo.InvariantCulture, out var v2) ? v2 : (double?)null;
+        if (!SpcSnapshotRow.TryParseOperand(Operand, out double? op) && RequiresOperand)
+            throw new ArgumentException($"{FirstKind} value '{Operand}' is not a number.");
+        if (!SpcSnapshotRow.TryParseOperand(Operand2, out double? op2) && RequiresOperand2)
+            throw new ArgumentException($"{FirstKind} upper bound '{Operand2}' is not a number.");
         return FirstKind switch
         {
             "Exact"    => op.HasValue  ? SpcPredicate.Exact(op.Value)    : throw new ArgumentException("Exact needs a value."),
