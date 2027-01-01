@@ -43,7 +43,8 @@ public sealed class InterestingField
     public int Score { get; set; }
 
     public string ClassDisplay => string.IsNullOrEmpty(Namespace) ? Class : $"{Namespace}.{Class}";
-    public string OffsetLabel  => $"0x{Offset:X}";
+    /// <summary>Empty for a field without an offset (thread-static).</summary>
+    public string OffsetLabel  => Offset >= 0 ? $"0x{Offset:X}" : string.Empty;
     public string KeywordsDisplay => string.Join(", ", MatchedKeywords);
 }
 

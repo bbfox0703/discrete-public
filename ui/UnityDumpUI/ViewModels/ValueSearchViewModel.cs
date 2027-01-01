@@ -103,14 +103,16 @@ public sealed partial class ValueSearchViewModel : ObservableObject
         string DataType, string ScanType, string Value, string? ValueTo, double? Tolerance,
         int Limit, int MaxCandidates, bool? Parallel)
     {
-        /// <summary>The widths of an aggregate type; null for any other.</summary>
-        public string[]? Widths => DataType switch
-        {
-            AggregateAll    => AggregateAllTypes,
-            AggregateNoByte => AggregateNoByteTypes,
-            _               => null,
-        };
+        public string[]? Widths => WidthsOf(DataType);
     }
+
+    /// <summary>The widths of an aggregate type; null for any other.</summary>
+    private static string[]? WidthsOf(string dataType) => dataType switch
+    {
+        AggregateAll    => AggregateAllTypes,
+        AggregateNoByte => AggregateNoByteTypes,
+        _               => null,
+    };
 
     public string[] ScanTypes { get; } = new[] { "exact", "range" };
 

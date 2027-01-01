@@ -32,12 +32,16 @@ CASES = [
     (("A.dll", "Game", "Player", None), 0x9010, "Game_Player__Run_t06000002_A"),
     (("A.dll", "", "Status", 1), 0x9020, "Game_Player_Status__Run_t06000003"),
     (("A.dll", "Game", "Enemy", None), 0x9030, "Game_Enemy__Run_t06000004"),
+    (("A.dll", "", "Game_Player__Run_t06000002_D", None), 0x9060, "Game_Player__Run_t06000002_D__Run_t06000005"),
     (("B-1.dll", "", "<Module>", None), 0x9000, "_Module___Run_t06000001"),
     (("B-1.dll", "Game", "Player", None), 0x9040, "Game_Player__Run_t06000002_B_1_rva9040"),
     (("B.1.dll", "", "<Module>", None), 0x9000, "_Module___Run_t06000001"),
     (("B.1.dll", "Game", "Player", None), 0x9050, "Game_Player__Run_t06000002_B_1_rva9050"),
     (("C.dll", "", "<Module>", None), 0x9000, "_Module___Run_t06000001"),
     (("C.dll", "Game", "Player", None), 0x9010, "Game_Player__Run_t06000002_C"),     # folded with A's, still named apart
+    # An assembly whose name makes the label of a method of A.dll, which keeps it.
+    (("D__Run_t06000005.dll", "", "<Module>", None), 0x9000, "_Module___Run_t06000001"),
+    (("D__Run_t06000005.dll", "Game", "Player", None), 0x9070, "Game_Player__Run_t06000002_D__Run_t06000005_rva9070"),
 ]
 
 

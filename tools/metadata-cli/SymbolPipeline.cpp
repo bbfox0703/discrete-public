@@ -91,28 +91,51 @@ std::string StripDllSuffix(const std::string& s) {
 }
 
 // A debugger keeps one address per name, so a label that stands for several
-// addresses gets the image of each row, and the RVA where sanitising made two
-// image names equal. A label whose rows share one (folded) address stays.
+// addresses gets the image of each row, and the RVA where that is not enough. A
+// label without a rival stays as it is, and so does one whose rows share one
+// (folded) address. The labels do not depend on the order of the rows.
+// SymbolExporter::AssignLabels in the UI follows the same rules.
 void AssignLabels(std::vector<ResolvedMethod>& methods) {
-    for (auto& m : methods) m.label = BuildMethodLabel(m);
-    auto tellApart = [&](auto&& suffix) {
+    using Rows = std::vector<ResolvedMethod*>;
+    const auto labelsOfSeveralAddresses = [](const Rows& rows) {
         std::unordered_map<std::string, std::uint64_t> addressOf;
         std::unordered_set<std::string> shared;
-        for (const auto& m : methods) {
-            auto [it, isNew] = addressOf.emplace(m.label, m.addressRva);
-            if (!isNew && it->second != m.addressRva) shared.insert(m.label);
+        for (const ResolvedMethod* m : rows) {
+            auto [it, isNew] = addressOf.emplace(m->label, m->addressRva);
+            if (!isNew && it->second != m->addressRva) shared.insert(m->label);
         }
-        for (auto& m : methods) {
-            if (shared.contains(m.label)) m.label += suffix(m);
-        }
+        return shared;
     };
-    tellApart([](const ResolvedMethod& m) { return "_" + Sanitize(StripDllSuffix(m.assembly)); });
-    tellApart([](const ResolvedMethod& m) {
+
+    Rows all, rivals, settled, open;
+    for (auto& m : methods) {
+        m.label = BuildMethodLabel(m);
+        all.push_back(&m);
+    }
+    // A name given below must not be one that is in use already.
+    std::unordered_map<std::string, std::uint64_t> taken;
+    const auto inUse = [&](const ResolvedMethod& m) {
+        auto it = taken.find(m.label);
+        return it != taken.end() && it->second != m.addressRva;
+    };
+    auto shared = labelsOfSeveralAddresses(all);
+    for (ResolvedMethod* m : all) {
+        if (shared.contains(m->label)) rivals.push_back(m);
+        else                           taken.emplace(m->label, m->addressRva);
+    }
+
+    for (ResolvedMethod* m : rivals) m->label += "_" + Sanitize(StripDllSuffix(m->assembly));
+    shared = labelsOfSeveralAddresses(rivals);
+    for (ResolvedMethod* m : rivals) (shared.contains(m->label) || inUse(*m) ? open : settled).push_back(m);
+    for (const ResolvedMethod* m : settled) taken.emplace(m->label, m->addressRva);
+
+    for (ResolvedMethod* m : open) {
         char buf[32];
         ::_snprintf_s(buf, sizeof(buf), _TRUNCATE, "_rva%llX",
-                      static_cast<unsigned long long>(m.addressRva));
-        return std::string(buf);
-    });
+                      static_cast<unsigned long long>(m->addressRva));
+        do m->label += buf;
+        while (inUse(*m));
+    }
 }
 
 // v0.2.2 — walk the declaring-type chain to build a fully-qualified

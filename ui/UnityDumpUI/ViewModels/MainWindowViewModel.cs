@@ -1483,7 +1483,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             "Ghidra Symbols",
             ".txt",
             "symbols_ghidra.txt",
-            (rows, _, _) => SymbolExporter.RenderGhidraSymbols(rows));
+            (rows, _, modBase) => SymbolExporter.RenderGhidraSymbols(rows, modBase));
 
     [RelayCommand(CanExecute = nameof(CanExportSymbols))]
     private Task ExportSymbolsIdaAsync() =>
@@ -1491,7 +1491,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             "IDA Script",
             ".idc",
             "symbols_ida.idc",
-            (rows, _, _) => SymbolExporter.RenderIdaScript(rows));
+            (rows, _, modBase) => SymbolExporter.RenderIdaScript(rows, modBase));
 
     /// <summary>
     /// True only on IL2CPP connections with the View's save-file picker

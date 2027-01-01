@@ -86,18 +86,20 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     private TaskCompletionSource? _findEnded;
 
     // Persistent per-game Inspector bookmarks (pin an instance, jump back later).
-    private readonly BookmarkStore _bookmarkStore = new();
+    private readonly BookmarkStore _bookmarkStore;
 
     /// <summary>True when ANOTHER bulk op (snapshot / value-scan) holds the
     /// lane — greys out Find Instances. Our own scan holds _bulkLease.</summary>
     private bool BulkBusyElsewhere => _bulkGate is not null && _bulkGate.IsBusy && _bulkLease is null;
 
     public LiveInspectionViewModel(BackendAdapter backend, FileLogger logger,
-                                   BulkOperationGate? bulkGate = null)
+                                   BulkOperationGate? bulkGate = null,
+                                   BookmarkStore? bookmarkStore = null)
     {
         _backend = backend;
         _logger  = logger;
         _bulkGate = bulkGate;
+        _bookmarkStore = bookmarkStore ?? new BookmarkStore();
         if (_bulkGate is not null)
             _bulkGate.PropertyChanged += (_, _) => FindInstancesCommand.NotifyCanExecuteChanged();
         // Per-row action callbacks. Built once and reused by every
@@ -134,6 +136,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         // at the end — otherwise a 1350-field PlayerData walk would do
         // 1350 * O(N) refilters and 1350 DataGrid layout passes.
         Fields.CollectionChanged += (_, _) => RefilterFields();
+        ReloadBookmarks();
     }
 
     private readonly WalkedFieldActions _actions;
@@ -418,14 +421,19 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     // ---------- Bookmarks (persistent per-game pins) ----------------------
 
     /// <summary>Per-game identity (GameBuildId) selecting the bookmark file. Set
-    /// by MainWindowViewModel on connect; changing it reloads the list.</summary>
+    /// by MainWindowViewModel on connect; changing it reloads the list. Without one
+    /// (no game, or a DLL that names none) the pins are in a file of their own, and
+    /// they stay there when a game arrives: nothing says that they are of that game.</summary>
     [ObservableProperty] private string? _gameKey;
 
-    partial void OnGameKeyChanged(string? value)
+    partial void OnGameKeyChanged(string? value) => ReloadBookmarks();
+
+    // For every key, also none: a save replaces the file with the list, so what the
+    // file holds has to be in the list first.
+    private void ReloadBookmarks()
     {
         Bookmarks.Clear();
-        if (string.IsNullOrEmpty(value)) return;   // disconnected — just clear
-        foreach (InstanceBookmark b in _bookmarkStore.Load(value))
+        foreach (InstanceBookmark b in _bookmarkStore.Load(GameKey))
             Bookmarks.Add(b);
         ReportUnreadableBookmarks();
     }
@@ -1266,13 +1274,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     }
 
     /// <summary>Keys of the rows that are open, or about to be: one that still waits for its
-    /// children counts. Top-level rows alone unless <paramref name="deep"/>, which keeps the
-    /// cost of an auto-refresh tick at one request per open root.</summary>
+    /// children counts, unless the user closed it again meanwhile. Top-level rows alone unless
+    /// <paramref name="deep"/>, which keeps the cost of an auto-refresh tick at one request per
+    /// open root.</summary>
     private HashSet<string> ExpandedKeys(bool deep)
     {
         var keys = new HashSet<string>(_unreadRoots, StringComparer.Ordinal);
         foreach (WalkedFieldNode n in Fields)
-            if ((n.IsExpanded || n.IsLoading) && (deep || n.IndentLevel == 0)) keys.Add(SelectionKey(n));
+            if ((n.IsExpanded || n.IsOpening) && (deep || n.IndentLevel == 0)) keys.Add(SelectionKey(n));
         return keys;
     }
 
@@ -1329,7 +1338,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             }
             if (hit is { Kind: WalkedFieldKind.ValueStruct, IsExpanded: false, CanExpand: true })
             {
-                await ToggleExpandAsync(hit).ConfigureAwait(true);
+                await OpenAsync(hit).ConfigureAwait(true);
                 if (ct.IsCancellationRequested) return;
                 if (hit.IsExpanded) continue;
             }
@@ -1346,7 +1355,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             WalkedFieldNode? container = FindStructContainerCovering(target);
             if (container is null) return;            // can't pinpoint — leave as-is
 
-            await ToggleExpandAsync(container).ConfigureAwait(true);
+            await OpenAsync(container).ConfigureAwait(true);
             if (!container.IsExpanded) return;        // expansion failed — stop
         }
     }
@@ -1396,6 +1405,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// recursively expandable). Expansion is idempotent — re-expanding a
     /// previously-expanded subtree does not re-issue pipe calls. A node whose
     /// children cannot be read stays closed, and the next toggle reads them again.
+    /// Toggling a node that still waits for its children closes it: they are kept for
+    /// the next time, and do not show.
     /// </summary>
     public async Task ToggleExpandAsync(WalkedFieldNode node)
     {
@@ -1406,20 +1417,43 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             node.IsExpanded = false;
             return;
         }
+        if (node.IsOpening)
+        {
+            node.IsOpening = false;
+            return;
+        }
+        await OpenAsync(node).ConfigureAwait(true);
+    }
 
+    /// <summary>Show the children of a closed node once they are there, if nobody closed it
+    /// meanwhile.</summary>
+    private async Task OpenAsync(WalkedFieldNode node)
+    {
         _unreadRoots.Remove(SelectionKey(node));
-        if (!await EnsureLoadedAsync(node, _targetCts.Token).ConfigureAwait(true)) return;
+        node.IsOpening = true;
+        bool loaded = await EnsureLoadedAsync(node, _targetCts.Token).ConfigureAwait(true);
+        // Closed again, or shown by another open that waited for the same children.
+        if (!node.IsOpening) return;
+        node.IsOpening = false;
+        if (!loaded) return;
         InsertChildrenIntoFields(node);
         node.IsExpanded = true;
     }
 
-    /// <summary>Read the children of a node once, and put them in the chosen sort order.
-    /// False = they are not there: the error is on screen, or <paramref name="ct"/> ended it.
+    /// <summary>Read the children of a node once, and put them in the chosen sort order. A
+    /// node that is being read already is waited for. False = they are not there: the error is
+    /// on screen, or <paramref name="ct"/> ended it.
     /// An error <paramref name="inWalk"/> counts as the walk's own, and gives way to a message
     /// about something the user did.</summary>
-    private async Task<bool> EnsureLoadedAsync(WalkedFieldNode node, CancellationToken ct, bool inWalk = false)
+    private Task<bool> EnsureLoadedAsync(WalkedFieldNode node, CancellationToken ct, bool inWalk = false)
     {
-        if (node.IsLoaded) return true;
+        if (node.IsLoaded) return Task.FromResult(true);
+        if (node.Load is { IsCompleted: false } running) return running;
+        return node.Load = LoadOnceAsync(node, ct, inWalk);
+    }
+
+    private async Task<bool> LoadOnceAsync(WalkedFieldNode node, CancellationToken ct, bool inWalk)
+    {
         node.IsLoading = true;
         string? error;
         try
@@ -1809,6 +1843,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 // Mark the row collapsed too so nested expand state doesn't
                 // leak when re-expanding the ancestor.
                 removed.IsExpanded = false;
+                removed.IsOpening  = false;
                 Fields.RemoveAt(i);
                 if (mirror) FilteredFields.Remove(removed);
             }
@@ -2595,11 +2630,17 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     [NotifyPropertyChangedFor(nameof(ExpandGlyph))]
     private bool _isExpanded;
 
+    /// <summary>The user wants it open, and its children are not there yet.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ExpandGlyph))]
-    private bool _isLoading;
+    private bool _isOpening;
+
+    [ObservableProperty] private bool _isLoading;
 
     public bool IsLoaded { get; set; }
+
+    /// <summary>The last read of the children; false when they could not be read.</summary>
+    internal Task<bool>? Load { get; set; }
 
     /// <summary>Optional one-line note from the last load attempt (count, error).</summary>
     [ObservableProperty] private string? _loadHint;
@@ -2631,7 +2672,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
         get
         {
             if (!CanExpand) return " ";
-            if (IsLoading)  return "⋯";
+            if (IsOpening)  return "⋯";
             return IsExpanded ? "▼" : "▶";
         }
     }
@@ -2639,7 +2680,8 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     /// <summary>Pixel indent for the Name cell — IndentLevel * 14 px.</summary>
     public double IndentPx => IndentLevel * 14.0;
 
-    [RelayCommand]
+    // The expander stays usable while the row loads: a second click takes the first one back.
+    [RelayCommand(AllowConcurrentExecutions = true)]
     private Task ToggleAsync() => _actions?.Toggle?.Invoke(this) ?? Task.CompletedTask;
 
     // ---------- Per-row action commands ---------------------

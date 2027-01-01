@@ -321,6 +321,44 @@ public class SnapshotTabStateTests : IDisposable
         Assert.Equal(asked, vm.StatusMessage.Contains("element-field capture was disabled", StringComparison.Ordinal));
     });
 
+    /// <summary>The caps of the reply, and what the row in the DB says. An older DLL reports
+    /// none: then it is what was asked for.</summary>
+    [Theory]
+    [InlineData(true, "", 9000, 5000)]
+    [InlineData(false, "", 9000, 5000)]
+    [InlineData(true, "\"instanceCap\": 8192, \"arrayCap\": 4096, ", 8192, 4096)]
+    [InlineData(false, "\"instanceCap\": 8192, \"arrayCap\": 4096, ", 8192, 4096)]
+    public Task Capture_IsSavedWithTheOptionsItRanWith(bool autoSave, string reported, int instanceCap, int arrayCap) => UiThread.Run(async () =>
+    {
+        var walked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using CommandPipe pipe = await CommandPipe.StartAsync(async (cmd, _) =>
+        {
+            if (cmd == "snapshotBegin") await walked.Task.ConfigureAwait(false);
+            string reply = cmd == "snapshotBegin" ? BeginOk.Replace("\"ok\": true, ", "\"ok\": true, " + reported)
+                         : cmd == "snapshotChunk" ? ChunkOk : EndOk;
+            return reply.ReplaceLineEndings(" ");
+        });
+        SnapshotViewModel vm = BuildVm(pipe.Adapter, autoSave: autoSave);
+        await vm.OnGameDbContextAsync("b1", "Game.exe", Ct);
+        vm.InstanceCap          = 9000;
+        vm.ArrayCap             = 5000;
+        vm.IncludeUnchangedRows = true;
+        vm.ScopeAssembliesText  = "Assembly-CSharp; Core";
+        Task capture = vm.TakeSnapshotAsync();
+        vm.InstanceCap          = 10;
+        vm.ArrayCap             = 20;
+        vm.IncludeUnchangedRows = false;
+        vm.ScopeAssembliesText  = "Other";
+        walked.SetResult();
+        await capture.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        if (!autoSave) await vm.SaveSnapshotAsync(Assert.Single(vm.Snapshots));
+        Assert.Null(vm.ErrorMessage);
+
+        PersistedSnapshotMeta row = Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct));
+        Assert.Equal((instanceCap, arrayCap, true, "Assembly-CSharp, Core"),
+            (row.InstanceCap, row.ArrayCap, row.IncludeUnchanged, row.AssemblyFilter));
+    });
+
     [Theory]
     [InlineData("after", "after")]   // typed for the next one: stays
     [InlineData(null, "")]
@@ -463,4 +501,128 @@ public class SnapshotTabStateTests : IDisposable
         Assert.Empty(vm.FieldNameStats);
         Assert.Equal((string.Empty, string.Empty), (vm.FilterResultLine, vm.CrossSessionBanner));
     }
+
+    // ─── Group results ─────────────────────────────────────────────────
+
+    /// <summary>A search for hp = 1 and mp = 2 in snapshot A, which finds its one object.</summary>
+    private static Task StartGroup(SnapshotViewModel vm, SnapshotEnvelope a)
+    {
+        vm.SelectedSnapshotA = a;
+        vm.IsGroupMode = true;
+        vm.GroupInputs[0].Target = "1";
+        vm.GroupInputs[1].Target = "2";
+        return vm.RunSnapshotGroupCommand.ExecuteAsync(null);
+    }
+
+    private static SnapshotEnvelope Hero(string label, int hour = 10)
+        => Env(label, new[] { Num("hp", "1"), Num("mp", "2") }, hour: hour);
+
+    [Theory]
+    [InlineData("switch", true)]
+    [InlineData("closed", true)]
+    [InlineData("drop", true)]
+    [InlineData("clear", true)]
+    [InlineData("drop other", false)]
+    public Task GroupResults_GoWithTheirSnapshots(string how, bool gone) => UiThread.Run(async () =>
+    {
+        SnapshotViewModel vm = BuildVm();
+        await vm.OnGameDbContextAsync("b1", "mono.dll", Ct);
+        SnapshotEnvelope a = Hero("a"), other = Hero("other");
+        vm.Snapshots.Add(a);
+        vm.Snapshots.Add(other);
+        await StartGroup(vm, a);
+        vm.SelectedGroupRow = Assert.Single(vm.GroupResults);
+        Assert.StartsWith("Snapshot group", vm.StatusMessage);
+
+        switch (how)
+        {
+            case "switch": await vm.OnGameDbContextAsync("b2", "other.dll", Ct); break;
+            case "closed":
+                // A DB that does not open: nothing else writes a status then.
+                File.WriteAllText(Path.Combine(_tempDir, "blocked"), "");
+                vm.Settings.SnapshotDbDirectory = Path.Combine(_tempDir, "blocked");
+                await vm.OnGameDbContextAsync("b2", "other.dll", Ct);
+                Assert.NotNull(vm.ErrorMessage);
+                break;
+            case "drop": vm.DropSnapshotA(); break;
+            case "clear": vm.ClearAll(); break;
+            case "drop other":
+                vm.SelectedSnapshotB = other;
+                vm.DropSnapshotB();
+                break;
+        }
+        Assert.Equal(gone, vm.GroupResults.Count == 0);
+        Assert.Equal(gone, vm.SelectedGroupRow is null);
+        Assert.False(vm.StatusMessage.StartsWith("Snapshot group", StringComparison.Ordinal));
+
+        vm.IgnoreSystemAssembliesGroup = false;   // shows them again from what is kept
+        Assert.Equal(gone, vm.GroupResults.Count == 0);
+    });
+
+    [Fact]
+    public Task AGroupSearch_WhoseSnapshotsGoMeanwhile_ShowsNothing() => UiThread.Run(async () =>
+    {
+        SnapshotViewModel vm = BuildVm();
+        vm.Snapshots.Add(Hero("a"));
+        Task search = StartGroup(vm, vm.Snapshots[0]);
+        Assert.False(search.IsCompleted);
+        vm.ClearAll();
+        string status = vm.StatusMessage;
+        await search;
+
+        Assert.Empty(vm.GroupResults);
+        Assert.Equal(status, vm.StatusMessage);
+        Assert.False(vm.IsBusy);
+    });
+
+    [Theory]
+    [InlineData(0, true)]    // the size limit removes the oldest
+    [InlineData(1, false)]
+    public Task WhatASettingsChangePrunes_TakesItsDiffAndGroupResultsWithIt(int first, bool gone) => UiThread.Run(async () =>
+    {
+        SnapshotViewModel vm = BuildVm();
+        await vm.OnGameDbContextAsync("b1", "mono.dll", Ct);
+        var all = new List<SnapshotEnvelope>();
+        for (int i = 0; i < 2; i++)
+        {
+            SnapshotEnvelope env = Hero("s" + i, hour: 10 + i);
+            vm.Snapshots.Add(env);
+            await vm.SaveSnapshotAsync(env);
+            all.Add(env);
+        }
+        SnapshotEnvelope unsaved = Env("unsaved", new[] { Num("hp", "9") }, hour: 20);
+        await StartGroup(vm, all[first]);
+        await DiffAsync(vm, all[first], unsaved);
+        Assert.NotEmpty(vm.GroupResults);
+        Assert.NotEmpty(vm.DiffRows);
+        vm.SelectedSnapshotA = vm.SelectedSnapshotB = null;   // what is on screen counts, not what is picked
+
+        await vm.ApplySettingsAsync(Settings(pruneBytes: 1), Ct);
+
+        Assert.DoesNotContain(all[0], vm.Snapshots);
+        Assert.Contains(all[1], vm.Snapshots);
+        Assert.Equal(gone, vm.DiffRows.Count == 0);
+        Assert.Equal(gone, vm.FilteredDiffRows.Count == 0);
+        Assert.Equal(gone, vm.FilterResultLine.Length == 0);
+        Assert.Equal(gone, vm.GroupResults.Count == 0);
+    });
+
+    [Fact]
+    public Task ADiff_WhoseSnapshotGoesWhileTheOtherIsRead_ShowsNothing() => UiThread.Run(async () =>
+    {
+        SnapshotViewModel vm = BuildVm();
+        await vm.OnGameDbContextAsync("b1", "mono.dll", Ct);
+        SnapshotEnvelope inMemory = Hero("a"), onDisk = Env("b", new[] { Num("hp", "9") });
+        vm.Snapshots.Add(inMemory);
+        vm.Snapshots.Add(onDisk);
+        await vm.SaveSnapshotAsync(onDisk);
+        onDisk.Unload();
+        vm.SelectedSnapshotA = inMemory;
+        vm.SelectedSnapshotB = onDisk;
+        Task diff = vm.DiffAsync();
+        Assert.False(diff.IsCompleted);
+        vm.DropSnapshotA();
+        await diff;
+        Assert.Empty(vm.DiffRows);
+    });
 }

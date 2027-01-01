@@ -137,6 +137,12 @@ public sealed partial class ValueSearchViewModel
                     StatusMessage = "First Scan failed.";
                     return;
                 }
+                if (UnusableRangeError(s) is { } unusable)
+                {
+                    ErrorMessage  = $"Slot {i + 1}: {unusable}";
+                    StatusMessage = "First Scan failed.";
+                    return;
+                }
                 req.ValueTo = vtEl;
             }
             if (double.TryParse(s.Tolerance, NumberStyles.Float, CultureInfo.InvariantCulture, out double tol)
@@ -243,6 +249,12 @@ public sealed partial class ValueSearchViewModel
                         StatusMessage = "Next Scan failed.";
                         return;
                     }
+                    if (UnusableRangeError(s) is { } unusable)
+                    {
+                        ErrorMessage  = $"Slot {i + 1}: {unusable}";
+                        StatusMessage = "Next Scan failed.";
+                        return;
+                    }
                     req.ValueTo = vtEl;
                 }
             }
@@ -338,6 +350,12 @@ public sealed partial class ValueSearchViewModel
     private bool CanGroupNextScan()    => !IsBusy && !BulkBusyElsewhere && HasGroupSession;
     private bool CanGroupEndSession()  => !IsBusy && HasGroupSession;
 
+    /// <summary>Why the range of an aggregate slot holds no value of any width. Sent all the
+    /// same, it would end a Next Scan without a single candidate. Null when one has a value,
+    /// and for a concrete type.</summary>
+    private static string? UnusableRangeError(GroupSlotInput s)
+        => WidthsOf(s.DataType) is { } widths ? UnusableArgError(widths, s.Value, s.ValueTo) : null;
+
     /// <summary>Map a slot's display dataType to the wire keyword the DLL parses.
     /// Concrete types pass through.</summary>
     private static string WireDataType(string display) => display switch
@@ -353,7 +371,7 @@ public sealed partial class GroupSlotInput : ObservableObject
 {
     // Default to the aggregate "any numeric width (no 1-byte)" so the user need
     // not know whether the game stores the value as int / float / double — the
-    // DLL scans every fitting width for this slot.
+    // DLL scans every width that can match for this slot.
     [ObservableProperty] private string _dataType = ValueSearchViewModel.AggregateNoByte;
 
     [ObservableProperty]

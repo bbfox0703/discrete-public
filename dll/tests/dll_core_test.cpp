@@ -22,6 +22,7 @@
 #include "GroupCandidates.h"
 #include "GroupProbeRule.h"
 #include "GroupScanSession.h"
+#include "GroupSlotProbes.h"
 #include "LateImages.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
@@ -4370,6 +4371,132 @@ static void Test_RefineRange() {
     CHECK(!fits(ValueDataType::Float, "null", "5"));
 }
 
+// Which widths a slot of a group First Scan reads, and between which values.
+static void Test_GroupSlotProbes() {
+    using DT = Discrete::Memory::ValueDataType;
+    using Discrete::Memory::ValueScanType;
+    using nlohmann::json;
+    const std::vector<DT> all = {DT::Int8, DT::UInt8, DT::Int16, DT::UInt16, DT::Int32, DT::UInt32,
+                                 DT::Int64, DT::UInt64, DT::Float, DT::Double};
+    // A number that is a value of the width as it stands.
+    const auto pack = [](const json& v, DT width, std::uint8_t (&bytes)[8]) {
+        std::uint8_t same[8];
+        return Discrete::RefineRange::Fit(v, v, width, bytes, same);
+    };
+    Discrete::OwnMemory::Vector<Discrete::Memory::ValueScanRequest> out;
+    std::string why;
+    const auto scan = [&](const char* slot, ValueScanType type, const std::vector<DT>& widths) {
+        out.clear();
+        const char* error = Discrete::GroupScan::SlotProbes(json::parse(slot), type, widths, pack, out);
+        why = error != nullptr ? error : "";
+        return error == nullptr;
+    };
+    // Whether the slot finds `value` in a field of this width.
+    const auto finds = [&](DT width, auto value) {
+        std::uint8_t cur[8] = {};
+        std::memcpy(cur, &value, sizeof(value));
+        for (const auto& req : out) {
+            std::uint8_t prev[8] = {};
+            DT leaf{};
+            for (const char* name : {"System.SByte", "System.Byte", "System.Int16", "System.UInt16", "System.Int32",
+                                     "System.Int64", "System.Single", "System.Double"}) {
+                DT named{};
+                if (Discrete::GroupScan::ScalarWidth(name, named) && named == width &&
+                    Discrete::GroupScan::ProbeReadsScalar(req.dataType, cur, name, leaf) &&
+                    Discrete::ValueRefine::CompareCandidateForRefine(
+                        req.dataType, req.scanType == ValueScanType::Range ? "range" : "exact", cur, prev, req.lo, req.hi, req.tolerance))
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    // A bound beyond a width leaves the width in the scan.
+    CHECK(scan(R"({"value":-10,"valueTo":40000})", ValueScanType::Range, all));
+    CHECK(finds(DT::Int16, std::int16_t{150}) && finds(DT::Int16, std::int16_t{-10}) && !finds(DT::Int16, std::int16_t{-11}));
+    CHECK(finds(DT::UInt16, std::uint16_t{40000}) && !finds(DT::UInt16, std::uint16_t{40001}));
+    CHECK(finds(DT::UInt8, std::uint8_t{255}) && finds(DT::Int8, std::int8_t{-10}) && !finds(DT::Int8, std::int8_t{-11}));
+    CHECK(finds(DT::Int32, 40000) && !finds(DT::Int32, 40001) && finds(DT::Double, 0.5));
+    // A fraction rounds inwards.
+    CHECK(scan(R"({"value":0.5,"valueTo":3.7})", ValueScanType::Range, all));
+    CHECK(finds(DT::Int32, 1) && finds(DT::Int32, 3) && !finds(DT::Int32, 0) && !finds(DT::Int32, 4));
+    CHECK(finds(DT::Float, 0.5f) && !finds(DT::Float, 0.25f));
+    // A width without a value in the range is not read.
+    CHECK(scan(R"({"value":3.2,"valueTo":3.7})", ValueScanType::Range, all));
+    CHECK(out.size() == 2u && out[0].dataType == DT::Float && out[1].dataType == DT::Double);
+    CHECK(scan(R"({"value":300,"valueTo":70000})", ValueScanType::Range, all));
+    CHECK(out.front().dataType == DT::Int16);
+    // The signed and the unsigned width read the same addresses between equal bounds.
+    CHECK(scan(R"({"value":1,"valueTo":100})", ValueScanType::Range, all) && out.size() == 6u);
+    CHECK(!scan(R"({"value":5,"valueTo":3})", ValueScanType::Range, all));
+    CHECK(why == "no numeric width has a value from slot 'value' to 'valueTo'");
+
+    // An exact value is never moved.
+    CHECK(scan(R"({"value":300})", ValueScanType::Exact, all));
+    CHECK(!finds(DT::UInt8, std::uint8_t{255}) && finds(DT::Int16, std::int16_t{300}) && finds(DT::Float, 300.0f));
+    CHECK(!scan(R"({"value":"abc"})", ValueScanType::Exact, all) && why == "slot 'value' fits no numeric width");
+
+    // A width asked for by name holds both bounds or is an error.
+    CHECK(scan(R"({"value":0,"valueTo":50,"tolerance":0.5})", ValueScanType::Range, {DT::Int16}));
+    CHECK(out.size() == 1u && out[0].tolerance == 0.5 && out[0].skipDenormals);
+    for (const char* slot : {R"({"value":0,"valueTo":50000})", R"({"value":0.5,"valueTo":3})", R"({"value":-50000,"valueTo":0})"}) {
+        CHECK(!scan(slot, ValueScanType::Range, {DT::Int16}));
+        CHECK(why == "slot 'value' fits no numeric width");
+    }
+    CHECK(scan(R"({"value":5,"valueTo":3})", ValueScanType::Range, {DT::Int16}));
+
+    CHECK(!scan("{}", ValueScanType::Exact, all) && why == "slot missing 'value'");
+    CHECK(!scan(R"({"value":1})", ValueScanType::Range, all) && why == "slot scanType=range requires 'valueTo'");
+}
+
+// The rows of a scan carry a float as a JSON number, which a NaN or an infinity is not.
+static void Test_ScansKeepFiniteFloatsOnly() {
+    using namespace Discrete::Memory;
+    const auto check = [](auto one, ValueDataType dt) {
+        using T = decltype(one);
+        constexpr T kMax = (std::numeric_limits<T>::max)(), kInf = std::numeric_limits<T>::infinity();
+        auto* page = static_cast<T*>(::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        CHECK(page != nullptr);
+        if (page == nullptr) return;
+        const T values[] = {kInf, -kInf, std::numeric_limits<T>::quiet_NaN(), one};
+        std::memcpy(page, values, sizeof(values));
+        for (const auto type : {ValueScanType::Exact, ValueScanType::Range}) {
+            ValueScanRequest req{};
+            req.dataType  = dt;
+            req.scanType  = type;
+            req.tolerance = std::numeric_limits<double>::infinity();
+            req.limit     = std::size_t{1} << 26;
+            const T lo = type == ValueScanType::Range ? -kMax : one;
+            std::memcpy(req.lo, &lo, sizeof(T));
+            std::memcpy(req.hi, &kMax, sizeof(T));
+            std::set<std::ptrdiff_t> found;
+            for (const auto& h : ScanForValue(req, nullptr)) {
+                const auto* at = static_cast<const T*>(h.addr);
+                if (at >= page && at < page + std::size(values)) found.insert(at - page);
+            }
+            CHECK(found == std::set<std::ptrdiff_t>{3});
+        }
+        ::VirtualFree(page, 0, MEM_RELEASE);
+
+        for (const T cur : {values[0], values[1], values[2]}) {
+            for (const T prev : {cur, one}) {
+                for (const char* mode : {"exact", "range", "newValue", "changed", "unchanged", "increased", "decreased"}) {
+                    std::uint8_t c[8] = {}, p[8] = {}, lo[8] = {}, hi[8] = {};
+                    std::memcpy(c, &cur, sizeof(T));
+                    std::memcpy(p, &prev, sizeof(T));
+                    const T low = -kInf;
+                    std::memcpy(lo, &low, sizeof(T));
+                    std::memcpy(hi, &kInf, sizeof(T));
+                    CHECK(!Discrete::ValueRefine::CompareCandidateForRefine(dt, mode, c, p, lo, hi,
+                                                                            std::numeric_limits<double>::infinity()));
+                }
+            }
+        }
+    };
+    check(1.0f, ValueDataType::Float);
+    check(1.0, ValueDataType::Double);
+}
+
 static void Test_AddDistinct() {
     std::vector<std::string> names;
     for (const char* n : {"Assembly-CSharp", "", "UI", "Assembly-CSharp", "assembly-csharp", "UI"})
@@ -4539,6 +4666,8 @@ int main(int argc, char** argv) {
     Test_ReuseCache();
     Test_AddDistinct();
     Test_RefineRange();
+    Test_GroupSlotProbes();
+    Test_ScansKeepFiniteFloatsOnly();
     Test_ReadRangeByPage();
     Test_LateImages();
     Test_StringIdentity();

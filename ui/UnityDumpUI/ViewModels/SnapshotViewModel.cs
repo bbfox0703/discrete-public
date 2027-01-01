@@ -306,6 +306,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         SelectedSnapshotA = null;
         SelectedSnapshotB = null;
         ClearDiff();
+        ClearGroup();
         for (int i = Snapshots.Count - 1; i >= 0; i--)
         {
             if (!Snapshots[i].IsDirty || Snapshots[i].PersistedId is not null) Snapshots.RemoveAt(i);
@@ -494,6 +495,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     if (ReferenceEquals(SelectedSnapshotA, env)) SelectedSnapshotA = null;
                     if (ReferenceEquals(SelectedSnapshotB, env)) SelectedSnapshotB = null;
                     Snapshots.RemoveAt(i);
+                    if (_diffOf.Contains(env))  ClearDiff();
+                    if (_groupOf.Contains(env)) ClearGroup();
                 }
             }
             StatusMessage = $"Auto-pruned {result.Removed:N0} snapshot(s) (freed {FormatMemory(result.FreedBytes)}) to stay under {FormatMemory(threshold)}.";
@@ -1272,7 +1275,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 if (parts.Length > 0) elemTargets = parts;
             }
 
-            bool elementFields = CaptureArrayElementFields;   // the box can change while the heap is walked
+            // The boxes can change while the heap is walked.
+            bool elementFields    = CaptureArrayElementFields;
+            bool includeUnchanged = IncludeUnchangedRows;
             var begin = await _backend.SnapshotBeginAsync(
                 scope, cap, arr, IncludeSystemAssemblies,
                 elementFields,
@@ -1323,6 +1328,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 return;
             }
             openSession = begin.SnapshotId;
+            // The DLL has limits of its own, and says which caps it used.
+            var options = new SnapshotCaptureOptions(
+                begin.InstanceCap > 0 ? begin.InstanceCap : cap,
+                begin.ArrayCap    > 0 ? begin.ArrayCap    : arr,
+                includeUnchanged,
+                scope is null ? null : string.Join(", ", scope));
 
             // Stream class payloads in chunks. A Mono snapshotChunk is a pure
             // JSON slice server-side (IL2CPP decodes in it). Server caps at 200.
@@ -1370,10 +1381,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     PointerSize       = null,
                     TotalClasses      = begin.TotalClasses,
                     TotalInstances    = begin.TotalInstances,
-                    InstanceCap       = InstanceCap,
-                    ArrayCap          = ArrayCap,
-                    IncludeUnchanged  = IncludeUnchangedRows,
-                    AssemblyFilter    = string.IsNullOrWhiteSpace(ScopeAssembliesText) ? null : ScopeAssembliesText.Trim(),
+                    InstanceCap       = options.InstanceCap,
+                    ArrayCap          = options.ArrayCap,
+                    IncludeUnchanged  = options.IncludeUnchanged,
+                    AssemblyFilter    = options.AssemblyFilter,
                 };
                 streamRowId = await Task.Run(() => streamStore!.BeginStreamingSaveAsync(row, ct), ct).ConfigureAwait(true);
                 unfinishedRow = streamRowId;
@@ -1592,6 +1603,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     TotalClasses   = begin.TotalClasses,
                     TotalInstances = begin.TotalInstances,
                     GameModule     = _currentGameModule ?? string.Empty,
+                    Options        = options,
                     Classes        = classes,
                 };
                 // Don't build the FieldIndex at capture — it is a dominant
@@ -1813,6 +1825,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
             ErrorMessage = $"Failed to load snapshot data: {ex.Message}";
             return;
         }
+        // One of them can go while the other is read.
+        if (!Snapshots.Contains(a) || !Snapshots.Contains(b)) return;
 
         // Pick session mode + apply statics-only auto-filter.
         var sessionMode = ClassifySessionMode(a, b);
@@ -1821,6 +1835,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
         var sw = Stopwatch.StartNew();
         DiffRows.Clear();
+        _diffOf = [a, b];
         int changed = 0, added = 0, removed = 0, unchanged = 0, suppressed = 0;
         bool includeUnchanged = IncludeUnchangedRows;
 
@@ -1977,9 +1992,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanDropSnapshotB))]
     public void DropSnapshotB() => DropOne(SelectedSnapshotB, "B");
 
+    // The two snapshots whose diff is on screen; the selected pair can be another.
+    private IReadOnlyList<SnapshotEnvelope> _diffOf = [];
+
     /// <summary>Empty the diff grid and everything on screen that describes it.</summary>
     private void ClearDiff()
     {
+        _diffOf = [];
         DiffRows.Clear();
         FieldNameStats.Clear();
         RebuildFilteredRows();
@@ -1998,6 +2017,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         if (ReferenceEquals(SelectedSnapshotB, env)) SelectedSnapshotB = null;
         // Diff result targeted this envelope — clear it.
         ClearDiff();
+        if (_groupOf.Contains(env)) ClearGroup();
         OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
         StatusMessage = $"Snapshot {slotLabel} dropped (~{FormatMemory(freed)} freed). {Snapshots.Count:N0} remaining.";
     }
@@ -2122,10 +2142,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 TotalClasses      = env.TotalClasses,
                 TotalInstances    = env.TotalInstances,
                 FieldValueCount   = fieldValueCount,
-                InstanceCap       = InstanceCap,
-                ArrayCap          = ArrayCap,
-                IncludeUnchanged  = IncludeUnchangedRows,
-                AssemblyFilter    = string.IsNullOrWhiteSpace(ScopeAssembliesText) ? null : ScopeAssembliesText.Trim(),
+                InstanceCap       = env.Options?.InstanceCap,
+                ArrayCap          = env.Options?.ArrayCap,
+                IncludeUnchanged  = env.Options?.IncludeUnchanged ?? false,
+                AssemblyFilter    = env.Options?.AssemblyFilter,
                 Classes           = env.Classes,
             };
             // Large snapshots (100K+ instances) take seconds to gzip + insert.
@@ -2260,6 +2280,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         SelectedSnapshotB = null;
         ExcludedFieldNames.Clear();
         ClearDiff();
+        ClearGroup();
         OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
         StatusMessage = count > 0
             ? $"All {count:N0} snapshots cleared (~{FormatMemory(freed)} freed)."
@@ -2958,6 +2979,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
 // Local model — one captured snapshot held in memory for the session.
 // ===========================================================================
 
+/// <summary>What a capture ran with, for its row in the DB: the boxes are for the next
+/// one.</summary>
+public sealed record SnapshotCaptureOptions(
+    int InstanceCap, int ArrayCap, bool IncludeUnchanged, string? AssemblyFilter);
+
 public sealed partial class SnapshotEnvelope : ObservableObject
 {
     public string   ServerId       { get; init; } = string.Empty;
@@ -2975,6 +3001,8 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     public string   GameModule     { get; init; } = string.Empty;
     public int      TotalClasses   { get; init; }
     public int      TotalInstances { get; init; }
+    /// <summary>Null on a snapshot that came out of a DB, which has them in its row.</summary>
+    public SnapshotCaptureOptions? Options { get; init; }
     // Settable (not init-only) so Unload() can REPLACE the reference instead of
     // clearing in place. The Pivot/SPC engines run off the UI thread,
     // iterating this list; if Unload cleared it mid-enumeration (another tab's

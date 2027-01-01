@@ -624,7 +624,8 @@ bit-for-bit).
   name behind it: `…__Get_t06000001_UnityEngine_UI`. The three files use
   the same labels, and a label that needs no suffix has none. Two
   assemblies whose names become equal when sanitised also get the RVA
-  (`…_rva9040`). Methods that share one label *and* one address (identical
+  (`…_rva9040`), and so does a label that another method has already; that
+  one keeps it. Methods that share one label *and* one address (identical
   code that the linker folded) keep the plain label.
 - **Nested types** (v0.2.2) — `<NS>_<Outer>_<Inner>__<Method>` via a
   parent-walk through `nestedTypeIndices[]`. SaGa F2R's

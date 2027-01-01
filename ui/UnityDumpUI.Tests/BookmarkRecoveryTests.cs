@@ -152,4 +152,38 @@ public sealed class BookmarkRecoveryTests : IDisposable
         vm.DeleteBookmarkCommand.Execute(vm.Bookmarks[0]);
         Assert.Equal(new[] { "Boss", "Hero" }, store.Load(game).Select(b => b.Class));
     });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]    // after a game was connected
+    public Task WithoutAGame_ThePinsOfItsFile_AreShownAndKept(bool afterAGame) => UiThread.Run(async () =>
+    {
+        const string game = Key;
+        BookmarkStore store = _store;   // the file without a game is one for all tests in the default folder
+        store.Save(null, new[] { Pin("Hero", "0xA1") });
+        store.Save(game, new[] { Pin("Npc", "0xC1") });
+        using var logger = new FileLogger(Path.Combine(_dir, "logs"));
+        await using var vm = new LiveInspectionViewModel(
+            new BackendAdapter(new PipeClient("tests-never-connect")), logger, bookmarkStore: new BookmarkStore(_dir));
+        if (afterAGame)
+        {
+            vm.GameKey = game;
+            vm.GameKey = null;
+        }
+        Assert.Equal(new[] { "Hero" }, vm.Bookmarks.Select(b => b.Class));
+
+        vm.SetTarget("Asm", "Game", "Boss");
+        vm.BookmarkCurrentCommand.Execute(null);
+        Assert.Equal(new[] { "Boss", "Hero" }, store.Load(null).Select(b => b.Class));
+
+        // They are not of the game that is connected next, and wait where they are.
+        vm.GameKey = game;
+        Assert.Equal(new[] { "Npc" }, vm.Bookmarks.Select(b => b.Class));
+        vm.GameKey = string.Empty;
+        Assert.Equal(new[] { "Boss", "Hero" }, vm.Bookmarks.Select(b => b.Class));
+        vm.DeleteBookmarkCommand.Execute(vm.Bookmarks[0]);
+        vm.DeleteBookmarkCommand.Execute(vm.Bookmarks[0]);
+        Assert.Empty(store.Load(null));
+        Assert.Equal(new[] { "Npc" }, store.Load(game).Select(b => b.Class));
+    });
 }

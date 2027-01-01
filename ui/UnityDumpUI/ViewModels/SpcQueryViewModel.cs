@@ -353,6 +353,18 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                                StringComparison.Ordinal));
             ApplyStaticsOnlyMode(anySessionMismatch);
 
+            // Before anything is waited for: the boxes can change while the snapshots load.
+            var query = new SpcQuery
+            {
+                Snapshots        = selected.Select(r => r.Snapshot).ToList(),
+                Predicates       = predicates,
+                StaticsOnly      = StaticsOnly,
+                ExcludeSynthetic = ExcludeSynthetic,
+                NumericOnly      = NumericOnly,
+                ClassFilter      = string.IsNullOrWhiteSpace(ClassFilter) ? null : ClassFilter.Trim(),
+                TypeFilter       = string.IsNullOrWhiteSpace(TypeFilter)  ? null : TypeFilter.Trim(),
+            };
+
             // What this run loads leaves memory with it; a snapshot that was loaded
             // before stays. There is no per-key streaming (RAM grows with N); the
             // advisory banner below warns when N grows.
@@ -380,17 +392,6 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             // narrow against on subsequent runs.
             RefreshKnownTypesAndClasses();
 
-            var query = new SpcQuery
-            {
-                Snapshots        = selected.Select(r => r.Snapshot).ToList(),
-                Predicates       = predicates,
-                StaticsOnly      = StaticsOnly,
-                ExcludeSynthetic = ExcludeSynthetic,
-                NumericOnly      = NumericOnly,
-                ClassFilter      = string.IsNullOrWhiteSpace(ClassFilter) ? null : ClassFilter.Trim(),
-                TypeFilter       = string.IsNullOrWhiteSpace(TypeFilter)  ? null : TypeFilter.Trim(),
-            };
-
             // Off the UI thread — the engine scans every field of every
             // instance across all selected snapshots, which would freeze
             // the app on large captures.
@@ -409,8 +410,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 
             StatusMessage = $"SPC: {matches.Count:N0} match(es) across {selected.Count:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.";
             _logger.Write(SnapshotStore.LogCategory,
-                $"SpcQuery: snaps={selected.Count} preds=[{string.Join(',', selected.Select(r => r.PredicateKind))}] " +
-                $"staticsOnly={StaticsOnly} → {matches.Count} matches in {sw.ElapsedMilliseconds}ms evicted={evicted}");
+                $"SpcQuery: snaps={selected.Count} preds=[{string.Join(',', predicates.Select(p => p.Kind))}] " +
+                $"staticsOnly={query.StaticsOnly} → {matches.Count} matches in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
         catch (ArgumentException ax)
         {

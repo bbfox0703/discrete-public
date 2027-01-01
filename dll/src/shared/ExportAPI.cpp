@@ -22,6 +22,7 @@
 #include "GroupMatch.h"
 #include "ValueRefine.h"
 #include "GroupProbeRule.h"
+#include "GroupSlotProbes.h"
 #include "GroupScanSession.h"
 #include "PipeServer.h"
 #include "RefineRange.h"
@@ -6120,28 +6121,12 @@ void RegisterCoreHandlers() {
             Memory::ValueScanType st{};
             if (!ParseValueScanType(stStr, st))
                 return json{{"error", "slot scanType must be exact|range on first scan (prev-value modes go through refineGroupScan)"}};
-            if (!js.contains("value")) return json{{"error", "slot missing 'value'"}};
             slotSpecs[s].dt = widths[0];
-            bool anyFit = false;
-            for (Memory::ValueDataType w : widths) {
-                Memory::ValueScanRequest req{};
-                req.dataType  = w;
-                req.scanType  = st;
-                req.tolerance = js.value("tolerance", 0.0001);
-                req.alignment = static_cast<std::size_t>(js.value("alignment", 0));
-                req.skipDenormals = true;
-                if (!PackJsonValueToBytes(js["value"], w, req.lo)) continue;  // value can't fit this width — aggregate skips it
-                if (st == Memory::ValueScanType::Range) {
-                    if (!js.contains("valueTo")) return json{{"error", "slot scanType=range requires 'valueTo'"}};
-                    if (!PackJsonValueToBytes(js["valueTo"], w, req.hi)) continue;
-                }
-                anyFit = true;
-                const bool queued = std::any_of(tasks.begin(), tasks.end(), [&](const ScanTask& tk) {
-                    return tk.slotIdx == static_cast<int>(s) && GroupScan::SameProbe(tk.req, req);
-                });
-                if (!queued) tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
-            }
-            if (!anyFit) return json{{"error", "slot 'value' fits no numeric width"}};
+            OwnMemory::Vector<Memory::ValueScanRequest> probes;
+            if (const char* why = GroupScan::SlotProbes(js, st, widths, PackJsonValueToBytes, probes))
+                return json{{"error", why}};
+            for (const auto& req : probes)
+                tasks.push_back(ScanTask{ static_cast<int>(s), req.dataType, req });
         }
 
         std::size_t maxBackwardScan = static_cast<std::size_t>(args.value("maxBackwardScan", 16384));
@@ -9537,7 +9522,7 @@ void RegisterCoreHandlers() {
 
         // Parse each slot into one or more scan tasks. A concrete dataType yields
         // one task; an aggregate ("numeric (no 1-byte)" / "all widths") yields one
-        // task per numeric width the value fits, so the user need not know how the
+        // task per numeric width that can match, so the user need not know how the
         // game stores it (the "I searched float but it's an int" case).
         struct ScanTask { int slotIdx; Memory::ValueDataType width; Memory::ValueScanRequest req; };
         std::vector<GroupScan::SlotSpec> slotSpecs(slotsJson.size());
@@ -9551,28 +9536,12 @@ void RegisterCoreHandlers() {
             Memory::ValueScanType st{};
             if (!ParseValueScanType(stStr, st))
                 return json{{"error", "slot scanType must be exact|range on first scan (prev-value modes go through refineGroupScan)"}};
-            if (!js.contains("value")) return json{{"error", "slot missing 'value'"}};
             slotSpecs[s].dt = widths[0];
-            bool anyFit = false;
-            for (Memory::ValueDataType w : widths) {
-                Memory::ValueScanRequest req{};
-                req.dataType  = w;
-                req.scanType  = st;
-                req.tolerance = js.value("tolerance", 0.0001);
-                req.alignment = static_cast<std::size_t>(js.value("alignment", 0));
-                req.skipDenormals = true;
-                if (!PackJsonValueToBytes(js["value"], w, req.lo)) continue;  // value can't fit this width — aggregate skips it
-                if (st == Memory::ValueScanType::Range) {
-                    if (!js.contains("valueTo")) return json{{"error", "slot scanType=range requires 'valueTo'"}};
-                    if (!PackJsonValueToBytes(js["valueTo"], w, req.hi)) continue;
-                }
-                anyFit = true;
-                const bool queued = std::any_of(tasks.begin(), tasks.end(), [&](const ScanTask& tk) {
-                    return tk.slotIdx == static_cast<int>(s) && GroupScan::SameProbe(tk.req, req);
-                });
-                if (!queued) tasks.push_back(ScanTask{ static_cast<int>(s), w, req });
-            }
-            if (!anyFit) return json{{"error", "slot 'value' fits no numeric width"}};
+            OwnMemory::Vector<Memory::ValueScanRequest> probes;
+            if (const char* why = GroupScan::SlotProbes(js, st, widths, PackJsonValueToBytes, probes))
+                return json{{"error", why}};
+            for (const auto& req : probes)
+                tasks.push_back(ScanTask{ static_cast<int>(s), req.dataType, req });
         }
 
         std::size_t maxBackwardScan = static_cast<std::size_t>(args.value("maxBackwardScan", 16384));

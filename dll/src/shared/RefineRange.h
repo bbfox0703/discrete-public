@@ -1,4 +1,4 @@
-// RefineRange.h — the bounds of a group scan's `range` refine, fitted to one field.
+// RefineRange.h — the bounds of a group scan's `range`, fitted to one field or width.
 //
 // A slot can hold fields of several widths, and its range is one pair of numbers. A
 // bound outside a field's type says nothing against the field's value, so it moves to

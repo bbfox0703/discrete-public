@@ -457,7 +457,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
             RefreshKnownClassesAndFields();
 
-            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, ClassFqn.Trim());
+            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, ClassFqn.Trim(), Trimmed(AssemblyFilter));
             if (string.IsNullOrEmpty(assembly))
             {
                 ErrorMessage = $"Class '{ClassFqn}' not found in any selected snapshot. Check the FQN (case-sensitive, must include the namespace).";
@@ -638,6 +638,21 @@ public sealed partial class PivotViewModel : ObservableObject
             tol = tv;
         }
 
+        // Built before the load: the boxes stay editable during it.
+        var locQuery = new ValueLocatorQuery
+        {
+            Snapshots            = snaps,
+            AssemblyFilter       = string.IsNullOrWhiteSpace(AssemblyFilter) ? null : AssemblyFilter.Trim(),
+            ExactValue           = delta ? null : LocatorValue.Trim(),
+            NumericTolerance     = tol,
+            SnapA                = delta ? snapA : (int?)null,
+            SnapB                = delta ? snapB : (int?)null,
+            Delta                = delta ? deltaVal : (double?)null,
+            IncludeArrayElements = LocatorIncludeArrays,
+            NumericOnly          = LocatorNumericOnly,
+            IncludeSynthetic     = LocatorIncludeSynthetic,
+        };
+
         try
         {
             IsRunning = true;
@@ -649,19 +664,6 @@ public sealed partial class PivotViewModel : ObservableObject
             RefreshKnownClassesAndFields();
 
             var sw = Stopwatch.StartNew();
-            var locQuery = new ValueLocatorQuery
-            {
-                Snapshots            = snaps,
-                AssemblyFilter       = string.IsNullOrWhiteSpace(AssemblyFilter) ? null : AssemblyFilter.Trim(),
-                ExactValue           = delta ? null : LocatorValue.Trim(),
-                NumericTolerance     = tol,
-                SnapA                = delta ? snapA : (int?)null,
-                SnapB                = delta ? snapB : (int?)null,
-                Delta                = delta ? deltaVal : (double?)null,
-                IncludeArrayElements = LocatorIncludeArrays,
-                NumericOnly          = LocatorNumericOnly,
-                IncludeSynthetic     = LocatorIncludeSynthetic,
-            };
             // Off-thread compute (scans every field of every instance).
             var result = await Task.Run(() => SnapshotValueLocatorEngine.Run(locQuery)).ConfigureAwait(true);
             sw.Stop();
@@ -1169,7 +1171,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
             RefreshKnownClassesAndFields();
 
-            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, ClassFqn.Trim());
+            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, ClassFqn.Trim(), Trimmed(AssemblyFilter));
             if (string.IsNullOrEmpty(assembly))
             {
                 ErrorMessage = $"Class '{ClassFqn}' not found in any selected snapshot. Check the FQN (case-sensitive, must include the namespace).";
@@ -1318,18 +1320,33 @@ public sealed partial class PivotViewModel : ObservableObject
         return string.Join(", ", parts);
     }
 
+    /// <summary>The query a run was started with. Loading the snapshots takes a while, and the
+    /// boxes can hold another class by then. Two of the same text are equal.</summary>
+    private sealed record PivotInput(
+        string ClassFqn, string Assembly, bool ArrayMode, string ArrayField,
+        string KeyFields, string InnerKeyFields, string ValueFields, string KeyFilter);
+
+    private PivotInput InputOnScreen() => new(
+        Trimmed(ClassFqn), Trimmed(AssemblyFilter), ArrayPivotMode,
+        ArrayPivotMode ? Trimmed(ArrayFieldName) : string.Empty,
+        Trimmed(KeyFieldsText),
+        ArrayPivotMode ? Trimmed(InnerKeyFieldsText) : string.Empty,
+        Trimmed(ArrayPivotMode ? InnerValueFieldsText : ValueFieldsText),
+        Trimmed(KeyFilter));
+
     [RelayCommand(CanExecute = nameof(CanRun))]
     public async Task RunAsync()
     {
         ErrorMessage = string.Empty;
         StatusMessage = string.Empty;
+        PivotInput input = InputOnScreen();
         var selected = SelectedRows();
         if (selected.Count == 0)
         {
             ErrorMessage = "Pick at least 1 snapshot.";
             return;
         }
-        if (string.IsNullOrWhiteSpace(ClassFqn))
+        if (input.ClassFqn.Length == 0)
         {
             ErrorMessage = "Class FQN is required (e.g. 'Mortal.Core.GameStat').";
             return;
@@ -1337,23 +1354,22 @@ public sealed partial class PivotViewModel : ObservableObject
         // Mode-aware field lists. Instance mode keys on KeyFieldsText;
         // array mode reuses KeyFieldsText as the OUTER (owner-instance) key
         // (may be empty) and adds inner element key + value fields.
-        var keyFields      = SplitFieldList(KeyFieldsText);   // outer in array mode
+        var keyFields      = SplitFieldList(input.KeyFields);   // outer in array mode
         var innerKeyFields = new List<string>();
-        List<string> valueFields;
-        if (ArrayPivotMode)
+        var valueFields    = SplitFieldList(input.ValueFields);
+        if (input.ArrayMode)
         {
-            if (string.IsNullOrWhiteSpace(ArrayFieldName))
+            if (input.ArrayField.Length == 0)
             {
                 ErrorMessage = "Array field is required for inner-pivot (e.g. '_statAdditionData').";
                 return;
             }
-            innerKeyFields = SplitFieldList(InnerKeyFieldsText);
+            innerKeyFields = SplitFieldList(input.InnerKeyFields);
             if (innerKeyFields.Count == 0)
             {
                 ErrorMessage = "List at least one inner key field — a field INSIDE the array element (e.g. '_propertyID').";
                 return;
             }
-            valueFields = SplitFieldList(InnerValueFieldsText);
             if (valueFields.Count == 0)
             {
                 ErrorMessage = "List at least one inner value field — a field INSIDE the array element (e.g. '_amount').";
@@ -1367,7 +1383,6 @@ public sealed partial class PivotViewModel : ObservableObject
                 ErrorMessage = "List at least one key field name (e.g. '_propertyID' or '_itemGroup, _propertyID').";
                 return;
             }
-            valueFields = SplitFieldList(ValueFieldsText);
             if (valueFields.Count == 0)
             {
                 ErrorMessage = "List at least one value field name (e.g. '_value' or '_hp, _mp').";
@@ -1379,7 +1394,7 @@ public sealed partial class PivotViewModel : ObservableObject
         {
             IsRunning = true;
             UpdateModeBanner(selected,
-                ArrayPivotMode ? keyFields.Concat(innerKeyFields).ToList() : keyFields);
+                input.ArrayMode ? keyFields.Concat(innerKeyFields).ToList() : keyFields);
 
             using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
 
@@ -1396,8 +1411,8 @@ public sealed partial class PivotViewModel : ObservableObject
 
             RefreshKnownClassesAndFields();
 
-            string classFqnArg = ClassFqn.Trim();
-            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, classFqnArg);
+            string classFqnArg = input.ClassFqn;
+            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, classFqnArg, input.Assembly);
             if (string.IsNullOrEmpty(assembly))
             {
                 ErrorMessage = $"Class '{classFqnArg}' not found in any selected snapshot. Check the FQN (it must include the namespace; case-sensitive).";
@@ -1405,21 +1420,21 @@ public sealed partial class PivotViewModel : ObservableObject
             }
 
             var snaps     = selected.Select(r => r.Snapshot).ToList();
-            string? keyFilterArg = string.IsNullOrWhiteSpace(KeyFilter) ? null : KeyFilter.Trim();
+            string? keyFilterArg = input.KeyFilter.Length == 0 ? null : input.KeyFilter;
 
             var sw = Stopwatch.StartNew();
             // Off-thread compute (groups every instance across all snapshots).
             List<PivotRow> matches;
             string noRowsNote = string.Empty;
-            if (ArrayPivotMode)
+            if (input.ArrayMode)
             {
                 var apQuery = new ArrayPivotQuery
                 {
                     Snapshots      = snaps,
                     Assembly       = assembly!,
                     ClassFqn       = classFqnArg,
-                    ArrayField     = ArrayFieldName.Trim(),
-                    OuterKeyFields = keyFields,        // KeyFieldsText = outer key (may be empty)
+                    ArrayField     = input.ArrayField,
+                    OuterKeyFields = keyFields,        // the outer key (may be empty)
                     InnerKeyFields = innerKeyFields,
                     ValueFields    = valueFields,
                     KeyFilter      = keyFilterArg,
@@ -1492,7 +1507,9 @@ public sealed partial class PivotViewModel : ObservableObject
 
             int collisionCount = matches.Count(m => m.HasCollision);
             string collisionNote = collisionCount > 0 ? $", {collisionCount} with collisions" : string.Empty;
-            StatusMessage = $"Pivot of {classFqnArg} [{assembly}]: {matches.Count:N0} row(s){collisionNote} across {snapCount:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.{noRowsNote}{assemblyNote}";
+            string changedNote = input == InputOnScreen()
+                ? string.Empty : " The query was changed meanwhile: press Run for the one on screen.";
+            StatusMessage = $"Pivot of {classFqnArg} [{assembly}]: {matches.Count:N0} row(s){collisionNote} across {snapCount:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.{noRowsNote}{assemblyNote}{changedNote}";
             _logger.Write(SnapshotStore.LogCategory,
                 $"Pivot: class={classFqnArg} asm='{assembly}' keys=[{string.Join(',', keyFields)}] vals=[{string.Join(',', valueFields)}] " +
                 $"snaps={snapCount} → {matches.Count} rows ({collisionCount} collisions) in {sw.ElapsedMilliseconds}ms evicted={evicted}");
@@ -1523,21 +1540,23 @@ public sealed partial class PivotViewModel : ObservableObject
     }
 
     /// <summary>The assembly of the class to pivot or score. The same FQN can exist in
-    /// several (game DLLs + plugins): the one in the Assembly box decides, otherwise the
-    /// first that has the class, earliest snapshot first. The box also narrows the class
+    /// several (game DLLs + plugins): <paramref name="picked"/>, from the Assembly box, decides,
+    /// otherwise the first that has the class, earliest snapshot first. The box also narrows the class
     /// list, so it can be left from another class; <c>Note</c> then says that it was passed
     /// over. Null when no selected snapshot has the class.</summary>
-    private (string? Assembly, string Note) AssemblyOfClass(List<PivotSnapshotRow> selected, string fqn)
+    private (string? Assembly, string Note) AssemblyOfClass(
+        List<PivotSnapshotRow> selected, string fqn, string picked)
     {
-        string picked = (AssemblyFilter ?? string.Empty).Trim();
+        // A class loaded meanwhile stays the one that the query on screen is about.
+        bool onScreen = Trimmed(AssemblyFilter) == picked && SnapshotEnvelope.ClassFqnEquals(Trimmed(ClassFqn), fqn);
         if (picked.Length > 0 && selected.Any(r => HasClass(r.Snapshot, picked, fqn)))
         {
-            _knownClass = (fqn, picked);
+            if (onScreen) _knownClass = (fqn, picked);
             return (picked, string.Empty);
         }
         string? found = selected.Select(r => ResolveAssemblyForClass(r.Snapshot, fqn))
                                 .FirstOrDefault(a => !string.IsNullOrEmpty(a));
-        if (found is not null) _knownClass = (fqn, found);
+        if (found is not null && onScreen) _knownClass = (fqn, found);
         return (found, picked.Length > 0 && found is not null
             ? $" The class is not in '{picked}' (Assembly box); used the one in '{found}'."
             : string.Empty);

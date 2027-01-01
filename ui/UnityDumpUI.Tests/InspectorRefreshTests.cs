@@ -168,6 +168,24 @@ public sealed class InspectorRefreshTests : IDisposable
         Assert.Equal("pet young age level gold bag", Shown(vm));
     });
 
+    [Fact]
+    public Task ARowOpenedAndClosedDuringAWalk_IsClosedAfterIt() => WithHero(async (vm, game) =>
+    {
+        game.Hold("0x1000");
+        game.Hold("0x2000");
+        Task<bool> tick = Tick(vm);
+        await UiThread.Until(() => game.Count("0x1000") == 2, "the walk reached the game");
+        Task expand = vm.ToggleExpandAsync(Row(vm, "pet"));
+        await vm.ToggleExpandAsync(Row(vm, "pet"));
+        game.Release("0x1000");
+        await tick.WaitAsync(TimeSpan.FromSeconds(10));   // without waiting for a row that nobody wants
+        game.Release("0x2000");
+        await expand;
+
+        Assert.False(Row(vm, "pet").IsExpanded);
+        Assert.Equal("pet level gold bag", Shown(vm));
+    });
+
     [Theory]
     [InlineData("0x1000", true)]    // while the object itself is read
     [InlineData("0x3000", true)]    // while the other open row is read again
@@ -191,6 +209,60 @@ public sealed class InspectorRefreshTests : IDisposable
 
         Assert.False(Row(vm, "pet").IsExpanded);
         Assert.Equal("pet level gold bag slots", Shown(vm));
+    });
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(2, true)]    // an auto-refresh tick reads the object meanwhile
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    public Task AClickOnARowThatIsStillLoading_TakesTheOneBeforeBack(int clicks, bool tick) => WithHero(async (vm, game) =>
+    {
+        WalkedFieldNode pet = Row(vm, "pet");
+        bool open = clicks % 2 == 1;
+        game.Hold("0x2000");
+        var running = new List<Task> { Click(pet) };
+        await UiThread.Until(() => game.Count("0x2000") == 1, "the expand reached the game");
+        if (tick) running.Add(Tick(vm));
+        for (int i = 1; i < clicks; i++) running.Add(Click(pet));
+        Assert.Equal(open ? "⋯" : "▶", pet.ExpandGlyph);
+        game.Release("0x2000");
+        await Task.WhenAll(running);
+
+        string closed = "pet level gold bag", opened = "pet young age level gold bag";
+        Assert.Equal(open, Row(vm, "pet").IsExpanded);
+        Assert.Equal(open ? opened : closed, Shown(vm));
+        if (!tick) Assert.Equal(1, game.Count("0x2000"));
+
+        await vm.ToggleExpandAsync(Row(vm, "pet"));
+        Assert.Equal(open ? closed : opened, Shown(vm));
+        if (!tick) Assert.Equal(1, game.Count("0x2000"));   // what was read is kept
+    });
+
+    /// <summary>A click on the expander, which does nothing while its command is disabled.</summary>
+    private static Task Click(WalkedFieldNode node)
+    {
+        Assert.True(node.ToggleCommand.CanExecute(null));
+        return node.ToggleCommand.ExecuteAsync(null);
+    }
+
+    [Fact]
+    public Task ARowStillLoadingWhenItsParentIsClosed_IsClosedWhenThatOpensAgain() => WithHero(async (vm, game) =>
+    {
+        game.Walks["0x2000"] = Walk(Ptr("toy", 24, "0x4000"));
+        game.Walks["0x4000"] = Walk(Int("noise", 16, 1));
+        await vm.ToggleExpandAsync(Row(vm, "pet"));
+        game.Hold("0x4000");
+        Task expand = vm.ToggleExpandAsync(Row(vm, "toy"));
+        await UiThread.Until(() => game.Count("0x4000") == 1, "the expand reached the game");
+        await vm.ToggleExpandAsync(Row(vm, "pet"));
+        game.Release("0x4000");
+        await expand;
+
+        await vm.ToggleExpandAsync(Row(vm, "pet"));
+        Assert.False(Row(vm, "toy").IsExpanded);
+        await vm.ToggleExpandAsync(Row(vm, "toy"));
+        Assert.Equal("pet toy noise level gold bag", Shown(vm));
     });
 
     [Fact]

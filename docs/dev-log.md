@@ -25,6 +25,36 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-01 (build 1649) — Exported symbols keep every method of equal classes, and seven small UI and scan faults `[BUG-85-86-2027-01-01]`
+
+- **Export Symbols (BUG-85):** a label that stood for several addresses ends in its assembly, and in `_rva<HEX>` where that is not enough, in all
+  three formats. Labels that were unique do not change, also when an added suffix would give their name; `metadata-cli symbols` follows that last
+  rule now too, with the golden files unchanged.
+- **Group scan over all widths:** a range is cut to each width, as the single-value scan does, so -10 to 40000 also finds 16-bit fields. A range
+  without a value in any width, or a reversed one, is refused and the rows stay.
+- **Inspector:** a second click on a row that is still loading takes the first one back; before, the children could be listed twice.
+- **Snapshots:** group results go with the database or the snapshots they came from, and so does a diff whose snapshot is pruned. The saved row
+  holds the caps and the scope the capture ran with, not what the boxes say later.
+- **Pivot, Find by value, SPC:** a run uses the boxes as they were when it started, and Pivot says so when the query was changed meanwhile.
+- **Bookmarks:** those made without a connected game are shown and kept; the next one no longer replaces `bookmarks.default.txt`.
+- **Symbol Finder:** a thread-static field in the auto-find grid has no offset instead of `0xFFFFFFFF`.
+- **Not a bug:** Value Search cannot show an empty Current value for NaN or an infinity, because every scan and every next scan drops such a
+  value. A test holds that now.
+- **May need a change on your side:** labels of methods that shared one are different in a new export. A wide group range reads more fields and
+  can reach the limit that shows "more matches exist than were read".
+- **Rejected:** the assembly in every label (it renames all); ignoring the second click (a slow load could not be taken back); moving pins
+  without a game to the next game that connects (nothing says which game they are from).
+- **How it was checked:** two groups in separate worktrees, each reviewed by an agent that wrote none of it. It found two problems, both
+  corrected: the expander was disabled while its row loaded, so the second click did nothing, and Find by value still read its boxes late.
+- **Tests:** C# 2819, Rust 128 / 129, C++ 3349 / 3333, CE Lua 117 + 569, golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145,
+  build scripts 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,015,040 bytes (AOT), sha256 `47518f1f1ada91d8…`; `Discrete-IL2CPP.dll` 2,236,416, `0f84e92a041ad06f…`;
+  `Discrete-Mono.dll` 1,687,040, `49c11fbabbb3576b…` (x86 1,516,544, `a40212044c9684be…`); `metadata-cli.exe` 745,472, `ac2f24a5757ecb38…`.
+- **Not verified:** nothing ran in a game, the program was not started, and no export was loaded into a debugger: LIVE-53. Problems seen next to
+  the fixes and left alone are BUG-87.
+
+-----
+
 ## 2027-01-01 (build 1648) — The other 72 findings of the old-code scan: messages that stay, files that survive, labels that differ `[OLD-CODE-LOW-2027-01-01]`
 
 The low findings of the scan behind `[OLD-CODE-BUGS-2027-01-01]`, BUG-13 to BUG-84. The original text of each is in

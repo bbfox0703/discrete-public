@@ -1,0 +1,183 @@
+// StartedQueryTests — a query answers what was on screen when it started: its boxes can be
+// changed while it loads the snapshots from the DB.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
+using UnityDumpUI.Core.Services;
+using UnityDumpUI.ViewModels;
+using Xunit;
+
+namespace UnityDumpUI.Tests;
+
+public sealed class StartedQueryTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "StartedQueryTests_" + Guid.NewGuid().ToString("N"));
+    private readonly FileLogger _logger;
+    private readonly SnapshotViewModel _snap;
+
+    public StartedQueryTests()
+    {
+        SQLitePCL.Batteries_V2.Init();
+        _logger = new FileLogger(Path.Combine(_tempDir, "logs"));
+        _snap = new SnapshotViewModel(new BackendAdapter(new PipeClient("tests-never-connect")), _logger,
+            new UserSettingsStore(Path.Combine(_tempDir, "settings.json"), _logger),
+            new UserSettings { SnapshotDbDirectory = Path.Combine(_tempDir, "db"), AutoSaveSnapshots = false });
+    }
+
+    public void Dispose()
+    {
+        _logger.Dispose();
+        SqliteConnection.ClearAllPools();
+        try { Directory.Delete(_tempDir, recursive: true); } catch { /* best-effort */ }
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static SnapshotFieldEntry Int(string name, int value) => new()
+        { Name = name, Type = "System.Int32", ValueRaw = value.ToString(CultureInfo.InvariantCulture) };
+
+    private static SnapshotClassEntry Class(string name, string assembly, params SnapshotFieldEntry[] fields) => new()
+    {
+        Assembly = assembly, Namespace = "G", Name = name,
+        Instances = new List<SnapshotInstanceEntry> { new() { Address = "0x1000", Fields = fields.ToList() } },
+    };
+
+    private static SnapshotFieldEntry Bag() => new()
+    {
+        Name = "_bag", Type = "G.Item[]",
+        ArrayElements = new SnapshotArrayElements
+        {
+            ElementType = "G.Item", Length = 1, Count = 1, IsPointer = true,
+            Elements = new List<SnapshotArrayElement>
+            {
+                new() { Index = 0, Ptr = "0x9", Fields = new List<SnapshotFieldEntry> { Int("_slot", 3), Int("_count", 8) } },
+            },
+        },
+    };
+
+    /// <summary>Two snapshots that a query has to load from the DB first.</summary>
+    private async Task SaveTwoAsync()
+    {
+        await _snap.OnGameDbContextAsync("b1", "mono.dll", Ct).ConfigureAwait(true);
+        for (int i = 0; i < 2; i++)
+        {
+            var env = new SnapshotEnvelope
+            {
+                ServerId = "s" + i, Label = "s" + i, CapturedAt = DateTime.UtcNow, CapturedAtUtc = $"2026-05-29T1{i}:00:00Z",
+                GameBuildId = "b1", GameSessionId = "s", TotalClasses = 3, TotalInstances = 3, ClassesLoaded = true,
+                Classes = new List<SnapshotClassEntry>
+                {
+                    Class("Player", "asm", Int("_id", 1), Int("_hp", 100 + i), Bag()),
+                    Class("Player", "mod", Int("_id", 2), Int("_hp", 7)),
+                    Class("Enemy", "asm", Int("_id", 5), Int("_hp", 50)),
+                },
+            };
+            _snap.Snapshots.Add(env);
+            await _snap.SaveSnapshotAsync(env).ConfigureAwait(true);
+            env.Unload();
+        }
+    }
+
+    private static async Task<PivotViewModel> RunAsync(PivotViewModel pivot, Action<PivotViewModel> meanwhile)
+    {
+        Task run = pivot.RunAsync();
+        Assert.False(run.IsCompleted);
+        meanwhile(pivot);
+        await run.ConfigureAwait(true);
+        Assert.Empty(pivot.ErrorMessage);
+        return pivot;
+    }
+
+    private PivotViewModel PlayerPivot(bool array)
+    {
+        var pivot = new PivotViewModel(_snap, _logger);
+        pivot.ReceiveClassHandoff("asm", "G.Player");
+        pivot.ArrayPivotMode       = array;
+        pivot.KeyFieldsText        = "_id";
+        pivot.ValueFieldsText      = "_hp";
+        pivot.ArrayFieldName       = "_bag";
+        pivot.InnerKeyFieldsText   = "_slot";
+        pivot.InnerValueFieldsText = "_count";
+        return pivot;
+    }
+
+    [Theory]
+    [InlineData(false, "1", "100 → 101")]
+    [InlineData(true, "1, 3", "8 → 8")]
+    public Task Pivot_OfAClassReplacedMeanwhile_IsOfTheOneItStartedWith(bool array, string key, string values) => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        PivotViewModel pivot = await RunAsync(PlayerPivot(array), p =>
+        {
+            p.ReceiveClassHandoff("asm", "G.Enemy");
+            p.KeyFilter = "no such key";
+        }).ConfigureAwait(true);
+
+        PivotResultRow row = Assert.Single(pivot.Results);
+        Assert.Equal((key, values), (row.KeyTupleDisplay, row.TrajectoryDisplay));
+        Assert.StartsWith("Pivot of G.Player [asm]", pivot.StatusMessage);
+        Assert.Contains("changed meanwhile", pivot.StatusMessage);
+        Assert.Equal("G.Enemy", pivot.ClassFqn);
+    });
+
+    [Fact]
+    public Task Pivot_LeavesTheSameClassOfAnotherAssembly_ThatWasLoadedMeanwhile() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        PivotViewModel pivot = await RunAsync(PlayerPivot(array: false),
+            p => p.ReceiveClassHandoff("mod", "G.Player")).ConfigureAwait(true);
+        Assert.Equal("100 → 101", Assert.Single(pivot.Results).TrajectoryDisplay);
+
+        // Still the class of "mod": loading it once more takes nothing away.
+        pivot.KeyFieldsText = "_id";
+        pivot.ReceiveClassHandoff("mod", "G.Player");
+        Assert.Equal("_id", pivot.KeyFieldsText);
+    });
+
+    [Fact]
+    public Task Pivot_OfTheQueryOnScreen_SaysNothingAboutAChange() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        PivotViewModel pivot = await RunAsync(PlayerPivot(array: false), p => p.InnerKeyFieldsText = "not in use").ConfigureAwait(true);
+        Assert.Single(pivot.Results);
+        Assert.DoesNotContain("meanwhile", pivot.StatusMessage);
+    });
+
+    [Fact]
+    public Task FindByValue_LooksForWhatItStartedWith() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        var pivot = new PivotViewModel(_snap, _logger) { LocatorValue = "50", AssemblyFilter = "asm" };
+        Task find = pivot.FindByValueAsync();
+        Assert.False(find.IsCompleted);
+        pivot.LocatorValue   = "7";
+        pivot.AssemblyFilter = "mod";
+        await find.ConfigureAwait(true);
+
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal("G.Enemy", Assert.Single(pivot.LocatorHits).ClassFqn);
+    });
+
+    [Fact]
+    public Task Spc_FiltersWithWhatItStartedWith() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        var spc = new SpcQueryViewModel(_snap, _logger) { ClassFilter = "Enemy" };
+        Task run = spc.RunAsync();
+        Assert.False(run.IsCompleted);
+        spc.ClassFilter = "Player";
+        spc.TypeFilter  = "System.String";
+        spc.StaticsOnly = true;
+        await run.ConfigureAwait(true);
+
+        Assert.Empty(spc.ErrorMessage);
+        Assert.Equal(new[] { "_hp", "_id" }, spc.Results.Select(m => m.FieldName).Order());
+        Assert.All(spc.Results, m => Assert.Equal("G.Enemy", m.ClassFqn));
+    });
+}

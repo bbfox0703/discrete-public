@@ -86,6 +86,53 @@ public sealed class ValueSearchSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task GroupScan_ARangeThatNoWidthHasAValueIn_IsNotSent_AndKeepsTheSession()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var fp = await TeleportFakePipe.StartAsync(new[]
+        {
+            """{ "ok": true, "sessionId": "7", "totalCandidates": 1, "candidates": [{ "instAddr": "0x10", "asm": "Game", "slots": [] }] }""",
+            """{ "ok": true, "sessionId": "7", "totalCandidates": 0, "removed": 1, "candidates": [] }""",
+        }, ct);
+        try
+        {
+            var vm = BuildVm(fp);
+            vm.IsGroupMode = true;
+            vm.GroupInputs[0].Value = "7";
+            GroupSlotInput range = vm.GroupInputs[1];
+            (range.ScanType, range.Value, range.ValueTo) = ("range", "5", "3");
+            await vm.GroupFirstScanAsync().ConfigureAwait(true);
+            Assert.StartsWith("Slot 2: None of the scanned widths (int16, ", vm.ErrorMessage);
+            Assert.EndsWith("can hold a value from 5 to 3.", vm.ErrorMessage);
+            Assert.False(vm.HasGroupSession);
+
+            // Beyond the small widths, and no whole number: the DLL cuts it to each width.
+            (range.Value, range.ValueTo) = ("-0.5", "50000");
+            await vm.GroupFirstScanAsync().ConfigureAwait(true);
+            Assert.Null(vm.ErrorMessage);
+            Assert.Single(vm.GroupResults);
+
+            (range.Value, range.ValueTo) = ("5", "3");
+            await vm.GroupNextScanAsync().ConfigureAwait(true);
+            Assert.EndsWith("can hold a value from 5 to 3.", vm.ErrorMessage);
+            Assert.Equal("Next Scan failed.", vm.StatusMessage);
+            Assert.Equal("7", vm.GroupSessionId);
+            Assert.Single(vm.GroupResults);
+
+            // A type picked by name goes to the DLL as it is.
+            range.DataType = "int32";
+            await vm.GroupNextScanAsync().ConfigureAwait(true);
+            Assert.Null(vm.ErrorMessage);
+
+            List<string> reqs = await fp.ServerTask.ConfigureAwait(true);
+            Assert.Equal(new[] { "beginGroupScan", "refineGroupScan" }, reqs.Select(Cmd));
+            JsonElement sent = TeleportFakePipe.Params(reqs[0]).GetProperty("slots")[1];
+            Assert.Equal(("-0.5", "50000"), (sent.GetProperty("value").GetRawText(), sent.GetProperty("valueTo").GetRawText()));
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    }
+
+    [Fact]
     public async Task GroupNextScan_SessionGone_ClearsTheSession()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;

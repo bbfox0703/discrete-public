@@ -1576,6 +1576,9 @@ accepts.
 // }
 ```
 
+`currentValue` is never null in a numeric scan: a float that is NaN or an infinity matches
+no scan type, here and in the sessions below, the refines included.
+
 `fieldKind` is one of [`whatIsAt`](#whatisat)'s, `near` when only `nearestField` is
 known, or `interior` when neither is. The other keys depend on the scan:
 
@@ -1661,19 +1664,21 @@ managed instance).
   already matched does not count. `truncated` does not report this bound; the DLL's log
   line gives the number of objects that had more (`objectsCut`).
   A slot's `dataType` is a concrete numeric type or an aggregate: `aggregateNoByte`
-  (every width except the 1-byte ones) or `aggregateAll` (every width). An
-  aggregate slot scans each width its `value` (and `valueTo`) fits exactly and
-  skips the rest, so an integer operand must be sent as a JSON integer (or
-  decimal / `0x` string) and not as a rounded double; if no width fits, the call
-  fails.
+  (every width except the 1-byte ones) or `aggregateAll` (every width). For an
+  `exact` value an aggregate slot scans each width that has it and skips the rest, so an
+  integer operand must be sent as a JSON integer (or decimal / `0x` string) and not as a
+  rounded double. For a `range` it cuts the bounds to each width: one beyond it moves to
+  the type's own limit and a fraction rounds inwards for an integer, so 0 to 50000 finds an
+  `Int16` field of 150. If no width has such a value, the call fails. A concrete type has to
+  hold `value` and `valueTo` as they are. DLLs up to build 1648 skip a width that a bound of
+  the range does not fit.
 - **`refineGroupScan`**: `{ sessionId, slots: [{ scanType, value?, valueTo?, tolerance? }], limit? (default 200, max 50000) }`
   → `{ ok, sessionId, count, totalCandidates, removed, truncated, candidates }`.
   `slots` has as many entries as the session, in the same order; `scanType` is one of
   `refineValueScan`'s (default `unchanged`). Each field is judged at its own width. For
   `exact` and `newValue` a `value` the width cannot hold matches nothing. For `range` the
-  bounds are fitted to the width: one beyond it moves to the type's own limit and a
-  fraction rounds inwards for an integer, so an `Int16` field of 150 is in 0 to 50000. This
-  differs from the first scan, where an aggregate slot skips such a width.
+  bounds are cut to the width as in an aggregate first scan, whatever the slot's `dataType`
+  was. A range without a value of any width is no error here: no candidate is left.
 - **`queryGroupCandidates`**: `{ sessionId, offset? (non-negative int, default 0), limit? (default 200, max 50000) }`
   → `{ ok, sessionId, offset, count, totalCandidates, truncated, candidates }`.
 - **`endGroupScan`**: `{ sessionId }` → `{ ok, sessionId, dropped }`.
@@ -2085,7 +2090,8 @@ can't be reloaded into a debugger after a game restart.
 **Suffix collisions**: when `computeHumanSuffix` is enabled, two overloads
 of the same method get distinct rows (`HumanSuffix="int"` vs
 `HumanSuffix="float"`) — the UI's `SymbolExporter.BuildLabel` appends the
-suffix so the resulting debugger labels stay unique.
+suffix so their debugger labels differ. It does not tell equal types of two
+assemblies apart; see [export-formats.md](https://github.com/bbfox0703/discrete-public/blob/main/docs/export-formats.md#label-naming).
 
 **Cost guidance**: full dump of a typical Unity 2022 IL2CPP game's
 `Assembly-CSharp` + 4-5 user assemblies runs ~1-3 seconds and produces

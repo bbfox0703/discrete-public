@@ -171,5 +171,13 @@ public sealed class BrowseWindowStatusTests : IDisposable
     {
         Assert.Equal(shown, new FieldRow("s_now", "System.Int32", offset, 0, true, "Game.Enemy").OffsetHex);
         Assert.Equal(shown, new SymbolFinderRow(new SearchSymbolMatch { Kind = "field", Name = "s_now", Offset = offset }).OffsetLabel);
+        Assert.Equal(shown, new StatFindingRow(new StatFinding
+        {
+            Field = new InterestingField
+            {
+                Assembly = "Assembly-CSharp", Namespace = "Game", Class = "Enemy", Name = "s_now", Type = "System.Int32",
+                Offset = offset, IsStatic = true, Category = FieldCategory.Other, IsNumeric = true, MatchedKeywords = [],
+            },
+        }).OffsetLabel);
     }
 }

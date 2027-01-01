@@ -164,6 +164,7 @@ public class InspectorNavigationTests : IDisposable
     [Fact]
     public Task TwoClassesOfOneName_KeepTheirOwnPins() => WithInspector((_, _) => Walk(), (vm, _) =>
     {
+        vm.GameKey = "tests-" + Guid.NewGuid().ToString("N");
         foreach (string ns in new[] { "Game", "Editor", "Game" })
         {
             vm.SetTarget("Asm", ns, "Hero");

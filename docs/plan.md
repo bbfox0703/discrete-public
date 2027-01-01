@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1648**（2027-01-01，publish 模式，修舊程式碼掃描剩下的 72 個低度 bug，`[OLD-CODE-LOW-2027-01-01]`）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1649**（2027-01-01，publish 模式，修 BUG-85 與 BUG-86，`[BUG-85-86-2027-01-01]`）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 2788、Rust 128（x64）/ 129（x86）、C++ 3230 / 3214、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
+| **Tests** | C# 2819、Rust 128（x64）/ 129（x86）、C++ 3349 / 3333、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
 | **Mid-flight** | 無 |
 
 **Last updated**: 2027-01-01
@@ -25,7 +25,7 @@
 >
 > - **新增**：取該類的下一號，寫一列（做什麼、怎樣算完成、細節在哪）。其他文件要提到未完成的事，就寫編號。
 > - **完成或決定不做**：刪掉那一列，結果寫進 [dev-log.md](dev-log.md)（決定不做的移到 [決定不做](#決定不做)）。號碼不重複使用。
-> - **下一號**：BUG-87、TEST-12、LIVE-53、WORK-23、IDEA-18。
+> - **下一號**：BUG-88、TEST-12、LIVE-54、WORK-23、IDEA-18。
 >
 > 「細節」欄：`[TAG]` 到 [dev-log.md](dev-log.md) 搜尋；「舊清單」是
 > [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md)，有完整步驟與背景；
@@ -39,8 +39,7 @@
 | BUG-6 | 舊 `mono.dll` 的 class library 若被 strip 掉 `GetFunctionPointer`，取方法位址仍可能讓遊戲關閉（log 警告一次）。還沒遇過這種遊戲。完整的修法會讓這種遊戲拿不到任何方法位址，也不能用 callMethod，所以等維護者決定或真的遇到 | `[MONO-COMPILE-GUARD-2026-12-23]` |
 | BUG-11 | 擷取還在跑、還沒有完成的未存檔 snapshot 時關閉程式，那次擷取直接結束，不會先問。要先決定：等它跑完，還是取消 | `[BUG-FIXES-2026-12-29]` |
 | BUG-12 | 修 31 項時看到、沒有動的小問題：snapshot diff 的數值範圍與 value locator 的差值模式還沒有照 float 比；Scene 搜尋沒有 Cancel；IL2CPP 2018.1 同名的巢狀類別只列出一個 | `[OLD-CODE-BUGS-2027-01-01]` |
-| BUG-85 | 「Export Symbols」的 label 沒有 assembly 名稱：兩個 assembly 有同名的類別時，不同位址共用一個 label。離線的 `metadata-cli symbols` 已經修好，同樣的加註方式可以照用（`SymbolExporter.BuildLabel`）| `[OLD-CODE-LOW-2027-01-01]` |
-| BUG-86 | 修 72 項時看到、沒有動的小問題。Value Search 的 Current value 遇到 NaN / 無限大仍是空白；Symbol Finder 自動搜尋的 thread-static 欄位仍顯示 `0xFFFFFFFF`；載入中再點一次展開鈕，子列會列兩次；換資料庫後 Snapshot 的 group 結果還留著；擷取途中改 cap，資料庫記的是改過的值；Pivot 的 Run 在載入 snapshot 期間換類別，會用新的類別；aggregate 的 group 掃描仍略過範圍超出的寬度；沒有遊戲 key 時加的書籤會蓋掉 `bookmarks.default.txt` | `[OLD-CODE-LOW-2027-01-01]` |
+| BUG-87 | 修 BUG-86 時看到、沒有動的：SPC 與 Pivot 的結果在換資料庫、刪除或清掉 snapshot 後還留著（Snapshot 分頁已修）；Pivot 的 Score 在載入 snapshot 期間改 Assembly 或 value 欄位，會用改過的值；刪除與 diff 無關的 snapshot 也會清掉 diff；書籤檔寫入失敗時沒有提示；Suggest key and run 被拒絕的建議 key 沒有說明，仍用舊的 key 執行 | `[BUG-85-86-2027-01-01]` |
 
 ### 測試缺口
 
@@ -104,6 +103,7 @@
 | LIVE-50 | Inspector：排序、展開的列與錯誤訊息在 auto-refresh 後還在；NaN / 無限大看得到；struct 欄位的 across-instances 有值；關閉掃描中的欄位視窗後，遊戲裡的掃描停止；在設定熱鍵時按下已註冊的組合，動作不執行 | `[OLD-CODE-LOW-2027-01-01]` |
 | LIVE-51 | struct 當 key 的 Dictionary 顯示成員，繼承自 Dictionary 的欄位能展開；struct 陣列的命中寫出成員名稱；callMethod 回傳 null 字串、很長的字串與 NaN；額度用完的類別有 `truncated`。Mono 與 IL2CPP 各一款 | `[OLD-CODE-LOW-2027-01-01]` |
 | LIVE-52 | 用舊版的 snapshot 資料庫開啟後仍讀得到；遊戲更新後，更新前的 snapshot 標成「stale (other game version)」，Diff、SPC、Pivot 有警告。沒有更新時不能出現警告 | `[OLD-CODE-LOW-2027-01-01]` |
+| LIVE-53 | 展開鈕載入中再點一次就收回；換資料庫後 group 結果清空；沒有連線時看得到 `bookmarks.default.txt` 的書籤，連上遊戲後換成該遊戲的；aggregate group 掃描用 -10 ～ 40000 找得到 16-bit 欄位；Export Symbols 匯入 x64dbg、Ghidra 或 IDA，同名類別的方法都在 | `[BUG-85-86-2027-01-01]` |
 
 **Mono x64**
 

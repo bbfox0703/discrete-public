@@ -529,7 +529,7 @@ to an IL2CPP game.
 
 ### Label naming
 
-Single source of truth: `SymbolExporter.BuildLabel`. Every label is
+Single source of truth: `SymbolExporter.AssignLabels`, over `BuildLabel`. Every label is
 sanitised to `[A-Za-z0-9_]` (spaces / `.` / `/` / `<` / `>` / `` ` ``
 collapse to `_`).
 
@@ -549,6 +549,16 @@ and matches `findMethodInstances` byte-for-byte:
 Without the suffix, every `Update`/`Start`/`OnEnable` (Unity message
 methods) would collide across hundreds of classes. The suffix is what
 keeps x64dbg from silently dropping all-but-one of every overload set.
+
+A debugger keeps one address per name. A label that would stand for several addresses
+(the same class in two assemblies) therefore gets the assembly of each method behind it,
+sanitised and without `.dll`: `Player__Run_noargs_Game_Core`. Where that is not enough (two
+assemblies whose names become equal, two overloads whose parameter types have one short
+name, or a name that another method has already) the offset in the module follows:
+`..._A_1_rvaAB10`. Without the module's base it is the absolute address. All other labels
+stay as above, also those of methods that share one label and one address because the
+linker folded equal code. The three formats use the same labels, and they do not depend on
+the order of the rows. [`metadata-cli symbols`](metadata-cli.md) has the same rules.
 
 ### Classes have no label
 
