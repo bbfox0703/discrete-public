@@ -112,8 +112,8 @@ public class PivotViewModelTests : IDisposable
             var fe = new SnapshotFieldEntry { Name = name, Type = type };
             switch (value)
             {
-                case int i:
-                    fe.Value = JsonDocument.Parse(i.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                case int or long:
+                    fe.Value = JsonDocument.Parse(((IFormattable)value).ToString(null, System.Globalization.CultureInfo.InvariantCulture))
                                           .RootElement.Clone();
                     break;
                 case string s:
@@ -281,12 +281,31 @@ public class PivotViewModelTests : IDisposable
         snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z"));
         snap.Snapshots.Add(MakeEnv("B", "b1", "s1", "2026-05-29T11:00:00Z"));
         pivot.LocatorDeltaMode  = true;
-        pivot.LocatorSnapAIndex = 0;
-        pivot.LocatorSnapBIndex = 1;
+        pivot.LocatorSnapA      = pivot.SelectionRows[0];
+        pivot.LocatorSnapB      = pivot.SelectionRows[1];
         pivot.LocatorDelta      = delta;
         pivot.LocatorTolerance  = tolerance;
         await pivot.FindByValueAsync();
         Assert.Contains(named, pivot.ErrorMessage);
+    }
+
+    [Theory]
+    [InlineData("9007199254740993", 1)]
+    [InlineData("9007199254740992", 0)]
+    public async Task FindByValue_ABigDelta_IsTheIntegerTyped(string delta, int hits)
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z",
+            MakeClass("Game.Stat", "asm", MakeInstance("0x1", ("v", "System.Int64", 1L)))));
+        snap.Snapshots.Add(MakeEnv("B", "b1", "s1", "2026-05-29T11:00:00Z",
+            MakeClass("Game.Stat", "asm", MakeInstance("0x1", ("v", "System.Int64", 9007199254740994L)))));
+        pivot.LocatorDeltaMode  = true;
+        pivot.LocatorSnapA      = pivot.SelectionRows[0];
+        pivot.LocatorSnapB      = pivot.SelectionRows[1];
+        pivot.LocatorDelta      = delta;
+        await pivot.FindByValueCommand.ExecuteAsync(null);
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal(hits, pivot.LocatorHits.Count);
     }
 
     // ─── Banner copy ───────────────────────────────────────────────────

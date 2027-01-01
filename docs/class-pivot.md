@@ -849,6 +849,7 @@ public sealed class ValueLocatorQuery {
     public int?     SnapA { get; init; }
     public int?     SnapB { get; init; }
     public double?  Delta { get; init; }              // e.g. -750 (10160 → 9410)
+    public Int128?  WholeDelta { get; init; }         // the same when typed as an integer: exact beyond 2^53
     public bool     IncludeArrayElements { get; init; }
     public bool     NumericOnly { get; init; }
 }
@@ -873,7 +874,9 @@ key chicken-and-egg)
   (a field where the value is rare is a stronger signal than one where
   every instance is 9410).
 - **Delta mode**: a `(class, field)` is a hit if **∃ Va ∈ set(SnapA) and
-  Vb ∈ set(SnapB) with Vb − Va == Delta** (within tolerance). This finds
+  Vb ∈ set(SnapB) with Vb − Va == Delta**. Integers are compared exactly, a
+  float or double within the rounding of its two values (10.1 → 10.4 is 0.3),
+  and a typed tolerance widens both. This finds
   "a field whose value universe moved by Δ" without needing to align
   individual instances across snaps — the alignment is what Stage 1 + the
   Pivot do *next*, on the confirmed field.
@@ -885,7 +888,9 @@ key chicken-and-egg)
 
 - inputs: Assembly (reuse `KnownAssemblies`), Value, optional tolerance,
   mode toggle (Exact / Delta), Delta + SnapA/SnapB pickers, "include
-  array elements", "numeric only".
+  array elements", "numeric only". The pickers hold the snapshots, not their
+  places in the list: one that leaves the pool empties its box and the run asks
+  for it. Nothing is picked until the user does.
 - result grid: `Class FQN | Field | In array? | Snaps hit | Sample | Score`.
 - double-tap a hit → **auto-handoff**: fills `ClassFqn` + `AssemblyFilter`
   + the matched field into `ValueFieldsText`, then offers a one-click

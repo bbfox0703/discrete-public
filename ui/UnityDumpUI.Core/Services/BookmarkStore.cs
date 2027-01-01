@@ -4,8 +4,8 @@
 // so you can jump back to it later, persisted per game across sessions. Mirrors
 // TeleportHotkeyStore: a small plaintext file under %LOCALAPPDATA%\discrete,
 // one bookmark per line, NO JSON / reflection so it's trivially Native-AOT safe
-// and loads synchronously. Corrupt / partial lines are skipped; a missing file
-// loads as an empty list.
+// and loads synchronously. Corrupt / partial lines are skipped; with neither
+// the file nor its backup the list is empty.
 //
 // Per-game keying: the file name embeds the game identity (GameBuildId, the same
 // key the snapshot DB uses) so two games' bookmarks never collide.
@@ -70,8 +70,8 @@ public sealed class BookmarkStore
     /// <summary>Files that exist but could not be read, each with the identities the
     /// caller has held since. Save() must not overwrite such a file: the caller's list
     /// lacks what is in it. The identities tell a bookmark the user removed from one
-    /// the caller never saw. Absent files are not recorded here — "no file" really is
-    /// "none".</summary>
+    /// the caller never saw. A game with neither a file nor a backup is not recorded here: it
+    /// has no bookmarks.</summary>
     private readonly Dictionary<string, HashSet<string>> _unreadable = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>True while the game's saved bookmarks exist but are not in the lists this
@@ -87,8 +87,8 @@ public sealed class BookmarkStore
     public string? SaveError(string? gameKey) =>
         _unsaved.TryGetValue(PathFor(gameKey), out var unsaved) ? unsaved.Why : null;
 
-    /// <summary>Load the bookmarks for a game; empty list on absent / unreadable
-    /// file (best-effort — a corrupt file must not break the Inspector).
+    /// <summary>Load the bookmarks for a game; empty list when there is no file and no
+    /// backup, or the one there is unreadable (best-effort — a corrupt file must not break the Inspector).
     /// <see cref="IsUnreadable"/> tells the two apart.</summary>
     public List<InstanceBookmark> Load(string? gameKey)
     {
@@ -107,7 +107,7 @@ public sealed class BookmarkStore
     // backup agent, another process).
     private static List<InstanceBookmark>? TryRead(string path)
     {
-        try { return File.Exists(path) ? Parse(File.ReadAllLines(path)) : new List<InstanceBookmark>(); }
+        try { return StateFile.Find(path) is { } file ? Parse(File.ReadAllLines(file)) : new List<InstanceBookmark>(); }
         catch { return null; }
     }
 
@@ -135,22 +135,8 @@ public sealed class BookmarkStore
         List<InstanceBookmark> all = bookmarks.Concat(recovered).ToList();
         try
         {
-            Directory.CreateDirectory(_dir);
-            // Write-then-replace instead of writing in place. File.WriteAllLines
-            // truncates first, so a crash or a full disk mid-write left a
-            // truncated or zero-byte bookmark file with no way back.
-            string tmp = path + ".tmp";
-            File.WriteAllLines(tmp, Format(all));
-            if (File.Exists(path))
-            {
-                // Replace keeps a .bak of the previous good file, so even a
-                // logically-wrong overwrite is recoverable by hand.
-                File.Replace(tmp, path, path + ".bak", ignoreMetadataErrors: true);
-            }
-            else
-            {
-                File.Move(tmp, path);
-            }
+            // The backup also makes a logically wrong overwrite recoverable by hand.
+            StateFile.WriteAllLines(path, Format(all), keepBackup: true);
             _unsaved.Remove(path);
         }
         catch (Exception ex)

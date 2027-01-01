@@ -316,7 +316,10 @@ Experimental-gated (flip the footer checkbox) until live-verified. Sections:
   **Enable** checkbox; bindings survive it. If the file is there but cannot be
   read, the rows show the defaults and nothing is written; the next change, or
   Enable, reads it again and keeps what it holds. A save replaces the file and
-  leaves the previous one as `.bak`.
+  leaves the previous one as `.bak`, which is read when the file itself is not
+  there: to get the defaults back, delete both. A save that fails is said in the
+  status text; the bindings stay until the program closes, and the next change
+  (or the same combo again) tries to save all of them.
 
 Actions are disabled until a target resolves. Single-player only (online games
 rubber-band / may flag teleports — the tab says so).

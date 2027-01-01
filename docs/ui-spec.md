@@ -427,7 +427,7 @@ at rest:
 | Fields / Methods | 1 row | 1 row | already minimal — a filter box is primary; do **not** hide it behind a reveal |
 | Symbol Finder | 2 rows + 2 Expanders + status + busy | 3 rows | assembly picker merged into the search row; both "Auto-find" Expanders → `🎯 Auto fields` / `🎮 Auto methods` toggles; busy bar rides the toolbar; status folded into the result-filter row |
 | Address Lookup | 2 rows | 1 row | the backward-scan tunable → `⚙ Scan ▾` flyout |
-| Scene | toolbar + busy + status | 1 row | Focus-delay + "Enable runInBackground" → `⏱ Focus fix` toggle; status docked Bottom, gated |
+| Scene | toolbar + busy + status | 1 row | Focus-delay + "Enable runInBackground" → `⏱ Focus fix` toggle; `⛔ Cancel` beside the busy bar while a search or the enable step runs; status docked Bottom, gated |
 | Value Search | ~8 rows | 3 rows | mode `ToggleSwitch` inlined; Limit / Max / Parallel / Encoding / Match → `⚙ Options` toggle; status + error bands gated |
 | Snapshot | ~9 rows | 3 rows | mode toggle inlined; filters + DB store → `🔍 Filters` / `🗄 Store` toggles; every banner gated |
 | SPC Query | ~8 rows | 3 rows | mode toggle inlined; 4 stacked banners → 2 mutually-exclusive gated ones; the two static captions deleted |
@@ -459,11 +459,11 @@ stays converter-free for AOT. It must be an OR, not a status-only gate: the
 | `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. Nothing is preselected among several. |
 | `ProxyDeployWindow` | No (top-level) | Bulk install/uninstall version.dll/winmm.dll across the user's Steam library; finds and removes the DLLs uninstalled games left behind. |
 | `ProxyLeftoverConfirmWindow` | Yes | Lists the files and folders a leftover removal will touch; returns true only on an explicit yes. |
-| `UnsavedSnapshotsWindow` | Yes | Asked when the program closes over unsaved snapshots: *Save and close* / *Close without saving* / *Cancel*. It saves in the dialog, stays open while it does, and shows what could not be saved. `UnsavedCloseGate` (in `Services/`, no Avalonia types) decides when to ask; `MainWindow.OnClosing` calls it, so closing at a Windows sign-out asks too. |
+| `UnsavedSnapshotsWindow` | Yes | Asked when the program closes over unsaved snapshots: *Save and close* / *Close without saving* / *Cancel*. It saves in the dialog, stays open while it does, and shows what could not be saved. `UnsavedCloseGate` (in `Services/`, no Avalonia types) decides when to ask; `MainWindow.OnClosing` calls it, so closing at a Windows sign-out asks too. While a snapshot capture runs it says that closing cancels it; one that finishes unsaved meanwhile joins the list. *Save and close* saves what is listed and then cancels a capture that still runs. |
 | `MethodOverloadsWindow` | Yes | Phase 18c — list every overload of a method, multi-select for AOB AA-script generation. |
 | `MethodCallWindow` | Yes | Phase 19d — invoke a single method overload with args + see result / exception. |
 | `SnapshotSettingsWindow` | Yes | Phase 29c-7 — configure snapshot DB directory (with `IStorageProvider` folder picker), AutoSave-on-capture toggle, AutoPrune threshold (GB). Returns the updated `UserSettings` via `Close(result)`; caller passes it to `SnapshotViewModel.ApplySettingsAsync` which persists + may reopen the DB. |
-| `CaptureWindow` | No (modeless) | 2026-06-05 — snapshot capture configuration (caps / scope / array-element fields / decode budget / targets / static) + `Take Snapshot` + indeterminate progress + `Cancel capture` (`CancelCaptureCommand`). Opened by the tab's `📸 New snapshot…` button (`OnNewSnapshotClicked`, single-instance: re-`Activate()` if already open). **Binds the SHARED `MainWindowViewModel.Snapshot` instance** (not a fresh VM) so captured snapshots flow into the tab's A/B dropdowns and progress mirrors on the tab; closable mid-capture (the capture keeps running). |
+| `CaptureWindow` | No (modeless) | 2026-06-05 — snapshot capture configuration (caps / scope / array-element fields / decode budget / targets / static) + `Take Snapshot` + indeterminate progress + `Cancel capture` (`CancelCaptureCommand`). Opened by the tab's `📸 New snapshot…` button (`OnNewSnapshotClicked`, single-instance: re-`Activate()` if already open). **Binds the SHARED `MainWindowViewModel.Snapshot` instance** (not a fresh VM) so captured snapshots flow into the tab's A/B dropdowns and progress mirrors on the tab; closable mid-capture (the capture keeps running; closing the program cancels it). |
 
 All windows share an icon (`avares://DiscreteUI/Assets/MainIcon.ico`)
 and the Inter font set up in `App.axaml`.
@@ -523,6 +523,14 @@ Three responsibilities layered on one tab:
    Unsaved envelopes stay in the list when the game or the DB folder
    changes; one of another game is saved into that game's DB. Closing
    the program asks about them (`UnsavedSnapshotsWindow`).
+   Closing the program cancels a running capture without a question of
+   its own, after the answer to that one; *Cancel* there lets it go on.
+   The window closes when the capture has ended the DLL's session and
+   deleted its partial row, after about 4 s at most
+   (`StopCaptureForCloseAsync`): a game that does not answer is
+   disconnected halfway, which makes the DLL drop the session. Windows
+   sign-out does not wait; a partial row left then is never listed and
+   is deleted the next time that DB opens.
    Auto-eviction after Diff drops every persisted envelope NOT
    currently in A/B back to lazy metadata-only; one that a running
    query in another tab still reads goes when that query ends.
@@ -666,6 +674,23 @@ The one place that asks Windows for `%LOCALAPPDATA%`. Every per-user file
 gets its path from here; `AppDataPathsTests` fails when another file asks. A
 test run puts a temp folder in its place (`TestAppData`), so tests do not write
 to the user's own files.
+
+### `StateFile`
+
+How the small text files of user state are written: a temp file, then a replace,
+so a crash or a full disk never leaves half a file. Hotkeys and bookmarks keep
+the previous file as `.bak`, and it is loaded when the file itself is missing,
+because a `File.Replace` that ends between its two renames leaves just that.
+Deleting only the main file therefore brings the previous state back; delete the
+`.bak` too to start over. The window placement has no backup. `settings.json` has
+its own writer (`UserSettingsStore`), and its `.bak` is never loaded: it is the
+copy of a file that could not be read.
+
+A save that fails is told where the user made the change (Inspector error line,
+hotkey status, the error banner for settings without an Apply button, the
+Snapshot tab for its settings dialog), and the values stay in memory for the next
+save. The window placement is saved while the program closes, so its failure goes
+to the `view` log.
 
 ### `FileLogger`
 

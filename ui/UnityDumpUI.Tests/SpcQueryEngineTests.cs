@@ -653,6 +653,27 @@ public class SpcQueryEngineTests
         Assert.False(Passes("System.Double", SpcPredicate.DeltaExact(0.1), 1.1f, 1.2f));
     }
 
+    // What the two values show, subtracted by hand.
+    [Theory]
+    [InlineData(10.1, 10.4, 0.3)]
+    [InlineData(0.1, 0.4, 0.3)]
+    [InlineData(1e10 + 0.1, 1e10 + 0.4, 0.3)]
+    [InlineData(99.9, 89.8, -10.1)]
+    public void Double_Delta_AllowsTheRoundingOfBothValues(double from, double to, double delta)
+    {
+        Assert.True(Passes("System.Double",  SpcPredicate.DeltaExact(delta), from, to));
+        Assert.True(Passes("System.Double",  SpcPredicate.DeltaRange(delta, delta), from, to));
+        Assert.False(Passes("System.Double", SpcPredicate.DeltaExact(delta + 0.00001), from, to));
+        Assert.False(Passes("System.Double", SpcPredicate.DeltaExact(delta), from, from));
+    }
+
+    [Fact]
+    public void Double_Delta_OfWholeNumbers_IsExact()
+    {
+        Assert.True(Passes("System.Double",  SpcPredicate.DeltaExact(1), 6e15, 6e15 + 1));
+        Assert.False(Passes("System.Double", SpcPredicate.DeltaExact(2), 6e15, 6e15 + 1));
+    }
+
     [Theory]
     [InlineData(-0.1, -0.1)]
     [InlineData(-0.1, 0.0)]

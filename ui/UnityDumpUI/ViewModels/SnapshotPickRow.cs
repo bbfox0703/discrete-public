@@ -29,7 +29,10 @@ public abstract partial class SnapshotPickRow : ObservableObject
         }
     }
 
-    [ObservableProperty] private int  _index;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayLabel))]
+    private int _index;
+
     [ObservableProperty] private bool _include;
 
     /// <summary>UI label for the snapshot — mirrors

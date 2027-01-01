@@ -34,14 +34,16 @@
                    ToolTip.Tip="The cross-snap change to find (snap A value + Δ = snap B value)."/>
           <TextBlock Text="A:" VerticalAlignment="Center"
                      IsVisible="{Binding ClassPivot.LocatorDeltaMode}"/>
-          <ComboBox ItemsSource="{Binding ClassPivot.LocatorSnapChoices}"
-                    SelectedIndex="{Binding ClassPivot.LocatorSnapAIndex, Mode=TwoWay}"
+          <ComboBox ItemsSource="{Binding ClassPivot.SelectionRows}"
+                    SelectedItem="{Binding ClassPivot.LocatorSnapA, Mode=TwoWay}"
+                    DisplayMemberBinding="{Binding DisplayLabel}"
                     MinWidth="120" VerticalAlignment="Center"
                     IsVisible="{Binding ClassPivot.LocatorDeltaMode}"/>
           <TextBlock Text="B:" VerticalAlignment="Center"
                      IsVisible="{Binding ClassPivot.LocatorDeltaMode}"/>
-          <ComboBox ItemsSource="{Binding ClassPivot.LocatorSnapChoices}"
-                    SelectedIndex="{Binding ClassPivot.LocatorSnapBIndex, Mode=TwoWay}"
+          <ComboBox ItemsSource="{Binding ClassPivot.SelectionRows}"
+                    SelectedItem="{Binding ClassPivot.LocatorSnapB, Mode=TwoWay}"
+                    DisplayMemberBinding="{Binding DisplayLabel}"
                     MinWidth="120" VerticalAlignment="Center"
                     IsVisible="{Binding ClassPivot.LocatorDeltaMode}"/>
           <TextBlock Text="±" VerticalAlignment="Center"/>

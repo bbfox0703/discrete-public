@@ -25,6 +25,40 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-02 (build 1651) — Closing the program cancels a running capture, and the Scene search has a Cancel `[BUG-11-12-88-2027-01-02]`
+
+- **Closing during a capture (BUG-11):** the capture is cancelled, the game is told to drop its session, and no partial snapshot stays. If unsaved
+  snapshots bring up the question, *Cancel* there keeps the window open and the capture goes on. A game that does not answer holds the window
+  for about 4 seconds at most; then the connection is closed, and the DLL drops the session itself.
+- **Cancel of a capture:** pressed during the last step, the snapshot no longer appears in the list; pressed during the first step, the session in
+  the game is ended, where it used to stay until the DLL's idle limit.
+- **Scene tab:** a Cancel button for the search and for *Enable runInBackground*. What was found stays. The call that is out at that moment still
+  runs in the game, which the tooltip says.
+- **IL2CPP 2018.1:** nested classes are in the class list, as `Outer/Inner`. The cause was not the one in the backlog: on that runtime *every*
+  nested class was missing, not one of two with the same name. On the R-Type Dimensions EX runtime `Assembly-CSharp` lists 982 classes, not 838.
+- **Typed numbers:** the value range of the snapshot diff compares a float as a float, so a bound of 0.3 includes 0.3f, and compares large integers
+  exactly. The delta of *Find by value* and of SPC allows the rounding of the two values, instead of a flat 1e-6.
+- **Find by value, delta:** A and B stay on the picked snapshots when others are added or dropped; they were list positions before.
+- **Files:** a hotkey or settings save that fails is shown. The window placement is written to a temporary file first. Bookmarks and hotkeys are
+  read from their `.bak` when only that is left. The status text of a diff goes with the diff.
+- **May need a change on your side:** deleting only a bookmark or hotkey file brings back the previous state from its `.bak`; delete both to start
+  over. A delta of 0.1 no longer finds a double that holds widened floats unless a tolerance is typed.
+- **Rejected:** keeping the part of a capture that had arrived (it would look complete); holding back a Windows sign-out for a capture; a cancel
+  command for `callMethod` (a call already running in the game cannot be taken back); the `.bak` only when a `.tmp` is there too (a cleaner that
+  removes the `.tmp` would make the data look lost).
+- **How it was checked:** three groups in separate worktrees, each reviewed by an agent that wrote none of it; one ran the real dialogs in a
+  headless window. They found eight small problems, all corrected: a double that moved in several steps between the snapshots was missed, a
+  cancel could wait without limit for the game, the settings message stayed after another save had worked, and a test that failed by chance.
+- **Tests:** C# 3051, Rust 128 / 129, C++ 3351 / 3335, CE Lua 117 + 569, golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145,
+  build scripts 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,228,544 bytes (AOT), sha256 `45ab3c33a81f12c2…`; `Discrete-IL2CPP.dll` 2,237,440, `35e59a50cab87e82…`;
+  `Discrete-Mono.dll` 1,687,040, `c54f72b291e4bb56…` (x86 1,516,544, `530aaea7952db7ea…`); `metadata-cli.exe` 745,472, `7a286f1fb5846d2f…`.
+  The Mono DLLs and the CLI differ from build 1650 in the build number.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-55. What was seen and left for the next round is BUG-89 to BUG-92
+  and TEST-12.
+
+-----
+
 ## 2027-01-02 (build 1650) — SPC and Pivot results go with their snapshots, and a bookmark that was not saved says so `[BUG-87-2027-01-02]`
 
 - **SPC and Class Pivot:** results, scores and rankings go as soon as a snapshot they were made from is dropped, pruned, cleared or belongs to

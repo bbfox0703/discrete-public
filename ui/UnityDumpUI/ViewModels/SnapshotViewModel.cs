@@ -420,13 +420,14 @@ public sealed partial class SnapshotViewModel : ObservableObject
     {
         if (updated is null) return;
         ErrorMessage = null;
+        string? notSaved = null;
         _settings = updated;
         if (_settingsStore is not null)
         {
             try { await _settingsStore.SaveAsync(updated, ct).ConfigureAwait(true); }
             catch (Exception ex)
             {
-                ErrorMessage = $"Settings save failed: {ex.Message}";
+                ErrorMessage = notSaved = $"Settings save failed: {ex.Message}";
                 _logger.Write(SnapshotStore.LogCategory,
                     $"ApplySettingsAsync save FAILED: {ex.GetType().Name}: {ex.Message}");
             }
@@ -440,6 +441,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         {
             // Reopen against the same buildId/module under the new dir.
             await SwitchStoreAsync(buildId, _currentGameModule ?? "unknown", ct).ConfigureAwait(true);
+            if (notSaved is not null && ErrorMessage != notSaved) ErrorMessage = $"{notSaved} {ErrorMessage}";
         }
         else
         {
@@ -1087,7 +1089,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
     /// fired a 500ms RebuildFilteredRows over 800K+ DiffRows and the UI
     /// looked frozen (2026-05-28 user feedback).
     /// Typed as <c>decimal?</c> to match Avalonia 12 <c>NumericUpDown.Value</c>
-    /// — the value-range check casts to <c>double</c> internally.</summary>
+    /// — <see cref="SnapshotDiffRow.HasValueIn"/> compares it as the field's type.</summary>
     [ObservableProperty] private decimal? _valueRangeMin;
 
     /// <summary>Upper bound (inclusive) for the numeric value range filter.
@@ -1199,6 +1201,36 @@ public sealed partial class SnapshotViewModel : ObservableObject
     }
     private bool CanCancelCapture() => IsBusy;
 
+    /// <summary>A capture runs, or still cleans up after itself.</summary>
+    [ObservableProperty] private bool _isCapturing;
+    private Task _capture = Task.CompletedTask;
+
+    /// <summary>Each of the two waits of <see cref="StopCaptureForCloseAsync"/>.</summary>
+    internal TimeSpan CloseWait { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Cancel the running capture because the program closes, and give it time to end
+    /// the DLL's session and to delete its partial row. Never throws, and ends after two
+    /// <see cref="CloseWait"/> at most. A row that is still there then is hidden, and the next
+    /// open of its DB sweeps it.</summary>
+    public async Task StopCaptureForCloseAsync()
+    {
+        Task capture = _capture;
+        if (capture.IsCompleted) return;
+        _ = CancelCaptureAsync();
+        if (await EndsInTimeAsync(capture).ConfigureAwait(true)) return;
+
+        // A request on the wire cannot be cancelled, and this one is not answered. Without the
+        // connection it fails, the capture cleans up here, and the DLL drops the session itself.
+        _logger.Write(Constants.LogCategoryView,
+            "closing: the game does not answer the cancelled capture; disconnecting");
+        _ = _backend.DisconnectAsync();
+        if (!await EndsInTimeAsync(capture).ConfigureAwait(true))
+            _logger.Write(Constants.LogCategoryView, "closing: the capture has not ended");
+    }
+
+    private async Task<bool> EndsInTimeAsync(Task capture)
+        => await Task.WhenAny(capture, Task.Delay(CloseWait)).ConfigureAwait(true) == capture;
+
     [ObservableProperty] private string _statusMessage = "Press Take Snapshot to capture the game's current managed-state. Two snapshots needed for a diff.";
     [ObservableProperty] private string? _errorMessage;
 
@@ -1230,7 +1262,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
     // -----------------------------------------------------------------------
 
     [RelayCommand(CanExecute = nameof(CanTakeSnapshot))]
-    public async Task TakeSnapshotAsync()
+    public Task TakeSnapshotAsync() => _capture = CaptureAsync();
+
+    private async Task CaptureAsync()
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
@@ -1241,7 +1275,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         string pendingLabel = PendingLabel;
         string envLabel     = string.IsNullOrWhiteSpace(pendingLabel) ? string.Empty : pendingLabel.Trim();
 
-        IsBusy = true; ErrorMessage = null;
+        IsBusy = true; IsCapturing = true; ErrorMessage = null;
         _bulkLease = _bulkGate?.TryEnter("Snapshot");
         _captureStartWorkingSet = GetWorkingSet();
         // Heap walk + per-class decode + GC drain on the
@@ -1522,6 +1556,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
             // holds memory in the game.
             openSession = null;
             await EndCaptureSessionAsync(begin.SnapshotId).ConfigureAwait(true);
+            // What was cancelled while the DLL answered must not arrive in the list.
+            ct.ThrowIfCancellationRequested();
 
             // Refresh the game-memory banner from the LAST chunk
             // (streaming). For a streaming capture the post-decode growth only
@@ -1742,6 +1778,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 await DropUnfinishedRowAsync(streamStore!, unfinishedRow).ConfigureAwait(true);
             IsBusy = false;
             _bulkLease?.Dispose(); _bulkLease = null;
+            IsCapturing = false;
         }
     }
 
@@ -1906,7 +1943,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         string evictionNote = evicted > 0
             ? $" — evicted {evicted:N0} stale envelope(s) from RAM"
             : string.Empty;
-        StatusMessage = $"Diff {a.ShortLabel} → {b.ShortLabel}: {changed:N0} changed, {added:N0} added, {removed:N0} removed{unchangedNote}{suppressedNote} (in {sw.ElapsedMilliseconds} ms){evictionNote}.";
+        StatusMessage = _diffStatus = $"Diff {a.ShortLabel} → {b.ShortLabel}: {changed:N0} changed, {added:N0} added, {removed:N0} removed{unchangedNote}{suppressedNote} (in {sw.ElapsedMilliseconds} ms){evictionNote}.";
     }
 
     /// <summary>Free memory from every envelope
@@ -2002,6 +2039,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
     // The two snapshots whose diff is on screen; the selected pair can be another.
     private IReadOnlyList<SnapshotEnvelope> _diffOf = [];
+    private string? _diffStatus;
 
     /// <summary>Empty the diff grid and everything on screen that describes it.</summary>
     private void ClearDiff()
@@ -2011,6 +2049,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
         FieldNameStats.Clear();
         RebuildFilteredRows();
         CrossSessionBanner = string.Empty;
+        if (StatusMessage == _diffStatus) StatusMessage = string.Empty;
+        _diffStatus = null;
     }
 
     private void DropOne(SnapshotEnvelope? env, string slotLabel)
@@ -2385,8 +2425,6 @@ public sealed partial class SnapshotViewModel : ObservableObject
         bool hasClsFilter   = !string.IsNullOrWhiteSpace(clsFilter);
         bool hasFieldFilter = !string.IsNullOrWhiteSpace(fieldFilter);
         bool useRange  = ValueRangeMin.HasValue || ValueRangeMax.HasValue;
-        double rangeMin = ValueRangeMin.HasValue ? (double)ValueRangeMin.Value : double.NegativeInfinity;
-        double rangeMax = ValueRangeMax.HasValue ? (double)ValueRangeMax.Value : double.PositiveInfinity;
         int largeStrLimit = HideLargeStrings ? Math.Max(0, LargeStringThreshold) : int.MaxValue;
 
         // Snapshot the exclusion set into a HashSet for O(1) lookups in
@@ -2450,13 +2488,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
             if (r.Kind == DiffRowKind.String && r.MaxValueLength > largeStrLimit) continue;
 
-            if (useRange)
-            {
-                if (r.Kind != DiffRowKind.Numeric) continue;
-                bool oldIn = r.NumericOld is double o && o >= rangeMin && o <= rangeMax;
-                bool newIn = r.NumericNew is double n && n >= rangeMin && n <= rangeMax;
-                if (!oldIn && !newIn) continue;
-            }
+            if (useRange && !r.HasValueIn(ValueRangeMin, ValueRangeMax)) continue;
 
             staged.Add(r);
             switch (r.ChangeKind)
@@ -3798,6 +3830,29 @@ public sealed class SnapshotDiffRow
     /// non-numeric rows.</summary>
     public required double? NumericNew     { get; init; }
 
+    /// <summary>Is the old or the new number in [<paramref name="min"/>, <paramref name="max"/>]?
+    /// Null leaves that side open.</summary>
+    internal bool HasValueIn(decimal? min, decimal? max)
+    {
+        return Kind == DiffRowKind.Numeric && (In(OldValue, NumericOld) || In(NewValue, NumericNew));
+
+        bool In(string text, double? number)
+        {
+            if (number is not double v) return false;
+            // From 2^53 on a double no longer tells two neighbouring integers apart; the text does.
+            if (Math.Abs(v) >= 9007199254740992.0 && FieldNumber.TryInteger(text, out Int128 whole))
+                return (min is null || (decimal)whole >= min) && (max is null || (decimal)whole <= max);
+            v = FieldNumber.As(FieldType, v);
+            return (min is not decimal lo || v >= FieldNumber.As(FieldType, AsTyped(lo)))
+                && (max is not decimal hi || v <= FieldNumber.As(FieldType, AsTyped(hi)));
+        }
+
+        // Through the text: the cast is not correctly rounded, and with 16 digits or more it can
+        // give the neighbour of the double that those digits stand for.
+        static double AsTyped(decimal x) =>
+            double.Parse(x.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+    }
+
     /// <summary>Sign of New − Old when a "changed" row has a number on each side, 0
     /// otherwise. Exact for integers, which <see cref="NumericOld"/> and
     /// <see cref="NumericNew"/> are not beyond 2^53.</summary>
@@ -3973,7 +4028,7 @@ public sealed class SnapshotDiffRow
     private static (string Delta, int Direction) ComputeDelta(
         string oldText, string newText, double oldNum, double newNum)
     {
-        if (TryInteger(oldText, out Int128 oldInt) && TryInteger(newText, out Int128 newInt))
+        if (FieldNumber.TryInteger(oldText, out Int128 oldInt) && FieldNumber.TryInteger(newText, out Int128 newInt))
         {
             Int128 diff = newInt - oldInt;
             string text = diff.ToString(CultureInfo.InvariantCulture);
@@ -3986,9 +4041,5 @@ public sealed class SnapshotDiffRow
             < 0 => (d.ToString("0.######", CultureInfo.InvariantCulture), -1),
             _   => ("0", 0),
         };
-
-        static bool TryInteger(string s, out Int128 value)
-            => Int128.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value)
-               && value >= long.MinValue && value <= ulong.MaxValue;
     }
 }

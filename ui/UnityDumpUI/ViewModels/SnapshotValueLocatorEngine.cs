@@ -13,7 +13,8 @@
 //               far stronger signal than one where 500 instances do).
 //   * Delta   — numeric only. A (class, field) is a hit if its value universe
 //               MOVED by Delta across two chosen snaps: exists Va in set(A),
-//               Vb in set(B) with Vb - Va == Delta (within tolerance). This is
+//               Vb in set(B) with Vb - Va == Delta (within the rounding of a
+//               float or double, or a given tolerance). This is
 //               Cheat Engine's "changed/decreased value" idea, but on the
 //               structured blob — and it works by SET MEMBERSHIP, so it needs
 //               no per-instance alignment across snaps (that alignment is what
@@ -52,7 +53,8 @@ public sealed class ValueLocatorQuery
     public string? ExactValue { get; init; }
 
     /// <summary>Optional ± window for numeric matches (handles float jitter
-    /// / off-by-one). When set, numeric fields match if within tolerance.</summary>
+    /// / off-by-one), around the value or the delta. When set, numeric fields match
+    /// if within tolerance.</summary>
     public double? NumericTolerance { get; init; }
 
     // ── Delta mode (set when all three are present) ─────────────────────
@@ -60,6 +62,9 @@ public sealed class ValueLocatorQuery
     public int?    SnapB { get; init; }
     /// <summary>Cross-snap change to find, e.g. -750 for 10160 → 9410.</summary>
     public double? Delta { get; init; }
+    /// <summary>The same delta when it was typed as an integer: from 2^53 on the double is
+    /// not always the number typed. Optional.</summary>
+    public Int128? WholeDelta { get; init; }
 
     // ── Shared options ─────────────────────────────────────────────────
     /// <summary>Also sweep array elements: Layer A primitive element values
@@ -251,10 +256,41 @@ public static class SnapshotValueLocatorEngine
 
     private sealed class DeltaAcc
     {
-        public HashSet<double> A = new();
-        public HashSet<double> B = new();
-        public string?         SampleAddress;   // from snap B
-        public bool            ACapped, BCapped;
+        public required string         Type;
+        public HashSet<ObservedNumber> A = new();
+        public HashSet<ObservedNumber> B = new();
+        public string?                 SampleAddress;   // from snap B
+        public bool                    ACapped, BCapped;
+    }
+
+    /// <summary><see cref="Whole"/> is the exact value of an integer field.</summary>
+    private readonly record struct ObservedNumber(double Value, Int128? Whole)
+    {
+        public override string ToString()
+            => Whole is Int128 w ? w.ToString(CultureInfo.InvariantCulture) : Fmt(Value);
+    }
+
+    private readonly record struct WantedMove(double Delta, Int128? Whole, double? Tolerance)
+    {
+        public bool IsMetBy(string fieldType, ObservedNumber from, ObservedNumber to)
+        {
+            if (from.Whole is Int128 a && to.Whole is Int128 b)
+            {
+                if (Whole is Int128 whole)
+                    return Tolerance is double near ? (double)Int128.Abs(b - a - whole) <= near : b - a == whole;
+                return Tolerance is double tol && Math.Abs((double)(b - a) - Delta) <= tol;
+            }
+
+            // Cheap and wider than any rounding of these numbers; most pairs end here.
+            double off = Math.Abs(to.Value - from.Value - Delta), t = Tolerance ?? 0;
+            if (off > t + (Math.Abs(from.Value) + Math.Abs(Delta) + t) * 1e-6 + 1e-40) return false;
+
+            if (FieldNumber.MovedBy(fieldType, from.Value, to.Value, Delta)) return true;
+            return Tolerance.HasValue
+                && (off <= t
+                    || FieldNumber.MovedBy(fieldType, from.Value, to.Value, Delta - t)
+                    || FieldNumber.MovedBy(fieldType, from.Value, to.Value, Delta + t));
+        }
     }
 
     private static ValueLocatorResult RunDelta(ValueLocatorQuery query)
@@ -267,7 +303,9 @@ public static class SnapshotValueLocatorEngine
             throw new ArgumentException("Delta mode needs two DIFFERENT snapshots.", nameof(query));
 
         double delta = query.Delta!.Value;
-        double tol   = query.NumericTolerance ?? 1e-6;   // ints exact; floats need a hair
+        Int128? whole = query.WholeDelta
+            ?? (double.IsInteger(delta) && Math.Abs(delta) < 1e30 ? (Int128)delta : null);
+        var wanted   = new WantedMove(delta, whole, query.NumericTolerance);
         string? asm  = string.IsNullOrWhiteSpace(query.AssemblyFilter) ? null : query.AssemblyFilter;
 
         var acc = new Dictionary<(string Asm, string Fqn, string Field, bool InArr), DeltaAcc>();
@@ -279,16 +317,14 @@ public static class SnapshotValueLocatorEngine
         foreach (var (key, a) in acc)
         {
             if (a.A.Count == 0 || a.B.Count == 0) continue;
-            // exists Va in A with (Va + delta) in B (within tol)?
-            double? matchedVa = null;
-            foreach (var va in a.A)
+            (ObservedNumber From, ObservedNumber To)? move = null;
+            foreach (ObservedNumber va in a.A)
             {
-                double want = va + delta;
-                foreach (var vb in a.B)
-                    if (Math.Abs(vb - want) <= tol) { matchedVa = va; break; }
-                if (matchedVa.HasValue) break;
+                foreach (ObservedNumber vb in a.B)
+                    if (wanted.IsMetBy(a.Type, va, vb)) { move = (va, vb); break; }
+                if (move.HasValue) break;
             }
-            if (!matchedVa.HasValue) continue;
+            if (move is not { } found) continue;
 
             int card = Math.Max(a.A.Count, a.B.Count);
             hits.Add(new ValueLocatorHit
@@ -296,7 +332,7 @@ public static class SnapshotValueLocatorEngine
                 Assembly = key.Asm, ClassFqn = key.Fqn, FieldName = key.Field,
                 InArrayElement = key.InArr,
                 SnapHitCount = 2,
-                SampleValue = $"{Fmt(matchedVa.Value)} → {Fmt(matchedVa.Value + delta)}",
+                SampleValue = $"{found.From} → {found.To}",
                 SampleAddress = a.SampleAddress,
                 MatchObs = 0, TotalObs = 0, Cardinality = card,
             });
@@ -316,7 +352,7 @@ public static class SnapshotValueLocatorEngine
         return new ValueLocatorResult
         {
             Hits    = hits,
-            Summary = $"Delta {Fmt(delta)} (snap {ia} → {ib}): {total} candidate field(s){capNote}.",
+            Summary = $"Delta {whole?.ToString(CultureInfo.InvariantCulture) ?? Fmt(delta)} (snap {ia} → {ib}): {total} candidate field(s){capNote}.",
         };
     }
 
@@ -336,15 +372,17 @@ public static class SnapshotValueLocatorEngine
                 foreach (var o in Observations(inst, query.IncludeArrayElements))
                 {
                     if (o.Num is not double dn) continue;   // delta = numeric only
+                    var number = new ObservedNumber(dn,
+                        !FieldNumber.IsFloating(o.Type) && FieldNumber.TryInteger(o.Raw, out Int128 w) ? w : null);
                     var key = (c.Assembly, fqn, o.Field, o.InArr);
-                    if (!acc.TryGetValue(key, out var a)) { a = new DeltaAcc(); acc[key] = a; }
+                    if (!acc.TryGetValue(key, out var a)) { a = new DeltaAcc { Type = o.Type }; acc[key] = a; }
                     if (takeA)
                     {
-                        if (a.A.Count < query.DeltaSetCap) a.A.Add(dn); else a.ACapped = true;
+                        if (a.A.Count < query.DeltaSetCap) a.A.Add(number); else a.ACapped = true;
                     }
                     else
                     {
-                        if (a.B.Count < query.DeltaSetCap) a.B.Add(dn); else a.BCapped = true;
+                        if (a.B.Count < query.DeltaSetCap) a.B.Add(number); else a.BCapped = true;
                         a.SampleAddress ??= o.Addr;
                     }
                 }

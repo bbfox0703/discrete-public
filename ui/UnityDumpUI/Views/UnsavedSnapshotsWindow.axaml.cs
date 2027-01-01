@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -27,7 +28,26 @@ public partial class UnsavedSnapshotsWindow : Window
     public UnsavedSnapshotsWindow(SnapshotViewModel vm) : this()
     {
         _vm = vm;
+        DataContext = vm;
         ShowWhatIsLeft();
+        vm.PropertyChanged += OnSnapshotsChanged;
+        Closed += (_, _) => vm.PropertyChanged -= OnSnapshotsChanged;
+    }
+
+    private void OnSnapshotsChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        // The save looks for new ones itself, at its end.
+        if (e.PropertyName == nameof(SnapshotViewModel.IsCapturing) && !_saving) ShowNewOnes();
+    }
+
+    /// <summary>True when there is one that was not listed. A capture goes on while the
+    /// question is open, and an answer covers what was listed.</summary>
+    private bool ShowNewOnes()
+    {
+        if (!_vm!.GetUnsavedDirtySnapshots().Except(_shown).Any()) return false;
+        ShowError("Another snapshot was captured meanwhile.");
+        ShowWhatIsLeft();
+        return true;
     }
 
     // A window asks the ones it owns first, so this holds back the main window too.
@@ -45,13 +65,7 @@ public partial class UnsavedSnapshotsWindow : Window
 
     private void OnCloseClicked(object? sender, RoutedEventArgs e)
     {
-        // A capture goes on while the question is open, and an answer covers what was listed.
-        if (_vm is not null && _vm.GetUnsavedDirtySnapshots().Except(_shown).Any())
-        {
-            ShowError("Another snapshot was captured meanwhile.");
-            ShowWhatIsLeft();
-            return;
-        }
+        if (_vm is not null && ShowNewOnes()) return;
         Close(true);
     }
 

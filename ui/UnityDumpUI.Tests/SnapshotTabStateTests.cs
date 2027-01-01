@@ -167,6 +167,43 @@ public class SnapshotTabStateTests : IDisposable
         Assert.Equal(0.85, Assert.Single(r.Fields).TypePrior, 3);
     }
 
+    // ─── The value range of the diff ───────────────────────────────────
+
+    // A float 0.1 and 0.3 as the DLL sends them, and the next float outside each.
+    private const string Tenth = "0.10000000149011612", BelowTenth = "0.09999999403953552",
+                         ThreeTenths = "0.30000001192092896", AboveThreeTenths = "0.3000000417232513";
+
+    [Theory]
+    [InlineData("System.Single", Tenth, "0.1", "0.3", true)]
+    [InlineData("System.Single", ThreeTenths, "0.1", "0.3", true)]
+    [InlineData("System.Single", BelowTenth, "0.1", "0.3", false)]
+    [InlineData("System.Single", AboveThreeTenths, "0.1", "0.3", false)]
+    [InlineData("System.Single", ThreeTenths, "0.3", null, true)]
+    [InlineData("System.Single", ThreeTenths, null, "0.3", true)]
+    [InlineData("System.Single", "0.699999988079071", "0.7", "0.8", true)]
+    [InlineData("System.Double", "0.3", "0.1", "0.3", true)]
+    [InlineData("System.Double", ThreeTenths, "0.1", "0.3", false)]
+    [InlineData("System.Double", "925.8910920125857", "925.8910920125857", "925.8910920125857", true)]
+    [InlineData("System.Int32", "40", "39.5", "40", true)]
+    [InlineData("System.Int32", "41", "39.5", "40.9", false)]
+    [InlineData("System.Int64", "638000000000000001", "638000000000000001", "638000000000000001", true)]
+    [InlineData("System.Int64", "638000000000000002", "638000000000000001", "638000000000000001", false)]
+    [InlineData("System.UInt64", "18446744073709551615", "18446744073709551615", null, true)]
+    [InlineData("System.UInt64", "18446744073709551614", "18446744073709551615", null, false)]
+    public async Task Diff_TheValueRange_IsComparedAsTheFieldHoldsIt(
+        string type, string held, string? min, string? max, bool shown)
+    {
+        string outside = min is null ? "1000" : "-5";
+        SnapshotViewModel vm = await DiffAsync(BuildVm(),
+            Env("a", new[] { Num("v", outside, type) }), Env("b", new[] { Num("v", held, type) }));
+        static decimal? Typed(string? s)
+            => s is null ? null : decimal.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
+        vm.PendingValueRangeMin = Typed(min);
+        vm.PendingValueRangeMax = Typed(max);
+        vm.ApplyValueRangeFilterCommand.Execute(null);
+        Assert.Equal(shown ? 1 : 0, vm.FilteredDiffRows.Count);
+    }
+
     // ─── 64-bit integers ───────────────────────────────────────────────
 
     [Theory]
@@ -478,6 +515,7 @@ public class SnapshotTabStateTests : IDisposable
     [InlineData("switch")]
     [InlineData("drop")]
     [InlineData("clear")]
+    [InlineData("closed")]
     public async Task WhenTheDiffGoes_ItsStatisticsFilterLineAndBannerGoToo(string how)
     {
         SnapshotViewModel vm = BuildVm();
@@ -494,12 +532,36 @@ public class SnapshotTabStateTests : IDisposable
             case "switch": await vm.OnGameDbContextAsync("b2", "other.dll", Ct); break;
             case "drop":   vm.DropSnapshotA(); break;
             case "clear":  vm.ClearAll(); break;
+            case "closed": await OpenADbThatDoesNotOpenAsync(vm); break;
         }
 
         Assert.Empty(vm.DiffRows);
         Assert.Empty(vm.FilteredDiffRows);
         Assert.Empty(vm.FieldNameStats);
         Assert.Equal((string.Empty, string.Empty), (vm.FilterResultLine, vm.CrossSessionBanner));
+        Assert.False(vm.StatusMessage.StartsWith("Diff ", StringComparison.Ordinal), vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task WhenTheDiffGoes_AnotherStatusStays()
+    {
+        SnapshotViewModel vm = BuildVm();
+        await vm.OnGameDbContextAsync("b1", "mono.dll", Ct);
+        await DiffAsync(vm, Hero("a"), Env("b", new[] { Num("hp", "2") }));
+        Assert.StartsWith("Diff ", vm.StatusMessage);
+        vm.StatusMessage = "something else";
+        await OpenADbThatDoesNotOpenAsync(vm);
+        Assert.Empty(vm.DiffRows);
+        Assert.Equal("something else", vm.StatusMessage);
+    }
+
+    /// <summary>Another game, whose DB does not open: nothing else writes a status then.</summary>
+    private async Task OpenADbThatDoesNotOpenAsync(SnapshotViewModel vm)
+    {
+        File.WriteAllText(Path.Combine(_tempDir, "blocked"), "");
+        vm.Settings.SnapshotDbDirectory = Path.Combine(_tempDir, "blocked");
+        await vm.OnGameDbContextAsync("b2", "other.dll", Ct);
+        Assert.NotNull(vm.ErrorMessage);
     }
 
     [Fact]
@@ -558,13 +620,7 @@ public class SnapshotTabStateTests : IDisposable
         switch (how)
         {
             case "switch": await vm.OnGameDbContextAsync("b2", "other.dll", Ct); break;
-            case "closed":
-                // A DB that does not open: nothing else writes a status then.
-                File.WriteAllText(Path.Combine(_tempDir, "blocked"), "");
-                vm.Settings.SnapshotDbDirectory = Path.Combine(_tempDir, "blocked");
-                await vm.OnGameDbContextAsync("b2", "other.dll", Ct);
-                Assert.NotNull(vm.ErrorMessage);
-                break;
+            case "closed": await OpenADbThatDoesNotOpenAsync(vm); break;
             case "drop": vm.DropSnapshotA(); break;
             case "clear": vm.ClearAll(); break;
             case "drop other":

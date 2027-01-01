@@ -275,9 +275,13 @@ void CheckTypeInfoTokens(const std::string& assembly, std::int32_t metadataVersi
                 "static_fields at 0x%zX\n", metadataVersion, asked, waiting, sfo);
 }
 
-// The class list holds each class of an image once, on a runtime without a class list of its own
-// too: every image has a <Module>, and all of them are in the metadata's one table.
-void CheckClassListIsDistinct(const std::string& assembly) {
+// The class list holds each class of an image once and every nested one, on a runtime without a
+// class list of its own too: every image has a <Module>, and all of them are in the metadata's one
+// table, where a nested class stands under a leaf name that others share.
+void CheckClassList(const std::string& assembly) {
+    const auto& r = IL2CPP::GetResolver();
+    CHILD_CHECK(r.class_get_nested_types != nullptr);
+    if (r.class_get_nested_types == nullptr) return;
     for (const auto& name : {std::string("mscorlib"), assembly}) {
         const auto classes = IL2CPP::EnumerateClasses(IL2CPP::FindImageByName(name));
         std::unordered_set<const IL2CPP::Il2CppClass*> distinct;
@@ -287,6 +291,25 @@ void CheckClassListIsDistinct(const std::string& assembly) {
         if (distinct.size() != classes.size()) {
             std::fprintf(stderr, "  %s: %zu rows for %zu classes\n", name.c_str(), classes.size(), distinct.size());
         }
+
+        const IL2CPP::ThreadAttachGuard guard(IL2CPP::GetDomain());
+        std::size_t nested = 0, missing = 0, unnamed = 0;
+        for (const auto& c : classes) {
+            if (c.name.find('/') != std::string::npos) ++nested;
+            void* iter = nullptr;
+            while (const IL2CPP::Il2CppClass* inner = r.class_get_nested_types(c.klass, &iter)) {
+                if (distinct.count(inner) == 0) ++missing;
+            }
+        }
+        // A nested class is found again by the name it is listed under.
+        const auto* image = IL2CPP::FindImageByName(name);
+        for (const auto& c : classes) {
+            if (c.name.find('/') != std::string::npos && IL2CPP::FindClass(image, c.ns, c.name) == nullptr) ++unnamed;
+        }
+        CHILD_CHECK(nested > 10);
+        CHILD_CHECK(missing == 0);
+        CHILD_CHECK(unnamed == 0);
+        std::printf("  class list of %s: %zu, %zu of them nested\n", name.c_str(), classes.size(), nested);
     }
 }
 
@@ -703,7 +726,7 @@ int RunIl2CppRuntimeChildMode(const char* folder) {
         .read(reinterpret_cast<char*>(metadataHeader), sizeof(metadataHeader));
     CHILD_CHECK(metadataHeader[1] >= 24);
     if (started != 0) CheckTypeInfoTokens(required.back(), metadataHeader[1]);
-    if (started != 0) CheckClassListIsDistinct(required.back());
+    if (started != 0) CheckClassList(required.back());
     if (started != 0) CheckBoxedStruct(ga);
     if (started != 0) CheckArrayElements(ga);
     if (started != 0) CheckObjectHeaders(ga);

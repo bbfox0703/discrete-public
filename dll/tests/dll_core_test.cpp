@@ -29,6 +29,7 @@
 #include "ManagedLayout.h"
 #include "ManagedString.h"
 #include "Memory.h"
+#include "../il2cpp/ClassTreeList.h"
 #include "../il2cpp/MetadataLoadGate.h"
 #include "../proxy/HostFilter.h"
 #include "MethodInvokeValidation.h"
@@ -4175,6 +4176,40 @@ static void Test_StringSlots() {
     CHECK(!EvalStringSlotPredicate(0x10, id, GuardedRead, "empty", ""));
 }
 
+static void Test_ClassTreeList() {
+    struct Klass { std::string name; std::vector<Klass*> nested; };
+    struct Row { std::string name; Klass* klass = nullptr; };
+    Klass state1{"Outer1/State", {}}, deep{"Outer2/State/Deep", {}}, state2{"Outer2/State", {&deep}};
+    Klass outer1{"Outer1", {&state1}}, outer2{"Outer2", {&state2}};
+
+    std::vector<Row> out;
+    std::set<const Klass*> listed;
+    const auto describe = [](Klass* k, Row& row) { row.name = k->name; row.klass = k; return true; };
+    const auto next = [](Klass* outer, void** iter) -> Klass* {
+        const auto i = reinterpret_cast<std::uintptr_t>(*iter);
+        if (i >= outer->nested.size()) return nullptr;
+        *iter = reinterpret_cast<void*>(i + 1);
+        return outer->nested[i];
+    };
+    const auto names = [&] {
+        std::vector<std::string> n;
+        for (const Row& r : out) n.push_back(r.name);
+        return n;
+    };
+    const auto append = [&](Klass* k) { Discrete::IL2CPP::AppendClassTree(k, out, listed, describe, next); };
+
+    // Two nested classes of one leaf name are two classes.
+    append(&outer1);
+    append(&outer2);
+    const std::vector<std::string> all{"Outer1", "Outer1/State", "Outer2", "Outer2/State", "Outer2/State/Deep"};
+    CHECK(names() == all);
+    // A class the runtime gives again is not.
+    append(&outer1);
+    append(&state2);
+    append(nullptr);
+    CHECK(names() == all);
+}
+
 // The assemblies that load after the class sets were built.
 static void Test_LateImages() {
     using Discrete::Shared::kImageRecheckMs;
@@ -4669,6 +4704,7 @@ int main(int argc, char** argv) {
     Test_GroupSlotProbes();
     Test_ScansKeepFiniteFloatsOnly();
     Test_ReadRangeByPage();
+    Test_ClassTreeList();
     Test_LateImages();
     Test_StringIdentity();
     Test_CallReturnValue();

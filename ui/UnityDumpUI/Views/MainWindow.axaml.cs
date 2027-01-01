@@ -53,10 +53,12 @@ public partial class MainWindow : Window
         vm.ShowProxyDeploy                    = ShowProxyDeployWindow;
         DataContext = vm;
         _closeGate = new UnsavedCloseGate(
-            hasUnsaved: () => vm.Snapshot.GetUnsavedDirtySnapshots().Count > 0,
-            ask:        () => AskAboutUnsavedSnapshotsAsync(vm.Snapshot),
-            close:      Close,
-            report:     ex =>
+            hasUnsaved:  () => vm.Snapshot.GetUnsavedDirtySnapshots().Count > 0,
+            ask:         () => AskAboutUnsavedSnapshotsAsync(vm.Snapshot),
+            isCapturing: () => vm.Snapshot.IsCapturing,
+            stopCapture: vm.Snapshot.StopCaptureForCloseAsync,
+            close:       Close,
+            report:      ex =>
             {
                 vm.Logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                     $"unsaved-snapshots question FAILED: {ex}");
@@ -298,11 +300,14 @@ public partial class MainWindow : Window
 
     private readonly UnsavedCloseGate _closeGate;
 
-    /// <summary>Refuse the close while unsaved snapshots need an answer. The base call
-    /// raises <c>Closing</c>, so the placement is saved by the close that goes through.</summary>
+    /// <summary>Refuse the close while unsaved snapshots need an answer or a capture has to
+    /// stop. The base call raises <c>Closing</c>, so the placement is saved by the close that
+    /// goes through.</summary>
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (_closeGate.OnClosing())
+        // Avalonia reports a shutdown of Windows as the first and a sign-out as the second.
+        bool sessionEnds = e.CloseReason is WindowCloseReason.OSShutdown or WindowCloseReason.ApplicationShutdown;
+        if (_closeGate.OnClosing(sessionEnds))
         {
             e.Cancel = true;
             return;

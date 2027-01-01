@@ -621,8 +621,11 @@ public sealed partial class PivotViewModel : ObservableObject
     /// <summary>Cross-snap change to find in delta mode, e.g. -750.</summary>
     [ObservableProperty] private string _locatorDelta = string.Empty;
 
-    [ObservableProperty] private int _locatorSnapAIndex = -1;
-    [ObservableProperty] private int _locatorSnapBIndex = -1;
+    /// <summary>The two snapshots of delta mode, rows of <see cref="SelectionRows"/>. Null
+    /// until the user picks one, and again when the picked one leaves the pool: a guess in
+    /// its place would compare snapshots that nobody chose.</summary>
+    [ObservableProperty] private PivotSnapshotRow? _locatorSnapA;
+    [ObservableProperty] private PivotSnapshotRow? _locatorSnapB;
 
     [ObservableProperty] private bool _locatorIncludeArrays;
     [ObservableProperty] private bool _locatorNumericOnly;
@@ -634,19 +637,7 @@ public sealed partial class PivotViewModel : ObservableObject
     /// <summary>Ranked (class, field) candidates from the last Find.</summary>
     public ObservableCollection<ValueLocatorHit> LocatorHits { get; } = new();
 
-    /// <summary>Snapshot labels (capture order) for the delta-mode A/B
-    /// ComboBoxes. Rebuilt by <see cref="SyncSelectionRows"/>.</summary>
-    public ObservableCollection<string> LocatorSnapChoices { get; } = new();
-
     [ObservableProperty] private ValueLocatorHit? _selectedLocatorHit;
-
-    private void RebuildLocatorSnapChoices()
-    {
-        LocatorSnapChoices.Clear();
-        foreach (var r in SelectionRows) LocatorSnapChoices.Add(r.DisplayLabel);
-        if (LocatorSnapAIndex >= LocatorSnapChoices.Count) LocatorSnapAIndex = -1;
-        if (LocatorSnapBIndex >= LocatorSnapChoices.Count) LocatorSnapBIndex = -1;
-    }
 
     [RelayCommand(CanExecute = nameof(CanRun))]
     public async Task FindByValueAsync()
@@ -665,8 +656,9 @@ public sealed partial class PivotViewModel : ObservableObject
         {
             var all = SelectionRows.ToList();   // capture order; delta picks 2 explicitly
             if (all.Count < 2) { ErrorMessage = "Delta mode needs at least 2 snapshots loaded."; return; }
-            snapA = LocatorSnapAIndex; snapB = LocatorSnapBIndex;
-            if (snapA < 0 || snapB < 0 || snapA >= all.Count || snapB >= all.Count)
+            snapA = LocatorSnapA is { } a ? all.IndexOf(a) : -1;
+            snapB = LocatorSnapB is { } b ? all.IndexOf(b) : -1;
+            if (snapA < 0 || snapB < 0)
             { ErrorMessage = "Pick snapshot A and snapshot B for delta mode."; return; }
             if (snapA == snapB) { ErrorMessage = "Snapshot A and B must differ."; return; }
             if (!double.TryParse(LocatorDelta, NumberStyles.Float, CultureInfo.InvariantCulture, out deltaVal)
@@ -703,6 +695,8 @@ public sealed partial class PivotViewModel : ObservableObject
             SnapA                = delta ? snapA : (int?)null,
             SnapB                = delta ? snapB : (int?)null,
             Delta                = delta ? deltaVal : (double?)null,
+            WholeDelta           = delta && Int128.TryParse(LocatorDelta, NumberStyles.Integer,
+                                                            CultureInfo.InvariantCulture, out Int128 whole) ? whole : null,
             IncludeArrayElements = LocatorIncludeArrays,
             NumericOnly          = LocatorNumericOnly,
             IncludeSynthetic     = LocatorIncludeSynthetic,
@@ -1080,6 +1074,7 @@ public sealed partial class PivotViewModel : ObservableObject
     /// to the user's chronological mental model.</summary>
     private void SyncSelectionRows()
     {
+        PivotSnapshotRow? snapA = LocatorSnapA, snapB = LocatorSnapB;
         var prevById = new Dictionary<SnapshotEnvelope, PivotSnapshotRow>();
         foreach (var r in SelectionRows) prevById[r.Snapshot] = r;
 
@@ -1104,7 +1099,9 @@ public sealed partial class PivotViewModel : ObservableObject
                 });
             }
         }
-        RebuildLocatorSnapChoices();
+        // An open ComboBox writes null into its pick when the list is emptied above.
+        LocatorSnapA = snapA is not null && SelectionRows.Contains(snapA) ? snapA : null;
+        LocatorSnapB = snapB is not null && SelectionRows.Contains(snapB) ? snapB : null;
     }
 
     private const int kLargeNAdvisory = 5;

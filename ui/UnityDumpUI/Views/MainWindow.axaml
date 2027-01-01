@@ -2229,6 +2229,13 @@
                               Margin="6,0,6,3"
                               ToolTip.Tip="Show the Phase 20-MT focus workaround — the per-call Focus delay and the one-shot Enable runInBackground button. Both are set-once, so they stay out of the search loop." />
 
+                <!-- Visible only while something runs, and last, so that no
+                     other control moves when it appears. -->
+                <Button Content="{StaticResource Scene.CancelButton}"
+                        Command="{Binding Scene.CancelCommand}"
+                        IsVisible="{Binding Scene.IsBusy}"
+                        MinWidth="90"
+                        ToolTip.Tip="{StaticResource Scene.CancelTooltip}" />
                 <ProgressBar IsIndeterminate="True"
                              IsVisible="{Binding Scene.IsBusy}"
                              Width="80" Height="4" VerticalAlignment="Center" />
@@ -4160,7 +4167,7 @@
                       <CheckBox Content="Enable global hotkeys (fire while the game window is focused)"
                                 IsChecked="{Binding Teleport.GlobalHotkeysEnabled}"
                                 VerticalAlignment="Center"/>
-                      <TextBlock Text="{Binding Teleport.HotkeyStatus}" VerticalAlignment="Center" Opacity="0.75"
+                      <TextBlock Text="{Binding Teleport.HotkeyStatus}" VerticalAlignment="Center" Opacity="0.75" TextWrapping="Wrap"
                                  IsVisible="{Binding Teleport.HotkeyStatus, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
                     </WrapPanel>
                   </Expander.Header>

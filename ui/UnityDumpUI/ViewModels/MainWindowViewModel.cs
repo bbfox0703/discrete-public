@@ -124,6 +124,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         SettingsStore   = new UserSettingsStore(logger: _logger);
         _settings       = new UserSettings();
         Snapshot        = new SnapshotViewModel(_backend, _logger, SettingsStore, _settings, BulkGate);
+        _settingsSave   = new SettingsAutoSave(SettingsStore, SettingsToSave,
+            () => ErrorMessage, text => ErrorMessage = text, _logger);
         Snapshot.NavigateToInspectorRequested     += OnSnapshotNavigateToInspector;
         Snapshot.NavigateToAddressLookupRequested += OnSnapshotNavigateToAddressLookup;
 
@@ -424,7 +426,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     // every knob it sets) doesn't trigger a redundant save storm before the
     // initial load has even finished. Flipped true once load completes.
     private bool _exportSettingsLoaded;
-    private CancellationTokenSource? _exportSaveDebounce;
+    private readonly SettingsAutoSave _settingsSave;
 
     private async Task LoadUserSettingsAsync()
     {
@@ -448,10 +450,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         AobMakerHint.Start();
     }
 
-    /// <summary>An Export-options knob changed — debounce-persist the full
-    /// settings (NumericUpDown fires per increment / keystroke, so coalesce a
-    /// burst into one atomic write ~400 ms after the last change). Fire-and-forget;
-    /// a save failure only logs.</summary>
+    /// <summary>An Export-options knob changed — persist the full settings.</summary>
     private void OnBrowserExportOptionsChanged() => ScheduleSettingsSave();
 
     /// <summary>The Auto-activate choice for scripts pushed into CE, kept across
@@ -513,35 +512,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void ScheduleSettingsSave()
     {
-        if (!_exportSettingsLoaded) return;
-        _exportSaveDebounce?.Cancel();
-        _exportSaveDebounce?.Dispose();
-        var cts = new CancellationTokenSource();
-        _exportSaveDebounce = cts;
-        _ = DebouncedSaveExportSettingsAsync(cts.Token);
+        if (_exportSettingsLoaded) _settingsSave.Schedule();
     }
 
-    private async Task DebouncedSaveExportSettingsAsync(CancellationToken ct)
+    // Persist through Snapshot.Settings — the SINGLE live settings object.
+    // The Snapshot Settings dialog REPLACES its instance on Apply, so a
+    // cached local reference would go stale and a later export-knob save
+    // would clobber the snapshot keys the user just changed. Reading the
+    // live object each time keeps both tabs' keys intact (Clone copies
+    // export fields too, so the dialog's own save preserves ours).
+    private UserSettings SettingsToSave()
     {
-        try
-        {
-            await Task.Delay(400, ct).ConfigureAwait(true);
-            // Persist through Snapshot.Settings — the SINGLE live settings object.
-            // The Snapshot Settings dialog REPLACES its instance on Apply, so a
-            // cached local reference would go stale and a later export-knob save
-            // would clobber the snapshot keys the user just changed. Reading the
-            // live object each time keeps both tabs' keys intact (Clone copies
-            // export fields too, so the dialog's own save preserves ours).
-            UserSettings live = Snapshot.Settings;
-            Browser.WriteExportSettings(live);
-            await SettingsStore.SaveAsync(live, ct).ConfigureAwait(true);
-        }
-        catch (OperationCanceledException) { /* superseded by a newer change */ }
-        catch (Exception ex)
-        {
-            _logger.Write(UnityDumpUI.Core.Constants.LogCategoryInit,
-                $"Export-options save failed: {ex.Message}");
-        }
+        UserSettings live = Snapshot.Settings;
+        Browser.WriteExportSettings(live);
+        return live;
     }
 
     /// <summary>
@@ -2061,11 +2045,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _connectCts?.Cancel();
         _connectCts?.Dispose();
-        // Matches the _connectCts pattern — cancel/dispose the in-flight export
-        // settings debounce so its CTS doesn't leak on close. (A knob toggled in
-        // the final ~400 ms isn't flushed; it's a recoverable preference.)
-        _exportSaveDebounce?.Cancel();
-        _exportSaveDebounce?.Dispose();
+        _settingsSave.Dispose();
         Browser.ExportOptionsChanged -= OnBrowserExportOptionsChanged;
         _ = Inspector.DisposeAsync();
         _ = _pipe.DisposeAsync();

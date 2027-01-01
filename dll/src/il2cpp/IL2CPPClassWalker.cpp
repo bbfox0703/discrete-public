@@ -1,6 +1,7 @@
 // IL2CPPClassWalker.cpp — implementation.
 
 #include "IL2CPPClassWalker.h"
+#include "ClassTreeList.h"
 #include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
@@ -22,7 +23,6 @@
 #include <windows.h>
 
 #include <cstring>
-#include <unordered_set>
 
 namespace Discrete::IL2CPP {
 
@@ -340,8 +340,7 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
     // Caveats:
     //   * Nested types are stored in metadata with their unqualified name
     //     and an empty namespace; class_from_name with that key won't find
-    //     them. They'll appear via their declaring outer class instead, so
-    //     the consumer still reaches them via class_get_nested_types.
+    //     them. Each class found brings the ones nested in it.
     //   * Generic type-defs whose runtime forms haven't been instantiated
     //     yet may also miss; that's a fundamental limitation of
     //     class_from_name and not specific to this fallback.
@@ -363,15 +362,16 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
 
     const std::uint32_t typeCount = mp.TypeDefinitionCount();
     out.reserve(typeCount / 16);  // most types belong to OTHER images
-    std::unordered_set<const Il2CppClass*> listed;
+    OwnMemory::Set<const Il2CppClass*> listed;
+    const auto nextNested = [&r](Il2CppClass* outer, void** iter) {
+        return r.class_get_nested_types != nullptr ? SehNextNested(r.class_get_nested_types, outer, iter) : nullptr;
+    };
     for (std::uint32_t i = 0; i < typeCount; ++i) {
         auto td = mp.GetTypeDefinition(static_cast<std::int32_t>(i));
         if (!td || td->name.empty()) continue;
         Il2CppClass* k = SehClassFromName(
             r.class_from_name, image, td->ns.c_str(), td->name.c_str());
-        if (k == nullptr || !listed.insert(k).second) continue;  // another image's, or here already
-        ClassEntry e;
-        if (DescribeClass(k, e)) out.push_back(std::move(e));
+        if (k != nullptr) AppendClassTree(k, out, listed, DescribeClass, nextNested);
     }
     return out;
 }

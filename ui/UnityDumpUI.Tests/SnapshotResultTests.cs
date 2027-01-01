@@ -444,8 +444,8 @@ public sealed class SnapshotResultTests : IDisposable
         SnapshotEnvelope other = Add(2);
         _pivot.LocatorDeltaMode  = true;
         _pivot.LocatorDelta      = "1";
-        _pivot.LocatorSnapAIndex = 0;
-        _pivot.LocatorSnapBIndex = 1;
+        _pivot.LocatorSnapA      = _pivot.SelectionRows[0];
+        _pivot.LocatorSnapB      = _pivot.SelectionRows[1];
         await _shown["find"].RunAsync();
         _snap.SelectedSnapshotA = other;
         _snap.DropSnapshotACommand.Execute(null);

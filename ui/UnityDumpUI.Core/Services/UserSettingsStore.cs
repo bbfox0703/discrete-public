@@ -39,6 +39,9 @@ public sealed class UserSettingsStore
 
     public const string LogCategory = "snapshot";
 
+    /// <summary>The settings are on disk. Raised on the thread the save ended on.</summary>
+    public event Action? Saved;
+
     /// <summary>Absolute path of the settings file this store reads from
     /// and writes to.</summary>
     public string SettingsPath => _settingsPath;
@@ -147,18 +150,26 @@ public sealed class UserSettingsStore
             }
 
             string tmpPath = _settingsPath + ".tmp";
-            await using (var fs = new FileStream(
-                tmpPath, FileMode.Create, FileAccess.Write, FileShare.None,
-                bufferSize: 4096, useAsync: true))
+            try
             {
-                await JsonSerializer.SerializeAsync(
-                    fs, settings, UserSettingsJsonContext.Default.UserSettings, ct).ConfigureAwait(false);
-                await fs.FlushAsync(ct).ConfigureAwait(false);
-            }
+                await using (var fs = new FileStream(
+                    tmpPath, FileMode.Create, FileAccess.Write, FileShare.None,
+                    bufferSize: 4096, useAsync: true))
+                {
+                    await JsonSerializer.SerializeAsync(
+                        fs, settings, UserSettingsJsonContext.Default.UserSettings, ct).ConfigureAwait(false);
+                    await fs.FlushAsync(ct).ConfigureAwait(false);
+                }
 
-            // File.Move with overwrite is atomic on NTFS for same-volume
-            // moves (which .tmp adjacent to target always is).
-            File.Move(tmpPath, _settingsPath, overwrite: true);
+                // File.Move with overwrite is atomic on NTFS for same-volume
+                // moves (which .tmp adjacent to target always is).
+                File.Move(tmpPath, _settingsPath, overwrite: true);
+            }
+            catch
+            {
+                try { File.Delete(tmpPath); } catch { /* the next save overwrites it */ }
+                throw;
+            }
             _unloadedFile = false;
             Log($"Settings saved to {_settingsPath}.");
         }
@@ -172,6 +183,7 @@ public sealed class UserSettingsStore
         {
             _ioLock.Release();
         }
+        Saved?.Invoke();
     }
 
     private void Log(string msg) =>

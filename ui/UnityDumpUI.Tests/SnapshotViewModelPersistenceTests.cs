@@ -675,6 +675,22 @@ public class SnapshotViewModelPersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task ApplySettingsAsync_NeitherSavedNorOpened_SaysBoth()
+    {
+        var vm = BuildVm(out _, out string settingsPath);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        string notAFolder = Path.Combine(_tempDir, "a-file");
+        await File.WriteAllTextAsync(notAFolder, "x", Ct);
+        await new UserSettingsStore(settingsPath).SaveAsync(new UserSettings(), Ct);
+        using (File.Open(settingsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            await vm.ApplySettingsAsync(new UserSettings { SnapshotDbDirectory = notAFolder }, Ct);
+
+        Assert.Contains("Settings save failed", vm.ErrorMessage);
+        Assert.Contains("Failed to open snapshot DB", vm.ErrorMessage);
+        Assert.Equal(notAFolder, vm.Settings.SnapshotDbDirectory);   // in use, and in the next save
+    }
+
+    [Fact]
     public async Task ApplySettingsAsync_AnotherFolder_KeepsUnsavedSnapshots()
     {
         var vm = BuildVm(out _, out _);

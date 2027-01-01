@@ -804,17 +804,17 @@ public sealed partial class TeleportViewModel : ObservableObject
 
     /// <summary>Load persisted bindings (called by MainWindow once the store is
     /// injected). An existing file — even an empty one — is respected verbatim
-    /// (the user may have cleared everything); a MISSING file keeps the seeded
-    /// defaults and writes them out, and an UNREADABLE one keeps them until it can
-    /// be read.</summary>
+    /// (the user may have cleared everything); when neither it nor its backup is there, the seeded
+    /// defaults stay and are written out, and an UNREADABLE one keeps them until it
+    /// can be read.</summary>
     public void LoadHotkeys()
     {
         if (HotkeyStore is not { } store) return;
         _changedWhileUnread.Clear();
         _savedHotkeysUnread = true;
         ReadSavedHotkeys();
-        if (_savedHotkeysUnread) HotkeyStatus = HotkeysUnreadText;
-        else if (!store.Exists)  store.Save(_bindings);   // persist the first-run defaults
+        if (!_savedHotkeysUnread && !store.Exists) store.Save(_bindings);   // persist the first-run defaults
+        if (HotkeyFileNote() is { Length: > 0 } note) HotkeyStatus = note.TrimStart();
         if (GlobalHotkeysEnabled) RegisterAllHotkeys();
     }
 
@@ -842,14 +842,17 @@ public sealed partial class TeleportViewModel : ObservableObject
     // Persist a change to one action; the returned note goes behind the status text.
     private string SaveHotkeys(string actionId)
     {
-        if (_savedHotkeysUnread)
-        {
-            _changedWhileUnread.Add(actionId);
-            return " " + HotkeysUnreadText;
-        }
-        HotkeyStore?.Save(_bindings);
-        return string.Empty;
+        if (_savedHotkeysUnread) _changedWhileUnread.Add(actionId);
+        else                     HotkeyStore?.Save(_bindings);
+        return HotkeyFileNote();
     }
+
+    // What is wrong with the binding file, to go behind a status text; empty when nothing is.
+    private string HotkeyFileNote() =>
+        _savedHotkeysUnread ? " " + HotkeysUnreadText
+        : HotkeyStore?.SaveError is { } why
+            ? $" The hotkeys could not be saved ({why.TrimEnd('.')}). They stay until the program closes; the next change to them tries again."
+        : string.Empty;
 
     private void SetRowLabel(string actionId, string label)
     {
@@ -936,9 +939,7 @@ public sealed partial class TeleportViewModel : ObservableObject
             status += $" In use elsewhere: {string.Join(", ", conflicts)}.";
         if (AnyNumpadBinding())
             status += " (Numpad combos need NumLock ON.)";
-        if (_savedHotkeysUnread)
-            status += " " + HotkeysUnreadText;
-        HotkeyStatus = status;
+        HotkeyStatus = status + HotkeyFileNote();
     }
 
     private bool AnyNumpadBinding()
@@ -1033,7 +1034,7 @@ public sealed partial class TeleportViewModel : ObservableObject
         {
             row.Label = label;
             HotkeyStatus = $"{row.DisplayName} is already {label}."
-                + (_savedHotkeysUnread ? SaveHotkeys(row.ActionId) : string.Empty);
+                + (HotkeyFileNote().Length > 0 ? SaveHotkeys(row.ActionId) : string.Empty);
             return;
         }
 
@@ -1045,7 +1046,7 @@ public sealed partial class TeleportViewModel : ObservableObject
             // action). The OLD binding is untouched, so leave the row showing it,
             // flagged only if it is not live either.
             row.Conflicted = row.HasBinding && !_hotkeyRegs.ContainsKey(row.ActionId);
-            HotkeyStatus = $"'{label}' is already in use (another app, or another teleport action) — pick a different combo.";
+            HotkeyStatus = $"'{label}' is already in use (another app, or another teleport action) — pick a different combo." + HotkeyFileNote();
             return;
         }
 

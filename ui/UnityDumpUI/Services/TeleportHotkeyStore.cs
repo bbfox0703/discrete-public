@@ -2,8 +2,8 @@
 // user's per-action key bindings to a small plaintext file next to
 // window-state.txt under %LOCALAPPDATA%\discrete. Deliberately NO JSON /
 // reflection — one `action=mods,vk` line each — so it is trivially Native-AOT
-// safe and loads synchronously. Corrupt / partial lines are skipped; a missing
-// file loads as an empty set (the VM then seeds its defaults).
+// safe and loads synchronously. Corrupt / partial lines are skipped; with
+// neither the file nor its backup the set is empty (the VM then seeds its defaults).
 
 using System;
 using System.Collections.Generic;
@@ -33,25 +33,25 @@ public sealed class TeleportHotkeyStore
 
     public string Path => _path;
 
-    /// <summary>True when the config file exists — lets the VM tell "first run
+    /// <summary>True when there are saved bindings to load — lets the VM tell "first run
     /// (seed defaults)" from "user cleared every binding (respect the empty set)".</summary>
     public bool Exists
     {
-        get { try { return File.Exists(_path); } catch { return false; } }
+        get { try { return StateFile.Find(_path) is not null; } catch { return false; } }
     }
 
     /// <summary><c>%LOCALAPPDATA%\discrete\teleport-hotkeys.txt</c> — same
     /// app-data root as <see cref="WindowStateStore"/> and the FileLogger.</summary>
     public static string DefaultPath() => System.IO.Path.Combine(AppDataPaths.AppFolder, FileName);
 
-    /// <summary>Load the saved bindings keyed by action id; empty on an absent file,
-    /// null when the file is there but cannot be read (held by another program). Null
+    /// <summary>Load the saved bindings keyed by action id; empty when neither the
+    /// file nor its backup is there, null when one is there but cannot be read (held by another program). Null
     /// is not "no bindings": a Save() on top of it drops what the file holds.</summary>
     public Dictionary<string, TeleportHotkeyBinding>? Load()
     {
         try
         {
-            return File.Exists(_path) ? Parse(File.ReadAllLines(_path)) : new(StringComparer.Ordinal);
+            return StateFile.Find(_path) is { } file ? Parse(File.ReadAllLines(file)) : new(StringComparer.Ordinal);
         }
         catch
         {
@@ -59,23 +59,21 @@ public sealed class TeleportHotkeyStore
         }
     }
 
-    /// <summary>Rewrite the whole binding set (best-effort; failures swallowed).</summary>
+    /// <summary>Why the last save failed; null when it did not.</summary>
+    public string? SaveError { get; private set; }
+
+    /// <summary>Rewrite the whole binding set. Never throws: see <see cref="SaveError"/>.
+    /// The caller keeps the set, so its next save writes what this one could not.</summary>
     public void Save(IReadOnlyDictionary<string, TeleportHotkeyBinding> bindings)
     {
         try
         {
-            string? dir = System.IO.Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            // Write-then-replace: a write in place that fails half way leaves a
-            // truncated file.
-            string tmp = _path + ".tmp";
-            File.WriteAllLines(tmp, Format(bindings));
-            if (File.Exists(_path)) File.Replace(tmp, _path, _path + ".bak", ignoreMetadataErrors: true);
-            else                    File.Move(tmp, _path);
+            StateFile.WriteAllLines(_path, Format(bindings), keepBackup: true);
+            SaveError = null;
         }
-        catch
+        catch (Exception ex)
         {
-            // best-effort persistence
+            SaveError = ex.Message;
         }
     }
 
