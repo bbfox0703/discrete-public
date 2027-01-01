@@ -49,7 +49,12 @@ public sealed class SettingsLoadTests : IDisposable
         private bool _loaded;
 
         public UserSettings Settings = new();
-        public string? Banner;
+        private string? _banner;
+        public string? Banner
+        {
+            get => _banner;
+            set { _banner = value; Load?.TellAgain(); }
+        }
         public string? OtherFolder;
         public int Saves;
         public int Settled;
@@ -82,8 +87,7 @@ public sealed class SettingsLoadTests : IDisposable
         public void Changed()
         {
             if (!_loaded) return;
-            if (Load.HoldsSaves) Load.TellAgain();
-            else                 _save.Schedule();
+            if (!Load.HoldsSaves) _save.Schedule();
         }
 
         /// <summary>Another program can hold the new file for a moment, and a save that failed waits for a change.</summary>
@@ -121,7 +125,6 @@ public sealed class SettingsLoadTests : IDisposable
         await app.Load.RunAsync();
         Assert.Contains("damaged", app.Banner);
         Assert.Contains(_path + ".bak", app.Banner);
-        Assert.Equal(1, app.Settled);
         // The user is sent to choose the folder again: opening it must not delete what is over a limit they never set.
         Assert.Equal(0, app.Settings.AutoPruneThresholdBytes);
         Assert.Contains("size limit", app.Banner);
@@ -129,6 +132,7 @@ public sealed class SettingsLoadTests : IDisposable
         app.Browser.ArrayLimit = 32;
         await app.UntilSaved();
         await UiThread.Until(() => app.Store.LoadProblem == SettingsLoadProblem.None, "the new file");
+        await UiThread.Until(() => app.Settled == 1, "the settings in use");
         Assert.Equal(damaged, File.ReadAllText(_path + ".bak"));
         Assert.Equal(32, OnDisk().ExportArrayLimit);
         await UiThread.Until(() => app.Banner?.Contains("is kept as") == true, "the text for after the save");
@@ -151,12 +155,11 @@ public sealed class SettingsLoadTests : IDisposable
         File.WriteAllText(_path, Mine[..40]);
         using var app = new App(_path, _logger);
         await app.Load.RunAsync();
-        using (Hold())
-        {
-            app.Browser.ArrayLimit = 32;
-            await UiThread.Until(() => app.Banner!.Contains("could not be saved"), "the failed save");
-            Assert.Contains("is damaged", app.Banner);
-        }
+        Directory.CreateDirectory(_path + ".bak");   // no place for the copy, so the file stays
+        app.Browser.ArrayLimit = 32;
+        await UiThread.Until(() => app.Banner!.Contains("could not be saved"), "the failed save");
+        Assert.Contains("is damaged", app.Banner);
+        Directory.Delete(_path + ".bak");
         await app.UntilSaved();
         await UiThread.Until(() => app.Banner?.Contains("is kept as") == true, "the text for after the save");
         Assert.DoesNotContain("could not be saved", app.Banner);
@@ -176,7 +179,8 @@ public sealed class SettingsLoadTests : IDisposable
         Assert.Equal((0, 0), (app.Settled, app.Saves));
 
         File.WriteAllText(_path, Mine);
-        await Assert.ThrowsAsync<IOException>(() => app.Store.SaveAsync(new UserSettings(), Ct));   // before the next look
+        // Before the next look.
+        Assert.Throws<IOException>(() => app.Store.SaveAsync(new UserSettings(), Ct).GetAwaiter().GetResult());
         await UiThread.Until(() => app.Settings.SnapshotDbDirectory is not null, "the file's settings");
         await app.UntilSaved();
         Assert.Equal((@"D:\mine", 64), (OnDisk().SnapshotDbDirectory, OnDisk().ExportArrayLimit));
@@ -192,12 +196,16 @@ public sealed class SettingsLoadTests : IDisposable
         await app.Load.RunAsync();
         Assert.Contains("damaged", app.Banner);
         app.Banner = null;   // as a connect does
+        Assert.Contains("damaged", app.Banner);   // as long as it is true
         app.Browser.ArrayLimit = 32;
         await app.UntilSaved();
-        await UiThread.Until(() => app.Store.LoadProblem == SettingsLoadProblem.None, "the new file");
-        await Task.Delay(50, Ct);
+        await UiThread.Until(() => app.Banner?.Contains("is kept as") == true, "the text for after the save");
+        app.Banner = null;
         Assert.Null(app.Banner);
-        app.Load.TellAgain();
+        app.Saves = 0;
+        app.Browser.ArrayLimit = 33;
+        await app.UntilSaved();
+        await Task.Delay(50, Ct);
         Assert.Null(app.Banner);
         Assert.Equal("null", File.ReadAllText(_path + ".bak"));
     });
@@ -250,8 +258,11 @@ public sealed class SettingsLoadTests : IDisposable
             Assert.Null(app.Settings.SnapshotDbDirectory);
 
             app.Banner = null;   // as a connect does
-            app.Load.TellAgain();
             Assert.Contains("cannot be read", app.Banner);
+            app.Banner = "the export failed";
+            Assert.StartsWith("the export failed\n", app.Banner);
+            Assert.Contains("cannot be read", app.Banner);
+            app.Banner = null;
             Assert.Equal(0, app.Settled);   // the keys of the hints that were shown are not known yet
         }
         await UiThread.Until(() => app.Banner is null, "the message gone");
@@ -287,6 +298,67 @@ public sealed class SettingsLoadTests : IDisposable
             saved.ExportArrayLimit, saved.ExportDrilldownDepth, saved.PushFolder));
     });
 
+    /// <summary>The program that holds the file can be writing it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task AFileReadHalfWritten_IsNotReplaced_AndIsTakenOverWhenItIsWhole(bool heldAtStart) => UiThread.Run(async () =>
+    {
+        string half = Mine[..40];
+        File.WriteAllText(_path, half);
+        using var app = new App(_path, _logger);
+        if (heldAtStart)
+            using (Hold()) await app.Load.RunAsync();
+        else
+            await app.Load.RunAsync();
+        await UiThread.Until(() => app.Banner?.Contains("is damaged") == true, "the damaged file");
+        await Task.Delay(700, Ct);   // longer than a save waits
+        Assert.Equal((0, 0, half), (app.Saves, app.Settled, File.ReadAllText(_path)));
+
+        File.WriteAllText(_path, Mine);
+        Assert.Throws<IOException>(() => app.Store.SaveAsync(new UserSettings(), Ct).GetAwaiter().GetResult());
+        Assert.Equal(Mine, File.ReadAllText(_path));
+        await UiThread.Until(() => app.Settled == 1, "the settings in use");
+        Assert.Null(app.Banner);
+        Assert.Equal((@"D:\mine", 64), (app.Settings.SnapshotDbDirectory, app.Browser.ArrayLimit));
+        Assert.False(File.Exists(_path + ".bak"));
+    });
+
+    [Fact]
+    public Task ADamagedFileThatIsDeleted_IsNotSaidToBeKept() => UiThread.Run(async () =>
+    {
+        File.WriteAllText(_path, Mine[..40]);
+        using var app = new App(_path, _logger);
+        await app.Load.RunAsync();
+        File.Delete(_path);
+        app.Settings.PushFolder = "Other";
+        // It can be on its way back.
+        Assert.Throws<IOException>(() => app.Store.SaveAsync(app.Settings, Ct).GetAwaiter().GetResult());
+        await UiThread.Until(() => app.Banner?.Contains("a new one is written") == true, "the save, without another change");
+        Assert.DoesNotContain(".bak", app.Banner);
+        Assert.False(File.Exists(_path + ".bak"));
+        Assert.Equal("Other", OnDisk().PushFolder);
+    });
+
+    [Fact]
+    public Task ASaveRefusedForAFileThatGoesAgain_IsMadeLater() => UiThread.Run(async () =>
+    {
+        File.WriteAllText(_path, Mine);
+        using var app = new App(_path, _logger);
+        using (Hold()) await app.Load.RunAsync();
+        File.Delete(_path);
+        await UiThread.Until(() => app.Banner?.Contains("is gone now") == true, "the file given up");
+
+        // All in one turn of the UI thread, so that no look at the file comes between.
+        File.WriteAllText(_path, Mine);
+        app.Settings.PushFolder = "Other";
+        Assert.Throws<IOException>(() => app.Store.SaveAsync(app.Settings, Ct).GetAwaiter().GetResult());
+        File.Delete(_path);
+
+        await UiThread.Until(() => app.Saves > 0, "the save, without another change");
+        Assert.Equal("Other", OnDisk().PushFolder);
+    });
+
     [Fact]
     public Task AFileThatTurnsOutDamaged_IsSaid_AndTheChangesAreSaved() => UiThread.Run(async () =>
     {
@@ -298,7 +370,7 @@ public sealed class SettingsLoadTests : IDisposable
             app.Browser.DrilldownDepth = 3;
         }
         await app.UntilSaved();
-        Assert.Contains("damaged", app.Banner);
+        await UiThread.Until(() => app.Banner?.Contains("was damaged") == true, "the text for after the save");
         Assert.Equal("{ damaged", File.ReadAllText(_path + ".bak"));
         Assert.Equal(3, OnDisk().ExportDrilldownDepth);
     });
@@ -324,8 +396,7 @@ public sealed class SettingsLoadTests : IDisposable
         await app.UntilSaved();
         app.Load.OnFolderChanged();
         Assert.Contains(@"C:\standard", app.Banner);
-        app.Banner = "the connect failed";   // the error of a connect takes the place of all text
-        app.Load.TellAgain();
+        app.Banner = "the connect failed";   // takes the place of all text
         Assert.StartsWith("the connect failed\n", app.Banner);
         Assert.Contains(@"C:\standard", app.Banner);
 

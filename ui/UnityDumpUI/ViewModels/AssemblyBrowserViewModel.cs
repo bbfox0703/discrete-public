@@ -278,9 +278,9 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
     /// <summary>Push persisted export knobs from loaded <see cref="UserSettings"/>
     /// into the bound properties. Numeric / true-default keys are nullable in the
     /// settings model so an older settings.json missing them leaves the VM
-    /// defaults intact. Called once after load — the setters will fire
-    /// <see cref="ExportOptionsChanged"/>, which the owner ignores until load
-    /// completes.</summary>
+    /// defaults intact. The setters fire <see cref="ExportOptionsChanged"/>,
+    /// which the owner has to ignore meanwhile. A file that could not be read at
+    /// the start is applied late, over values already in use.</summary>
     public void ApplyExportSettings(UserSettings s)
     {
         if (s.ExportDrilldownDepth is int d)        DrilldownDepth       = d;
@@ -298,7 +298,12 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
         // colour, the CE theme.
         if (s.ExportRecordColorEven is { } even) RecordColorEven = even.Trim();
         RecordColorOdd          = s.ExportRecordColorOdd ?? string.Empty;
-        if (!string.IsNullOrWhiteSpace(s.ExportCeXmlBaseAddress)) CeXmlBaseAddress = s.ExportCeXmlBaseAddress!;
+        if (!string.IsNullOrWhiteSpace(s.ExportCeXmlBaseAddress))
+        {
+            // An inspected instance keeps its place.
+            if (CeXmlBaseAddress == _ownBaseAddress) CeXmlBaseAddress = s.ExportCeXmlBaseAddress!;
+            else                                     _ownBaseAddress  = s.ExportCeXmlBaseAddress!;
+        }
         EnforceMinStringLength  = s.ExportEnforceMinStringLength;
         if (s.ExportMinStringLength is int msl) MinStringLength = msl;
         FillEmptyArraySlots     = s.ExportFillEmptyArraySlots;

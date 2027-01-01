@@ -398,6 +398,25 @@ public class UserSettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ARefusedSave_IsRemembered_AndLeavesTheStateToTheReader()
+    {
+        var path = SettingsPath();
+        await File.WriteAllTextAsync(path, "{ half", Ct);
+        var store = new UserSettingsStore(path);
+        await store.LoadAsync(Ct);
+        await File.WriteAllTextAsync(path, """{ "push_folder": "Mine" }""", Ct);
+
+        Assert.False(store.TakeRefusedSave());
+        await Assert.ThrowsAsync<IOException>(() => store.SaveAsync(new UserSettings(), Ct));
+        Assert.Equal(SettingsLoadProblem.Damaged, store.LoadProblem);
+        Assert.True(store.TakeRefusedSave());
+        Assert.False(store.TakeRefusedSave());
+
+        SettingsRead read = (await store.ReadAsync(again: true, Ct))!;
+        Assert.Equal((SettingsLoadProblem.None, "Mine"), (read.Problem, read.Settings.PushFolder));
+    }
+
+    [Fact]
     public void WithChanges_TakesWhatDiffers_AndNothingElse()
     {
         var saved  = new UserSettings { SnapshotDbDirectory = @"D:\mine", PushFolder = "Mine", ExportArrayLimit = 64, AutoPruneThresholdBytes = 5 };

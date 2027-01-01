@@ -1,7 +1,6 @@
 // SettingsLoad.cs — loads the settings at start, and again when they could not be read then.
 
 using System;
-using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityDumpUI.Core.Services;
@@ -10,9 +9,11 @@ namespace UnityDumpUI.ViewModels;
 
 /// <summary>Defaults in the place of the user's settings look like lost snapshots, because the
 /// snapshot folder is a setting. So a file that was not loaded is said in the error banner, as
-/// long as that is true. One that is damaged is replaced by the next save, which keeps it as a
-/// backup. One that cannot be read is good: nothing is saved over it, and it is taken over when
-/// it can be read, except for what the user has changed since.</summary>
+/// long as that is true, and is tried again: it can have been held, half written or moved away
+/// for a moment. When it can be read it is taken over, except for what the user has changed
+/// since. Until then the program saves nothing of itself. A change by the user is saved over a
+/// file that is damaged, which is kept as a backup, or gone, and not over one that cannot be
+/// read.</summary>
 internal sealed class SettingsLoad : IDisposable
 {
     private const int RetryMs = 2000;
@@ -30,9 +31,10 @@ internal sealed class SettingsLoad : IDisposable
     private readonly SynchronizationContext? _ui = SynchronizationContext.Current;
     private bool _settled;
     private bool _fileInUse;
+    private bool _telling;
     private SettingsLoadProblem _saidProblem;
 
-    /// <summary>The settings in use are final: the file's, or the defaults for good.</summary>
+    /// <summary>The settings in use are the ones on disk, or there was no file.</summary>
     public event Action? Settled;
 
     /// <param name="current">The settings in use, with the values the tabs hold.</param>
@@ -46,10 +48,17 @@ internal sealed class SettingsLoad : IDisposable
         _apply       = apply;
         _save        = save;
         _otherFolder = otherFolder;
-        _message       = new OwnMessage(shownError, showError);
-        _folderMessage = new OwnMessage(shownError, showError);
+        _message       = new OwnMessage(shownError, Show);
+        _folderMessage = new OwnMessage(shownError, Show);
         _retryMs     = retryMs;
         store.Saved += OnSaved;
+
+        void Show(string? text)
+        {
+            _telling = true;
+            try { showError(text); }
+            finally { _telling = false; }
+        }
     }
 
     /// <summary>A save would be refused now; what the user changes is saved after the file is read.</summary>
@@ -66,7 +75,7 @@ internal sealed class SettingsLoad : IDisposable
             + "in a folder you had chosen are not listed. The file is not written over; the program tries to read it every "
             + "few seconds, and saves what you change until then when that works.",
         SettingsLoadProblem.Gone =>
-            $"The settings file {_store.SettingsPath} could not be read at the start and is gone now. The defaults are in use, "
+            $"The settings file {_store.SettingsPath} was not loaded at the start and is gone now. The defaults are in use, "
             + $"with what you changed since. {SetAgain()}",
         _ => null,
     };
@@ -91,21 +100,22 @@ internal sealed class SettingsLoad : IDisposable
         UserSettings defaults = _current().Clone();
         if (await _store.ReadAsync(again: false, _closing.Token).ConfigureAwait(true) is not { } read) return;
         bool changed = Use(read, defaults);
-        if (HoldsSaves)
+        if (changed && !HoldsSaves) _save();
+        if (_fileInUse)
         {
-            if (!changed) defaults = _current().Clone();
-            else          defaults.AutoPruneThresholdBytes = read.Settings.AutoPruneThresholdBytes;
-            _ = TakeOverLaterAsync(defaults);
+            Settle();
             return;
         }
-        if (changed) _save();
-        Settle();
+        if (!changed) defaults = _current().Clone();
+        else          defaults.AutoPruneThresholdBytes = read.Settings.AutoPruneThresholdBytes;
+        _ = TakeOverLaterAsync(defaults);
     }
 
-    /// <summary>Say again what still holds, after something took it off the screen.</summary>
+    /// <summary>For each time the error text has changed: say again what still holds.</summary>
     public void TellAgain()
     {
-        if (_store.LoadProblem != SettingsLoadProblem.None) SayProblem();
+        if (_telling) return;
+        if (_store.LoadProblem != SettingsLoadProblem.None && !_message.IsShown) SayProblem();
         OnFolderChanged();
     }
 
@@ -171,7 +181,6 @@ internal sealed class SettingsLoad : IDisposable
         return changed;
     }
 
-    // A file that is gone is looked for as well: a sync client can bring it back at any time.
     private async Task TakeOverLaterAsync(UserSettings defaults)
     {
         try
@@ -179,24 +188,20 @@ internal sealed class SettingsLoad : IDisposable
             while (true)
             {
                 await Task.Delay(_retryMs, _closing.Token).ConfigureAwait(true);
-                // Reading refuses saves, and no file is no reason to.
-                if (_store.LoadProblem == SettingsLoadProblem.Gone && !File.Exists(_store.SettingsPath)) continue;
                 if (await _store.ReadAsync(again: true, _closing.Token).ConfigureAwait(true) is not { } read) break;
-                if (read.Problem is SettingsLoadProblem.Unreadable or SettingsLoadProblem.Gone)
+                if (read.Problem != SettingsLoadProblem.None)
                 {
                     bool news = read.Problem != _saidProblem;
                     _store.TakenOver(read);
-                    if (!news) continue;
-                    SayProblem();
-                    if (!HoldsSaves && !_current().SameAs(defaults)) _save();
+                    if (news) SayProblem();
+                    if (!HoldsSaves && (_store.TakeRefusedSave() || (news && !_current().SameAs(defaults)))) _save();
                     continue;
                 }
                 _saidProblem = SettingsLoadProblem.None;
                 bool changed = Use(read, defaults);
-                if (_fileInUse)
-                    _message.Say(changed
-                        ? "The settings file can be read again and your settings are in use; what you changed meanwhile is kept."
-                        : null);
+                _message.Say(changed
+                    ? "The settings file can be read again and your settings are in use; what you changed meanwhile is kept."
+                    : null);
                 // Also without a change: one that was refused and then undone is still said to be unsaved.
                 _save();
                 break;

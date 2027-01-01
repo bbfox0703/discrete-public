@@ -25,6 +25,32 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-02 (build 1653) — A settings file that is repaired or finished later is taken over, and the diff range compares big integers exactly `[BUG-93-94-2027-01-02]`
+
+- **Settings (BUG-94), corrections to build 1652:**
+  - A damaged `settings.json` is read again every 2 seconds too. It can have been half written at the start; before, the defaults could be
+    saved over it once it was whole. A save in its place reads it once more first.
+  - The program saves nothing of itself until the file is read or replaced, so the AOBMaker hint waits.
+  - A save that was refused because the file had to be read first is made later, without another change. In a narrow race every save was
+    refused until the next start.
+  - The banner says it for as long as it is true. A game exit, a failed connect or a failed export used to take the message away.
+  - The size limit deletes nothing in a folder that is open only because the settings came late.
+  - Settings that come late do not replace the export base address of the instance that is being inspected.
+- **Snapshot diff (BUG-93):** the value range compares integers exactly with a typed fraction. `4503599627370496` passed a minimum of
+  `4503599627370496.5`.
+- **Why:** two more reviews of the settings code found these after build 1652. They are faults of that build, except for the value range.
+- **Rejected:** giving a damaged file up at once (that is what lost a half-written one); saving over a damaged file that was deleted a moment
+  ago (a program that replaces the file deletes it first, and the banner would name a backup that was not made).
+- **How it was checked:** three reviewers with different questions, each followed by one that tried to refute what was found. What was left was
+  one false banner and four wrong sentences, all corrected. With the old behaviour put back, 7 of the new tests fail, and 2 for the range.
+- **Tests:** C# 3169 (1 skipped: it needs the right to create symbolic links), Rust 128 / 129, C++ 3368 / 3357, CE Lua 117 + 569,
+  golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145, build scripts 38, none failed. No trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,339,136 bytes (AOT), sha256 `85c2ea757e12b637…`; `Discrete-IL2CPP.dll` 2,238,976, `f4c7f5ea1d76847b…`;
+  `Discrete-Mono.dll` 1,688,064, `9f6a1b006c4bbadd…` (x86 1,517,568, `3bcae9abb8e4fb59…`); `metadata-cli.exe` 745,472, `4f338e7d66a468d3…`.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-56.
+
+-----
+
 ## 2027-01-02 (build 1652) — Exports are never cut off, a settings file that was not loaded is said, and big integers are compared exactly `[BUG-89-92-2027-01-02]`
 
 - **Exports (BUG-89):** every export (`.CT`, `.csx`, `.h`, x64dbg, Ghidra, IDA, `il2cpp.h`) is written beside the target and then moved over it.

@@ -189,6 +189,11 @@ public class SnapshotTabStateTests : IDisposable
     [InlineData("System.Int64", "638000000000000001", "638000000000000001", "638000000000000001", true)]
     [InlineData("System.Int64", "638000000000000002", "638000000000000001", "638000000000000001", false)]
     [InlineData("System.UInt64", "18446744073709551615", "18446744073709551615", null, true)]
+    [InlineData("System.Int64", "4503599627370496", "4503599627370496.5", null, false)]
+    [InlineData("System.Int64", "4503599627370497", "4503599627370496.5", null, true)]
+    [InlineData("System.Int64", "4503599627370498", "0", "4503599627370497.5", false)]
+    [InlineData("System.Int64", "638000000000000002", "0", "638000000000000001.5", false)]
+    [InlineData("System.Double", "4503599627370496", "4503599627370496.5", null, true)]
     [InlineData("System.UInt64", "18446744073709551614", "18446744073709551615", null, false)]
     public async Task Diff_TheValueRange_IsComparedAsTheFieldHoldsIt(
         string type, string held, string? min, string? max, bool shown)

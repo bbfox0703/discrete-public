@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1652**（2027-01-02，publish 模式，修 BUG-89～92、TEST-11、TEST-12，`[BUG-89-92-2027-01-02]`）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1653**（2027-01-02，publish 模式，修 BUG-93、BUG-94，`[BUG-93-94-2027-01-02]`）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 3158、Rust 128（x64）/ 129（x86）、C++ 3368 / 3357、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
+| **Tests** | C# 3169、Rust 128（x64）/ 129（x86）、C++ 3368 / 3357、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
 | **Mid-flight** | 無 |
 
 **Last updated**: 2027-01-01
@@ -25,7 +25,7 @@
 >
 > - **新增**：取該類的下一號，寫一列（做什麼、怎樣算完成、細節在哪）。其他文件要提到未完成的事，就寫編號。
 > - **完成或決定不做**：刪掉那一列，結果寫進 [dev-log.md](dev-log.md)（決定不做的移到 [決定不做](#決定不做)）。號碼不重複使用。
-> - **下一號**：BUG-93、TEST-13、LIVE-57、WORK-23、IDEA-18。
+> - **下一號**：BUG-95、TEST-13、LIVE-57、WORK-23、IDEA-18。
 >
 > 「細節」欄：`[TAG]` 到 [dev-log.md](dev-log.md) 搜尋；「舊清單」是
 > [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md)，有完整步驟與背景；
@@ -102,7 +102,7 @@
 | LIVE-53 | 展開鈕載入中再點一次就收回；換資料庫後 group 結果清空；沒有連線時看得到 `bookmarks.default.txt` 的書籤，連上遊戲後換成該遊戲的；aggregate group 掃描用 -10 ～ 40000 找得到 16-bit 欄位；Export Symbols 匯入 x64dbg、Ghidra 或 IDA，同名類別的方法都在 | `[BUG-85-86-2027-01-01]` |
 | LIVE-54 | SPC 與 Pivot：刪掉結果用到的 snapshot，結果和提示一起消失，其他 snapshot 不影響；之後再按 Run 看得到進度條。把書籤檔設成唯讀再加書籤，Inspector 會說沒有存到，取消唯讀後下一次就存進去 | `[BUG-87-2027-01-02]` |
 | LIVE-55 | 擷取中關閉程式：直接關閉、有未存檔的 snapshot 時按 Cancel（擷取繼續）與 Discard、遊戲暫停時（約 4 秒內關閉）；登出 Windows 時擷取中。Scene 搜尋與 Enable runInBackground 的 Cancel。IL2CPP 2018.1（R-Type Dimensions EX）的類別清單有 `Outer/Inner`，搜尋與 snapshot 的時間可以接受 | `[BUG-11-12-88-2027-01-02]` |
-| LIVE-56 | 啟動時讓別的程式占住 `settings.json`：橫幅有說明，放開後自己的設定與 snapshot 資料夾回來；把檔案改壞：橫幅有說明，重選資料夾後連線，舊的 snapshot 一個都沒少。IL2CPP 2018.1 搜尋 `GameObject` 只出現一次。32-bit Mono 遊戲的 findInstances 結果正常。兩個遊戲同時開時，Connect 每次都詢問要連哪一個 | `[BUG-89-92-2027-01-02]` |
+| LIVE-56 | 啟動時讓別的程式占住 `settings.json`：橫幅有說明，放開後自己的設定與 snapshot 資料夾回來；把檔案改壞：橫幅有說明，改回來後幾秒內就套用；沒改回來而重選資料夾後連線，舊的 snapshot 一個都沒少。IL2CPP 2018.1 搜尋 `GameObject` 只出現一次。32-bit Mono 遊戲的 findInstances 結果正常。兩個遊戲同時開時，Connect 每次都詢問要連哪一個 | `[BUG-89-92-2027-01-02]` |
 
 **Mono x64**
 

@@ -694,21 +694,30 @@ to the `view` log.
 
 ### A `settings.json` that is not loaded
 
-`SettingsLoad` says it in the main error banner, and again after a connect as long
-as it holds: with the defaults in use, a snapshot folder the user had chosen is not
-opened, which looks like lost snapshots.
+`SettingsLoad` says it in the main error banner for as long as it holds, beside
+whatever else the banner says: with the defaults in use, a snapshot folder the user
+had chosen is not opened, which looks like lost snapshots. The file is read again
+every two seconds. When that works, its settings come into use, except for those
+changed since the start, which are kept and saved; the banner says so. Until then
+the program saves nothing of itself, so the hint about AOBMaker waits too.
 
-- **Damaged** (not JSON): the defaults stay. The next save replaces the file and
-  keeps it as `settings.json.bak`; the banner names that path. It goes once both a
-  snapshot folder and a size limit are set, or with the next connect.
+- **Damaged** (not JSON; it can also be half written at the moment): a change by the
+  user replaces the file and keeps it as `settings.json.bak`; the banner names that
+  path. The save reads the file once more first, and leaves one that is whole now to
+  be taken over.
 - **Cannot be read** (held by another program, no access): the file is good, so
-  saves are refused and the load is tried again every two seconds. When it works,
-  the file's settings come into use, except for those changed since the start,
-  which are kept and saved; the banner says so. A snapshot DB that is open stays
-  open: the banner says how to open the folder of the settings. When the file goes
-  away instead and stays away for about ten seconds, the defaults stay. A
-  change, also one made before that, then writes a new file; without one the file
-  is still looked for, and read when it is back.
+  saves are refused until it is read.
+- **Gone** (missing for about ten seconds after one of the other two): a change,
+  also one made before that, writes a new file. Until then a save waits, because a
+  program that replaces the file can delete it first.
+
+After a save in place of the old file, the banner says what the user has to set
+again: a snapshot folder and a size limit. It goes once both are set, or when
+something else clears or replaces the banner, such as a connect.
+
+A snapshot DB that is already open when the settings come late stays open. The
+banner says so while it is not in the folder of the settings, and how to open that
+one. The size limit deletes nothing in the other folder.
 
 Wherever the defaults stand in for a file that was not loaded, the size limit that
 deletes old snapshots is off, because the user's own may be higher or off: opening

@@ -486,6 +486,28 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         Assert.Null(vm.FolderNotOfTheSettings);
     }
 
+    /// <summary>The folder is open only because the settings came late: its snapshots are not the limit's to delete.</summary>
+    [Fact]
+    public Task TheSizeLimitOfSettingsThatComeLate_LeavesTheOtherFolderAlone() => UiThread.Run(async () =>
+    {
+        var vm = BuildVm(out UserSettings settings, out _);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        UserSettings late = settings.Clone();
+        late.SnapshotDbDirectory     = Path.Combine(_tempDir, "my own");
+        late.AutoPruneThresholdBytes = 1;
+        vm.ApplyLoadedSettings(late);
+        DateTime now = DateTime.Now;
+        vm.Snapshots.Add(MakeFreshEnvelope("build1", "s1", "older", capturedAtLocal: now.AddMinutes(-1)));
+        vm.Snapshots.Add(MakeFreshEnvelope("build1", "s1", "newer", capturedAtLocal: now));
+        Assert.Null(await vm.SaveAllUnsavedAsync());
+        Assert.Equal(2, vm.Snapshots.Count);
+        Assert.Equal(2, (await vm.Store!.ListSnapshotsAsync(Ct)).Count);
+
+        late.SnapshotDbDirectory = settings.SnapshotDbDirectory;   // now it is the user's folder
+        await vm.ApplySettingsAsync(late, Ct);
+        Assert.Equal("newer", Assert.Single(vm.Snapshots).Label);
+    });
+
     [Fact]
     public Task AFailedSaveOfTheSettings_IsNotSaidAnyMore_OnceTheyAreSaved() => UiThread.Run(async () =>
     {

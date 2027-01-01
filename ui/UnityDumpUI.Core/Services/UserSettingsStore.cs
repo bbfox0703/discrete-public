@@ -33,7 +33,7 @@ public enum SettingsLoadProblem
     Damaged,
     /// <summary>The file is there and cannot be read: held by another program, or no access.</summary>
     Unreadable,
-    /// <summary>The file could not be read, and then was not there any more.</summary>
+    /// <summary>The file was not loaded for one of the other reasons, and then was not there any more.</summary>
     Gone,
 }
 
@@ -58,6 +58,7 @@ public sealed class UserSettingsStore
     // before would put them over the file.
     private volatile bool _handingOver;
     private volatile int  _takeOvers;
+    private int _refusedSave;
 
     /// <summary>What kept the file on disk from being loaded; None again once a load or a save worked.</summary>
     public SettingsLoadProblem LoadProblem { get; private set; }
@@ -98,28 +99,32 @@ public sealed class UserSettingsStore
     }
 
     /// <summary>Reads the file and refuses every save until <see cref="TakenOver"/>.</summary>
-    /// <param name="again">It is another try after a <see cref="LoadProblem"/>. Null, and saves
-    /// are open, when there is none any more: a save has written the settings in use.</param>
+    /// <param name="again">It is another try after a <see cref="LoadProblem"/>. Null when there
+    /// is none any more: a save has written the settings in use.</param>
     public async Task<SettingsRead?> ReadAsync(bool again, CancellationToken ct = default)
     {
-        _handingOver = true;
+        // Nothing may be saved before the first read, also not by a save that gets the lock first.
+        if (!again) _handingOver = true;
         SettingsRead? read = null;
         try
         {
             await _ioLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                if (!again || LoadProblem != SettingsLoadProblem.None)
-                    read = await ReadLockedAsync(ct).ConfigureAwait(false);
+                if (again && LoadProblem == SettingsLoadProblem.None) return null;
+                _handingOver = true;
+                return read = await ReadLockedAsync(ct).ConfigureAwait(false);
             }
             finally { _ioLock.Release(); }
-            return read;
         }
         finally
         {
             if (read is null) _handingOver = false;
         }
     }
+
+    /// <summary>Was a save refused since the last call, because the file is to be read first?</summary>
+    public bool TakeRefusedSave() => Interlocked.Exchange(ref _refusedSave, 0) != 0;
 
     /// <summary>The settings in use are made of what was read. Saves asked for before stay refused.</summary>
     public void TakenOver(SettingsRead read)
@@ -134,8 +139,11 @@ public sealed class UserSettingsStore
     {
         if (!File.Exists(_settingsPath))
         {
-            if (LoadProblem is SettingsLoadProblem.Unreadable or SettingsLoadProblem.Gone)
-                return Defaults(++_missing >= LoadsBeforeGone ? SettingsLoadProblem.Gone : LoadProblem, "it is not there any more");
+            if (LoadProblem != SettingsLoadProblem.None)
+            {
+                if (++_missing >= LoadsBeforeGone) return Defaults(SettingsLoadProblem.Gone, "it is not there any more");
+                return Defaults(LoadProblem, LoadProblem == SettingsLoadProblem.Damaged ? LoadProblemReason : "it is not there any more");
+            }
             Log($"Settings file not found at {_settingsPath}; using defaults.");
             return new SettingsRead(new UserSettings(), SettingsLoadProblem.None, string.Empty);
         }
@@ -152,13 +160,14 @@ public sealed class UserSettingsStore
         }
         catch (JsonException jx)
         {
-            Log($"Settings file at {_settingsPath} is corrupt ({jx.Message}); using defaults. " +
-                $"To recover, delete the file — a fresh one will be written on next Save.");
+            // The caller may ask again and again.
+            if (LoadProblem != SettingsLoadProblem.Damaged || LoadProblemReason != jx.Message)
+                Log($"Settings file at {_settingsPath} is corrupt ({jx.Message}); using defaults. " +
+                    $"To recover, delete the file — a fresh one will be written on next Save.");
             return Defaults(SettingsLoadProblem.Damaged, jx.Message);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // The caller may ask again and again.
             if (LoadProblem != SettingsLoadProblem.Unreadable || LoadProblemReason != ex.Message)
                 Log($"Settings file at {_settingsPath} unreadable ({ex.Message}); using defaults, and it is not written over.");
             return Defaults(SettingsLoadProblem.Unreadable, ex.Message);
@@ -188,9 +197,9 @@ public sealed class UserSettingsStore
     /// <summary>Persist the given settings atomically. Writes to a
     /// sibling <c>.tmp</c> file then <see cref="File.Move(string, string, bool)"/>
     /// with overwrite — either the new content lands intact or the old
-    /// content stays intact. Refused while <see cref="LoadProblem"/> is
-    /// <see cref="SettingsLoadProblem.Unreadable"/>, and when the file is or was
-    /// read since the call: these settings are not made of it.</summary>
+    /// content stays intact. Refused when the file on disk is not loaded and may be
+    /// good, and when it is or was read since the call: these settings are not made
+    /// of it.</summary>
     public async Task SaveAsync(UserSettings settings, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -199,15 +208,12 @@ public sealed class UserSettingsStore
         await _ioLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (LoadProblem == SettingsLoadProblem.Gone && File.Exists(_settingsPath))
+            if (_handingOver || takeOvers != _takeOvers || await IsToBeReadFirstAsync(ct).ConfigureAwait(false))
             {
-                // It is back, and the next try reads it.
-                LoadProblem       = SettingsLoadProblem.Unreadable;
-                LoadProblemReason = "it was gone and is back";
+                Interlocked.Exchange(ref _refusedSave, 1);
+                throw new IOException("the settings file has to be read first, and is not written over; "
+                    + "the change is saved after that");
             }
-            if (LoadProblem == SettingsLoadProblem.Unreadable || _handingOver || takeOvers != _takeOvers)
-                throw new IOException("the settings file cannot be read at the moment, and is not written over; "
-                    + "the change is saved when it can be read");
 
             string? dir = Path.GetDirectoryName(_settingsPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -254,6 +260,17 @@ public sealed class UserSettingsStore
         }
         Saved?.Invoke();
     }
+
+    // A file read as damaged can have been half written then, and be whole now. One that is
+    // missing since a moment ago can be on its way back.
+    private async Task<bool> IsToBeReadFirstAsync(CancellationToken ct) => LoadProblem switch
+    {
+        SettingsLoadProblem.Unreadable => true,
+        SettingsLoadProblem.Gone       => File.Exists(_settingsPath),
+        SettingsLoadProblem.Damaged    => !File.Exists(_settingsPath)
+            || (await ReadLockedAsync(ct).ConfigureAwait(false)).Problem is SettingsLoadProblem.None or SettingsLoadProblem.Unreadable,
+        _ => false,
+    };
 
     private void Log(string msg) =>
         _logger?.Write(LogCategory, $"UserSettings: {msg}");

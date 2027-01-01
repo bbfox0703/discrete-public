@@ -129,6 +129,13 @@ public class GameTeardownTests : IDisposable
         Assert.Equal("game.exe+1234", saved.ExportCeXmlBaseAddress);
         browser.ResetForNewConnection();
         Assert.Equal("game.exe+1234", browser.CeXmlBaseAddress);
+
+        // Settings that are loaded while an instance is inspected.
+        browser.MirrorBaseAddress("0x9000");
+        browser.ApplyExportSettings(new UserSettings { ExportCeXmlBaseAddress = "game.exe+5678" });
+        Assert.Equal("0x9000", browser.CeXmlBaseAddress);
+        browser.ResetForNewConnection();
+        Assert.Equal("game.exe+5678", browser.CeXmlBaseAddress);
     }
 
     [Fact]

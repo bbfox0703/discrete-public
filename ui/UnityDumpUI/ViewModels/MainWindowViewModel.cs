@@ -431,8 +431,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private UserSettings _settings;
     // Gate so the Browser's ApplyExportSettings (which fires the change event for
-    // every knob it sets) doesn't trigger a redundant save storm before the
-    // initial load has even finished. Flipped true once load completes.
+    // every knob it sets) doesn't trigger a redundant save storm. False until the
+    // first settings are applied, and while others are.
     private bool _exportSettingsLoaded;
     private readonly SettingsAutoSave _settingsSave;
     private readonly SettingsLoad     _settingsLoad;
@@ -528,8 +528,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ScheduleSettingsSave()
     {
         if (!_exportSettingsLoaded) return;
-        if (_settingsLoad.HoldsSaves) _settingsLoad.TellAgain();
-        else                          _settingsSave.Schedule();
+        if (!_settingsLoad.HoldsSaves) _settingsSave.Schedule();
     }
 
     // Persist through Snapshot.Settings — the SINGLE live settings object.
@@ -787,6 +786,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [ObservableProperty] private string? _errorMessage;
 
+    // Settings that were not loaded stay said: without them the snapshots of another folder show.
+    partial void OnErrorMessageChanged(string? value) => _settingsLoad?.TellAgain();
+
     // -----------------------------------------------------------------------
     // Auto-prompt "Enable runInBackground" banner.
     //
@@ -964,10 +966,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private async Task ConnectToAsync(Func<CancellationToken, Task<PipeTarget?>> findTarget)
     {
         // Wipe every red banner so a fresh attempt isn't visually polluted
-        // by leftovers from the last failed/torn-down session. Settings that were not
-        // loaded stay said: this connection can show the snapshots of another folder.
+        // by leftovers from the last failed/torn-down session.
         ErrorMessage           = null;
-        _settingsLoad.TellAgain();
         Browser.ErrorMessage   = null;
         Inspector.ErrorMessage = null;
         IsBusy = true;
@@ -1074,7 +1074,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             ConnectionStatus = "Error";
             ErrorMessage     = ex.Message;
-            _settingsLoad.TellAgain();
             IsConnected      = false;
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
                 $"connect failed: {ex.GetType().Name}: {ex.Message}");
@@ -1280,7 +1279,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (!result.Ok)
             {
                 ErrorMessage = result.ErrorMessage;
-                _settingsLoad.TellAgain();
                 ConnectionStatus = "Inject failed";
                 _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
                     $"inject {dllPath} -> PID {row.Pid} failed: {result.ErrorMessage}");

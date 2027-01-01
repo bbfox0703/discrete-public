@@ -382,8 +382,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
             if (_store is null) return string.Empty;
             int count = Snapshots.Count(s => s.PersistedId is not null);
             string filename = System.IO.Path.GetFileName(_store.DatabasePath);
-            string threshold = _settings.AutoPruneThresholdBytes > 0
-                ? $" / {FormatMemory(_settings.AutoPruneThresholdBytes)}"
+            string threshold = SizeLimit > 0
+                ? $" / {FormatMemory(SizeLimit)}"
                 : string.Empty;
             return $"DB: {filename}  ·  {count:N0} saved  ·  {FormatMemory(_dbTotalBytes)}{threshold}";
         }
@@ -510,10 +510,14 @@ public sealed partial class SnapshotViewModel : ObservableObject
     internal static string DefaultSnapshotDbDirectory() =>
         System.IO.Path.Combine(AppDataPaths.AppFolder, "snapshots");
 
+    // The user's limit is for the user's folder. Another one that is open was not chosen, and
+    // what is in it may be there from before the limit. 0 is no limit.
+    private long SizeLimit => FolderNotOfTheSettings is null ? _settings.AutoPruneThresholdBytes : 0;
+
     private async Task AutoPruneAndMaybeVacuumAsync(CancellationToken ct)
     {
         if (_store is not { } store) return;
-        long threshold = _settings.AutoPruneThresholdBytes;
+        long threshold = SizeLimit;
         PruneResult result;
         try { result = await Task.Run(() => store.PruneAsync(threshold, ct: ct), ct).ConfigureAwait(true); }
         catch (Exception) when (!ReferenceEquals(store, _store)) { return; }   // closed meanwhile
@@ -2451,7 +2455,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
         var fieldFilter = FieldFilterText;
         bool hasClsFilter   = !string.IsNullOrWhiteSpace(clsFilter);
         bool hasFieldFilter = !string.IsNullOrWhiteSpace(fieldFilter);
-        bool useRange  = ValueRangeMin.HasValue || ValueRangeMax.HasValue;
+        TypedNumber? rangeMin = Typed(ValueRangeMin), rangeMax = Typed(ValueRangeMax);
+        bool useRange  = rangeMin.HasValue || rangeMax.HasValue;
+        static TypedNumber? Typed(decimal? bound)
+            => TypedNumber.TryParse(bound?.ToString(CultureInfo.InvariantCulture), out TypedNumber n) ? n : null;
         int largeStrLimit = HideLargeStrings ? Math.Max(0, LargeStringThreshold) : int.MaxValue;
 
         // Snapshot the exclusion set into a HashSet for O(1) lookups in
@@ -2515,7 +2522,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
             if (r.Kind == DiffRowKind.String && r.MaxValueLength > largeStrLimit) continue;
 
-            if (useRange && !r.HasValueIn(ValueRangeMin, ValueRangeMax)) continue;
+            if (useRange && !r.HasValueIn(rangeMin, rangeMax)) continue;
 
             staged.Add(r);
             switch (r.ChangeKind)
@@ -3859,25 +3866,17 @@ public sealed class SnapshotDiffRow
 
     /// <summary>Is the old or the new number in [<paramref name="min"/>, <paramref name="max"/>]?
     /// Null leaves that side open.</summary>
-    internal bool HasValueIn(decimal? min, decimal? max)
+    internal bool HasValueIn(TypedNumber? min, TypedNumber? max)
     {
         return Kind == DiffRowKind.Numeric && (In(OldValue, NumericOld) || In(NewValue, NumericNew));
 
         bool In(string text, double? number)
         {
             if (number is not double v) return false;
-            // From 2^53 on a double no longer tells two neighbouring integers apart; the text does.
-            if (Math.Abs(v) >= FieldNumber.ExactBelow && FieldNumber.TryInteger(text, out Int128 whole))
-                return (min is null || (decimal)whole >= min) && (max is null || (decimal)whole <= max);
-            v = FieldNumber.As(FieldType, v);
-            return (min is not decimal lo || v >= FieldNumber.As(FieldType, AsTyped(lo)))
-                && (max is not decimal hi || v <= FieldNumber.As(FieldType, AsTyped(hi)));
+            CapturedNumber held = CapturedNumber.Read(FieldType, text, v);
+            return (min is not { } lo || FieldNumber.Compare(FieldType, held, lo) >= 0)
+                && (max is not { } hi || FieldNumber.Compare(FieldType, held, hi) <= 0);
         }
-
-        // Through the text: the cast is not correctly rounded, and with 16 digits or more it can
-        // give the neighbour of the double that those digits stand for.
-        static double AsTyped(decimal x) =>
-            double.Parse(x.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
     }
 
     /// <summary>Sign of New − Old when a "changed" row has a number on each side, 0
