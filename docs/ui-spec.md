@@ -565,6 +565,12 @@ that reads it ends, whichever way it ends, and "already loaded by
 user" envelopes stay. Class Pivot, the group searches and Diff use
 the same lease.
 
+What the SPC and Class Pivot tabs show belongs to the snapshots it was
+computed from (`SnapshotResult`): when one of them leaves the list, the
+rows, their selection, status line and banner go; unloading it from
+memory changes nothing. A query whose snapshots go while it runs shows
+no result and says why.
+
 ### `avares://` URIs key off `AssemblyName`
 
 When the AssemblyName is `DiscreteUI` (as it is — set in the .csproj),

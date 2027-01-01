@@ -131,7 +131,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // estimate does.
         Snapshots.CollectionChanged += (_, _) =>
             OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
+        _lookupOf = new SnapshotResult(this, output =>
+        {
+            if (DebugLookupOutput == output) DebugLookupOutput = string.Empty;
+        });
     }
+
+    private readonly SnapshotResult _lookupOf;
 
     /// <summary>Open (or switch to) the per-game DB keyed
     /// by <paramref name="gameBuildId"/>. Reloads <see cref="Snapshots"/>
@@ -1806,6 +1812,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
             StatusMessage = "Diff failed.";
             return;
         }
+        // The boxes can change while the snapshots load.
+        bool includeUnchanged = IncludeUnchangedRows;
+        bool forceInstances   = ForceIncludeInstancesCrossSession;
 
         // Lazy-load class blobs on demand. The
         // FieldIndex is no longer built at load — build it here (only for the
@@ -1831,13 +1840,12 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // Pick session mode + apply statics-only auto-filter.
         var sessionMode = ClassifySessionMode(a, b);
         bool staticsOnly = sessionMode != DiffSessionMode.Live
-                           && !ForceIncludeInstancesCrossSession;
+                           && !forceInstances;
 
         var sw = Stopwatch.StartNew();
         DiffRows.Clear();
         _diffOf = [a, b];
         int changed = 0, added = 0, removed = 0, unchanged = 0, suppressed = 0;
-        bool includeUnchanged = IncludeUnchangedRows;
 
         // Walk A → B keys to find changed + removed (+ optionally unchanged);
         // second pass walks B → A to catch the added.
@@ -2015,8 +2023,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // dangle on a no-longer-in-source item.
         if (ReferenceEquals(SelectedSnapshotA, env)) SelectedSnapshotA = null;
         if (ReferenceEquals(SelectedSnapshotB, env)) SelectedSnapshotB = null;
-        // Diff result targeted this envelope — clear it.
-        ClearDiff();
+        if (_diffOf.Contains(env))  ClearDiff();
         if (_groupOf.Contains(env)) ClearGroup();
         OnPropertyChanged(nameof(TotalSnapshotsMemoryBanner));
         StatusMessage = $"Snapshot {slotLabel} dropped (~{FormatMemory(freed)} freed). {Snapshots.Count:N0} remaining.";
@@ -2633,7 +2640,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             sb.AppendLine("  - Address typed differs from the snapshot's stored format");
             sb.AppendLine("  - The instance's class wasn't in the capture scope");
         }
-        DebugLookupOutput = sb.ToString();
+        DebugLookupOutput = _lookupOf.Status = sb.ToString();
     }
 
     /// <summary>Class-listing diagnostic — walks each snapshot's Classes
@@ -2667,7 +2674,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         sb.AppendLine();
         DumpClassSection(sb, "Snapshot B", b, pattern);
 
-        DebugLookupOutput = sb.ToString();
+        DebugLookupOutput = _lookupOf.Status = sb.ToString();
     }
 
     /// <summary>Load what a lookup reads: a snapshot that is not in memory looks like one that
@@ -2679,6 +2686,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         try
         {
             await lease.HydrateAsync(withIndex, keep: true).ConfigureAwait(true);
+            _lookupOf.ShowOf(lease);
         }
         catch (Exception ex)
         {

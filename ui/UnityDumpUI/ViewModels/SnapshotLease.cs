@@ -21,6 +21,8 @@ public sealed class SnapshotLease : IDisposable
     private readonly List<SnapshotEnvelope> _held = new();
     private bool _released;
 
+    internal IReadOnlyList<SnapshotEnvelope> Held => _held;
+
     internal SnapshotLease(SnapshotViewModel owner, IEnumerable<SnapshotEnvelope> envelopes)
     {
         _owner = owner;
@@ -64,6 +66,14 @@ public sealed class SnapshotLease : IDisposable
                 env.ReleaseIndexOnRelease = false;
             }
         }
+    }
+
+    /// <summary>What a query found in a snapshot that went while it ran is of no use.</summary>
+    /// <exception cref="InvalidOperationException">A held snapshot is not in the list any more.</exception>
+    internal void ThrowIfGone()
+    {
+        foreach (SnapshotEnvelope env in _held)
+            if (!_owner.Snapshots.Contains(env)) throw NoLongerThere(env);
     }
 
     private static InvalidOperationException NoLongerThere(SnapshotEnvelope env)

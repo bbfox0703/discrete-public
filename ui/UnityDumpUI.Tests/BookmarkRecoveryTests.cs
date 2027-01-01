@@ -186,4 +186,84 @@ public sealed class BookmarkRecoveryTests : IDisposable
         Assert.Empty(store.Load(null));
         Assert.Equal(new[] { "Npc" }, store.Load(game).Select(b => b.Class));
     });
+
+    // ─── A save that fails ─────────────────────────────────────────────
+
+    // Others may read it, so it is not unreadable; it cannot be replaced.
+    private static FileStream HoldForWriting(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+    [Fact]
+    public void AFailedSave_LeavesTheFile_AndItsListIsHandedOutUntilOneWorks()
+    {
+        _store.Save(Key, new[] { Pin("Hero", "0xA1") });
+        string path = _store.PathFor(Key), before = File.ReadAllText(path);
+        using (HoldForWriting(path))
+        {
+            _store.Save(Key, new[] { Pin("New", "0xC1"), Pin("Hero", "0xA1") });
+            Assert.NotNull(_store.SaveError(Key));
+            Assert.False(_store.IsUnreadable(Key));
+            Assert.Null(_store.SaveError("another game"));
+            Assert.Equal(before, File.ReadAllText(path));
+        }
+        // The game was left and is back.
+        List<InstanceBookmark> list = _store.Load(Key);
+        Assert.Equal(new[] { "New", "Hero" }, list.Select(b => b.Class));
+        Assert.NotNull(_store.SaveError(Key));
+
+        _store.Save(Key, list);
+        Assert.Null(_store.SaveError(Key));
+        Assert.Equal(new[] { "New@0xC1", "Hero@0xA1" }, OnDisk());
+    }
+
+    [Fact]
+    public Task TheInspector_SaysThatASaveFailed_AndTheNextOneTriesAgain() => UiThread.Run(async () =>
+    {
+        _store.Save(Key, new[] { Pin("Hero", "0xA1") });
+        using var logger = new FileLogger(Path.Combine(_dir, "logs"));
+        await using var vm = new LiveInspectionViewModel(
+            new BackendAdapter(new PipeClient("tests-never-connect")), logger, bookmarkStore: _store) { GameKey = Key };
+        Assert.Null(vm.ErrorMessage);
+        int told = 0;
+        vm.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(vm.ErrorMessage) && vm.ErrorMessage is not null) told++; };
+
+        using (HoldForWriting(_store.PathFor(Key)))
+        {
+            vm.SetTarget("Asm", "Game", "Boss");
+            vm.BookmarkCurrentCommand.Execute(null);
+            Assert.Contains("could not be saved", vm.ErrorMessage);
+            Assert.DoesNotContain("can't be read", vm.ErrorMessage);
+            Assert.Equal(1, told);
+            Assert.Equal(new[] { "Boss", "Hero" }, vm.Bookmarks.Select(b => b.Class));
+
+            vm.GameKey = null;    // the game closes, and is started again
+            Assert.Null(vm.ErrorMessage);
+            vm.GameKey = Key;
+            Assert.Contains("could not be saved", vm.ErrorMessage);
+            Assert.Equal(new[] { "Boss", "Hero" }, vm.Bookmarks.Select(b => b.Class));
+        }
+        Assert.Equal(new[] { "Hero@0xA1" }, OnDisk());
+
+        vm.SetTarget("Asm", "Game", "Npc");
+        vm.BookmarkCurrentCommand.Execute(null);
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal(3, OnDisk().Length);
+    });
+
+    [Fact]
+    public Task ARecallWhoseNewAddressIsNotSaved_SaysSo() => UiThread.Run(async () =>
+    {
+        _store.Save(Key, new[] { Pin("Hero", "0xA1") });
+        using var logger = new FileLogger(Path.Combine(_dir, "logs"));
+        await using CommandPipe pipe = await CommandPipe.StartAsync((cmd, _) => Task.FromResult(
+            cmd == "findInstances" ? """{"matches":["0xB2"],"count":1}""" : """{"fields":[],"count":0}"""));
+        await using var vm = new LiveInspectionViewModel(pipe.Adapter, logger, bookmarkStore: _store) { GameKey = Key };
+        using (HoldForWriting(_store.PathFor(Key)))
+        {
+            await vm.RecallBookmarkCommand.ExecuteAsync(vm.Bookmarks[0]);
+            await UiThread.Until(() => !vm.IsLoadingWalk, "the walk of the recalled object");
+        }
+        Assert.Equal("0xB2", vm.Bookmarks[0].Address);
+        Assert.Equal("0xB2", vm.SelectedInstance?.Address);
+        Assert.Contains("could not be saved", vm.ErrorMessage);
+    });
 }

@@ -63,7 +63,48 @@ public sealed partial class PivotViewModel : ObservableObject
         FindByValueCommand.NotifyCanExecuteChanged();
         SuggestKeyAndRunCommand.NotifyCanExecuteChanged();
         RankLikelyGameStateCommand.NotifyCanExecuteChanged();
+
+        _resultsOf = new SnapshotResult(snapshot, status =>
+        {
+            Results.Clear();
+            ModeBanner = string.Empty;
+            if (StatusMessage == status) StatusMessage = string.Empty;
+        });
+        _locatorOf = new SnapshotResult(snapshot, status =>
+        {
+            LocatorHits.Clear();
+            SelectedLocatorHit = null;
+            if (LocatorStatus == status) LocatorStatus = string.Empty;
+        });
+        _shortlistOf = new SnapshotResult(snapshot, status =>
+        {
+            _allShortlistRows = new();
+            ClassShortlist.Clear();
+            SelectedShortlistRow = null;
+            if (ShortlistStatus == status) ShortlistStatus = string.Empty;
+        });
+        _interestOf = new SnapshotResult(snapshot, status =>
+        {
+            _allInterestRows = new();
+            InterestRows.Clear();
+            SelectedInterestRow = null;
+            if (InterestStatus == status) InterestStatus = string.Empty;
+        });
+        // No new generation for the scores: one that is running reads other snapshots, or finds
+        // out by itself that they went.
+        _fieldScoresOf = new SnapshotResult(snapshot, status =>
+        {
+            ClearFieldScores();
+            if (FieldScoreStatus == status) FieldScoreStatus = FieldScorePrompt;
+        });
+        _elementScoresOf = new SnapshotResult(snapshot, status =>
+        {
+            ClearElementScores();
+            if (ElementFieldScoreStatus == status) ElementFieldScoreStatus = ElementFieldScorePrompt;
+        });
     }
+
+    private readonly SnapshotResult _resultsOf, _locatorOf, _shortlistOf, _interestOf, _fieldScoresOf, _elementScoresOf;
 
     /// <summary>Class FQNs seen across currently-hydrated snapshots.
     /// Populated by <see cref="RefreshKnownClassesAndFields"/> after
@@ -321,22 +362,32 @@ public sealed partial class PivotViewModel : ObservableObject
     private void ForgetScores()
     {
         _fieldScoresGen++;
+        ClearFieldScores();
+        FieldScoreStatus = FieldScorePrompt;
+        ForgetElementScores();
+    }
+
+    private void ClearFieldScores()
+    {
         _allFieldScores = new();
         FieldScores.Clear();
         _suggestedKey       = System.Array.Empty<string>();
         SuggestedKeyDisplay = SuggestedKeyReason = string.Empty;
-        FieldScoreStatus    = FieldScorePrompt;
-        ForgetElementScores();
     }
 
     private void ForgetElementScores()
     {
         _elementScoresGen++;
+        ClearElementScores();
+        ElementFieldScoreStatus = ElementFieldScorePrompt;
+    }
+
+    private void ClearElementScores()
+    {
         _allElementFieldScores = new();
         ElementFieldScores.Clear();
         _suggestedInnerKey       = System.Array.Empty<string>();
         SuggestedInnerKeyDisplay = SuggestedInnerKeyReason = string.Empty;
-        ElementFieldScoreStatus  = ElementFieldScorePrompt;
     }
 
     /// <summary>Score-fields needs a class chosen first (Wave C dependency
@@ -443,6 +494,9 @@ public sealed partial class PivotViewModel : ObservableObject
             ErrorMessage = "Set an Array field first (the reference array whose elements to score, e.g. '_statAdditionData').";
             return;
         }
+        // The boxes can change while the snapshots load.
+        string fqn = ClassFqn.Trim(), asmFilter = Trimmed(AssemblyFilter), arrayField = ArrayFieldName.Trim();
+        List<string> valueFields = SplitFieldList(InnerValueFieldsText);
 
         try
         {
@@ -457,10 +511,10 @@ public sealed partial class PivotViewModel : ObservableObject
 
             RefreshKnownClassesAndFields();
 
-            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, ClassFqn.Trim(), Trimmed(AssemblyFilter));
+            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, fqn, asmFilter);
             if (string.IsNullOrEmpty(assembly))
             {
-                ErrorMessage = $"Class '{ClassFqn}' not found in any selected snapshot. Check the FQN (case-sensitive, must include the namespace).";
+                ErrorMessage = $"Class '{fqn}' not found in any selected snapshot. Check the FQN (case-sensitive, must include the namespace).";
                 return;
             }
 
@@ -471,9 +525,9 @@ public sealed partial class PivotViewModel : ObservableObject
             {
                 Snapshots  = selected.Select(r => r.Snapshot).ToList(),
                 Assembly   = assembly!,
-                ClassFqn   = ClassFqn.Trim(),
-                ArrayField = ArrayFieldName.Trim(),
-                ExcludedKeyFields = SplitFieldList(InnerValueFieldsText),
+                ClassFqn   = fqn,
+                ArrayField = arrayField,
+                ExcludedKeyFields = valueFields,
             };
             (var result, string? noElements) = await Task.Run(() =>
             {
@@ -484,6 +538,7 @@ public sealed partial class PivotViewModel : ObservableObject
             sw.Stop();
             if (gen != _elementScoresGen) return;
 
+            _elementScoresOf.ShowOf(lease);
             _allElementFieldScores = result.Fields.ToList();
             RebuildElementFieldScoresView();
 
@@ -495,12 +550,12 @@ public sealed partial class PivotViewModel : ObservableObject
 
             int evicted = lease.Release();
 
-            ElementFieldScoreStatus = _allElementFieldScores.Count == 0
+            ElementFieldScoreStatus = _elementScoresOf.Status = _allElementFieldScores.Count == 0
                 ? $"No element fields scored. {noElements}{assemblyNote}"
                 : $"Scored {_allElementFieldScores.Count:N0} element field(s) in {sw.ElapsedMilliseconds} ms. " +
                   $"Double-click → inner key; right-click → inner value. Suggested inner key: {SuggestedInnerKeyDisplay}.{assemblyNote}";
             _logger.Write(SnapshotStore.LogCategory,
-                $"PivotElementKeyDiscovery: class={ClassFqn} array={ArrayFieldName} fields={_allElementFieldScores.Count} suggested=[{string.Join(',', result.SuggestedKey)}] in {sw.ElapsedMilliseconds}ms evicted={evicted}");
+                $"PivotElementKeyDiscovery: class={fqn} array={arrayField} fields={_allElementFieldScores.Count} suggested=[{string.Join(',', result.SuggestedKey)}] in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
         catch (Exception ex)
         {
@@ -668,14 +723,15 @@ public sealed partial class PivotViewModel : ObservableObject
             var result = await Task.Run(() => SnapshotValueLocatorEngine.Run(locQuery)).ConfigureAwait(true);
             sw.Stop();
 
+            _locatorOf.ShowOf(lease);
             foreach (var h in result.Hits) LocatorHits.Add(h);
 
             int evicted = lease.Release();
             string evictionNote = evicted > 0 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)" : string.Empty;
 
-            LocatorStatus = $"{result.Summary} {sw.ElapsedMilliseconds} ms{evictionNote}. Double-tap a hit to load it into the pivot query.";
+            LocatorStatus = _locatorOf.Status = $"{result.Summary} {sw.ElapsedMilliseconds} ms{evictionNote}. Double-tap a hit to load it into the pivot query.";
             _logger.Write(SnapshotStore.LogCategory,
-                $"PivotLocator: mode={(delta ? "delta" : "exact")} asm='{AssemblyFilter}' hits={result.Hits.Count} in {sw.ElapsedMilliseconds}ms evicted={evicted}");
+                $"PivotLocator: mode={(delta ? "delta" : "exact")} asm='{locQuery.AssemblyFilter}' hits={result.Hits.Count} in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
         catch (Exception ex)
         {
@@ -722,7 +778,7 @@ public sealed partial class PivotViewModel : ObservableObject
 
     /// <summary>One-click close-the-loop for an instance hit: score fields,
     /// apply the suggested key, run the pivot.</summary>
-    // Re-entrancy guard: this command awaits ScoreFieldsAsync then RunAsync,
+    // Re-entrancy guard: this command awaits the scoring, then the pivot run,
     // each of which toggles IsRunning false in its finally — so between the two
     // awaits IsRunning is briefly false and the gated buttons re-enable. Without
     // this flag a second click could interleave a duplicate run.
@@ -753,16 +809,27 @@ public sealed partial class PivotViewModel : ObservableObject
             return;
         }
 
+        // What is pivoted is what was on screen at the click; the boxes can change while the
+        // snapshots load for the scoring.
+        PivotInput input = InputOnScreen();
+        List<PivotSnapshotRow> selected = SelectedRows();
         int gen = _fieldScoresGen;
         await ScoreFieldsAsync().ConfigureAwait(true);
-        if (!string.IsNullOrEmpty(ErrorMessage) || gen != _fieldScoresGen) return;
-        ApplySuggestedKey();
+        if (!string.IsNullOrEmpty(ErrorMessage)) return;
+        if (gen != _fieldScoresGen)
+        {
+            ErrorMessage = "Another class was set during the scoring, so nothing was run. Press 'Suggest key & run' again for the one on screen.";
+            return;
+        }
         if (_suggestedKey.Count == 0)
         {
             ErrorMessage = "No key could be suggested — pick a key field manually, then Run.";
             return;
         }
-        await RunAsync().ConfigureAwait(true);
+        // Without the suggestion there is no run: one with the key that is in the box would
+        // look like the one that was asked for.
+        if (!TryApplySuggestedKey("Suggest key & run")) return;
+        await RunPivotAsync(input with { KeyFields = KeyFieldsText }, selected).ConfigureAwait(true);
         }
         finally { _suggestKeyAndRunActive = false; }
     }
@@ -824,6 +891,9 @@ public sealed partial class PivotViewModel : ObservableObject
             ErrorMessage = "Pick at least 1 snapshot.";
             return;
         }
+        // The boxes can change while the snapshots load.
+        string? interestAsmFilter = string.IsNullOrWhiteSpace(AssemblyFilter) ? null : AssemblyFilter.Trim();
+        int interestTopN = Math.Max(1, InterestTopN);
 
         try
         {
@@ -841,8 +911,6 @@ public sealed partial class PivotViewModel : ObservableObject
             // Pass A + B + preview all iterate every instance — run the whole
             // compute off the UI thread so the busy spinner can animate and the
             // app stays responsive on large snapshots.
-            string? interestAsmFilter = string.IsNullOrWhiteSpace(AssemblyFilter) ? null : AssemblyFilter.Trim();
-            int interestTopN = Math.Max(1, InterestTopN);
             int candidateCount = 0;   // captured out of the lambda for the status line
             var rows = await Task.Run(() =>
             {
@@ -892,16 +960,17 @@ public sealed partial class PivotViewModel : ObservableObject
             }).ConfigureAwait(true);
             sw.Stop();
 
+            _interestOf.ShowOf(lease);
             _allInterestRows = rows.ToList();
             RebuildInterestView();
 
             int evicted = lease.Release();
 
-            InterestStatus =
+            InterestStatus = _interestOf.Status =
                 $"Ranked {rows.Count:N0} candidate class(es) in {sw.ElapsedMilliseconds} ms (from {candidateCount:N0} candidate classes). " +
                 "Double-tap a row to load key+value; select a row to preview.";
             _logger.Write(SnapshotStore.LogCategory,
-                $"PivotInterest: asm='{AssemblyFilter}' topN={InterestTopN} candidates={candidateCount} → {rows.Count} ranked in {sw.ElapsedMilliseconds}ms evicted={evicted}");
+                $"PivotInterest: asm='{interestAsmFilter}' topN={interestTopN} candidates={candidateCount} → {rows.Count} ranked in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
         catch (Exception ex)
         {
@@ -1053,6 +1122,8 @@ public sealed partial class PivotViewModel : ObservableObject
             ErrorMessage = "Pick at least 1 snapshot to analyze.";
             return;
         }
+        // Taken now: the box can change while the snapshots load.
+        string? asmFilter = string.IsNullOrWhiteSpace(AssemblyFilter) ? null : AssemblyFilter.Trim();
 
         try
         {
@@ -1069,11 +1140,14 @@ public sealed partial class PivotViewModel : ObservableObject
             var shortlistQuery = new ClassShortlistQuery
             {
                 Snapshots      = selected.Select(r => r.Snapshot).ToList(),
-                AssemblyFilter = string.IsNullOrWhiteSpace(AssemblyFilter) ? null : AssemblyFilter.Trim(),
+                AssemblyFilter = asmFilter,
             };
             // Off-thread compute (iterates every class × instance).
-            _allShortlistRows = await Task.Run(() => ClassShortlistEngine.Run(shortlistQuery)).ConfigureAwait(true);
+            List<ClassShortlistRow> rows = await Task.Run(() => ClassShortlistEngine.Run(shortlistQuery)).ConfigureAwait(true);
             sw.Stop();
+
+            _shortlistOf.ShowOf(lease);
+            _allShortlistRows = rows;
 
             RebuildShortlistView();
 
@@ -1083,11 +1157,11 @@ public sealed partial class PivotViewModel : ObservableObject
             string truncNote = truncated > 0
                 ? $" ⚠ {truncated:N0} class(es) have uncaptured instances (snapshot budget)."
                 : string.Empty;
-            ShortlistStatus =
+            ShortlistStatus = _shortlistOf.Status =
                 $"Analyzed {_allShortlistRows.Count:N0} class(es) in {sw.ElapsedMilliseconds} ms — " +
                 $"{ClassShortlist.Count:N0} shown. Double-click a row to set Class FQN.{truncNote}";
             _logger.Write(SnapshotStore.LogCategory,
-                $"PivotShortlist: snaps={selected.Count} asm='{AssemblyFilter}' → {_allShortlistRows.Count} classes in {sw.ElapsedMilliseconds}ms evicted={evicted}");
+                $"PivotShortlist: snaps={selected.Count} asm='{asmFilter}' → {_allShortlistRows.Count} classes in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
         catch (Exception ex)
         {
@@ -1157,6 +1231,9 @@ public sealed partial class PivotViewModel : ObservableObject
             ErrorMessage = "Set a Class FQN first (type one, or pick it in “Browse classes…”).";
             return;
         }
+        // The boxes can change while the snapshots load.
+        string fqn = ClassFqn.Trim(), asmFilter = Trimmed(AssemblyFilter);
+        List<string> valueFields = SplitFieldList(ValueFieldsText);
 
         try
         {
@@ -1171,10 +1248,10 @@ public sealed partial class PivotViewModel : ObservableObject
 
             RefreshKnownClassesAndFields();
 
-            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, ClassFqn.Trim(), Trimmed(AssemblyFilter));
+            (string? assembly, string assemblyNote) = AssemblyOfClass(selected, fqn, asmFilter);
             if (string.IsNullOrEmpty(assembly))
             {
-                ErrorMessage = $"Class '{ClassFqn}' not found in any selected snapshot. Check the FQN (case-sensitive, must include the namespace).";
+                ErrorMessage = $"Class '{fqn}' not found in any selected snapshot. Check the FQN (case-sensitive, must include the namespace).";
                 return;
             }
 
@@ -1183,14 +1260,15 @@ public sealed partial class PivotViewModel : ObservableObject
             {
                 Snapshots = selected.Select(r => r.Snapshot).ToList(),
                 Assembly  = assembly!,
-                ClassFqn  = ClassFqn.Trim(),
-                ExcludedKeyFields = SplitFieldList(ValueFieldsText),
+                ClassFqn  = fqn,
+                ExcludedKeyFields = valueFields,
             };
             // Off-thread compute (scores every field across all instances).
             var result = await Task.Run(() => KeyDiscoveryEngine.Run(fieldQuery)).ConfigureAwait(true);
             sw.Stop();
             if (gen != _fieldScoresGen) return;
 
+            _fieldScoresOf.ShowOf(lease);
             _allFieldScores = result.Fields.ToList();
             RebuildFieldScoresView();
 
@@ -1202,11 +1280,11 @@ public sealed partial class PivotViewModel : ObservableObject
 
             int evicted = lease.Release();
 
-            FieldScoreStatus =
+            FieldScoreStatus = _fieldScoresOf.Status =
                 $"Scored {_allFieldScores.Count:N0} field(s) in {sw.ElapsedMilliseconds} ms. " +
                 $"Double-click a row to add it as a key; right-click for value. Suggested key: {SuggestedKeyDisplay}.{assemblyNote}";
             _logger.Write(SnapshotStore.LogCategory,
-                $"PivotKeyDiscovery: class={ClassFqn} fields={_allFieldScores.Count} suggested=[{string.Join(',', result.SuggestedKey)}] in {sw.ElapsedMilliseconds}ms evicted={evicted}");
+                $"PivotKeyDiscovery: class={fqn} fields={_allFieldScores.Count} suggested=[{string.Join(',', result.SuggestedKey)}] in {sw.ElapsedMilliseconds}ms evicted={evicted}");
         }
         catch (Exception ex)
         {
@@ -1240,12 +1318,15 @@ public sealed partial class PivotViewModel : ObservableObject
     /// <summary>Fill <see cref="KeyFieldsText"/> with the greedy
     /// compound-key suggestion.</summary>
     [RelayCommand]
-    public void ApplySuggestedKey()
+    public void ApplySuggestedKey() => TryApplySuggestedKey("Score fields");
+
+    private bool TryApplySuggestedKey(string rescore)
     {
-        if (_suggestedKey.Count == 0) return;
-        if (SuggestionHoldsAValueField(_suggestedKey, ValueFieldsText, "Score fields")) return;
+        if (_suggestedKey.Count == 0) return false;
+        if (SuggestionHoldsAValueField(_suggestedKey, ValueFieldsText, rescore)) return false;
         KeyFieldsText = string.Join(", ", _suggestedKey);
-        StatusMessage = $"Key fields set to {string.Join(", ", _suggestedKey)}.";
+        StatusMessage = $"Key fields set to {KeyFieldsText}.";
+        return true;
     }
 
     /// <summary>A field picked as a value after the scoring can still be in the suggestion.
@@ -1335,12 +1416,12 @@ public sealed partial class PivotViewModel : ObservableObject
         Trimmed(KeyFilter));
 
     [RelayCommand(CanExecute = nameof(CanRun))]
-    public async Task RunAsync()
+    public Task RunAsync() => RunPivotAsync(InputOnScreen(), SelectedRows());
+
+    private async Task RunPivotAsync(PivotInput input, List<PivotSnapshotRow> selected)
     {
         ErrorMessage = string.Empty;
         StatusMessage = string.Empty;
-        PivotInput input = InputOnScreen();
-        var selected = SelectedRows();
         if (selected.Count == 0)
         {
             ErrorMessage = "Pick at least 1 snapshot.";
@@ -1393,8 +1474,6 @@ public sealed partial class PivotViewModel : ObservableObject
         try
         {
             IsRunning = true;
-            UpdateModeBanner(selected,
-                input.ArrayMode ? keyFields.Concat(innerKeyFields).ToList() : keyFields);
 
             using SnapshotLease lease = _snapshot.LeaseEnvelopes(selected.Select(r => r.Snapshot));
 
@@ -1471,6 +1550,9 @@ public sealed partial class PivotViewModel : ObservableObject
             // get one line per value field stacked.
             int snapCount  = selected.Count;
             int valueCount = valueFields.Count;
+            _resultsOf.ShowOf(lease);
+            UpdateModeBanner(selected,
+                input.ArrayMode ? keyFields.Concat(innerKeyFields).ToList() : keyFields);
             Results.Clear();
             foreach (var m in matches)
             {
@@ -1509,7 +1591,7 @@ public sealed partial class PivotViewModel : ObservableObject
             string collisionNote = collisionCount > 0 ? $", {collisionCount} with collisions" : string.Empty;
             string changedNote = input == InputOnScreen()
                 ? string.Empty : " The query was changed meanwhile: press Run for the one on screen.";
-            StatusMessage = $"Pivot of {classFqnArg} [{assembly}]: {matches.Count:N0} row(s){collisionNote} across {snapCount:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.{noRowsNote}{assemblyNote}{changedNote}";
+            StatusMessage = _resultsOf.Status = $"Pivot of {classFqnArg} [{assembly}]: {matches.Count:N0} row(s){collisionNote} across {snapCount:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.{noRowsNote}{assemblyNote}{changedNote}";
             _logger.Write(SnapshotStore.LogCategory,
                 $"Pivot: class={classFqnArg} asm='{assembly}' keys=[{string.Join(',', keyFields)}] vals=[{string.Join(',', valueFields)}] " +
                 $"snaps={snapCount} → {matches.Count} rows ({collisionCount} collisions) in {sw.ElapsedMilliseconds}ms evicted={evicted}");
@@ -1526,7 +1608,8 @@ public sealed partial class PivotViewModel : ObservableObject
         finally
         {
             IsRunning = false;
-            if (ErrorMessage.Length > 0) StatusMessage = string.Empty;
+            // The run showed nothing, so the line is about the rows that are still there.
+            if (ErrorMessage.Length > 0) StatusMessage = _resultsOf.Status ?? string.Empty;
         }
     }
 

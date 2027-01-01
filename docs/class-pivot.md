@@ -202,7 +202,10 @@ UI affordance: "+ Add key field" button next to the suggested K2.
 
 No candidate means no suggestion: *Suggest key & run* stops with a message
 instead of running with whatever key was typed before. *Apply suggested key*
-refuses a suggestion whose field has become a value field since the scoring.
+refuses a suggestion whose field has become a value field since the scoring, and
+*Suggest key & run* then stops as well and says so. What it runs is the query
+that was on screen at the click, with the suggested key. Another class typed
+during the scoring ends it with a message, because the scores go with the class.
 
 Key, value, array and element fields, the key filter and the scores belong to
 one class. Loading another class (another FQN, or the same FQN in another

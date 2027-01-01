@@ -25,6 +25,33 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-02 (build 1650) — SPC and Pivot results go with their snapshots, and a bookmark that was not saved says so `[BUG-87-2027-01-02]`
+
+- **SPC and Class Pivot:** results, scores and rankings go as soon as a snapshot they were made from is dropped, pruned, cleared or belongs to
+  another game's database, with their status line and banner. Those of other snapshots stay. A run whose snapshot goes meanwhile says so.
+  The address and class lookup of the Snapshot tab does the same. One class does this for all of them (`SnapshotResult`).
+- **Started queries:** both Pivot scores, the class shortlist, the ranking, *Suggest key & run* and the snapshot diff use the boxes as they were at
+  the click.
+- **Suggest key & run** no longer runs with the old key when the suggested one is refused, and says why. It also says when another class was set
+  during the scoring, where it used to end in silence.
+- **Snapshot diff:** dropping a snapshot that is not part of the diff leaves the diff.
+- **Bookmarks:** a save that fails is shown in the Inspector, and the pins are kept and tried again with the next save, until the program closes.
+- **SPC progress bar** is visible in every run; it was inside a strip that an empty status line hid.
+- **Changed on purpose:** the cross-session and cross-build banner comes with the result, not at the start of a run.
+- **Rejected:** the Snapshot tab's own results on the same class (they also go for unsaved snapshots when the database closes, on purpose); running
+  with the old key plus a warning (it looks like the run that was asked for); a retry inside the bookmark save (it would block the window).
+- **How it was checked:** fixed in a worktree and reviewed by two agents, one for timing and one for what the user sees. They found six small
+  problems; the hidden progress bar was the largest. All are corrected, each with a test that fails on the old behaviour except a comment.
+  Two tests were unreliable and are corrected: two classes shared one bookmark file, and a search could end before the test looked.
+- **Tests:** C# 2947, Rust 128 / 129, C++ 3349 / 3333, CE Lua 117 + 569, golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145,
+  build scripts 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,032,448 bytes (AOT), sha256 `d014c06c7e8154af…`; `Discrete-IL2CPP.dll` 2,236,416, `1e788ca55f11e349…`;
+  `Discrete-Mono.dll` 1,687,040, `ac9634cea9a7ee09…` (x86 1,516,544, `fc7c45e90f3b19ef…`); `metadata-cli.exe` 745,472, `6be519be9cd605b0…`.
+  The DLLs and the CLI differ from build 1649 in the build number.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-54. What was seen and left alone is BUG-88.
+
+-----
+
 ## 2027-01-01 (build 1649) — Exported symbols keep every method of equal classes, and seven small UI and scan faults `[BUG-85-86-2027-01-01]`
 
 - **Export Symbols (BUG-85):** a label that stood for several addresses ends in its assembly, and in `_rva<HEX>` where that is not enough, in all

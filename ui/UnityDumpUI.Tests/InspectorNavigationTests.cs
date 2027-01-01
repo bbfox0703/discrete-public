@@ -31,7 +31,8 @@ public class InspectorNavigationTests : IDisposable
         => UiThread.Run(async () =>
         {
             await using CommandPipe pipe = await CommandPipe.StartAsync((cmd, args) => Task.FromResult(game(cmd, args)));
-            var vm = new LiveInspectionViewModel(pipe.Adapter, _logger);
+            // A recall saves the pins, and the file without a game is one for all tests.
+            var vm = new LiveInspectionViewModel(pipe.Adapter, _logger) { GameKey = "tests-" + Guid.NewGuid().ToString("N") };
             await body(vm, pipe).ConfigureAwait(true);
             await vm.DisposeAsync().ConfigureAwait(true);
         });

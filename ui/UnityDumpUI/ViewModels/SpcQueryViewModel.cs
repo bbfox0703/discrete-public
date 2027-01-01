@@ -57,7 +57,23 @@ public sealed partial class SpcQueryViewModel : ObservableObject
         };
         SyncSelectionRows();
         RunCommand.NotifyCanExecuteChanged();
+
+        _resultsOf = new SnapshotResult(snapshot, status =>
+        {
+            Results.ReplaceAll([]);
+            ModeBanner = string.Empty;
+            if (StatusMessage == status) StatusMessage = string.Empty;
+        });
+        _groupOf = new SnapshotResult(snapshot, status =>
+        {
+            _groupAll.Clear();
+            GroupResults.Clear();
+            SelectedGroupRow = null;
+            if (StatusMessage == status) StatusMessage = string.Empty;
+        });
     }
+
+    private readonly SnapshotResult _resultsOf, _groupOf;
 
     /// <summary>Curated managed-primitive list used as the initial seed
     /// for <see cref="KnownTypes"/>. Covers ~95% of what an SPC user
@@ -142,14 +158,26 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 
     /// <summary>Status text under the run button — query outcome,
     /// preflight warnings, or errors.</summary>
-    [ObservableProperty] private string _statusMessage =
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatusStrip))]
+    [NotifyPropertyChangedFor(nameof(HasGroupStatusStrip))]
+    private string _statusMessage =
         "Pick 2+ snapshots, set per-snapshot predicates, press Run.";
 
     [ObservableProperty] private string _errorMessage = string.Empty;
 
     /// <summary>Banner copy describing cross-session / cross-build mode.
     /// Empty when all selected snapshots share session+build.</summary>
-    [ObservableProperty] private string _modeBanner = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStatusStrip))]
+    private string _modeBanner = string.Empty;
+
+    /// <summary>The strip holds the progress bar and the banner too, so an empty status line
+    /// must not hide it while one of them has something to say.</summary>
+    public bool HasStatusStrip => HasGroupStatusStrip || ModeBanner.Length > 0;
+
+    /// <summary>The strip of group mode, which has no banner.</summary>
+    public bool HasGroupStatusStrip => IsRunning || StatusMessage.Length > 0;
 
     /// <summary>The user's choice while all snapshots share a session_id. A run across
     /// sessions ticks it, and the next run within one takes that tick off again.</summary>
@@ -187,6 +215,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(RunCommand))]
     [NotifyCanExecuteChangedFor(nameof(RunGroupCommand))]
+    [NotifyPropertyChangedFor(nameof(HasStatusStrip))]
+    [NotifyPropertyChangedFor(nameof(HasGroupStatusStrip))]
     private bool _isRunning;
 
     /// <summary>Cross-tab handoff hook — wired by MainWindow code-behind
@@ -342,10 +372,10 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             }
         }
 
+        string? hydrating = null;
         try
         {
             IsRunning = true;
-            UpdateModeBanner(selected);
 
             bool anySessionMismatch = selected.Skip(1).Any(r =>
                 !string.Equals(r.Snapshot.GameSessionId,
@@ -380,7 +410,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                     estPerSnap = selected[0].Snapshot.PersistedBytes * 50;
                 }
                 long total = estPerSnap * selected.Count;
-                StatusMessage = $"Hydrating {selected.Count:N0} snapshots (~{FormatMb(total)} estimated peak RAM). Consider narrowing scope if memory pressure builds.";
+                StatusMessage = hydrating = $"Hydrating {selected.Count:N0} snapshots (~{FormatMb(total)} estimated peak RAM). Consider narrowing scope if memory pressure builds.";
             }
 
             // Hydrate all selected envelopes + build their FieldIndex
@@ -399,6 +429,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             var matches = await Task.Run(() => SpcQueryEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
 
+            _resultsOf.ShowOf(lease);
+            UpdateModeBanner(selected);
             // One Reset: predicate Any matches every field, and a grid laid out
             // again per added row hangs the window.
             Results.ReplaceAll(matches);
@@ -408,7 +440,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)"
                 : string.Empty;
 
-            StatusMessage = $"SPC: {matches.Count:N0} match(es) across {selected.Count:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.";
+            StatusMessage = _resultsOf.Status = $"SPC: {matches.Count:N0} match(es) across {selected.Count:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.";
             _logger.Write(SnapshotStore.LogCategory,
                 $"SpcQuery: snaps={selected.Count} preds=[{string.Join(',', predicates.Select(p => p.Kind))}] " +
                 $"staticsOnly={query.StaticsOnly} → {matches.Count} matches in {sw.ElapsedMilliseconds}ms evicted={evicted}");
@@ -426,6 +458,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
         finally
         {
             IsRunning = false;
+            // The run showed nothing, so the line is about the rows that are still there.
+            if (StatusMessage == hydrating) StatusMessage = _resultsOf.Status ?? string.Empty;
         }
     }
 

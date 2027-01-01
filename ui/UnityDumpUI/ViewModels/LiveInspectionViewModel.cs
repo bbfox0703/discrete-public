@@ -435,17 +435,24 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         Bookmarks.Clear();
         foreach (InstanceBookmark b in _bookmarkStore.Load(GameKey))
             Bookmarks.Add(b);
-        ReportUnreadableBookmarks();
+        ReportBookmarkFile();
     }
 
     private const string BookmarksUnreadableText =
         "The saved bookmarks of this game can't be read right now (is another program using the file?). "
         + "They are kept, but changes are not saved until the file can be read; the next change tries again.";
 
-    private void ReportUnreadableBookmarks()
+    private string? _bookmarkFileText;   // what was last said about the file
+
+    private void ReportBookmarkFile()
     {
-        if (_bookmarkStore.IsUnreadable(GameKey))        ErrorMessage = BookmarksUnreadableText;
-        else if (ErrorMessage == BookmarksUnreadableText) ErrorMessage = null;
+        string? text = _bookmarkStore.IsUnreadable(GameKey) ? BookmarksUnreadableText
+            : _bookmarkStore.SaveError(GameKey) is { } why
+                ? $"The bookmarks could not be saved ({why.TrimEnd('.')}). They stay in the list until the program closes; the next change to them tries again."
+            : null;
+        if (text is not null)                       ErrorMessage = text;
+        else if (ErrorMessage == _bookmarkFileText) ErrorMessage = null;
+        _bookmarkFileText = text;
     }
 
     /// <summary>Saved Inspector pins for the connected game.</summary>
@@ -528,12 +535,13 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 ErrorMessage = $"Bookmark '{bookmark.DisplayLabel}': no live instance of {bookmark.ClassDisplay} — it may be stale (game restarted or object destroyed). Use Find instances to re-pick.";
                 return;
             }
+            // First, because the walk that this starts clears ErrorMessage, where a failed save is told.
+            FocusOnInstance(chosen);
             if (!string.Equals(chosen, bookmark.Address, StringComparison.OrdinalIgnoreCase))
             {
                 bookmark.Address = chosen;   // re-anchored across a restart
                 PersistBookmarks();
             }
-            FocusOnInstance(chosen);
         }
         catch (OperationCanceledException) { /* superseded */ }
         catch (Exception ex)
@@ -653,7 +661,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     {
         foreach (InstanceBookmark b in _bookmarkStore.Save(GameKey, Bookmarks))
             Bookmarks.Add(b);
-        ReportUnreadableBookmarks();
+        ReportBookmarkFile();
     }
 
     // ---------- Related objects (scene-graph navigation) ------------------

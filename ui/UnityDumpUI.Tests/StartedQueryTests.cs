@@ -180,4 +180,140 @@ public sealed class StartedQueryTests : IDisposable
         Assert.Equal(new[] { "_hp", "_id" }, spc.Results.Select(m => m.FieldName).Order());
         Assert.All(spc.Results, m => Assert.Equal("G.Enemy", m.ClassFqn));
     });
+
+    /// <summary>Starts a command, changes boxes while the snapshots load, and waits for it.</summary>
+    private static async Task StartAsync(CommunityToolkit.Mvvm.Input.IAsyncRelayCommand command, Action meanwhile)
+    {
+        Assert.True(command.CanExecute(null));
+        Task run = command.ExecuteAsync(null);
+        Assert.False(run.IsCompleted);
+        meanwhile();
+        await run.ConfigureAwait(true);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task Scores_AreOfTheAssemblyAndValueFieldsTheyStartedWith(bool elements) => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        PivotViewModel pivot = PlayerPivot(array: elements);
+        pivot.ValueFieldsText = pivot.InnerValueFieldsText = string.Empty;
+        await StartAsync(elements ? pivot.ScoreElementFieldsCommand : pivot.ScoreFieldsCommand, () =>
+        {
+            pivot.AssemblyFilter       = "mod";   // its class has no array
+            pivot.ValueFieldsText      = "_id";
+            pivot.InnerValueFieldsText = "_slot, _count";
+        }).ConfigureAwait(true);
+
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal(elements ? new[] { "_count", "_slot" } : new[] { "_bag", "_hp", "_id" },
+            (elements ? pivot.ElementFieldScores : pivot.FieldScores).Select(f => f.FieldName).Order());
+        Assert.NotEqual("(none)", elements ? pivot.SuggestedInnerKeyDisplay : pivot.SuggestedKeyDisplay);
+    });
+
+    [Fact]
+    public Task Shortlist_IsOfTheAssemblyItStartedWith() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        var pivot = new PivotViewModel(_snap, _logger) { AssemblyFilter = "asm" };
+        await StartAsync(pivot.AnalyzeClassesCommand, () => pivot.AssemblyFilter = "mod").ConfigureAwait(true);
+        Assert.Equal(new[] { "asm", "asm" }, pivot.ClassShortlist.Select(r => r.Assembly));
+    });
+
+    [Fact]
+    public Task Ranking_IsOfTheAssemblyAndCountItStartedWith() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        var pivot = new PivotViewModel(_snap, _logger) { AssemblyFilter = "asm", InterestTopN = 40 };
+        await StartAsync(pivot.RankLikelyGameStateCommand, () =>
+        {
+            pivot.AssemblyFilter = "mod";
+            pivot.InterestTopN   = 1;
+        }).ConfigureAwait(true);
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Contains("from 2 candidate classes", pivot.InterestStatus);
+        Assert.All(pivot.InterestRows, r => Assert.Equal("asm", r.Assembly));
+    });
+
+    [Fact]
+    public Task SuggestKeyAndRun_PivotsWhatItStartedWith() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        PivotViewModel pivot = PlayerPivot(array: false);
+        pivot.KeyFieldsText = string.Empty;
+        await StartAsync(pivot.SuggestKeyAndRunCommand, () =>
+        {
+            pivot.AssemblyFilter  = "mod";
+            pivot.ValueFieldsText = "_bag";
+            pivot.KeyFilter       = "no such key";
+            pivot.ArrayPivotMode  = true;
+            pivot.SelectionRows[0].Include = false;
+        }).ConfigureAwait(true);
+
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal("_id", pivot.KeyFieldsText);
+        Assert.Equal("100 → 101", Assert.Single(pivot.Results).TrajectoryDisplay);
+        Assert.Contains("[asm]", pivot.StatusMessage);
+        Assert.Contains("changed meanwhile", pivot.StatusMessage);
+    });
+
+    [Fact]
+    public Task SuggestKeyAndRun_SaysWhyTheKeyIsNotUsed_AndDoesNotRunWithTheOldOne() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        PivotViewModel pivot = PlayerPivot(array: false);
+        pivot.KeyFieldsText = "_bag";
+        await StartAsync(pivot.SuggestKeyAndRunCommand, () => pivot.ValueFieldsText = "_hp, _id").ConfigureAwait(true);
+
+        Assert.Contains("holds '_id'", pivot.ErrorMessage);
+        Assert.Contains("Press 'Suggest key & run' again", pivot.ErrorMessage);
+        Assert.Equal("_bag", pivot.KeyFieldsText);
+        Assert.Empty(pivot.Results);
+        Assert.Empty(pivot.StatusMessage);
+
+        pivot.ValueFieldsText = "_hp";   // again, as the text says
+        await StartAsync(pivot.SuggestKeyAndRunCommand, () => { }).ConfigureAwait(true);
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal("1", Assert.Single(pivot.Results).KeyTupleDisplay);
+    });
+
+    [Fact]
+    public Task SuggestKeyAndRun_SaysThatTheClassWasChanged() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        PivotViewModel pivot = PlayerPivot(array: false);
+        await StartAsync(pivot.SuggestKeyAndRunCommand, () => pivot.ClassFqn = "G.Enemy").ConfigureAwait(true);
+        Assert.Contains("Another class was set", pivot.ErrorMessage);
+        Assert.Empty(pivot.Results);
+    });
+
+    [Fact]
+    public Task Diff_IsMadeWithTheOptionsItStartedWith() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        _snap.SelectedSnapshotA = _snap.Snapshots[0];
+        _snap.SelectedSnapshotB = _snap.Snapshots[1];
+        await StartAsync(_snap.DiffCommand, () => _snap.IncludeUnchangedRows = true).ConfigureAwait(true);
+        Assert.Equal("_hp", Assert.Single(_snap.DiffRows).Field);
+        Assert.Contains("unchanged NOT captured", _snap.StatusMessage);
+    });
+
+    [Fact]
+    public Task ForceIncludeInstances_TickedDuringACrossSessionDiff_IsWhatTheDiffEndsWith() => UiThread.Run(async () =>
+    {
+        await SaveTwoAsync().ConfigureAwait(true);
+        var other = new SnapshotEnvelope
+        {
+            ServerId = "o", Label = "o", CapturedAt = DateTime.UtcNow, CapturedAtUtc = "2026-05-30T10:00:00Z",
+            GameBuildId = "b1", GameSessionId = "another", TotalClasses = 1, TotalInstances = 1, ClassesLoaded = true,
+            Classes = new List<SnapshotClassEntry> { Class("Player", "asm", Int("_hp", 5)) },
+        };
+        _snap.Snapshots.Add(other);
+        _snap.SelectedSnapshotA = _snap.Snapshots[0];
+        _snap.SelectedSnapshotB = other;
+        await StartAsync(_snap.DiffCommand, () => _snap.ForceIncludeInstancesCrossSession = true).ConfigureAwait(true);
+        await UiThread.Until(() => _snap.DiffRows.Count > 0, "the diff that the tick starts").ConfigureAwait(true);
+        Assert.Contains("Force-include is ON", _snap.CrossSessionBanner);
+    });
 }

@@ -234,7 +234,8 @@ public sealed class PivotHandoffTests : IDisposable
         await scoring;
         Assert.Empty(_pivot.FieldScores);
         Assert.Empty(_pivot.SuggestedKeyDisplay);
-        Assert.Empty(_pivot.ErrorMessage);
+        if (run) Assert.StartsWith("Another class was set", _pivot.ErrorMessage);
+        else     Assert.Empty(_pivot.ErrorMessage);
         Assert.Empty(_pivot.KeyFieldsText);
     });
 

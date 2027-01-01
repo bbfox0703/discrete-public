@@ -78,12 +78,22 @@ public sealed class BookmarkStore
     /// store handed out; nothing is saved for the game as long as that holds.</summary>
     public bool IsUnreadable(string? gameKey) => _unreadable.ContainsKey(PathFor(gameKey));
 
+    /// <summary>Lists that did not reach the disk, with the reason. They are handed out again
+    /// instead of the older file until a save works.</summary>
+    private readonly Dictionary<string, (string Why, List<InstanceBookmark> List)> _unsaved = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Why the last save of the game's bookmarks failed; null when it did not. A file
+    /// that <see cref="IsUnreadable"/> protects is not written at all, which is no failure.</summary>
+    public string? SaveError(string? gameKey) =>
+        _unsaved.TryGetValue(PathFor(gameKey), out var unsaved) ? unsaved.Why : null;
+
     /// <summary>Load the bookmarks for a game; empty list on absent / unreadable
     /// file (best-effort — a corrupt file must not break the Inspector).
     /// <see cref="IsUnreadable"/> tells the two apart.</summary>
     public List<InstanceBookmark> Load(string? gameKey)
     {
         string path = PathFor(gameKey);
+        if (_unsaved.TryGetValue(path, out var unsaved)) return new List<InstanceBookmark>(unsaved.List);
         if (TryRead(path) is { } bookmarks)
         {
             _unreadable.Remove(path);
@@ -105,7 +115,8 @@ public sealed class BookmarkStore
     private static string Identity(InstanceBookmark b) => string.Join(Sep,
         Clean(b.Assembly), Clean(b.Namespace), Clean(b.Class), Clean(b.Address).ToUpperInvariant());
 
-    /// <summary>Rewrite the whole bookmark set for a game (best-effort; swallowed).
+    /// <summary>Rewrite the whole bookmark set for a game. Never throws: see
+    /// <see cref="SaveError"/>.
     /// After a failed Load the file is read again first and what the caller does not
     /// know of is kept; while it stays unreadable nothing is written.</summary>
     /// <returns>The kept bookmarks: the caller adds them to its list, or its next save
@@ -121,6 +132,7 @@ public sealed class BookmarkStore
             recovered.AddRange(saved.Where(b => !known.Contains(Identity(b))));
             _unreadable.Remove(path);
         }
+        List<InstanceBookmark> all = bookmarks.Concat(recovered).ToList();
         try
         {
             Directory.CreateDirectory(_dir);
@@ -128,7 +140,7 @@ public sealed class BookmarkStore
             // truncates first, so a crash or a full disk mid-write left a
             // truncated or zero-byte bookmark file with no way back.
             string tmp = path + ".tmp";
-            File.WriteAllLines(tmp, Format(bookmarks.Concat(recovered).ToList()));
+            File.WriteAllLines(tmp, Format(all));
             if (File.Exists(path))
             {
                 // Replace keeps a .bak of the previous good file, so even a
@@ -139,10 +151,11 @@ public sealed class BookmarkStore
             {
                 File.Move(tmp, path);
             }
+            _unsaved.Remove(path);
         }
-        catch
+        catch (Exception ex)
         {
-            // best-effort persistence
+            _unsaved[path] = (ex.Message, all);
         }
         return recovered;
     }

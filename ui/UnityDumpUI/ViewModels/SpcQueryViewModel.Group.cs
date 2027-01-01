@@ -135,6 +135,7 @@ public sealed partial class SpcQueryViewModel
             var cands = await Task.Run(() => SpcGroupEngine.Run(query)).ConfigureAwait(true);
             sw.Stop();
 
+            _groupOf.ShowOf(lease);
             _groupAll.Clear();
             foreach (var c in cands) _groupAll.Add(new GroupCandidateRow(c));
             RefreshGroupView();
@@ -144,7 +145,7 @@ public sealed partial class SpcQueryViewModel
             string staticNote = anySessionMismatch ? " (statics-only — snapshots span sessions)" : string.Empty;
             int evicted = lease.Release();
             string evictionNote = evicted > 0 ? $" — evicted {evicted:N0} hydrated-for-query envelope(s)" : string.Empty;
-            StatusMessage = $"SPC group: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms{staticNote}{evictionNote}.{cands.TruncationNote}";
+            StatusMessage = _groupOf.Status = $"SPC group: {GroupResults.Count} shown{filt} of {cands.TotalMatches} match(es) across {n} snapshot(s) in {sw.ElapsedMilliseconds} ms{staticNote}{evictionNote}.{cands.TruncationNote}";
         }
         catch (ArgumentException ax)
         {
@@ -158,6 +159,8 @@ public sealed partial class SpcQueryViewModel
         finally
         {
             IsRunning = false;
+            // The grid was emptied at the start.
+            if (ErrorMessage.Length > 0 && StatusMessage == _groupOf.Status) StatusMessage = string.Empty;
         }
     }
 

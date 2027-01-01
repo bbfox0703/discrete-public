@@ -502,6 +502,27 @@ public class SnapshotTabStateTests : IDisposable
         Assert.Equal((string.Empty, string.Empty), (vm.FilterResultLine, vm.CrossSessionBanner));
     }
 
+    [Fact]
+    public async Task ADropOfAnotherSnapshot_LeavesTheDiff()
+    {
+        SnapshotViewModel vm = BuildVm();
+        SnapshotEnvelope a = Env("a", new[] { Num("hp", "1") }), b = Env("b", new[] { Num("hp", "2") }, session: "s2"), other = Hero("other");
+        vm.Snapshots.Add(other);
+        vm.ForceIncludeInstancesCrossSession = true;
+        await DiffAsync(vm, a, b);
+        vm.SelectedSnapshotA = other;
+        vm.DropSnapshotACommand.Execute(null);
+
+        Assert.DoesNotContain(other, vm.Snapshots);
+        Assert.Single(vm.DiffRows);
+        Assert.Single(vm.FilteredDiffRows);
+        Assert.NotEmpty(vm.FieldNameStats);
+        Assert.NotEmpty(vm.CrossSessionBanner);
+
+        vm.DropSnapshotBCommand.Execute(null);   // b is still picked
+        Assert.Empty(vm.DiffRows);
+    }
+
     // ─── Group results ─────────────────────────────────────────────────
 
     /// <summary>A search for hp = 1 and mp = 2 in snapshot A, which finds its one object.</summary>
@@ -563,8 +584,11 @@ public class SnapshotTabStateTests : IDisposable
     public Task AGroupSearch_WhoseSnapshotsGoMeanwhile_ShowsNothing() => UiThread.Run(async () =>
     {
         SnapshotViewModel vm = BuildVm();
-        vm.Snapshots.Add(Hero("a"));
-        Task search = StartGroup(vm, vm.Snapshots[0]);
+        SnapshotEnvelope large = Hero("a");   // the search must still be at work when it gives the thread back
+        large.Classes[0].Instances!.AddRange(Enumerable.Range(2, 20_000).Select(i => new SnapshotInstanceEntry
+            { Address = $"0x{i}000", Fields = new List<SnapshotFieldEntry> { Num("hp", "1"), Num("mp", "2") } }));
+        vm.Snapshots.Add(large);
+        Task search = StartGroup(vm, large);
         Assert.False(search.IsCompleted);
         vm.ClearAll();
         string status = vm.StatusMessage;

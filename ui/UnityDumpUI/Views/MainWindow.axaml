@@ -3433,13 +3433,12 @@
                      single mode.
 
                      Wave A — engine compute runs off the UI thread, hence the
-                     indeterminate bar. It rides the status Border safely:
-                     IsRunning is only ever set AFTER those guards, so
-                     StatusMessage is always non-empty while a query runs. -->
+                     indeterminate bar. HasStatusStrip keeps the Border open for
+                     the bar and the mode line when there is no status text. -->
                 <StackPanel DockPanel.Dock="Top">
                   <Border Margin="0,0,0,6" Padding="6,3"
                           Background="#1F808080" CornerRadius="3"
-                          IsVisible="{Binding SpcQuery.StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                          IsVisible="{Binding SpcQuery.HasStatusStrip}">
                     <WrapPanel>
                       <WrapPanel.Styles>
                         <Style Selector="WrapPanel > :is(Control)">
@@ -3641,7 +3640,7 @@
                 <StackPanel DockPanel.Dock="Top">
                   <Border Margin="0,0,0,6" Padding="6,3"
                           Background="#1F808080" CornerRadius="3"
-                          IsVisible="{Binding SpcQuery.StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                          IsVisible="{Binding SpcQuery.HasGroupStatusStrip}">
                     <WrapPanel>
                       <WrapPanel.Styles>
                         <Style Selector="WrapPanel > :is(Control)">
