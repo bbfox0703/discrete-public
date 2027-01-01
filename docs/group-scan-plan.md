@@ -46,7 +46,10 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
 
 關鍵差異(vs UE5):discrete snapshot 數值是 **display-string 解析**(`ValueDisplay`→
 `double`,規則同 `SpcQueryEngine.TryParseNumeric`),**非 hex/byte 解碼**;且 **無
-`FloatRoundMode`** —— 比較一律 plain `double`。`FieldType` 是 fully-qualified CLR 名
+`FloatRoundMode`**。輸入值與 `System.Single` 欄位比較時兩邊都先轉成 `float`(capture 存的是
+加寬後的 double,1.1f → 1.100000023841858),其他型別用 `double`;規則在 `FieldNumber.cs`,
+SPC 與 value locator 共用。欄位寬度只限制 Exact 的目標值,不限制 Bigger / Smaller / Between
+的邊界。`FieldType` 是 fully-qualified CLR 名
 (`System.Int32` / `System.Single`…),width-scope gate 依此(對齊
 `ClassInterestEngine.NumericTypes`)。
 
@@ -58,7 +61,7 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
   `CompareCandidateForRefine` 決定,所以 matcher 不需 per-width/predicate 機制(那些在
   C# 雙生 + DB 側才需要)。**G2 wiring 後隨 DLL build 驗證編譯。**
 - **C#** `ui/UnityDumpUI/ViewModels/GroupMatch.cs`(`UnityDumpUI.ViewModels`)—— DB 用,
-  double-based。純 SDR 核心(`HasDistinctAssignment`/`Assignment`)+ Snapshot 風格
+  數值以 `double` 存放。純 SDR 核心(`HasDistinctAssignment`/`Assignment`)+ Snapshot 風格
   predicate 評估(absolute Exact/Bigger/Smaller/Between + relative
   Changed/Unchanged/Increased/Decreased,over 每 leaf 的 value 序列)。SPC group 只重用
   SDR 核心、用自己的 `SpcPredicateKind` chain 建命中清單。

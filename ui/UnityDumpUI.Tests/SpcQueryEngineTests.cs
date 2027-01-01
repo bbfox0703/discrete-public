@@ -588,4 +588,95 @@ public class SpcQueryEngineTests
         Assert.Equal(new[] { "100", "200", "300" }, m.ValueDisplays);
         Assert.Equal(new double?[] { 100.0, 200.0, 300.0 }, m.NumericValues);
     }
+
+    // ─── Typed operands against a float field ──────────────────────────
+
+    /// <summary>Did a field of <paramref name="type"/> that read <paramref name="values"/>,
+    /// one per snapshot, pass <paramref name="last"/> in the newest?</summary>
+    private static bool Passes(string type, SpcPredicate last, params double[] values)
+        => SpcQueryEngine.Run(new SpcQuery
+        {
+            Snapshots = values.Select(v => MakeEnv("b1", "s1", "S", new[]
+            {
+                ("Foo", "x", v.ToString("R", System.Globalization.CultureInfo.InvariantCulture), true, type),
+            })).ToList(),
+            Predicates = values.Select((_, i) => i == values.Length - 1 ? last : SpcPredicate.Any).ToList(),
+        }).Count == 1;
+
+    [Theory]
+    [InlineData(0.1f, 0.1)]
+    [InlineData(99.9f, 99.9)]
+    public void Single_AbsoluteOperand_ComparesAsFloat(float held, double typed)
+    {
+        Assert.True(Passes("System.Single",  SpcPredicate.Exact(typed), held));
+        Assert.False(Passes("System.Single", SpcPredicate.NotEqual(typed), held));
+        Assert.True(Passes("System.Single",  SpcPredicate.Range(typed, null), held));
+        Assert.True(Passes("System.Single",  SpcPredicate.Range(null, typed), held));
+        Assert.False(Passes("System.Single", SpcPredicate.Exact(typed + 0.001), held));
+        // A double field holding the same number is not the typed one.
+        Assert.False(Passes("System.Double", SpcPredicate.Exact(typed), held));
+    }
+
+    [Fact]
+    public void Single_OperandOutsideTheFloatRange_IsNotInfinity()
+    {
+        Assert.False(Passes("System.Single", SpcPredicate.Exact(1e39), float.MaxValue));
+        Assert.True(Passes("System.Single",  SpcPredicate.NotEqual(1e39), float.MaxValue));
+        Assert.True(Passes("System.Single",  SpcPredicate.Range(null, 1e39), float.MaxValue));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaExact(double.PositiveInfinity), 1f, 2f));
+    }
+
+    [Theory]
+    [InlineData(1.1f, 1.2f, 0.1)]
+    [InlineData(99.9f, 89.9f, -10)]
+    [InlineData(1000.1f, 1000.2f, 0.1)]
+    [InlineData(-1.9f, 1.9f, 3.8)]
+    [InlineData(24.86f, 24.86f + 553.72f, 553.72)]   // the rounding of the delta outweighs both ends
+    [InlineData(0.01f, 0.01f + 4999.99f, 4999.99)]
+    public void Single_DeltaExact_AllowsTheRoundingOfBothValues(float from, float to, double delta)
+        => Assert.True(Passes("System.Single", SpcPredicate.DeltaExact(delta), from, to));
+
+    [Fact]
+    public void DeltaExact_StaysExact_WhereNothingIsRounded()
+    {
+        float next = System.MathF.BitIncrement(100f);
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaExact(0), 100f, next));
+        Assert.True(Passes("System.Single",  SpcPredicate.DeltaExact(0), 100f, 100f));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaExact(0.000001), 100f, 100f));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaExact(0.1), 1.1f, 1.21f));
+        // Floats still hold every one of these integers.
+        Assert.True(Passes("System.Single",  SpcPredicate.DeltaExact(-1), 10000000f, 9999999f));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaExact(-1), 5000000f, 4999998f));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaExact(-1), 10000000f, 9999998f));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaExact(-1), 20000000f, 19999996f));
+        Assert.False(Passes("System.Int32",  SpcPredicate.DeltaExact(1), 1000000000, 1000000002));
+        Assert.False(Passes("System.Double", SpcPredicate.DeltaExact(0.1), 1.1f, 1.2f));
+    }
+
+    [Theory]
+    [InlineData(-0.1, -0.1)]
+    [InlineData(-0.1, 0.0)]
+    [InlineData(-0.5, -0.1)]
+    public void Single_DeltaRange_HoldsItsBounds(double lo, double hi)
+    {
+        Assert.True(Passes("System.Single",  SpcPredicate.DeltaRange(lo, hi), 1.2f, 1.1f));
+        Assert.True(Passes("System.Single",  SpcPredicate.DeltaRange(-hi, -lo), 1.1f, 1.2f));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaRange(lo, hi), 1.1f, 1.2f));
+    }
+
+    [Fact]
+    public void Single_DeltaRange_OutsideItsBounds_IsNoMatch()
+    {
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaRange(-0.2, -0.11), 1.2f, 1.1f));
+        Assert.False(Passes("System.Single", SpcPredicate.DeltaRange(-0.1, -0.01), 1.1f, 1.1f));
+        Assert.False(Passes("System.Int32",  SpcPredicate.DeltaRange(-0.5, 0.5), 1, 2));
+    }
+
+    [Fact]
+    public void Single_IncreasedAndDecreased_SeeTheSmallestStep()
+    {
+        float next = System.MathF.BitIncrement(100f);
+        Assert.True(Passes("System.Single", SpcPredicate.Increased, 100f, next));
+        Assert.True(Passes("System.Single", SpcPredicate.Decreased, next, 100f));
+    }
 }

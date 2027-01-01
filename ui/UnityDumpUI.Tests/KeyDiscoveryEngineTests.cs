@@ -407,4 +407,110 @@ public class KeyDiscoveryEngineTests
         Assert.Contains(r.Fields, f => f.FieldName == "_arr");
         Assert.DoesNotContain(r.Fields, f => f.FieldName == "_propertyID");
     }
+
+    // ─── Object references, arrays and values that never recur ─────────
+
+    private static SnapshotFieldEntry RefF(string name, long address, string type = "Game.Player")
+        => new() { Name = name, Type = type, Ptr = $"0x{address:X16}" };
+
+    private static SnapshotFieldEntry TextF(string name, string? text, long address = 0x5000)
+        => new() { Name = name, Type = "System.String", StringValue = text, Ptr = $"0x{(text is null ? 0 : address):X16}" };
+
+    /// <summary>20 instances, _type x5 and _slot x2: no combination of those is unique.</summary>
+    private static SnapshotEnvelope Colliding(Func<int, SnapshotFieldEntry> extra)
+        => MakeEnv(MakeClass("Game.Stat", Enumerable.Range(0, 20)
+            .Select(i => Inst($"0x{i:X}", IntF("_type", i % 5), IntF("_slot", i / 5 % 2), extra(i)))
+            .ToArray()));
+
+    [Theory]
+    [InlineData(0x1000)]   // same addresses: one session
+    [InlineData(0x900000)] // all moved: another session
+    public void Suggest_NeverPicksAnObjectReference(long secondSession)
+    {
+        KeyDiscoveryResult r = RunOn(Colliding(i => RefF("_owner", 0x1000 + i * 16)),
+                                     Colliding(i => RefF("_owner", secondSession + i * 16)));
+        Assert.Equal(new[] { "_slot", "_type" }, r.SuggestedKey.Order());
+        Assert.Equal(0.0, ScoreOf(r, "_owner").TypePrior, 3);
+        Assert.NotEqual("_owner", r.Fields[0].FieldName);
+    }
+
+    [Fact]
+    public void Suggest_AnArray_IsNoKey_WhateverItsTextSays()
+    {
+        SnapshotFieldEntry List(int i) => new()
+        {
+            Name = "_items", Type = "Game.Bag", Ptr = $"0x{0x1000 + i * 16:X16}",
+            ArrayElements = new SnapshotArrayElements { Length = (ulong)i, Count = i, Elements = new List<SnapshotArrayElement>() },
+        };
+        Assert.DoesNotContain("_items", RunOn(Colliding(List)).SuggestedKey);
+        SnapshotFieldEntry NoPtr(int i) { SnapshotFieldEntry f = List(i); f.Ptr = null; return f; }
+        Assert.DoesNotContain("_items", RunOn(Colliding(NoPtr)).SuggestedKey);
+    }
+
+    [Fact]
+    public void Suggest_AStructTuple_StaysUsable_UnlessItHoldsAReference()
+    {
+        static SnapshotFieldEntry Struct(params SnapshotFieldEntry[] members)
+            => new() { Name = "_cell", Type = "Game.Cell", IsValueType = true, Fields = members.ToList() };
+        // Floats as members, so the tuple and not a component is what separates the instances.
+        KeyDiscoveryResult plain = RunOn(Colliding(i => Struct(FloatF("x", i % 4), FloatF("y", i / 4))));
+        Assert.Equal(0.05, ScoreOf(plain, "_cell").TypePrior, 3);
+        Assert.Contains("_cell", plain.SuggestedKey);
+
+        KeyDiscoveryResult withRef = RunOn(Colliding(i => Struct(IntF("x", 1), RefF("owner", 0x1000 + i * 16))));
+        Assert.DoesNotContain(withRef.SuggestedKey, f => f.StartsWith("_cell", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Suggest_AName_StaysUsable_WhenSomeInstancesHaveNone()
+    {
+        // A null string, and an empty one that has only its address to show.
+        KeyDiscoveryResult r = RunOn(Colliding(i => TextF("_name", i == 0 ? null : i == 1 ? "" : $"n{i}")));
+        Assert.Equal(new[] { "_name" }, r.SuggestedKey);
+        Assert.Equal(0.85, ScoreOf(r, "_name").TypePrior, 3);
+    }
+
+    [Fact]
+    public void Suggest_AFieldThatNeverRepeatsAValue_IsNoKey()
+    {
+        KeyDiscoveryResult r = RunOn(Colliding(i => IntF("_frame", 100 + i)), Colliding(i => IntF("_frame", 500 + i)));
+        Assert.Equal(new[] { "_slot", "_type" }, r.SuggestedKey.Order());
+    }
+
+    [Fact]
+    public void Suggest_NothingUsable_SuggestsNothing()
+    {
+        var snap = MakeEnv(MakeClass("Game.Stat", Inst("0x1", RefF("_a", 0x10)), Inst("0x2", RefF("_a", 0x20))));
+        KeyDiscoveryResult r = RunOn(snap);
+        Assert.Empty(r.SuggestedKey);
+        Assert.Contains("No field can serve as a key", r.SuggestedKeyReason);
+    }
+
+    // ─── Value fields in use ───────────────────────────────────────────
+
+    [Theory]
+    [InlineData("_value")]
+    [InlineData("_value.x")]   // a component of the excluded struct's tuple
+    public void Suggest_LeavesOutTheValueFields(string excluded)
+    {
+        KeyDiscoveryResult r = KeyDiscoveryEngine.Run(new KeyDiscoveryQuery
+        {
+            Snapshots = new[] { Colliding(i => new()
+            {
+                Name = "_value", Type = "Game.V", Fields = new List<SnapshotFieldEntry> { IntF("x", 1000 + i) },
+            }) },
+            Assembly = "asm", ClassFqn = "Game.Stat", ExcludedKeyFields = new[] { excluded },
+        });
+        Assert.Equal(new[] { "_slot", "_type" }, r.SuggestedKey.Order());
+        Assert.Contains(r.Fields, f => f.FieldName == "_value.x");   // still listed
+    }
+
+    [Theory]
+    [InlineData("_pos", "_pos", true)]
+    [InlineData("_pos", "_pos.x", true)]
+    [InlineData("_pos.x", "_pos", true)]
+    [InlineData("_pos.x", "_pos.y", false)]
+    [InlineData("_pos", "_position", false)]
+    public void SameOrNested_FollowsTheNames(string a, string b, bool expected)
+        => Assert.Equal(expected, KeyDiscoveryEngine.SameOrNested(a, b));
 }

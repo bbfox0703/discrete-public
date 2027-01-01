@@ -493,11 +493,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 InstanceLimit, aliveOnly: true, null, Sane, ct).ConfigureAwait(true);
             if (ct.IsCancellationRequested) return;
             // Prefer the exact saved address if it's still alive; otherwise
-            // re-anchor to the first live instance and update the pin.
+            // re-anchor to the first live instance and update the pin. An instance
+            // missing here can be past the limit or dropped by a filter, and some
+            // DLLs filter plain C# objects by a test that is meant for Unity's.
             string? chosen = r.Matches.Count == 0 ? null : r.Matches[0];
             if (string.IsNullOrEmpty(r.Error)
                 && (r.Matches.Contains(bookmark.Address, StringComparer.OrdinalIgnoreCase)
-                    || (r.ReachedLimit && await IsAliveAsync(bookmark, ct).ConfigureAwait(true))))
+                    || ((r.ReachedLimit || r.Filter?.RawCount > r.Matches.Count)
+                        && await IsAliveAsync(bookmark, ct).ConfigureAwait(true))))
                 chosen = bookmark.Address;
             if (ct.IsCancellationRequested) return;
             if (!string.IsNullOrEmpty(r.Error) || chosen is null)
@@ -523,7 +526,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         }
     }
 
-    /// <summary>Whether an object of the bookmark's class still starts at its address.</summary>
+    /// <summary>Whether an object of the bookmark's class still starts at its address, and has
+    /// its native one where it is a Unity object.</summary>
     private async Task<bool> IsAliveAsync(InstanceBookmark bookmark, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(bookmark.Address)) return false;
@@ -535,9 +539,18 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             return false;
 
         // aliveOnly's own test: a destroyed Unity object has no native one behind the header.
+        // In any other class the same word is a field like the rest, and may be null or 0.
         int ptrSize = GamePointerSize == 4 ? 4 : 8;
+        string behindHeader = HexAdd(bookmark.Address, 2 * ptrSize);
+        WhatIsAtResult first = await _backend.WhatIsAtAsync(behindHeader, ct: ct).ConfigureAwait(true);
+        // An object without fields ends at its header; what is found there is another one.
+        bool isUnityObject = first.Found
+            && TryParseHexAddr(first.Instance, out ulong owner) && owner == saved
+            && first.Field is { Name: "m_CachedPtr", DeclaredIn: "Object" };
+        if (!isUnityObject) return true;
+
         ReadMemoryResult native = await _backend.ReadMemoryAsync(
-            HexAdd(bookmark.Address, 2 * ptrSize), ptrSize, ct).ConfigureAwait(true);
+            behindHeader, ptrSize, ct).ConfigureAwait(true);
         return string.IsNullOrEmpty(native.Error) && (native.Hex ?? string.Empty).AsSpan().ContainsAnyExcept('0');
     }
 
@@ -1367,7 +1380,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     private static bool AddrEquals(string? hex, ulong target)
         => TryParseHexAddr(hex, out ulong v) && v == target;
 
-    private static bool TryParseHexAddr(string? hex, out ulong value)
+    internal static bool TryParseHexAddr(string? hex, out ulong value)
     {
         value = 0;
         if (string.IsNullOrWhiteSpace(hex)) return false;
@@ -1456,10 +1469,17 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             case WalkedFieldKind.Dictionary:
                 if (node.EmbeddedFields is { } pairs)
                 {
+                    InnerArray? entries = node.EntriesArray;
                     foreach (WalkedField f in pairs)
                     {
                         WalkedFieldNode child = WalkedFieldNode.FromInstanceField(
                             f, indent: node.IndentLevel + 1, actions: _actions);
+                        // The wire offset of a pair counts from its entry.
+                        if (entries is not null && node.EntriesLayout is (int dataOffset, int stride) && f.Index is int slot)
+                        {
+                            child.OffsetInArray = dataOffset + slot * stride + f.Offset;
+                            child.HeldIn = entries;
+                        }
                         child.Parent = node;
                         node.Children.Add(child);
                     }
@@ -1627,6 +1647,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
 
         const int maxShown = 256;
         string arrayAddr = node.EffectiveAddress!;
+        InnerArray? items = null;
         int? listCount = null;
         if (isList)
         {
@@ -1639,6 +1660,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             // StatConvertCollectionData._list).
             int ptrSize  = GamePointerSize == 4 ? 4 : 8;
             int itemsOff = 2 * ptrSize;
+            items = new InnerArray("_items", elementType + "[]", itemsOff);
             // _size follows it; the array behind _items is as long as the list's capacity.
             ReadMemoryResult mem = await _backend.ReadMemoryAsync(
                 HexAdd(arrayAddr, itemsOff), ptrSize + 4, ct).ConfigureAwait(true);
@@ -1701,7 +1723,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 e, elementType, result.IsPointer,
                 indent: node.IndentLevel + 1, actions: _actions, elementSize: result.ElementSize,
                 isEnum: result.ElementIsEnum, underlyingType: result.ElementUnderlyingType,
-                isGuess: guessed);
+                isGuess: guessed, arrayAddress: arrayAddr);
+            child.HeldIn = items;
             child.Parent = node;
             node.Children.Add(child);
         }
@@ -1969,7 +1992,10 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
     /// is addressed as <c>+{offset}</c> (the field's offset within its parent)
     /// instead of an absolute address, so it can be pasted directly UNDER the
     /// parent struct in CE and resolve there (e.g. a <c>member</c> field at +28
-    /// pasted under its <c>team</c> parent). Children stay relative beneath it.</summary>
+    /// pasted under its <c>team</c> parent). Children stay relative beneath it. A slot
+    /// counts from the array object that holds it. The group of a list or a dictionary in
+    /// CE resolves to the collection, one dereference short of that array, so what comes
+    /// from one is copied inside its array's group.</summary>
     [RelayCommand(CanExecute = nameof(CanCopyNode))]
     private Task CopyCeFieldNodeRelativeAsync() => ExportCeFieldNodesAsync(toCe: false, rootAsOffset: true);
 
@@ -1985,7 +2011,8 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         if (nodes.Count == 0 && SelectedNode is not null)
             nodes = new[] { SelectedNode };
 
-        var built = new List<(WalkedField field, string absoluteAddress)>(nodes.Count);
+        var built = new List<(WalkedField field, string rootAddress)>(nodes.Count);
+        var within = new List<InnerArray?>(nodes.Count);
         WalkedFieldNode? firstBuilt = null;
         int guessed = 0;
         foreach (WalkedFieldNode n in nodes)
@@ -1993,8 +2020,14 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             if (n.IsGuessedSlot) { guessed++; continue; }
             string? rootAddr = NodeRootAddress(n);
             if (string.IsNullOrEmpty(rootAddr)) continue;
+            if (rootAsOffset)
+            {
+                if (n.OffsetInParent is not int offset) continue;
+                rootAddr = "+" + offset.ToString("X", CultureInfo.InvariantCulture);
+            }
             firstBuilt ??= n;
             built.Add((n.ToWalkedField(), rootAddr!));
+            within.Add(rootAsOffset ? n.HeldIn : null);
         }
         string leftOut = guessed == 0 ? string.Empty
             : $"; left out {(guessed == 1 ? "1 array slot" : $"{guessed} array slots")} of unknown element size";
@@ -2004,17 +2037,18 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
                 ? "nothing selected"
                 : guessed == nodes.Count
                     ? "nothing exported" + leftOut
-                    : "nothing exported: the selected rows have no address" + leftOut;
+                    : $"nothing exported: the selected rows have no {(rootAsOffset ? "offset in their parent" : "address")}" + leftOut;
             return Task.CompletedTask;
         }
         string summary = built.Count == 1
-            ? $"{firstBuilt!.Name} @ {(rootAsOffset ? "+" + firstBuilt.Offset.ToString("X") : built[0].absoluteAddress)}"
+            ? $"{firstBuilt!.Name} @ {built[0].rootAddress}"
             : $"{built.Count} nodes";
-        return ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, TargetAssembly, leftOut);
+        return ExportCeFieldNodesAsync(toCe, rootAsOffset, built, within, summary, TargetAssembly, leftOut);
     }
 
     private async Task ExportCeFieldNodesAsync(bool toCe, bool rootAsOffset,
-        List<(WalkedField field, string absoluteAddress)> built, string summary, string? targetAssembly,
+        List<(WalkedField field, string rootAddress)> built, List<InnerArray?> within,
+        string summary, string? targetAssembly,
         string leftOut, bool anyway = false)
     {
         CancellationTokenSource? prev = _exportCts;
@@ -2026,7 +2060,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
         try
         {
             if (toCe && !anyway && !await CeSender!.Guard.AllowsAsync(
-                    () => ExportCeFieldNodesAsync(toCe, rootAsOffset, built, summary, targetAssembly, leftOut, anyway: true),
+                    () => ExportCeFieldNodesAsync(toCe, rootAsOffset, built, within, summary, targetAssembly, leftOut, anyway: true),
                     () => IsExporting, ct).ConfigureAwait(true))
             {
                 if (ReferenceEquals(_exportCts, myCts)) CopyCeXmlProgress = "not sent, see the warning";
@@ -2042,7 +2076,7 @@ public sealed partial class LiveInspectionViewModel : ObservableObject, IAsyncDi
             });
             var report = new ExportReport();
             string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
-                built, targetAssembly, options, _backend, ct, progress, rootAsOffset, report)
+                built, targetAssembly, options, _backend, ct, progress, report, within)
                 .ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
@@ -2476,6 +2510,20 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     public int     IndentLevel  { get; }
     public WalkedFieldKind Kind { get; }
 
+    /// <summary>Distance from the array object to this row, for a slot of an array or a list and
+    /// for the value of a dictionary pair; null for any other row. <see cref="Offset"/> stays what
+    /// it is to everything that looks for a field of a class.</summary>
+    public int? OffsetInArray { get; set; }
+
+    /// <summary>The array behind the parent's object that <see cref="OffsetInArray"/> counts from;
+    /// null when the parent itself is that array, or for a row in none.</summary>
+    public InnerArray? HeldIn { get; set; }
+
+    /// <summary>Distance from the object or array that holds this row, or null when not known.
+    /// The offset of a dictionary's value alone counts from its entry.</summary>
+    public int? OffsetInParent
+        => OffsetInArray ?? (Offset >= 0 && Parent?.Kind != WalkedFieldKind.Dictionary ? Offset : null);
+
     /// <summary>A slot of an array whose element size is not known: its address and its pointer
     /// are what the row would have if the elements were references. Such a row is shown, but
     /// neither expanded nor exported.</summary>
@@ -2517,6 +2565,15 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     /// key→value pairs). The VM consumes these directly on expand — no RPC.
     /// Null for nodes with no embedded payload.</summary>
     public IReadOnlyList<WalkedField>? EmbeddedFields => _source?.Fields;
+
+    /// <summary>Where the entries of a dictionary start in their array and how far apart they are;
+    /// null when the DLL did not say.</summary>
+    public (int DataOffset, int Stride)? EntriesLayout
+        => _source is { DictStride: > 0 } d ? (d.DictDataOffset, d.DictStride) : null;
+
+    /// <summary>The array a dictionary keeps its entries in; null when the DLL did not say.</summary>
+    public InnerArray? EntriesArray
+        => _source is { DictEntriesOffset: > 0 } d ? new InnerArray("entries", "Entry[]", d.DictEntriesOffset) : null;
 
     /// <summary>"▶" / "▼" / "⋯" / " " — drives the chevron in the Name column.</summary>
     public string ExpandGlyph
@@ -2647,9 +2704,15 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
     public static WalkedFieldNode FromArrayElement(
         WalkedArrayElement e, string elementType, bool isPointerArray,
         int indent, WalkedFieldActions actions, int elementSize = 0,
-        bool isEnum = false, string? underlyingType = null, bool isGuess = false)
+        bool isEnum = false, string? underlyingType = null, bool isGuess = false,
+        string? arrayAddress = null)
     {
         string display = FormatArrayElement(e);
+        int? offsetInArray =
+            LiveInspectionViewModel.TryParseHexAddr(e.Address, out ulong slot)
+            && LiveInspectionViewModel.TryParseHexAddr(arrayAddress, out ulong array)
+            && slot > array && slot - array <= int.MaxValue
+                ? (int)(slot - array) : null;
         WalkedFieldKind kind;
         string? effective;
         if (isGuess)
@@ -2695,7 +2758,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
         {
             Name         = $"[{e.Index}]",
             Type         = elementType,
-            Offset       = 0,
+            Offset       = offsetInArray ?? 0,
             Address      = e.Address,
             Ptr          = e.Ptr,
             String       = e.String,
@@ -2722,6 +2785,7 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             source:      slotSource)
         {
             IsGuessedSlot = isGuess,
+            OffsetInArray = offsetInArray,
         };
     }
 

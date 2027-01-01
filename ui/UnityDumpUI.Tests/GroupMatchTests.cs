@@ -6,6 +6,7 @@
 //   * the width-scope gate (NumericNoByte excludes 1-byte)
 //   * the width-fit guard (70000 cannot match an Int16 field)
 //   * every absolute + relative predicate
+//   * typed targets against System.Single; bounds a leaf's width cannot hold
 //   * end-to-end Run() group scenarios
 
 using System.Collections.Generic;
@@ -163,6 +164,70 @@ public class GroupMatchTests
             new GroupMatch.Slot { Predicate = GroupMatch.Predicate.Between, Target = 40, Target2 = 60 }));
         Assert.False(GroupMatch.LeafSatisfiesSlot(leaf,
             new GroupMatch.Slot { Predicate = GroupMatch.Predicate.Between, Target = 10, Target2 = 20 }));
+    }
+
+    // ---- typed targets against a float (captured as the double it widens to) ----
+
+    private static bool Fits(GroupMatch.Leaf leaf, GroupMatch.Predicate p, double target, double? target2 = null)
+        => GroupMatch.LeafSatisfiesSlot(leaf, new GroupMatch.Slot { Predicate = p, Target = target, Target2 = target2 });
+
+    [Fact]
+    public void Single_ComparesAsFloat_WithEveryAbsolutePredicate()
+    {
+        var leaf = L(0, "System.Single", 1.1f);
+        Assert.True(Fits(leaf, GroupMatch.Predicate.Exact, 1.1));
+        Assert.False(Fits(leaf, GroupMatch.Predicate.Exact, 1.1001));
+        Assert.False(Fits(leaf, GroupMatch.Predicate.Bigger, 1.1));
+        Assert.True(Fits(leaf, GroupMatch.Predicate.Bigger, 1.0999));
+        Assert.True(Fits(leaf, GroupMatch.Predicate.Between, 0, 1.1));
+        Assert.True(Fits(leaf, GroupMatch.Predicate.Between, 1.1, 2));
+        // 0.7f lies below 0.7, so Smaller has the same trap the other way round.
+        Assert.False(Fits(L(0, "System.Single", 0.7f), GroupMatch.Predicate.Smaller, 0.7));
+    }
+
+    [Fact]
+    public void Double_ComparesAsDouble()
+    {
+        Assert.True(Fits(L(0, "System.Double", 1.1), GroupMatch.Predicate.Exact, 1.1));
+        Assert.False(Fits(L(0, "System.Double", 1.1f), GroupMatch.Predicate.Exact, 1.1));
+    }
+
+    [Theory]
+    [InlineData(float.MaxValue, 1e39)]
+    [InlineData(0f, 1e-50)]
+    public void Single_TargetNoFloatCanStandFor_EqualsNothing_ButStillOrders(float held, double target)
+    {
+        var leaf = L(0, "System.Single", held);
+        Assert.False(Fits(leaf, GroupMatch.Predicate.Exact, target));
+        Assert.True(Fits(leaf, GroupMatch.Predicate.Smaller, target));
+        Assert.False(Fits(leaf, GroupMatch.Predicate.Bigger, target));
+        Assert.True(Fits(leaf, GroupMatch.Predicate.Between, 0, target));
+    }
+
+    // ---- a bound is no value: the leaf's width does not limit it ----
+
+    [Theory]
+    [InlineData("System.Int16", 150, 0, 50000)]
+    [InlineData("System.UInt16", 150, -10, 200)]
+    [InlineData("System.Int32", 100, 99.5, 100.5)]
+    public void Between_BoundTheWidthCannotHold_StillMatches(string type, double held, double lo, double hi)
+        => Assert.True(Fits(L(0, type, held), GroupMatch.Predicate.Between, lo, hi));
+
+    [Fact]
+    public void BiggerSmaller_BoundTheWidthCannotHold_StillDecides()
+    {
+        Assert.True(Fits(L(0, "System.UInt32", 5), GroupMatch.Predicate.Bigger, -1));
+        Assert.True(Fits(L(0, "System.Int16", 5), GroupMatch.Predicate.Smaller, 70000));
+        Assert.True(Fits(L(0, "System.Int32", 5), GroupMatch.Predicate.Bigger, 4.5));
+        Assert.False(Fits(L(0, "System.Int16", 5), GroupMatch.Predicate.Bigger, 70000));
+    }
+
+    [Fact]
+    public void InfiniteBound_IsRefused()
+    {
+        var leaf = L(0, "System.Single", 5);
+        Assert.False(Fits(leaf, GroupMatch.Predicate.Smaller, double.PositiveInfinity));
+        Assert.False(Fits(leaf, GroupMatch.Predicate.Between, 0, double.PositiveInfinity));
     }
 
     // ---- relative predicates (first-vs-last; need >= 2) ----

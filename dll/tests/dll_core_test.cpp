@@ -38,6 +38,7 @@
 #include "ParallelScanDriver.h"
 #include "PipeLineBuffer.h"
 #include "PipeSecurity.h"
+#include "RefineRange.h"
 #include "InstanceClassCheck.h"
 #include "RefreshingNameMap.h"
 #include "ReuseCache.h"
@@ -50,6 +51,7 @@
 #include "SehFilter.h"
 #include "SnapshotSession.h"
 #include "ThrottledRetry.h"
+#include "ValueRefine.h"
 #include "ValueScanSession.h"
 #include "runtime_core_test.h"
 
@@ -823,6 +825,32 @@ void Test_RpcNumericOperands() {
     CHECK(eval("System.Int32", std::int32_t{0}, "zero", nullptr));
     CHECK(eval("System.Int32", std::int32_t{7}, "nonzero", nullptr));
     CHECK(eval("System.Int32", std::int32_t{0}, "==", nullptr));
+    // A float field compares as the float nearest to the operand, at every operator.
+    struct Boundary { float field; const char* typed; };
+    for (const Boundary& b : {Boundary{0.1f, "0.1"}, Boundary{0.7f, "0.7"}, Boundary{3.3f, "3.3"},
+                              Boundary{-0.1f, "-0.1"}, Boundary{0.7f, "\"0.7\""},
+                              Boundary{16777216.0f, "16777217"}, Boundary{(std::numeric_limits<float>::max)(), "3.4028235e38"}}) {
+        CHECK(eval("System.Single", b.field, "==", b.typed) && !eval("System.Single", b.field, "!=", b.typed));
+        CHECK(eval("System.Single", b.field, "<=", b.typed) && eval("System.Single", b.field, ">=", b.typed));
+        CHECK(!eval("System.Single", b.field, "<", b.typed) && !eval("System.Single", b.field, ">", b.typed));
+        const float above = std::nextafter(b.field, INFINITY), below = std::nextafter(b.field, -INFINITY);
+        CHECK(eval("System.Single", above, ">", b.typed) && eval("System.Single", above, "!=", b.typed));
+        CHECK(eval("System.Single", below, "<", b.typed) && !eval("System.Single", below, ">=", b.typed));
+    }
+    // Beyond the float range, or too small for it, the operand stays what was typed.
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    CHECK(eval("System.Single", kInf, ">", "1e39") && !eval("System.Single", kInf, "==", "1e39"));
+    CHECK(eval("System.Single", kFloatMax, "<", "1e39") && eval("System.Single", -kFloatMax, ">", "-1e39"));
+    CHECK(eval("System.Single", 0.0f, "<", "1e-60") && !eval("System.Single", 0.0f, "==", "1e-60"));
+    CHECK(eval("System.Single", 0.0f, "==", "0") && eval("System.Single", -0.0f, "==", nullptr));
+    CHECK(eval("System.Single", std::nanf(""), "!=", "0.1") && !eval("System.Single", std::nanf(""), ">=", "0.1"));
+    CHECK(eval("System.Single", 1.0f, "==", "true") && eval("System.Single", 0.1f, "nonzero", nullptr));
+    CHECK(eval("System.Single", 0.0f, "zero", nullptr) && !eval("System.Single", 0.1f, "zero", nullptr));
+    CHECK(eval("System.Single", 0.1f, "==", "\"abc\""));
+    // A double or an integer field is not rounded with it.
+    CHECK(!eval("System.Double", static_cast<double>(0.1f), "==", "0.1") && eval("System.Double", 0.1, "==", "0.1"));
+    CHECK(eval("System.Int32", std::int32_t{16777216}, "<", "16777217"));
+
     // Malformed predicates keep the candidate.
     CHECK(eval("System.Int32", std::int32_t{7}, "==", "\"abc\""));
     CHECK(eval("Game.Custom", std::int32_t{7}, "==", "1"));
@@ -2936,6 +2964,21 @@ void Test_CM4_CM5_SnapshotArrayLayoutAndStreamingSafety() {
         refHint.layoutKnown = true;
         refHint.isValueType = false;
         refHint.valueSize = 0;
+        // The name of the element class says nothing about whether it can be read: one
+        // without a namespace is as good as any. Only the class that declares the field can.
+        using Discrete::ExportHelpers::ClassifySnapshotArrayField;
+        using Discrete::ExportHelpers::SnapshotArrayField;
+        for (const char* name : {"Item[]", "A[]", "Game.Item[]", "Outer/Item[]", "System.Int32[][]", "T[]"}) {
+            CHECK(ClassifySnapshotArrayField(name, false) == SnapshotArrayField::Walk);
+            CHECK(ClassifySnapshotArrayField(name, true) == SnapshotArrayField::OpenLayout);
+        }
+        for (const char* name : {"Item", "Item[,]", "[]", "", "System.Collections.Generic.List<Item>"}) {
+            CHECK(ClassifySnapshotArrayField(name, false) == SnapshotArrayField::None);
+            CHECK(ClassifySnapshotArrayField(name, true) == SnapshotArrayField::None);
+        }
+        CHECK(ResolveSnapshotArrayElementPlan("SlotState[]", enumHint, 8).decodeType == enumHint.underlyingTypeName);
+        CHECK(ResolveSnapshotArrayElementPlan("Item[]", refHint, 8).kind == SnapshotArrayElemDecodeKind::ObjectRef);
+
         auto pRef = ResolveSnapshotArrayElementPlan("Game.Enemy[]", refHint, 8);
         CHECK(pRef.kind == SnapshotArrayElemDecodeKind::ObjectRef);
         CHECK(pRef.elemSize == 8u && pRef.isPointer);
@@ -3210,6 +3253,19 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
         CHECK(ComputeX86PrivateUsageRefuseThreshold(2ULL * kGiB) == (1536ULL * 1024 * 1024));
         CHECK(ComputeX86PrivateUsageRefuseThreshold(4ULL * kGiB) == (3ULL * kGiB));
         CHECK(ComputeX86PrivateUsageRefuseThreshold(0ULL) == (1536ULL * 1024 * 1024));
+
+        // A snapshot stops before the address space of a 32-bit process ends, whatever
+        // headroom the machine's memory would allow.
+        using Discrete::ExportHelpers::ComputeSnapshotMemoryBudget;
+        for (const std::uint64_t space : {0ULL, 2ULL * kGiB, 3ULL * kGiB, 4ULL * kGiB}) {
+            const std::uint64_t real = space != 0 ? space : 2ULL * kGiB;
+            const std::uint64_t allowed = ComputeX86PrivateUsageRefuseThreshold(space) - 1;
+            const std::uint64_t budget = ComputeSnapshotMemoryBudget(allowed, 4ULL * kGiB, 4, space);
+            CHECK(budget > allowed + real / 25 && budget < real - real / 8);
+        }
+        CHECK(ComputeSnapshotMemoryBudget(kGiB, 100, 4, 4ULL * kGiB) == kGiB + 100);
+        CHECK(ComputeSnapshotMemoryBudget(6ULL * kGiB, 4ULL * kGiB, 8, 128ULL * 1024 * kGiB) == 10ULL * kGiB);
+        CHECK(ComputeSnapshotMemoryBudget(6ULL * kGiB, 4ULL * kGiB, 8, 0) == 10ULL * kGiB);
     }
 
     // 5. ComputeGameBuildId returns empty for a non-loaded module, non-empty for nullptr (host EXE)
@@ -3735,6 +3791,14 @@ static void Test_InstanceClassCheck() {
     // A pointer with no class is not an object.
     CHECK(check(nullptr, &component) == InstanceClassVerdict::NotAnObject);
 
+    // Which classes have m_CachedPtr behind the header.
+    auto unityObject = [&](const Cls* k) {
+        return Discrete::Shared::DerivesFrom(k, "UnityEngine", "Object", parent, ident);
+    };
+    CHECK(unityObject(&player) && unityObject(&gameObject) && unityObject(&engineObject));
+    CHECK(!unityObject(&playerData) && !unityObject(&object) && !unityObject(&iface) && !unityObject(&loop));
+    CHECK(!unityObject(nullptr));
+
     // Names are copied only as far as they can be read.
     const char text[] = "Component";
     auto readAll = [](const char* q, char& c) { c = *q; return true; };
@@ -4145,6 +4209,59 @@ static void Test_GroupCandidates() {
     CHECK(!ReadLeafValue(last, value));
 }
 
+// A range refine keeps a field by its value, whatever the width of the field.
+static void Test_RefineRange() {
+    using Discrete::Memory::ValueDataType;
+    using nlohmann::json;
+    auto inRange = [](ValueDataType dt, auto value, const char* lo, const char* hi) {
+        std::uint8_t cur[8] = {}, prev[8] = {}, a[8] = {}, b[8] = {};
+        std::memcpy(cur, &value, sizeof(value));
+        return Discrete::RefineRange::Fit(json::parse(lo), json::parse(hi), dt, a, b) &&
+               Discrete::ValueRefine::CompareCandidateForRefine(dt, "range", cur, prev, a, b, 0.0001);
+    };
+    const auto i16 = [&](std::int16_t v, const char* lo, const char* hi) { return inRange(ValueDataType::Int16, v, lo, hi); };
+    const auto u8  = [&](std::uint8_t v, const char* lo, const char* hi) { return inRange(ValueDataType::UInt8, v, lo, hi); };
+    const auto i64 = [&](std::int64_t v, const char* lo, const char* hi) { return inRange(ValueDataType::Int64, v, lo, hi); };
+    const auto u64 = [&](std::uint64_t v, const char* lo, const char* hi) { return inRange(ValueDataType::UInt64, v, lo, hi); };
+    const auto f32 = [&](float v, const char* lo, const char* hi) { return inRange(ValueDataType::Float, v, lo, hi); };
+
+    // A bound the type cannot hold is no bound for it.
+    CHECK(i16(150, "0", "50000") && i16(32767, "0", "50000") && !i16(-1, "0", "50000"));
+    CHECK(i16(-32768, "-50000", "0") && !i16(1, "-50000", "0"));
+    CHECK(u8(0, "-10", "200") && u8(200, "-10", "200") && !u8(201, "-10", "200"));
+    CHECK(inRange(ValueDataType::UInt16, std::uint16_t{5}, "-10", "200"));
+    CHECK(inRange(ValueDataType::UInt32, std::uint32_t{5}, "-10", "\"200\""));
+    CHECK(inRange(ValueDataType::Int8, std::int8_t{-5}, "-1e30", "1e30"));
+    CHECK(inRange(ValueDataType::Int32, std::int32_t{7}, "0", "18446744073709551615"));
+    // Fractions round inwards.
+    CHECK(i16(100, "99.5", "100.5") && !i16(99, "99.5", "100.5") && !i16(101, "99.5", "100.5"));
+    CHECK(i16(-100, "-100.5", "-99.5") && !i16(-101, "-100.5", "-99.5") && !i16(-99, "-100.5", "-99.5"));
+    CHECK(u8(0, "-0.5", "0.5") && !u8(1, "-0.5", "0.5"));
+    CHECK(i16(100, "\"99.5\"", "\"100.5\""));
+    // 64-bit bounds stay exact.
+    CHECK(i64(638000000000000001LL, "638000000000000001", "638000000000000001"));
+    CHECK(!i64(638000000000000000LL, "638000000000000001", "18446744073709551615"));
+    CHECK(i64(INT64_MAX, "0", "18446744073709551615") && i64(INT64_MIN, "-1e19", "0"));
+    CHECK(u64(UINT64_MAX, "18446744073709551615", "1e20") && !u64(UINT64_MAX - 1, "18446744073709551615", "1e20"));
+    CHECK(u64(0, "-9223372036854775808", "0"));
+    // Floats keep their rounding, and reach their own limits.
+    CHECK(f32(0.1f, "0.1", "0.1") && f32(0.7f, "0.7", "1e39") && f32(-1.0f, "-1e39", "0"));
+    CHECK(inRange(ValueDataType::Double, 0.1, "0.1", "1e300") && !inRange(ValueDataType::Double, 0.1, "0.2", "1e300"));
+
+    // No value of the type lies in it.
+    std::uint8_t a[8], b[8];
+    const auto fits = [&](ValueDataType dt, const char* lo, const char* hi) {
+        return Discrete::RefineRange::Fit(json::parse(lo), json::parse(hi), dt, a, b);
+    };
+    CHECK(!fits(ValueDataType::Int16, "40000", "50000") && !fits(ValueDataType::Int16, "-50000", "-40000"));
+    CHECK(!fits(ValueDataType::UInt64, "-10", "-1") && !fits(ValueDataType::Int64, "1e19", "1e20"));
+    CHECK(!fits(ValueDataType::Int32, "99.2", "99.8") && !fits(ValueDataType::Int32, "10", "5"));
+    CHECK(!fits(ValueDataType::Float, "1e39", "1e40") && !fits(ValueDataType::Float, "-1e40", "-1e39"));
+    // Not numbers.
+    CHECK(!fits(ValueDataType::Int32, "\"abc\"", "5") && !fits(ValueDataType::Int32, "0", "true"));
+    CHECK(!fits(ValueDataType::Float, "null", "5"));
+}
+
 static void Test_AddDistinct() {
     std::vector<std::string> names;
     for (const char* n : {"Assembly-CSharp", "", "UI", "Assembly-CSharp", "assembly-csharp", "UI"})
@@ -4313,6 +4430,7 @@ int main(int argc, char** argv) {
     Test_RefreshingNameMap();
     Test_ReuseCache();
     Test_AddDistinct();
+    Test_RefineRange();
     Test_ReadRangeByPage();
     Test_LateImages();
     Test_StringIdentity();

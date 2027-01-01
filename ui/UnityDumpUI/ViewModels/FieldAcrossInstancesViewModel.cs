@@ -390,7 +390,9 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
                 }
                 if (!ct.IsCancellationRequested)
                     FreezeStatus = $"Frozen {ok}/{total}{(LimitReached ? "+ (limit reached)" : string.Empty)} "
-                                 + $"instance(s) at {FreezeValueInput}.";
+                                 + $"instance(s) at {FreezeValueInput}"
+                                 + (_freezeTypeInfo.EditorKind == FieldWriteEditorKind.Char
+                                     ? $" (character code {value.GetRawText()})." : ".");
             }
             else if (!ct.IsCancellationRequested)
             {

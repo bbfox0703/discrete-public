@@ -38,6 +38,10 @@ using UnityDumpUI.Core.Services;
 
 namespace UnityDumpUI.Core.Services.Export;
 
+/// <summary>An array that a collection object points to: the field that holds the pointer, its
+/// type and its offset in the collection.</summary>
+public sealed record InnerArray(string Name, string Type, int Offset);
+
 public static partial class CeXmlExporter
 {
     /// <summary>
@@ -1995,29 +1999,26 @@ public static partial class CeXmlExporter
 
     /// <summary>
     /// "Copy CE field" — render one or more selected Inspector field nodes, each
-    /// as a STANDALONE subtree rooted at the field's own absolute storage
-    /// address, with the same value decode + relative drilldown the in-place
-    /// export uses (depth-bounded by <paramref name="options"/>). Multi-select
-    /// produces one top-level entry per node under a single CheatTable. Unlike
-    /// the old flat-leaf behaviour, a pointer / string / collection field
-    /// expands properly here too.
+    /// as a STANDALONE subtree rooted at the address the caller gives it, with the
+    /// same value decode + relative drilldown the in-place export uses (depth-bounded
+    /// by <paramref name="options"/>). Several nodes go into a single
+    /// CheatTable. A pointer / string / collection field expands here too.
     ///
-    /// Each tuple is (field, absoluteAddress): the reconstructed
-    /// <see cref="WalkedField"/> as the Inspector saw it, plus the absolute
-    /// address its top entry should carry (the field's own storage for scalars
-    /// / value structs / strings, or the deref'd object for array slots —
-    /// whatever the caller computed as the node's effective root).
+    /// Each tuple is (field, rootAddress): the reconstructed
+    /// <see cref="WalkedField"/> as the Inspector saw it, plus the address its TOP
+    /// entry carries: the absolute one of the field's own storage, or its distance
+    /// from the parent (<c>+28</c>), which resolves where the table is pasted directly
+    /// UNDER that parent in CE. Children stay relative beneath it either way.
+    ///
+    /// <paramref name="within"/> has one item per node: the array a relative root counts
+    /// from when that is not the parent's own object. Its group is written around the
+    /// node, once for neighbours that share the same one.
     /// </summary>
-    /// <param name="rootAsOffset">When true, each node's TOP entry is addressed
-    /// as a relative offset (<c>+{field.Offset:X}</c>) instead of its absolute
-    /// address, so the table can be pasted directly UNDER the field's parent
-    /// struct in CE and re-resolve there (e.g. a <c>member</c> field at +28 under
-    /// its <c>team</c> parent). Children stay relative beneath it either way.</param>
     public static async Task<string> RenderFieldNodesLiveAsync(
-        IReadOnlyList<(WalkedField field, string absoluteAddress)> nodes,
+        IReadOnlyList<(WalkedField field, string rootAddress)> nodes,
         string? assemblyName, ExportOptions options, ILiveExportSource live,
         CancellationToken ct = default, IProgress<int>? progress = null,
-        bool rootAsOffset = false, ExportReport? report = null)
+        ExportReport? report = null, IReadOnlyList<InnerArray?>? within = null)
     {
         var rs = new RenderState(options, live, assemblyName, report, progress, capacity: 2048);
         StringBuilder sb = rs.Sb;
@@ -2035,18 +2036,30 @@ public static partial class CeXmlExporter
         // per-process backend detection (GamePointerSize), so there is nothing to
         // correct — use it directly.
 
-        foreach ((WalkedField field, string absoluteAddress) in nodes)
+        InnerArray? open = null;
+        for (int i = 0; i < nodes.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
             if (rs.Full) break;
+            (WalkedField field, string rootAddress) = nodes[i];
+            InnerArray? inner = within?[i];
+            if (!ReferenceEquals(inner, open))
+            {
+                if (open is not null) CloseGroup(sb, "    ");
+                open = inner;
+                if (inner is not null)
+                    OpenGroup(sb, "    ", rs, FieldDesc(inner.Name, inner.Type, options), RelAddr(inner.Offset),
+                              offsets: new[] { 0 }, collapsed: options.CollapsePointerNodes,
+                              varType: null, showAsHex: true);
+            }
             var visited = new HashSet<string>();
-            string root = rootAsOffset ? RelAddr(field.Offset) : absoluteAddress;
-            await EmitWalkedFieldLiveAsync(sb, "    ", rs, field, assemblyName,
+            await EmitWalkedFieldLiveAsync(sb, open is null ? "    " : "      ", rs, field, assemblyName,
                                            options, live, visited,
                                            currentDepth: 0, ct,
-                                           addrOverride: root)
+                                           addrOverride: rootAddress)
                 .ConfigureAwait(false);
         }
+        if (open is not null) CloseGroup(sb, "    ");
 
         rs.Enums.PlaceOwners("    ");
         sb.Append("  </CheatEntries>\n");

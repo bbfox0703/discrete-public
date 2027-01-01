@@ -46,8 +46,7 @@ public partial class PivotPickFieldsWindow : Window
     private void OnPivotFieldScoreDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not DataGrid grid) return;
-        if (grid.SelectedItem is not FieldScore row) return;
+        if (DataGridHit.Row<FieldScore>(e.Source) is not { } row) return;
         vm.ClassPivot.AddFieldToKeys(row);
     }
 

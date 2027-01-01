@@ -89,6 +89,15 @@ public class CallMethodAaScriptGeneratorTests
     }
 
     [Fact]
+    public void Build_MainThreadAlone_EmitsTheOptsTable()
+    {
+        string s = CallMethodAaScriptGenerator.Build(
+            "asm", "", "C", "M", signatureMatch: null, instanceAddress: null, args: NoArgs(), mainThread: true);
+
+        Assert.Contains("  { mainThread = true })", s);
+    }
+
+    [Fact]
     public void Build_InstanceCall_EmitsBothSignatureAndInstance()
     {
         string s = CallMethodAaScriptGenerator.Build(

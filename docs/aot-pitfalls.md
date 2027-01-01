@@ -106,11 +106,11 @@ the first `.axaml`. Skipping any of these will cost a session.
     fine.
 23. **`AutoGenerateColumns="False"` on every DataGrid** — auto-gen
     walks properties via reflection.
-24. **DataGrid sorting on `DataGridTemplateColumn` needs all three of**:
+24. **Every sortable DataGrid column needs all three of**:
     `SortMemberPath="ClrPropName"` + `CanUserSort="True"` +
-    `CustomSortComparer` set in code-behind. Simple
-    `DataGridTextColumn` with `Binding="{Binding Foo}"` works
-    out-of-box. ([§4.5](#45-datagrid-sort-the-three-layer-trap))
+    `CustomSortComparer` set in code-behind, `DataGridTextColumn`
+    included. A column without a meaningful order says
+    `CanUserSort="False"`. ([§4.5](#45-datagrid-sort-the-three-layer-trap))
 25. **`<Run Text="{Binding ...}"/>` inside `<TextBlock>` →
     StackOverflow under AOT**. Use `<TextBlock Text="{Binding ...}"/>`
     directly.
@@ -569,9 +569,9 @@ references are baked in at XAML load time and ignore later changes.
 
 ### §4.5 DataGrid sort: the three-layer trap
 
-Three independent gates close under AOT for `DataGridTemplateColumn`
-in a Window/UserControl with `x:DataType`. All three must be opened
-in tandem:
+Three independent gates close under AOT for a DataGrid column in a
+Window/UserControl with `x:DataType`. All three must be opened in
+tandem:
 
 ```
 Layer 1 — Window-level x:DataType compiles column Bindings to
@@ -663,12 +663,22 @@ public static class DataGridSortExtensions
 }
 ```
 
-**Counter-intuition**: `DataGridTextColumn` with simple `Binding="{Binding
-Foo}"` (`UE5CEDumper`, `CrimsonAtomtic`) sorts out-of-box because the
-compiled `Binding` still carries an inspectable Path. **Only
-`DataGridTemplateColumn`** (`ZoltDump`, `discrete`, `AOBMaker`,
-`RE-UNION`) needs the three-layer fix. If you can express the column as
-a `DataGridTextColumn` with `StringFormat`, prefer that.
+**Counter-intuition**: a `DataGridTextColumn` with a simple
+`Binding="{Binding Foo}"` and no `CanUserSort` sorts in a developer build
+and not in the shipped one. When `CanUserSort` is unset, DataGrid 12.1.2
+looks the property up with `Type.GetProperty` on the row type and takes a
+null for "not sortable". With `IsAotCompatible` the trimmer drops the
+metadata of a property that only bindings read, so the header is dead in
+the release exe, without a glyph and without an error. Do not count on a
+column working because a property of the same name survives elsewhere.
+
+A comparer must be a total order. One that compares two cells as numbers
+when both parse and as text otherwise is not: 9 < 10 as numbers, but
+"10" < "1a" < "9" as text. Give each kind of cell its rank first, as
+`DataGridSortComparers.NumericOrString` and `.Hex` do.
+
+`GridColumnSortTests` reads every `.axaml` and fails on a sortable column
+whose path has no wired comparer.
 
 ### §4.6 DataGrid `x:CompileBindings="False"` island
 
@@ -1374,7 +1384,7 @@ Window opens but bindings show empty / "Binding error" in Output?
   No  → continue
   ↓
 DataGrid header click does nothing OR glyph flips but rows don't sort?
-  Yes → three-layer sort trap, DataGridTemplateColumn — apply §4.5 fix
+  Yes → three-layer sort trap — apply §4.5 fix
   No  → continue
   ↓
 "DataContext is null" inside a context menu?

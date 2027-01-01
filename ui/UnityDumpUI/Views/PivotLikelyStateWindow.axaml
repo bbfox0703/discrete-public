@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="using:UnityDumpUI.ViewModels"
+        xmlns:v="using:UnityDumpUI.Views"
         x:Class="UnityDumpUI.Views.PivotLikelyStateWindow"
         x:DataType="vm:MainWindowViewModel"
         Width="900" Height="560"
@@ -11,6 +12,7 @@
                 HorizontalAlignment="Right" Spacing="8" Margin="0,10,0,0">
       <Button Content="Close" Click="OnCloseClicked" Padding="14,4"/>
     </StackPanel>
+    <v:PivotStatusStrip DockPanel.Dock="Bottom"/>
     <Border Padding="6" Background="#1F808080" CornerRadius="3">
       <DockPanel>
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,6">
@@ -45,8 +47,8 @@
             <DataGridTextColumn Header="Interest" Binding="{Binding InterestDisplay}" Width="75" SortMemberPath="InterestScore" CanUserSort="True"/>
             <DataGridTextColumn Header="KeyScore" Binding="{Binding KeyScoreDisplay}" Width="75" SortMemberPath="BestKeyScore" CanUserSort="True"/>
             <DataGridTextColumn Header="Vol" Binding="{Binding VolDisplay}" Width="60" SortMemberPath="MaxVolatility" CanUserSort="True"/>
-            <DataGridTextColumn Header="Key" Binding="{Binding KeyDisplay}" Width="Auto" MinWidth="140"/>
-            <DataGridTextColumn Header="Top values" Binding="{Binding ValuesDisplay}" Width="Auto" MinWidth="160"/>
+            <DataGridTextColumn Header="Key" Binding="{Binding KeyDisplay}" Width="Auto" MinWidth="140" SortMemberPath="KeyDisplay" CanUserSort="True"/>
+            <DataGridTextColumn Header="Top values" Binding="{Binding ValuesDisplay}" Width="Auto" MinWidth="160" SortMemberPath="ValuesDisplay" CanUserSort="True"/>
           </DataGrid.Columns>
         </DataGrid>
       </DockPanel>

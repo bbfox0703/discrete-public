@@ -60,6 +60,7 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/shared/OwnMemory.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/PipeServer.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/SnapshotSession.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/shared/ValueRefineRs.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ValueScanSession.cpp
 )
 

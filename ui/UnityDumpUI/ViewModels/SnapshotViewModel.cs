@@ -914,6 +914,20 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // thing, not a "snap back to wide-open" behaviour.
     }
 
+    /// <summary>Take over the process numbers that a capture reply carries. The caps
+    /// stay: the user may have raised them since the connection clamped them. A
+    /// bitness that is news gets the clamp it has not had yet.</summary>
+    private void RefreshGameStatus(int pointerSize, ulong workingSet, ulong privateUsage)
+    {
+        if (pointerSize != GamePointerSize)
+        {
+            OnGameConnected(pointerSize, workingSet, privateUsage);
+            return;
+        }
+        GameWorkingSet   = workingSet;
+        GamePrivateUsage = privateUsage;
+    }
+
     // -----------------------------------------------------------------------
     // Selection state.
     // -----------------------------------------------------------------------
@@ -1237,12 +1251,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
 
             // Refresh game-process memory + bitness from the response,
             // even on the error path — the DLL's 32-bit OOM refusal
-            // includes those fields so the banner reflects current state
-            // (and the auto-clamp re-fires if the user reconnected
-            // between snapshots).
+            // includes those fields so the banner reflects current state.
             if (begin.GamePointerSize is int ps && ps > 0)
             {
-                OnGameConnected(
+                RefreshGameStatus(
                     ps,
                     begin.GameWorkingSet  ?? GameWorkingSet,
                     begin.GamePrivateUsage ?? GamePrivateUsage);
@@ -1454,7 +1466,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             if (streamGameWs is { } sws)
             {
                 if (streamGamePs is int sps && sps > 0)
-                    OnGameConnected(sps, sws, streamGamePu ?? GamePrivateUsage);
+                    RefreshGameStatus(sps, sws, streamGamePu ?? GamePrivateUsage);
                 else
                 {
                     GameWorkingSet = sws;
@@ -3517,14 +3529,9 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         }
         if (!string.IsNullOrEmpty(f.StringValue))
             return $"\"{f.StringValue}\"";
-        if (!string.IsNullOrEmpty(f.Ptr))
-            return $"ptr={f.Ptr}";
-        // Inline value-type struct (Vector3 etc.): render its
-        // captured members as a tuple "(x, y, z)" so SPC / pivot / diff get a
-        // meaningful comparable value instead of "(no value)". Checked before
-        // the array branches (a struct field has Fields, never ArrayElements).
-        if (f.Fields is { Count: > 0 } members)
-            return "(" + string.Join(", ", members.Select(FormatFieldValue)) + ")";
+        // Before the pointer, which an array's entry carries as well, and without it:
+        // the address moves with every launch and collection while the array stays
+        // the same, and a text that starts with it is filed as a pointer change.
         if (!string.IsNullOrEmpty(f.ArrayError))
         {
             string len = f.ArrayErrorLength.HasValue
@@ -3536,6 +3543,13 @@ public sealed partial class SnapshotEnvelope : ObservableObject
             return $"[{arr.Length} elements, captured {arr.Count}]";
         if (f.ArrayElements is { Count: 0 } arr0)
             return $"[{arr0.Length} elements, empty]";
+        if (!string.IsNullOrEmpty(f.Ptr))
+            return $"ptr={f.Ptr}";
+        // Inline value-type struct (Vector3 etc.): render its
+        // captured members as a tuple "(x, y, z)" so SPC / pivot / diff get a
+        // meaningful comparable value instead of "(no value)".
+        if (f.Fields is { Count: > 0 } members)
+            return "(" + string.Join(", ", members.Select(FormatFieldValue)) + ")";
         return "(no value)";
     }
 }

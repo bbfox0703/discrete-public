@@ -7,8 +7,8 @@
 //
 // Cross-session / cross-build auto-mode mirrors the Snapshot diff:
 // when the selected snapshot set spans multiple game sessions,
-// StaticsOnly is auto-enabled (instance addresses don't align cross-
-// session); when it spans multiple game builds, a yellow warning
+// StaticsOnly is auto-enabled for that run (instance addresses don't align
+// cross-session); when it spans multiple game builds, a yellow warning
 // banner is shown and the user can still proceed (static offsets may
 // have shifted).
 //
@@ -151,9 +151,29 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     /// Empty when all selected snapshots share session+build.</summary>
     [ObservableProperty] private string _modeBanner = string.Empty;
 
-    /// <summary>Auto-set during preflight when snapshots span sessions.
-    /// User can override only when all share session_id.</summary>
+    /// <summary>The user's choice while all snapshots share a session_id. A run across
+    /// sessions ticks it, and the next run within one takes that tick off again.</summary>
     [ObservableProperty] private bool _staticsOnly;
+
+    /// <summary>The tick in <see cref="StaticsOnly"/> is the program's, put there by
+    /// <see cref="ApplyStaticsOnlyMode"/>.</summary>
+    private bool _staticsOnlyIsAuto;
+
+    // Any change is the user's, until ApplyStaticsOnlyMode claims its own.
+    partial void OnStaticsOnlyChanged(bool value) => _staticsOnlyIsAuto = false;
+
+    private void ApplyStaticsOnlyMode(bool crossSession)
+    {
+        if (crossSession && !StaticsOnly)
+        {
+            StaticsOnly = true;
+            _staticsOnlyIsAuto = true;
+        }
+        else if (!crossSession && _staticsOnlyIsAuto)
+        {
+            StaticsOnly = false;
+        }
+    }
 
     [ObservableProperty] private bool _excludeSynthetic = true;
     [ObservableProperty] private bool _numericOnly      = true;
@@ -319,12 +339,11 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             IsRunning = true;
             UpdateModeBanner(selected);
 
-            // Auto-enable StaticsOnly when sessions differ.
             bool anySessionMismatch = selected.Skip(1).Any(r =>
                 !string.Equals(r.Snapshot.GameSessionId,
                                selected[0].Snapshot.GameSessionId,
                                StringComparison.Ordinal));
-            if (anySessionMismatch) StaticsOnly = true;
+            ApplyStaticsOnlyMode(anySessionMismatch);
 
             // What this run loads leaves memory with it; a snapshot that was loaded
             // before stays. There is no per-key streaming (RAM grows with N); the

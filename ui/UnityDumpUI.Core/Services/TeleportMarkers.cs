@@ -50,10 +50,12 @@ public sealed class TeleportMarkerStore
     }
 
     /// <summary>The pre-jump pose auto-saved before recall / coords / directional
-    /// (the one-way undo target). Invalid until the first jump.</summary>
+    /// (the one-way undo target). Invalid until the current target has jumped.</summary>
     public TeleportMarker Last => _last;
 
     public void SetLast(TeleportMarker marker) => _last = marker;
+
+    public void ClearLast() => _last = default;
 }
 
 /// <summary>Pure teleport geometry (no I/O). Unity is Y-up.</summary>

@@ -25,6 +25,47 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-01 (build 1647) — 31 bugs in code nobody had touched since August, one of which closed the app `[OLD-CODE-BUGS-2027-01-01]`
+
+Code last changed before 2026-09-01 was read for bugs. 103 were confirmed; these are the one high and the 30 medium ones.
+
+- **Teleport, Scene, method calls:** a speed or gravity button pressed while the game goes away no longer ends the app. A scene search stops at
+  the first name the game refuses and says its list is partial. Undo is dropped with its target. `65` typed for a char is `A` everywhere, one
+  character is that character, and longer text is refused. Send to CE keeps "Run on Unity main thread".
+- **Inspector, Value Search:** a pin of a plain C# object is found again when its first field is 0. An enum field can be listed, frozen and
+  written across instances at its own width. An aggregate scan with an unusable value says so instead of clearing the rows; "To" shows for
+  either range. A double-click on a header or a scroll bar acts on no row. Headers sort in seven more grids of the AOT build.
+- **Exports:** the root of an IL2CPP generic definition no longer has all fields at offset 0. "Copy CE field (relative root)" of an array slot
+  writes its distance from the array; a list slot or a dictionary value comes with the `_items` / `entries` group, so it resolves when pasted
+  under the collection.
+- **Snapshots, SPC, group search:** a typed decimal meets a `System.Single` field as a float (`FieldNumber.cs`), deltas and range ends
+  included. Array rows show their length, not an address. Raised caps stay on a 32-bit game. "Statics only" unticks itself again.
+- **Pivot:** a suggested key holds no reference, array or tracked value, and there may be none. Objects that share a key are no change over
+  time. A class without a key is still ranked when it has one instance or the snapshots are of one session. Dialogs show errors and progress.
+- **DLL:** `aliveOnly` applies to `UnityEngine.Object` classes alone (new reply key `filter.alive_applied`). Snapshots walk arrays of classes
+  without a namespace, set up no class on Mono, and on 32-bit stop at 80% of the address space. `refineGroupScan` fits a range to each width.
+  A boxed struct is read past its header. IL2CPP 2018.1 lists each class once.
+- **CE Lua, metadata-cli:** `registerClassSymbols` names each overload `.m_<Name>__<HumanSuffix>`. `type` / `method` refuse a name that
+  several types have and list them; `Outer/Inner` or `index:N` picks one.
+- **May need a change on your side:** on IL2CPP the plain `.m_<Name>` of an overloaded method is gone. Scripts that call `metadata-cli type`
+  with a repeated name get exit 1. Records already in a cheat table keep the old thread choice until they are sent again.
+- **Rejected:** a tolerance scaled to the delta (too small for a small move of a large value); keys from addresses within one session (they line
+  up nothing in the next); a stability floor for keys (it refuses real ids of objects that come and go).
+- **How it was checked:** seven groups fixed in separate worktrees, each with the old behaviour put back to see its tests fail. Two reviews by
+  agents that wrote none of it found 15 further problems in the fixes, all corrected; the largest were symbol names that differ in case alone,
+  list slots pasted one dereference short, and changing classes that dropped out of "Likely game-state".
+- **Tests:** `build.ps1 -Target Test`: C# 2474, Rust 128 / 129, C++ 3107 / 3091, CE Lua 87 + 524, golden 2076 (9 games) + 41,
+  `metadata-cli` type names 38, none failed or skipped. The publish build of the UI gave no trim or AOT warning.
+  `build.ps1` now runs `test_metadata_cli_types.py` too.
+- **Sizes:** `DiscreteUI.exe` 60,857,344 bytes (AOT), sha256 `e3f45b4b29313aad…`; `Discrete-IL2CPP.dll` 2,225,664, `863899161752816a…`;
+  `Discrete-Mono.dll` 1,674,240, `007e5220c0f76dfc…` (x86 1,505,792, `1678d0f17e89d1c9…`); `metadata-cli.exe` 734,720, `8a24aac71134c912…`.
+- **Not verified:** nothing ran in a game or in Cheat Engine, and the program was not started: LIVE-46 to LIVE-48. The handlers in
+  `ExportAPI.cpp` are compiled but not under test (TEST-1). No test fails without the Mono snapshot change, and neither the freeze it avoids nor
+  the 32-bit crash was reproduced. A class with one instance is ranked without a key, but a pivot of it still needs one picked by hand.
+  Problems seen next to the fixes and left alone are BUG-12.
+
+-----
+
 ## 2026-12-29 (no build change) — Farthest Frontier's IL2CPP build is a sample too, beside its Mono build `[TEST-SAMPLES-FF-2026-12-29]`
 
 - **What changes:** Farthest Frontier (Unity 2022.3.62f3, metadata v31) is a golden sample (231 metadata checks, four `r2` entries) and an

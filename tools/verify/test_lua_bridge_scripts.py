@@ -30,6 +30,9 @@ Covers:
      handshake on the same connection shows that it leads to that process, and the three
      copies of the transport are one text. Without connectToPipe, io.open carries that
      handshake and the request on one connection to a real pipe.
+ 11. registerClassSymbols gives an overloaded name one symbol per overload on both
+     backends, never the plain name, and counts what it registered. Overloads that no
+     suffix tells apart are an error that prints without the debug flag.
 
 The generated AA scripts run on the same VM in CeLuaVmTests (C#).
 
@@ -550,6 +553,110 @@ eq(asked6, 1, "and remembered")
 pid6, backend6 = 2, "IL2CPP"
 eq(methods(), 0, "the next game is IL2CPP: nothing is compiled")
 eq(asked6, 2, "because it was asked again")
+connectToPipe = realConnect6
+getOpenedProcessID = function() return 4242 end
+
+-- ---------------------------------------------------------------- 11. overloads
+-- `class` is what getClassInfo lists, `found` what findMethodInstances answers per name.
+local class, found, cmds, calls11
+local pid11 = 100
+local function classSymbols(backend, opts)
+  pid11, cmds, calls11 = pid11 + 1, {}, {}
+  registered, printed, DISCRETE_HAD_ERROR = {}, {}, false
+  registerSymbol = function(n, a) registered[n] = a; calls11[#calls11 + 1] = n end
+  getOpenedProcessID = function() return pid11 end
+  connectToPipe = function(name)
+    local p
+    return {
+      writeString = function(line)
+        local cmd, method = line:match('"cmd":"([^"]*)"'), line:match('"method":"([^"]*)"')
+        cmds[#cmds + 1] = cmd .. (method and ":" .. method or "")
+        local result
+        if cmd == "handshake" then result = '{"backend":"' .. backend .. '"}'
+        elseif cmd == "getClassInfo" then result = '{"fields":[],"methods":[' .. class .. ']}'
+        elseif cmd == "findMethodInstances" then result = found[method]
+        else
+          local _, n = class:gsub('"name":"' .. method .. '"', "")
+          result = n == 1 and '{"address":"0x99","ambiguous":false}' or '{"error":"ambiguous method","ambiguous":true}'
+        end
+        reply = '{"id":1,"result":' .. result .. '}'
+        p = realConnect6(name)
+        return p.writeString(line)
+      end,
+      readByte = function() return p.readByte() end,
+      destroy = function() end,
+    }
+  end
+  local _, n = registerClassSymbols("A", "N", "C", opts)
+  return n
+end
+local function asked11(what)
+  local n = 0
+  for _, c in ipairs(cmds) do if c == what then n = n + 1 end end
+  return n
+end
+local C11 = "Unity:A:N.C.m_"
+local HIT = '{"compiled":true,"address":"0x10","humanSuffix":"int","signature":"(System.Int32)"},' ..
+            '{"compiled":true,"address":"0x20","humanSuffix":"int_GameObject"},' ..
+            '{"compiled":false,"humanSuffix":"string"}'
+
+found = { Hit = '{"count":3,"matches":[' .. HIT .. ']}' }
+for _, case in ipairs({
+  { "Mono",   '{"name":"Hit"},{"name":"Bar"},{"name":"Hit"},{"name":"Hit"}' },
+  { "IL2CPP", '{"name":"Hit","address":"0x10"},{"name":"Bar","address":"0x99"},' ..
+              '{"name":"Hit","address":"0x20"},{"name":"Hit"}' },
+}) do
+  class = case[2]
+  eq(classSymbols(case[1]), 3, case[1] .. ": two overloads with code and one unique name")
+  eq(#calls11, 3, case[1] .. ": that many registrations")
+  eq(registered[C11 .. "Hit__int"], 0x10, case[1] .. ": the first overload")
+  eq(registered[C11 .. "Hit__int_GameObject"], 0x20, case[1] .. ": the second overload")
+  eq(registered[C11 .. "Hit"], nil, case[1] .. ": the plain name would be an arbitrary one")
+  eq(registered[C11 .. "Bar"], 0x99, case[1] .. ": a unique name keeps it")
+  eq(asked11("findMethodInstances:Hit"), 1, case[1] .. ": one request per overloaded name")
+  eq(asked11("findMethodInstances:Bar") + asked11("monoCompileMethod:Hit"), 0, case[1] .. ": and no needless one")
+  eq(#printed, 0, case[1] .. ": quiet when nothing went wrong")
+  eq(DISCRETE_HAD_ERROR, false, case[1] .. ": and no error")
+end
+
+eq(classSymbols("IL2CPP", { compileMethods = false }), 3, "IL2CPP compiles nothing, so it may always ask")
+class = '{"name":"Hit"},{"name":"Bar"},{"name":"Hit"}'
+eq(classSymbols("Mono", { compileMethods = false }), 0, "Mono without compiling has no address")
+eq(asked11("findMethodInstances:Hit"), 0, "and does not ask, since the answer compiles")
+
+-- One suffix, two addresses: neither gets the name. One address twice is one symbol.
+found.Hit = '{"count":4,"matches":[' ..
+  '{"compiled":true,"address":"0x10","humanSuffix":"List","signature":"(A.List)","returnType":"System.Void"},' ..
+  '{"compiled":true,"address":"0x20","humanSuffix":"List","signature":"(B.List)","returnType":"System.Void"},' ..
+  '{"compiled":true,"address":"0x30","humanSuffix":"int"},{"compiled":true,"address":"0x30","humanSuffix":"int"}]}'
+for _, backend in ipairs({ "Mono", "IL2CPP" }) do
+  eq(classSymbols(backend), backend == "Mono" and 2 or 1, backend .. ": only what can be told apart counts")
+  eq(registered[C11 .. "Hit__List"], nil, backend .. ": a shared suffix is not registered")
+  eq(registered[C11 .. "Hit__int"], 0x30, backend .. ": the same code under one name is")
+  eq(DISCRETE_HAD_ERROR, true, backend .. ": the error is flagged")
+  local text = table.concat(printed, "\n")
+  check(text:find("Hit__List", 1, true) and text:find("(A.List)  @ 0x10", 1, true) and
+        text:find("(B.List)  @ 0x20", 1, true), backend .. ": and printed with both overloads: " .. text)
+end
+registered, calls11 = {}, {}
+eq(registerMethodOverloads("A", "N", "C", "Hit"), 1, "registerMethodOverloads counts the same way")
+eq(registered[C11 .. "Hit__List"], nil, "and refuses the same name")
+
+-- System.Object and UnityEngine.Object: two suffixes here, one symbol name to CE.
+found.Hit = '{"count":2,"matches":[{"compiled":true,"address":"0x10","humanSuffix":"bool_object"},' ..
+  '{"compiled":true,"address":"0x20","humanSuffix":"bool_Object"}]}'
+registered, calls11, printed, DISCRETE_HAD_ERROR = {}, {}, {}, false
+eq(registerMethodOverloads("A", "N", "C", "Hit"), 0, "suffixes that differ in case alone are shared")
+eq(next(registered), nil, "so neither is registered")
+eq(DISCRETE_HAD_ERROR, true, "and it is an error")
+
+for why, answer in pairs({ ["boom"] = '{"error":"boom"}', ["found no method"] = '{"count":0,"matches":[]}' }) do
+  found.Hit = answer
+  eq(classSymbols("Mono"), 1, why .. ": the unique name is still registered")
+  eq(DISCRETE_HAD_ERROR, true, why .. ": flagged")
+  check(#printed == 1 and printed[1]:find(why, 1, true) and printed[1]:find("m_Hit", 1, true),
+        why .. ": printed once: " .. table.concat(printed, "\n"))
+end
 connectToPipe = realConnect6
 getOpenedProcessID = function() return 4242 end
 

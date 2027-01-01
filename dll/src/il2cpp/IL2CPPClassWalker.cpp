@@ -4,10 +4,12 @@
 #include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
+#include "../shared/InstanceClassCheck.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
 #include "../shared/ManagedString.h"
+#include "../shared/Memory.h"
 #include "../shared/MethodSignatureFormat.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
@@ -20,6 +22,7 @@
 #include <windows.h>
 
 #include <cstring>
+#include <unordered_set>
 
 namespace Discrete::IL2CPP {
 
@@ -272,6 +275,22 @@ bool ClassIsValueType(Il2CppClass* klass) {
            SehClassIsValueType(r.class_is_valuetype, klass) != 0;
 }
 
+bool ClassDerivesFrom(Il2CppClass* klass, const std::string& ns, const std::string& name) {
+    const auto& r = GetResolver();
+    Il2CppDomain* domain = (klass != nullptr && r.resolved) ? GetDomain() : nullptr;
+    if (domain == nullptr || r.class_get_parent == nullptr) return false;
+    ThreadAttachGuard guard(domain);
+    return guard.Attached() && Shared::DerivesFrom(klass, ns, name,
+        [&](Il2CppClass* k) { return SehParent(r.class_get_parent, k); },
+        [](Il2CppClass* k) { return std::make_pair(ClassNamespace(k), ClassLeafName(k)); });
+}
+
+bool IsObjectOfClass(std::uintptr_t address, Il2CppClass* klass) {
+    std::uintptr_t header = 0;
+    return Memory::SafeReadBytes(reinterpret_cast<const void*>(address), &header, sizeof(header)) &&
+           ExportHelpers::IsLiveIl2CppInstanceHeader(header, reinterpret_cast<std::uintptr_t>(klass));
+}
+
 bool ProbeKlassValid(Il2CppClass* klass) {
     if (klass == nullptr) return false;
     const auto& r = GetResolver();
@@ -326,6 +345,8 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
     //   * Generic type-defs whose runtime forms haven't been instantiated
     //     yet may also miss; that's a fundamental limitation of
     //     class_from_name and not specific to this fallback.
+    //   * Every image has types of the same name (`<Module>`), and the table
+    //     lists them all: this image's own answers each of them.
     if (r.class_from_name == nullptr) return out;
 
     const auto& mp = Metadata::Parser::Get();
@@ -342,12 +363,13 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
 
     const std::uint32_t typeCount = mp.TypeDefinitionCount();
     out.reserve(typeCount / 16);  // most types belong to OTHER images
+    std::unordered_set<const Il2CppClass*> listed;
     for (std::uint32_t i = 0; i < typeCount; ++i) {
         auto td = mp.GetTypeDefinition(static_cast<std::int32_t>(i));
         if (!td || td->name.empty()) continue;
         Il2CppClass* k = SehClassFromName(
             r.class_from_name, image, td->ns.c_str(), td->name.c_str());
-        if (k == nullptr) continue;  // belongs to a different image
+        if (k == nullptr || !listed.insert(k).second) continue;  // another image's, or here already
         ClassEntry e;
         if (DescribeClass(k, e)) out.push_back(std::move(e));
     }

@@ -18,8 +18,9 @@
 //                 1/N = the field is a constant.
 //
 //   TypePrior     int/uint/long = 1.0, string/enum/char = 0.8-0.85,
-//                 float/double = 0.20, bool = 0.10, reference = 0.05,
-//                 array = 0.0. Keys are almost never floats or bools.
+//                 float/double = 0.20, bool = 0.10, struct = 0.05,
+//                 array and object reference = 0.0. Keys are almost never
+//                 floats or bools.
 //
 //   NamePrior     weak signal from the field name — "id"/"name"/"key"/
 //                 "hash"/"type"/"group"/"code" etc. Max of any match.
@@ -28,11 +29,12 @@
 //         + 0.10·NamePrior
 //
 // Then a hard override: address-like fields (System.IntPtr / …Ptr, e.g.
-// Unity's m_CachedPtr) are per-instance unique + session-stable, so the raw
-// score rates them "perfect keys" — the exact trap this tab exists to avoid,
-// since addresses drift across AND within sessions. IsAddressLike zeroes their
-// TypePrior and multiplies the composite by AddressKeyPenalty so they sink
-// below every real candidate and never win the greedy suggestion.
+// Unity's m_CachedPtr, and every field that renders as an object reference)
+// are per-instance unique + session-stable, so the raw score rates them
+// "perfect keys" — the exact trap this tab exists to avoid, since addresses
+// drift across AND within sessions. Their TypePrior is zeroed and the
+// composite multiplied by AddressKeyPenalty, so they sink below every real
+// candidate and are never suggested.
 //
 // Plus a greedy compound-key suggestion: start from the top-scored
 // field; if it still collides (two instances share its value within a
@@ -69,6 +71,11 @@ public sealed class KeyDiscoveryQuery
     /// Every sub-score works on a flat field-set, so the scoring machinery
     /// is unchanged — only the iteration source differs.</summary>
     public string? ArrayField { get; init; }
+
+    /// <summary>Fields that must stay out of the suggested key: the values to track. A tracked
+    /// value in the key gives every change a row of its own, with nothing to compare it to. They
+    /// are still scored and listed. A struct and its components exclude each other.</summary>
+    public IReadOnlyList<string> ExcludedKeyFields { get; init; } = Array.Empty<string>();
 }
 
 public sealed class FieldScore
@@ -97,7 +104,7 @@ public sealed class KeyDiscoveryResult
 {
     /// <summary>All fields, sorted by composite Score descending.</summary>
     public required IReadOnlyList<FieldScore> Fields { get; init; }
-    /// <summary>Greedy compound-key proposal (1+ field names).</summary>
+    /// <summary>Greedy compound-key proposal. Empty when no field can serve as a key.</summary>
     public required IReadOnlyList<string> SuggestedKey { get; init; }
     /// <summary>Human-readable note on the suggestion quality.</summary>
     public required string SuggestedKeyReason { get; init; }
@@ -122,6 +129,8 @@ public static class KeyDiscoveryEngine
         // fieldName → (type, isEnum) sampled from first observation.
         var fieldMeta = new Dictionary<string, (string Type, bool IsEnum)>(StringComparer.Ordinal);
         var instanceCount = new int[snapCount];
+        var holdsHandle = new HashSet<string>(StringComparer.Ordinal);
+        var holdsText   = new HashSet<string>(StringComparer.Ordinal);
 
         for (int s = 0; s < snapCount; s++)
         {
@@ -140,6 +149,8 @@ public static class KeyDiscoveryEngine
                         fieldMeta[name] = (leaf.Type, leaf.IsEnum == true);
                     }
                     perSnap[s].Add(SnapshotEnvelope.FormatFieldValue(leaf));
+                    if (HoldsHandle(leaf)) holdsHandle.Add(name);
+                    if (!string.IsNullOrEmpty(leaf.StringValue)) holdsText.Add(name);
                 }
             }
         }
@@ -159,12 +170,14 @@ public static class KeyDiscoveryEngine
             }
             double sCard = snapsWithInst > 0 ? cardSum / snapsWithInst : 0;
 
-            bool addrLike = IsAddressLike(name, type, isEnum);
+            // An empty or undecodable string has only its address, which must not rule out a
+            // field that holds text in other instances.
+            bool addrLike = IsAddressLike(name, type, isEnum)
+                         || (holdsHandle.Contains(name) && !holdsText.Contains(name));
             double tp = addrLike ? 0.0 : TypePrior(type, isEnum);
             double np = NamePrior(name);
             double score = 0.40 * sStable + 0.30 * sCard + 0.20 * tp + 0.10 * np;
-            // Raw addresses / native pointers (System.IntPtr, Unity's m_CachedPtr,
-            // any …Ptr) are per-instance unique + session-stable, so the statistical
+            // Raw addresses (native pointers, object references) are per-instance unique + session-stable, so the statistical
             // scores rate them as perfect keys — the exact trap this tab exists to
             // avoid, since addresses drift both across AND within sessions. Sink
             // them so they never win the suggestion or sit at the top of the picker.
@@ -202,11 +215,15 @@ public static class KeyDiscoveryEngine
         if (scores.Count == 0)
             return (Array.Empty<string>(), "No fields to key on.");
 
-        // Only consider fields that make plausible keys (TypePrior > 0 so
-        // arrays/null-only fields don't get nominated).
-        var candidates = scores.Where(f => f.TypePrior > 0).ToList();
+        // A field none of whose values recurs in another snapshot (SStable 0) cannot line up
+        // a single row, so it is no key however well it separates the instances.
+        var candidates = scores
+            .Where(f => f.TypePrior > 0 && f.SStable > 0
+                        && !query.ExcludedKeyFields.Any(x => SameOrNested(f.FieldName, x)))
+            .ToList();
         if (candidates.Count == 0)
-            candidates = scores;   // degenerate — fall back to all
+            return (Array.Empty<string>(),
+                "No field can serve as a key: each one is an address, an array, a value field in use, or never holds the same value in two snapshots.");
 
         var chosen = new List<string> { candidates[0].FieldName };
         long best = CountCollisions(query, chosen);
@@ -238,6 +255,15 @@ public static class KeyDiscoveryEngine
         return best == 0
             ? (chosen, $"({keyStr}) is unique in every snapshot.")
             : (chosen, $"({keyStr}) is the lowest-collision combination — {best} instance(s) still share a key. Add another field or accept the collision.");
+    }
+
+    /// <summary>True when one name is the other, or a struct and one of its components
+    /// (<c>_position</c> and <c>_position.x</c>).</summary>
+    internal static bool SameOrNested(string a, string b)
+    {
+        if (a.Length < b.Length) (a, b) = (b, a);
+        return a.StartsWith(b, StringComparison.Ordinal)
+            && (a.Length == b.Length || (b.Length > 0 && a[b.Length] == '.'));
     }
 
     /// <summary>Collisions = Σ_snaps (instanceCount − distinctKeyTuples).
@@ -351,7 +377,7 @@ public static class KeyDiscoveryEngine
             "System.Char"                        => 0.80,
             "System.Single" or "System.Double" or "System.Decimal" => 0.20,
             "System.Boolean"                     => 0.10,
-            _                                    => 0.05,   // reference / struct
+            _                                    => 0.05,   // struct; references are ruled out by HoldsHandle
         };
     }
 
@@ -373,6 +399,20 @@ public static class KeyDiscoveryEngine
         string n = name.ToLowerInvariant();
         return n.EndsWith("ptr", StringComparison.Ordinal)
             || n.EndsWith("pointer", StringComparison.Ordinal);
+    }
+
+    /// <summary>True when what <see cref="SnapshotEnvelope.FormatFieldValue"/> shows for the
+    /// field is, or contains, an object's address or an array's summary: neither identifies the
+    /// owner in another session. A struct counts when one of its members does, because its tuple
+    /// carries that member's text. A null string is a value like any other.</summary>
+    private static bool HoldsHandle(SnapshotFieldEntry f)
+    {
+        if (!string.IsNullOrEmpty(f.Error)) return false;
+        if (f.ArrayElements is not null || !string.IsNullOrEmpty(f.ArrayError)) return true;
+        if (f.ValueRaw is not (null or "null") || !string.IsNullOrEmpty(f.StringValue)) return false;
+        if (!string.IsNullOrEmpty(f.Ptr))
+            return f.Type != "System.String" || f.Ptr.AsSpan().Trim("0x").Length > 0;
+        return f.Fields is { } members && members.Any(HoldsHandle);
     }
 
     // internal for direct regression testing (UnityDumpUI.Tests has IVT).

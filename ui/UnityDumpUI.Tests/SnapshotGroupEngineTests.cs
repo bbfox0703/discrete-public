@@ -267,4 +267,25 @@ public class SnapshotGroupEngineTests
         Assert.Equal(4, r.Count);
         Assert.Equal(string.Empty, r.TruncationNote);
     }
+
+    [Fact]
+    public void FloatField_MatchesTheTypedDecimal()
+    {
+        var speed = new SnapshotFieldEntry
+        {
+            Name = "speed", Type = "System.Single",
+            Value = System.Text.Json.JsonDocument.Parse("1.100000023841858").RootElement.Clone(),
+        };
+        var snap = MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", speed, IntF("hp", 100))));
+        var r = SnapshotGroupEngine.Run(new SnapshotGroupQuery
+        {
+            Snapshots = new[] { snap },
+            Slots = new[]
+            {
+                new SnapshotGroupSlot { Target = 1.1 },
+                new SnapshotGroupSlot { Target = 100 },
+            },
+        });
+        Assert.Equal("speed", Assert.Single(r).Slots[0].Field);
+    }
 }

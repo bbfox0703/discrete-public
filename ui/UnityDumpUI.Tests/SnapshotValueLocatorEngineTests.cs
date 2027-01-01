@@ -360,4 +360,62 @@ public class SnapshotValueLocatorEngineTests
         Assert.NotNull(Find(r, "Game.Unit", "same"));
         Assert.Null(Find(r, "Game.Unit", "next"));
     }
+
+    [Theory]
+    [InlineData("1.1", 1.1f)]
+    [InlineData("99.9", 99.9f)]
+    [InlineData("1e20", 1e20f)]
+    public void Exact_ATypedDecimal_FindsTheFloatItRoundsTo(string typed, float held)
+    {
+        SnapshotFieldEntry asDouble = FloatF("d", held);
+        asDouble.Type = "System.Double";
+        ValueLocatorResult r = Exact(typed, FloatF("f", held), asDouble);
+        Assert.NotNull(Find(r, "Game.Unit", "f"));
+        Assert.Null(Find(r, "Game.Unit", "d"));
+    }
+
+    [Fact]
+    public void Exact_ATypedDecimal_FindsAFloatArrayElement()
+    {
+        SnapshotFieldEntry arr = IntArrF("speeds", 0);
+        arr.ArrayElements!.ElementType = "System.Single";
+        arr.ArrayElements.Elements[0].Value = FloatF("x", 1.1f).Value;
+        Assert.NotNull(Find(Exact("1.1", arr), "Game.Unit", "speeds[]"));
+    }
+
+    [Fact]
+    public void Exact_ZeroTolerance_IsNoStricterThanNone()
+    {
+        ValueLocatorResult r = SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots  = new[] { MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", FloatF("f", 1.1f)))) },
+            ExactValue = "1.1", NumericTolerance = 0,
+        });
+        Assert.NotNull(Find(r, "Game.Unit", "f"));
+    }
+
+    [Theory]
+    [InlineData("0.9", 1.0f, true)]
+    [InlineData("0.9", 0.8f, true)]
+    [InlineData("0.9", 1.01f, false)]
+    [InlineData("10", 10.1f, true)]
+    [InlineData("10", 9.9f, true)]
+    [InlineData("10", 10.11f, false)]
+    public void Exact_TheToleranceReachesItsTypedEnds(string typed, float held, bool found)
+    {
+        ValueLocatorResult r = SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots  = new[] { MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", FloatF("f", held)))) },
+            ExactValue = typed, NumericTolerance = 0.1,
+        });
+        Assert.Equal(found, Find(r, "Game.Unit", "f") is not null);
+    }
+
+    [Fact]
+    public void Exact_AnArrayIsFoundByItsAddress_AndShownByItsLength()
+    {
+        SnapshotFieldEntry arr = IntArrF("slots", 7, 8);
+        arr.Ptr = "0xA0";
+        Assert.Equal("[2 elements, captured 2]", Find(Exact("0xA0", arr), "Game.Unit", "slots")?.SampleValue);
+    }
 }

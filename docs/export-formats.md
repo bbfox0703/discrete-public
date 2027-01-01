@@ -464,6 +464,8 @@ Key differences from the single-class `.h`:
   dumped assemblies (an engine enum) is the shape the runtime reports for the field,
   else the bytes it has room for. A guess never makes a struct larger. Engine value
   types other than the math structs are bytes.
+- **A generic definition has no members** (`Game_Pool_1`): IL2CPP gives its fields no
+  offsets, so a comment in the struct lists them. Its methods follow as usual.
 - **No flattened inheritance**: each struct declares only its own
   declared fields, with a `// inherits <Parent>` banner so the
   reader walks the chain manually. Avoids the depth-first explosion
@@ -640,7 +642,8 @@ reached in any test game so far; when it does, the response carries
 An export that leaves something out says so on the status line, in compact mode too, and
 in the View log. A cheat table also carries it as an XML comment ahead of
 `<CheatTable>`, which CE skips; a `.csx` has no comment (CE's structure loader takes
-every child node for an element), nor does a `.h`.
+every child node for an element). A `.h` has no such summary; a comment stands where a
+member is missing.
 [ExportReport.cs](../ui/UnityDumpUI.Core/Services/Export/ExportReport.cs) counts, for one
 render:
 
@@ -652,6 +655,7 @@ render:
 - objects and arrays that could not be read (an object without fields was read);
 - types nothing is known about, by name: a field of one is an opaque value, the items
   of an array of one are left out;
+- generic definitions without offsets (IL2CPP), by name: their fields are left out;
 - shortened and missing enum lists.
 
 Engine and framework objects are not followed by design and are not counted. The slots
@@ -681,7 +685,9 @@ A generic base (`Pooled<T>`) is known by its definition only:
   and the report names the base: with a value type for `T` they can be wrong.
 
 The same goes for the root class, in the SDK header too, and where the live export writes a
-layout from metadata (an empty reference).
+layout from metadata (an empty reference). Without offsets the root keeps its bases and
+loses its own fields; both headers list those in a comment, with their types. A cheat table
+of selected fields leaves them out as well.
 
 A base class is looked up by namespace and name, first in the assembly of the exported
 class, because `getClassInfo` does not say which assembly a parent is in. Where two

@@ -18,8 +18,9 @@
 // discrete deltas vs UE5's GroupMatch.cs: discrete snapshot numerics are
 // DISPLAY-STRING parsed (SnapshotFieldValue.ValueDisplay -> double via the same
 // rule SpcQueryEngine uses), NOT hex/byte decoded, and there is no
-// FloatRoundMode — comparisons are plain double (==, <, >, range). FieldType is
-// the fully-qualified CLR name ("System.Int32" / "System.Single" ...), so the
+// FloatRoundMode — a target is compared with a System.Single as a float and with
+// every other type as a double (see FieldNumber). FieldType is the
+// fully-qualified CLR name ("System.Int32" / "System.Single" ...), so the
 // width-scope gate keys on those, mirroring ClassInterestEngine.NumericTypes.
 //
 // Pure + AOT-safe: static methods, no reflection, no dynamic dispatch.
@@ -117,10 +118,11 @@ public static class GroupMatch
         return true;
     }
 
-    /// <summary>Does an absolute target value fit the leaf's declared width?
-    /// Mirrors the live matcher's per-width pack-fit gate — an integer leaf
-    /// rejects a non-integral or out-of-range target; a float leaf accepts any
-    /// finite double. This is what stops "70000" from matching an Int16 field.</summary>
+    /// <summary>Can the leaf's declared type hold <paramref name="target"/>? An
+    /// integer leaf refuses a non-integral or out-of-range one; a float leaf accepts
+    /// any finite double. This is what stops "70000" from matching an Int16 field.
+    /// It is a question for a value to equal, not for a bound: every Int16 is
+    /// smaller than 70000.</summary>
     private static bool TargetFitsWidth(double target, string t)
     {
         if (!double.IsFinite(target)) return false;
@@ -165,15 +167,16 @@ public static class GroupMatch
                 if (slot.Target is not double target) return false;
                 if (leaf.Num.Count == 0) return false;
                 if (leaf.Num[leaf.Num.Count - 1] is not double v) return false; // null/NaN in newest
-                if (!TargetFitsWidth(target, leaf.FieldType)) return false;
+                if (!double.IsFinite(target)) return false;
+                v = FieldNumber.As(leaf.FieldType, v);
+                double t = FieldNumber.As(leaf.FieldType, target);
                 return slot.Predicate switch
                 {
-                    Predicate.Exact   => v == target,
-                    Predicate.Bigger  => v > target,
-                    Predicate.Smaller => v < target,
-                    Predicate.Between => slot.Target2 is double hi
-                        && TargetFitsWidth(hi, leaf.FieldType)
-                        && v >= target && v <= hi,
+                    Predicate.Exact   => TargetFitsWidth(target, leaf.FieldType) && v == t,
+                    Predicate.Bigger  => v > t,
+                    Predicate.Smaller => v < t,
+                    Predicate.Between => slot.Target2 is double hi && double.IsFinite(hi)
+                        && v >= t && v <= FieldNumber.As(leaf.FieldType, hi),
                     _ => false,
                 };
             }

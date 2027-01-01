@@ -49,6 +49,32 @@ public class MethodCallArgumentTests : IDisposable
         Assert.DoesNotContain("argAddress", script);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SendToCe_KeepsTheMainThreadChoice(bool mainThread)
+    {
+        var bridge = new FakeAobMakerBridge();
+        var vm = new MethodCallViewModel(
+            new BackendAdapter(new PipeClient(pipeName: "tests-never-connect")),
+            new FileLogger(Path.Combine(_tempDir, "logs")),
+            "UnityEngine.CoreModule", "UnityEngine", "GameObject", "SetActive", "(System.Boolean)", "(System.Boolean)",
+            new[] { "System.Boolean" }, new[] { "value" }, "System.Void", isStatic: false)
+        {
+            AobMaker = bridge,
+            InstanceAddress = "0x1000",
+            RunOnMainThread = mainThread,
+        };
+
+        await vm.SendToCeTableCommand.ExecuteAsync(null);
+
+        string script = Assert.Single(bridge.Scripts).Script;
+        Assert.Contains(mainThread
+            ? "  { signatureMatch = '(System.Boolean)', instance = '0x1000', mainThread = true })"
+            : "  { signatureMatch = '(System.Boolean)', instance = '0x1000' })", script);
+        Assert.Contains("opts.mainThread", Assert.Single(bridge.Files).Content);   // the script it loads knows the option
+    }
+
     // An enum the dialog could not list is typed as its number; an address is not that short.
     [Theory]
     [InlineData("2", "argInt32(2)")]

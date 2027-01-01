@@ -453,6 +453,7 @@ public sealed partial class MethodCallViewModel : ObservableObject
             ? null
             : InstanceAddress.Trim();
         string? sigMatch = string.IsNullOrEmpty(SignatureMatch) ? null : SignatureMatch;
+        bool mainThread = RunOnMainThread;
 
         await PushToCeAsync(
             () => (CallMethodAaScriptGenerator.SuggestDescription(ClassName, MethodName, sigMatch),
@@ -460,7 +461,8 @@ public sealed partial class MethodCallViewModel : ObservableObject
                        Assembly, Namespace, ClassName, MethodName,
                        signatureMatch:  sigMatch,
                        instanceAddress: instance,
-                       args:            args))).ConfigureAwait(true);
+                       args:            args,
+                       mainThread:      mainThread))).ConfigureAwait(true);
     }
 
     private async Task PushToCeAsync(Func<(string Description, string Script)> build, bool anyway = false)
@@ -657,21 +659,13 @@ public sealed partial class MethodCallViewModel : ObservableObject
     {
         arg = new CallArgRequest();
         err = string.Empty;
-        string s = raw ?? string.Empty;
-        if (s.Length == 1)
+        if (!SetFieldValueParser.TryParseChar(raw, out char c))
         {
-            arg = CallArgFactory.UInt("char", s[0]);
-            return true;
+            err = "expected one character, or a UTF-16 code of two or more digits";
+            return false;
         }
-        // Accept a numeric code-unit too.
-        if (ulong.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong v) &&
-            v <= ushort.MaxValue)
-        {
-            arg = CallArgFactory.UInt("char", v);
-            return true;
-        }
-        err = "expected single character or UTF-16 code unit";
-        return false;
+        arg = CallArgFactory.UInt("char", c);
+        return true;
     }
 
     private static bool TryAddress(string raw, out CallArgRequest arg, out string err)

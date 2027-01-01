@@ -62,7 +62,8 @@ public static class CsxExporter
     {
         var sb = new StringBuilder(2048);
         sb.Append("<Structures>\n");
-        RenderRootSync(sb, self, ancestors, assemblyName,
+        RenderRootSync(sb, TemplateExportHelpers.WithKnownLayout(self, report: null),
+                       TemplateExportHelpers.WithKnownLayout(ancestors, report: null), assemblyName,
                        ExportOptions.Defaults with { DrilldownDepth = 0 });
         sb.Append("</Structures>\n");
         return sb.ToString();
@@ -91,7 +92,8 @@ public static class CsxExporter
         var sb = new StringBuilder(4096);
         sb.Append("<Structures>\n");
         var visited = new HashSet<string>();
-        await RenderRootAsync(sb, rs, self, TemplateExportHelpers.WithKnownLayout(ancestors, rs.Report), assemblyName,
+        await RenderRootAsync(sb, rs, TemplateExportHelpers.WithKnownLayout(self, rs.Report),
+                              TemplateExportHelpers.WithKnownLayout(ancestors, rs.Report), assemblyName,
                               options, lookup, visited, ct).ConfigureAwait(false);
         sb.Append("</Structures>\n");
         return sb.ToString();

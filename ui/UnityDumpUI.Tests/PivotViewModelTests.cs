@@ -1024,4 +1024,215 @@ public class PivotViewModelTests : IDisposable
         Assert.Equal(string.Empty, pivot.AssemblyFilter);
         Assert.Equal("Game.Stat", pivot.ClassFqn);
     }
+
+    // ─── Suggested key ─────────────────────────────────────────────────
+
+    /// <summary>20 objects, _type x5 and _slot x2, a unique _value that moves by -3 and an
+    /// _owner reference at another address in every session.</summary>
+    private static SnapshotEnvelope Inventory(string label, int drift, long owners)
+    {
+        var instances = Enumerable.Range(0, 20).Select(i =>
+        {
+            SnapshotInstanceEntry inst = MakeInstance($"0x{owners + i:X}",
+                ("_type", "System.Int32", i % 5), ("_slot", "System.Int32", i / 5 % 2),
+                ("_value", "System.Int32", 1000 + i + drift));
+            inst.Fields.Add(new SnapshotFieldEntry { Name = "_owner", Type = "G.Owner", Ptr = $"0x{owners + i * 16:X16}" });
+            return inst;
+        });
+        return MakeEnv(label, "b1", label, $"2026-05-29T1{label}:00:00Z", MakeClass("G.Item", "asm", instances.ToArray()));
+    }
+
+    [Fact]
+    public async Task SuggestKeyAndRun_KeepsTheValueAndTheReferencesOutOfTheKey()
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(Inventory("0", 0, 0x1000));
+        snap.Snapshots.Add(Inventory("1", -3, 0x900000));
+        pivot.ClassFqn        = "G.Item";
+        pivot.ValueFieldsText = "_value";
+
+        await pivot.SuggestKeyAndRunAsync();
+
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal(new[] { "_slot", "_type" }, pivot.KeyFieldsText.Split(", ").Order());
+        Assert.Equal(10, pivot.Results.Count);
+        Assert.All(pivot.Results, r => Assert.DoesNotContain("—", r.TrajectoryDisplay));
+    }
+
+    [Fact]
+    public async Task SuggestKeyAndRun_NoUsableKey_DoesNotRunWithAnOldOne()
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z",
+            MakeClass("G.S", "asm", MakeInstance("0x1", ("_value", "System.Int32", 1)))));
+        pivot.ClassFqn        = "G.S";
+        pivot.ValueFieldsText = "_value";
+        pivot.KeyFieldsText   = "_idOfAnotherClass";
+        await pivot.SuggestKeyAndRunAsync();
+        Assert.Contains("No key could be suggested", pivot.ErrorMessage);
+        Assert.Empty(pivot.Results);
+    }
+
+    [Fact]
+    public async Task ApplySuggestedKey_AfterItsFieldBecameAValue_IsRefused()
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(Inventory("0", 0, 0x1000));
+        pivot.ClassFqn = "G.Item";
+        await pivot.ScoreFieldsAsync();
+        Assert.Contains("_value", pivot.SuggestedKeyDisplay);
+
+        pivot.AddFieldNameToValues("_value");
+        pivot.ApplySuggestedKey();
+        Assert.Empty(pivot.KeyFieldsText);
+        Assert.Contains("'_value'", pivot.ErrorMessage);
+
+        await pivot.ScoreFieldsAsync();
+        pivot.ApplySuggestedKey();
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Equal(new[] { "_slot", "_type" }, pivot.KeyFieldsText.Split(", ").Order());
+    }
+
+    [Fact]
+    public async Task ScoreElementFields_KeepsTheInnerValueOutOfTheInnerKey()
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z", MakeClass("G.S", "asm",
+            MakeInstanceWithArray("0x1", "_arr", "G.E", Enumerable.Range(0, 4).Select(i => Elem($"0x{i + 2}",
+                ("_kind", "System.Int32", i / 2), ("_amount", "System.Int32", 50 + i))).ToArray()))));
+        pivot.ClassFqn             = "G.S";
+        pivot.ArrayFieldName       = "_arr";
+        pivot.InnerValueFieldsText = "_amount";
+        await pivot.ScoreElementFieldsAsync();
+        Assert.Equal("(_kind)", pivot.SuggestedInnerKeyDisplay);
+    }
+
+    // ─── What a dialog shows after a failure ───────────────────────────
+
+    public static TheoryData<string> Commands => new("run", "suggest", "score", "scoreElements", "find", "rank", "analyze");
+
+    private static async Task<string> StatusAfter(PivotViewModel p, string command)
+    {
+        switch (command)
+        {
+            case "run":           await p.RunAsync();                 return p.StatusMessage;
+            case "suggest":       await p.SuggestKeyAndRunAsync();    return p.StatusMessage + p.FieldScoreStatus;
+            case "score":         await p.ScoreFieldsAsync();         return p.FieldScoreStatus;
+            case "scoreElements": await p.ScoreElementFieldsAsync();  return p.ElementFieldScoreStatus;
+            case "find":          await p.FindByValueAsync();         return p.LocatorStatus;
+            case "rank":          await p.RankLikelyGameStateAsync(); return p.InterestStatus;
+            default:              await p.AnalyzeClassesAsync();      return p.ShortlistStatus;
+        }
+    }
+
+    private static void FillQuery(PivotViewModel pivot)
+    {
+        pivot.ClassFqn        = "G.Missing";
+        pivot.KeyFieldsText   = "_id";
+        pivot.ValueFieldsText = "_value";
+        pivot.ArrayFieldName  = "_arr";
+        pivot.LocatorValue    = "1";
+    }
+
+    [Theory]
+    [MemberData(nameof(Commands))]
+    public async Task AFailedCommand_LeavesTheErrorAndNoProgressText(string command)
+    {
+        var (snap, pivot) = BuildVms();
+        // Six, so that Run announces the hydration; none of them can be read back.
+        for (int i = 0; i < 6; i++)
+        {
+            SnapshotEnvelope env = MakeEnv($"S{i}", "b1", "s1", $"2026-05-29T1{i}:00:00Z");
+            env.ClassesLoaded = false;
+            snap.Snapshots.Add(env);
+        }
+        FillQuery(pivot);
+        Assert.Empty(await StatusAfter(pivot, command));
+        Assert.Contains("no longer available", pivot.ErrorMessage);
+        Assert.False(pivot.IsRunning);
+    }
+
+    [Theory]
+    [InlineData("run")]
+    [InlineData("suggest")]
+    [InlineData("score")]
+    [InlineData("scoreElements")]
+    public async Task AMistypedClass_LeavesTheErrorAndNoProgressText(string command)
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(Inventory("0", 0, 0x1000));
+        FillQuery(pivot);
+        Assert.Empty(await StatusAfter(pivot, command));
+        Assert.Contains("not found", pivot.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task FindByValue_Refused_DropsTheResultLineOfTheLastSearch()
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(Inventory("0", 0, 0x1000));
+        snap.Snapshots.Add(Inventory("1", -3, 0x1000));
+        pivot.LocatorValue = "1005";
+        await pivot.FindByValueAsync();
+        Assert.NotEmpty(pivot.LocatorStatus);
+
+        pivot.LocatorDeltaMode = true;   // without A and B
+        await pivot.FindByValueAsync();
+        Assert.Empty(pivot.LocatorStatus);
+        Assert.Contains("snapshot A and snapshot B", pivot.ErrorMessage);
+    }
+
+    // ─── Array mode ends with the class it was set for ─────────────────
+
+    private static ValueLocatorHit Hit(string field, bool inArray) => new()
+    {
+        Assembly = "asm", ClassFqn = "G.S", FieldName = field, InArrayElement = inArray,
+        SnapHitCount = 1, SampleValue = "1", SampleAddress = null, MatchObs = 1, TotalObs = 1, Cardinality = 1,
+    };
+
+    [Theory]
+    [InlineData("hit")]
+    [InlineData("primitive")]
+    [InlineData("interest")]
+    [InlineData("shortlist")]
+    [InlineData("handoff")]
+    public async Task LoadingAnythingElse_TurnsArrayModeOff(string next)
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(Inventory("0", 0, 0x1000));
+        snap.Snapshots.Add(Inventory("1", -3, 0x1000));
+        await pivot.AnalyzeClassesAsync();
+        pivot.UseLocatorHit(Hit("_arr[]._amount", inArray: true));
+        Assert.True(pivot.ArrayPivotMode);
+
+        switch (next)
+        {
+            case "hit":       pivot.UseLocatorHit(Hit("_value", inArray: false)); break;
+            case "primitive": pivot.UseLocatorHit(Hit("_scores[]", inArray: true)); break;
+            case "shortlist": pivot.UseShortlistRow(pivot.ClassShortlist.Single()); break;
+            case "handoff":   pivot.ReceiveClassHandoff("asm", "G.Item"); break;
+            default:
+                pivot.UseInterestRow(new ClassInterestRow
+                {
+                    Assembly = "asm", ClassFqn = "G.Item", BestKeyScore = 1, MaxVolatility = 1, InterestScore = 1,
+                    KeyFields = new[] { "_type" }, TopValueFieldsList = new[] { "_value" },
+                });
+                break;
+        }
+        Assert.False(pivot.ArrayPivotMode);
+    }
+
+    [Fact]
+    public void UseInterestRow_WithoutAKey_LeavesNoKeyOfTheLastClass()
+    {
+        var (_, pivot) = BuildVms();
+        pivot.KeyFieldsText = "_id";
+        pivot.UseInterestRow(new ClassInterestRow
+        {
+            Assembly = "asm", ClassFqn = "G.Wallet", BestKeyScore = 0.7, MaxVolatility = 1, InterestScore = 0.7,
+            KeyFields = Array.Empty<string>(), TopValueFieldsList = new[] { "_gold" },
+        });
+        Assert.Empty(pivot.KeyFieldsText);
+        Assert.Contains("Pick a key field", pivot.StatusMessage);
+    }
 }

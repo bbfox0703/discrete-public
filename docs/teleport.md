@@ -291,7 +291,9 @@ Experimental-gated (flip the footer checkbox) until live-verified. Sections:
   a managed instance address (+ "GameObject" toggle) → Set Target.
 - **Current pose** — position + rotation, Refresh, Copy coords (clipboard).
 - **Markers** — 3 slots (Save / Recall / Clear) + one-way **Undo last jump**
-  (every jump auto-saves the pre-jump pose).
+  (every jump auto-saves the pre-jump pose). The undo belongs to the object that
+  jumped: another target, a target that fails to resolve, or a disconnect drops
+  it. The slots are coordinates and stay, across connections too.
 - **Teleport to coordinates** — accepts `(1,2,3)` / `x y z` / 6-number (with
   rotation) / pasted "Copy coords" output.
 - **Directional** — distance + horizontal (ground-plane) toggle + Forward/Back.

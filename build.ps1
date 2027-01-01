@@ -969,6 +969,7 @@ function Run-GoldenTests {
         $notes.Add('metadata_golden: SKIPPED (no fixtures)')
         if (-not (& $runOne 'r2_golden (synthetic)' 'tools\verify\r2_golden.py' @('--no-images', '--cli-dir', $cliBinDir))) { $allOk = $false }
     }
+    if (-not (& $runOne 'metadata-cli type names' 'tools\verify\test_metadata_cli_types.py' @('--cli-dir', $cliBinDir))) { $allOk = $false }
 
     $script:GoldenSummary = $notes -join '; '
     return $allOk

@@ -35,10 +35,14 @@ public partial class FieldAcrossInstancesWindow : Window
         DialogWindowGeometry.Attach(this);
     }
 
-    public FieldAcrossInstancesWindow(FieldAcrossInstancesViewModel vm) : this()
+    /// <param name="vm">The field to list.</param>
+    /// <param name="fieldTypeLabel">What the header names as the field's type: the
+    /// view model lists an enum by its underlying type.</param>
+    public FieldAcrossInstancesWindow(FieldAcrossInstancesViewModel vm, string fieldTypeLabel) : this()
     {
         _vm = vm;
         DataContext = vm;
+        if (this.FindControl<TextBlock>("FieldTypeText") is { } typeText) typeText.Text = fieldTypeLabel;
         vm.CopyToClipboardAsync = CopyToClipboardAsync;
 
         // Capture the inspect handoff and close so the owner (MainWindow) can
@@ -68,13 +72,12 @@ public partial class FieldAcrossInstancesWindow : Window
 
     /// <summary>
     /// Double-click a row → jump back to the instance in the Inspector. The
-    /// grid's SelectedItem is already the row under the cursor (single-click
-    /// selects before the double-tap fires).
+    /// row under the pointer, not the selected one: a double-click on a header
+    /// or a scroll bar raises this too, and closing the window ends a freeze.
     /// </summary>
     private void OnRowDoubleTapped(object? sender, TappedEventArgs e)
     {
-        if (sender is not DataGrid grid) return;
-        if (grid.SelectedItem is not FieldAcrossInstanceRow row) return;
+        if (DataGridHit.Row<FieldAcrossInstanceRow>(e.Source) is not { } row) return;
         _vm?.InspectInstanceCommand.Execute(row);
     }
 
@@ -89,8 +92,8 @@ public partial class FieldAcrossInstancesWindow : Window
     /// columns use numeric compare (so 0x100000000 doesn't sort before
     /// 0x80000000); Value is a heterogeneous int / float / "true" /
     /// quoted-string column, so it uses a numeric-or-string comparer that
-    /// sorts numerically when both cells parse as numbers (Int32/Single
-    /// fields) and ordinally otherwise (strings, bools).
+    /// sorts numbers by value (Int32/Single fields) and ahead of text
+    /// (strings, bools).
     /// </summary>
     private static readonly IReadOnlyDictionary<string, IComparer> SortComparers =
         new Dictionary<string, IComparer>

@@ -4,10 +4,12 @@
 #include "../shared/ExportHelpers.h"
 
 #include "../shared/AddressBounds.h"
+#include "../shared/InstanceClassCheck.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
 #include "../shared/ManagedLayout.h"
 #include "../shared/ManagedString.h"
+#include "../shared/Memory.h"
 #include "../shared/RuntimeHealth.h"
 #include "../shared/SehFilter.h"
 #include "MonoDomain.h"
@@ -16,6 +18,7 @@
 #include "MonoResolver.h"
 #include "MonoThreadAttach.h"
 #include "MonoTypeParser.h"
+#include "MonoVtableFilter.h"
 
 #include <windows.h>
 
@@ -553,6 +556,23 @@ bool ClassIsValueType(MonoClass* klass) {
     const auto& r = GetResolver();
     return klass != nullptr && r.class_is_valuetype != nullptr &&
            SehClassIsValueType(r.class_is_valuetype, klass) != 0;
+}
+
+bool ClassDerivesFrom(MonoClass* klass, const std::string& ns, const std::string& name) {
+    const auto& r = GetResolver();
+    MonoDomain* domain = GetRootDomain();
+    if (klass == nullptr || domain == nullptr || r.class_get_parent == nullptr) return false;
+    ThreadAttachGuard guard(domain);
+    return guard.Attached() && Shared::DerivesFrom(klass, ns, name,
+        [&](MonoClass* k) { return SehParent(r.class_get_parent, k); },
+        [](MonoClass* k) { return std::make_pair(ClassNamespace(k), ClassLeafName(k)); });
+}
+
+bool IsObjectOfClass(std::uintptr_t address, MonoClass* klass) {
+    return klass != nullptr && MonoInstanceCheck(reinterpret_cast<std::uintptr_t>(klass))
+        .IsLive(address, [](std::uintptr_t from, void* dst, std::size_t n) {
+            return Memory::SafeReadBytes(reinterpret_cast<const void*>(from), dst, n);
+        });
 }
 
 MonoVTable* ClassVTable(MonoClass* klass, std::string* error) {

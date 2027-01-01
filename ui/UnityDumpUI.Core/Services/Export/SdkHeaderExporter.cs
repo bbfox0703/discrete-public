@@ -71,6 +71,7 @@ public static class SdkHeaderExporter
         int ptr = TemplateExportHelpers.NormalizePointerSize(pointerSize);
         lookup = TemplateExportHelpers.Memoize(lookup);
         ancestors = TemplateExportHelpers.WithKnownLayout(ancestors, report);
+        GetClassInfoResult placed = TemplateExportHelpers.WithKnownLayout(self, report);
 
         string ns   = self.Namespace ?? string.Empty;
         string nm   = self.Name      ?? "Unknown";
@@ -87,7 +88,7 @@ public static class SdkHeaderExporter
             foreach (GetClassInfoResult anc in ancestors)
                 CollectFields(anc, isInherited: true, validFields, invalidFields);
         }
-        CollectFields(self, isInherited: false, validFields, invalidFields);
+        CollectFields(placed, isInherited: false, validFields, invalidFields);
 
         // Stable sort by runtime byte offset so padding + offsetof match memory.
         var sorted = validFields.OrderBy(x => x.Offset).ToList();
@@ -99,6 +100,8 @@ public static class SdkHeaderExporter
         CHeader.StructBody layout = CHeader.LayOut(sorted, resolved, sections: ancestors is { Count: > 0 });
 
         var body = new StringBuilder(layout.Text);
+        if (!ReferenceEquals(placed, self))
+            body.Append(CHeader.WithoutOffsets(self));
         if (invalidFields.Count > 0)
         {
             if (body.Length > 0) body.Append('\n');

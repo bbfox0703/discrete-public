@@ -234,7 +234,7 @@ public class CeXmlExporterFlattenTests
 
         string xml = await CeXmlExporter.RenderFieldNodesLiveAsync(
             new[] { node }, "Assembly-CSharp", LiveOpts with { FlattenValueStructs = true },
-            live, TestContext.Current.CancellationToken, rootAsOffset: false);
+            live, TestContext.Current.CancellationToken);
 
         Assert.Contains("pos ▸ x", xml);
         Assert.Contains("<Address>0x0000000000050000</Address>", xml);   // x @ base + 0

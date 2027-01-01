@@ -127,7 +127,7 @@ public static class SpcGroupEngine
                 {
                     var f = fields[fi];
                     if (!GroupMatch.TypeInScope(f.Anchor.FieldType, slot.Scope)) continue;
-                    if (SpcQueryEngine.MatchesChain(slot.Predicates, f.Values, f.Nums))
+                    if (SpcQueryEngine.MatchesChain(slot.Predicates, f.Anchor.FieldType, f.Values, f.Nums))
                         hits.Add(fi);
                 }
                 perSlot[s] = hits;

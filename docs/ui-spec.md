@@ -299,6 +299,25 @@ just forces dead whitespace (and pushes later columns off-screen needlessly).
 The Inspector grid's Name/Type/Value floors were trimmed (220/160/320 →
 120/110/140) for this reason (build #864).
 
+## DataGrid header sort and row double-click
+
+- **Sort**: a column with a meaningful order carries `SortMemberPath`,
+  `CanUserSort="True"` and a typed comparer wired in code-behind; numbers and
+  addresses sort by value. Any other column says `CanUserSort="False"`, or its
+  grid `CanUserSortColumns="False"`. Why all three are needed:
+  [aot-pitfalls.md §4.5](aot-pitfalls.md#45-datagrid-sort-the-three-layer-trap).
+  The Inspector's fields grid is a tree and sorts in its view model instead.
+- **Double-click** acts on the row under the pointer, `DataGridHit.Row<T>(e.Source)`,
+  never on `SelectedItem`: the grid raises `DoubleTapped` for its headers and
+  scroll bars too, while the selection is still some other row.
+
+## Enum fields
+
+*List this field across instances* and *Write value…* send the pipe an enum's
+underlying type, because the pipe decodes and writes by type name and an enum's
+name says nothing about the width. The list window's header still names the enum.
+Values are shown and typed as numbers.
+
 ---
 
 ## Chrome density (2026-08-18)
@@ -433,7 +452,7 @@ stays converter-free for AOT. It must be an OR, not a status-only gate: the
 |---|---|---|
 | `MainWindow` | — | Main shell. Tabbed right pane: Fields / Inspector / Methods / Symbol Finder / Address Lookup / Scene / Value Search / Snapshot / SPC Query. |
 | `ProcessPickerWindow` | Yes | Pick a Unity process to inject into. Shown via `vm.PickProcessAsync`. |
-| `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. Nothing is preselected among several; a double-click counts only on a row (`DataGridHit.Row`, also in `ProcessPickerWindow`). |
+| `GamePickerWindow` | Yes | Choose the game to connect to, when several serve a pipe (or on the **…** button beside Connect). Shown via `vm.PickPipeTargetAsync`; returns a `PipeTarget`. Nothing is preselected among several. |
 | `ProxyDeployWindow` | No (top-level) | Bulk install/uninstall version.dll/winmm.dll across the user's Steam library; finds and removes the DLLs uninstalled games left behind. |
 | `ProxyLeftoverConfirmWindow` | Yes | Lists the files and folders a leftover removal will touch; returns true only on an explicit yes. |
 | `UnsavedSnapshotsWindow` | Yes | Asked when the program closes over unsaved snapshots: *Save and close* / *Close without saving* / *Cancel*. It saves in the dialog, stays open while it does, and shows what could not be saved. `UnsavedCloseGate` (in `Services/`, no Avalonia types) decides when to ask; `MainWindow.OnClosing` calls it, so closing at a Windows sign-out asks too. |

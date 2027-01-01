@@ -652,7 +652,7 @@ no instances; the call returns an `error` that says so.
 | `assembly`, `namespace`, `name` | class spec | required |
 | `limit` | uint | optional, default 256, capped at 4096. **Bounds the RAW scan** — filtering (below) happens after, so a filtered query can return far fewer. Raise `limit` if the target may sit past the first `limit` raw hits. |
 | `validate` | bool | optional, **default true**. Re-read the candidate's first qword; keep only if it still equals the class header (`MonoVTable*` / `Il2CppClass*`). Drops transient stack/register-spill slots. |
-| `aliveOnly` | bool | optional, default false. For `UnityEngine.Object`-derived classes: require `m_CachedPtr` (at `+cachedPtrOffset`) `!= 0`. Drops destroyed Unity shells. |
+| `aliveOnly` | bool | optional, default false. For `UnityEngine.Object`-derived classes: require `m_CachedPtr` (at `+cachedPtrOffset`) `!= 0`. Drops destroyed Unity shells. Any other class has a field of its own in that place, so for it the argument drops nothing. Response reports `filter.alive_applied`: whether the class derives from `UnityEngine.Object` and the check ran. |
 | `cachedPtrOffset` | uint | optional, default = object header size (`0x10` on x64, `0x8` on x86). The `m_CachedPtr` offset used by `aliveOnly`. |
 | `sane` | bool | optional, default false. Read this class's **managed reference fields** (non-static, non-value-type — from class metadata) and require each to be null OR point to readable committed memory, and each `System.Boolean` field to hold 0 or 1. Drops stale/freed/torn slots that hold garbage (e.g. `0x8800D300C75AB77B`) in a reference field. Generic, no per-class config. Response reports `filter.sane_dropped`, `filter.sane_ref_fields` and `filter.sane_bool_fields` (both counts 0 ⇒ nothing to check, sane skipped). Other value types and `IntPtr` (native pointers like `m_CachedPtr`) are NOT checked. |
 | `fieldFilter` | array | optional. AND-combined predicates `{offset,type,op,value}` evaluated per candidate (see below). The **generic targeting engine** — the caller supplies the per-class predicate; nothing is class- or game-specific. |
@@ -663,7 +663,7 @@ no instances; the call returns an `error` that says so.
 **`fieldFilter` predicate** — each entry: `{ "offset": <uint>, "type": <managed type>, "op": <op>, "value": <operand> }`
 - `type`: numeric (`System.Int32`/`UInt32`/`Int64`/`UInt64`/`Int16`/`UInt16`/`Byte`/`SByte`/`Single`/`Double`/`Boolean`/`Char`), pointer (`ptr`/`System.IntPtr`/`System.UIntPtr`/`ref`/`object`), or `string`/`System.String`.
 - `op`: numeric → `==`,`!=`,`<`,`<=`,`>`,`>=`,`nonzero`(default),`zero`; pointer → `nonnull`(default),`null`,`==`,`!=`; string → `nonempty`,`empty`,`==`,`!=`,`contains`.
-- `value`: numeric/bool for numeric ops (integers compare exactly, so a 64-bit operand may also be a decimal / `0x` string); hex string or number for pointer `==`/`!=`; string for string ops, compared as Unicode text; a slot whose object is not readable text (see the `string_error` values of [`walkInstance`](#walkinstance-both)) counts as empty. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`. A malformed predicate keeps the candidate.
+- `value`: numeric/bool for numeric ops (integers compare exactly, so a 64-bit operand may also be a decimal / `0x` string; a `System.Single` field is compared with the float nearest to the operand, so `== 0.1` finds 0.1f, except that an operand outside the float range, or too small for it, is not rounded); hex string or number for pointer `==`/`!=`; string for string ops, compared as Unicode text; a slot whose object is not readable text (see the `string_error` values of [`walkInstance`](#walkinstance-both)) counts as empty. Omit for `nonzero`/`nonnull`/`zero`/`null`/`empty`/`nonempty`. A malformed predicate keeps the candidate.
 - Example — isolate Core Keeper's local player: `"fieldFilter":[{"offset":1532,"type":"System.Int32","op":"==","value":1}]` (`playerIndex==1`, offset `0x5FC`). The same engine works for any game by supplying a different predicate.
 
 ```jsonc
@@ -731,7 +731,7 @@ decode every managed instance field. Static and literal fields are skipped.
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `address` | address | required; instance start (first qword is the class header) |
+| `address` | address | required; instance start (first qword is the class header), or the first byte of an inline struct |
 | `assembly`, `namespace`, `name` | class spec | required, unless the class is taken [from an object](#class-specs) (`klass_from_header_addr`, usually the same value as `address`) |
 | `dictLimit` | uint | optional, default 256, capped at 4096; pairs returned per `Dictionary<K,V>` |
 
@@ -763,8 +763,16 @@ decode every managed instance field. Static and literal fields are skipped.
 An entry also carries the type facts of [`getClassInfo`](#getclassinfo-both)
 (`is_enum`, `is_value_type`, `underlying_type`, `value_size`, `enum_class`) where they
 apply. A chain of 16 classes or more is an `error`: the address does not lead to a
-managed object. When the class is a value type, `address` is the start of the struct's
-data and the offsets leave out the object header.
+managed object.
+
+A value type is walked in one of two ways, told apart by the first word at `address`:
+
+| At `address` | `offset` of a member |
+| --- | --- |
+| the data of a struct inside an object, an array or a static | from that first byte, without an object header: the first member is at 0 |
+| a boxed value: an object of exactly this class, such as a `findInstances` match or what an `object` or interface field points to | from the object's start, header included, as in every other object: the first member is at `0x10` on x64, `0x8` on x86 |
+
+`address` + `offset` is the member either way, and each entry's own `address` says the same.
 
 Per-field decoding rules (an enum is decoded as its underlying type):
 
@@ -923,7 +931,7 @@ instance has its `gold` set to 9999?".
 | --- | --- | --- |
 | `assembly`, `namespace`, `name` | class spec | required |
 | `fieldOffset` | int | required; **cumulative** byte offset from instance base (the UI walks the Inspector node's parent chain and sums offsets across value-struct ancestors) |
-| `fieldType` | string | optional managed CLR type, e.g. `"System.Int32"`; selects the decoder. Unknown / unsupplied (`System.Object`) → pointer-sized raw `ptr`. |
+| `fieldType` | string | optional managed CLR type, e.g. `"System.Int32"`; selects the decoder. Unknown / unsupplied (`System.Object`) → pointer-sized raw `ptr`. For an enum field send its underlying type (`underlying_type` of `walkInstance`): the enum's own name is unknown here. |
 | `limit` | uint | optional, default 256, capped at 4096 |
 | `skipMapped`, `excludeArena`, `validate`, `aliveOnly`, `cachedPtrOffset`, `fieldFilter` | | optional; choose the instances as in [`findInstances`](#findinstances-both) |
 
@@ -1642,7 +1650,11 @@ managed instance).
 - **`refineGroupScan`**: `{ sessionId, slots: [{ scanType, value?, valueTo?, tolerance? }], limit? (default 200, max 50000) }`
   → `{ ok, sessionId, count, totalCandidates, removed, truncated, candidates }`.
   `slots` has as many entries as the session, in the same order; `scanType` is one of
-  `refineValueScan`'s (default `unchanged`).
+  `refineValueScan`'s (default `unchanged`). Each field is judged at its own width. For
+  `exact` and `newValue` a `value` the width cannot hold matches nothing. For `range` the
+  bounds are fitted to the width: one beyond it moves to the type's own limit and a
+  fraction rounds inwards for an integer, so an `Int16` field of 150 is in 0 to 50000. This
+  differs from the first scan, where an aggregate slot skips such a width.
 - **`queryGroupCandidates`**: `{ sessionId, offset? (non-negative int, default 0), limit? (default 200, max 50000) }`
   → `{ ok, sessionId, offset, count, totalCandidates, truncated, candidates }`.
 - **`endGroupScan`**: `{ sessionId }` → `{ ok, sessionId, dropped }`.
@@ -2081,7 +2093,7 @@ reports is captured except the system / engine ones.
 | `instanceCap` | uint | instances per class; default `100`, max `8192` |
 | `arrayCap` | uint | elements per array; default `50`, max `4096` |
 | `instanceDecodeBudget` | uint | decoded instances in total; default `50000`, max `2000000`, `0` = unlimited. Low-population classes are decoded first; a class reached after the budget is listed with `truncated: "instance_budget"` and no instances |
-| `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. A class reached after it is listed with `truncated: "memory_budget"` |
+| `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. In a 32-bit game the decode also stops when the private memory reaches 80% of the address space. A class reached after it is listed with `truncated: "memory_budget"` |
 | `valueStructFields` | bool | default `true`; expand inline struct fields into `fields` |
 | `structMemberCap` | uint | members per expanded struct; default `32`, max `256` |
 | `captureStaticValues` | bool | default `false`; IL2CPP only. Mono never reads static values here. The reply does not echo it |
@@ -2211,7 +2223,10 @@ A `statics` row has `name`, `type`, `offset` (-1 for a static with no offset, su
 The UI loops until `done=true`. Field names, types and offsets are sent once per
 class in `schema`; each instance carries only the values, in the same order, in
 `v`. A value may be a scalar (`value`), `ptr`, `string`, inline struct `fields`,
-`arrayElements` or `arrayError` (with `arrayErrorLength` when the length was read).
+`arrayElements` or `arrayError` (with `arrayErrorLength` when the length was read). A
+`T[]` field declared by a generic definition keeps its `ptr` only and counts in
+`decodeStats.skippedOpenGenericArrays`: the offsets of a definition are not those of an
+object.
 A `schema` entry has `is_enum` and `is_value_type` when they are true; an enum's value
 is decoded as its underlying type. A class that the budget cut has `truncated` and neither
 `schema` nor `instances`; one that could not be read has `error`.

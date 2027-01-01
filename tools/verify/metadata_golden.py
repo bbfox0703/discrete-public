@@ -39,6 +39,11 @@ Coverage, per fixture:
   type <ns> <name>     well-known types + a deterministic sample of types, and a few
                        types with their GameAssembly, which decodes the default values
   method <ns> <t> <m>  a deterministic sample of methods (parameters)
+                       A name that several types have goes in as the index of its first
+                       type, which is the one the samples and the recorded output mean.
+  ambiguous names      no recorded hash: a sample of them is refused by `type` and
+                       `method` with every type listed, and each spelling listed leads
+                       to its type or to a shorter list that still has it
   symbols              the symbol pipeline: console output (output prefix
                        masked) and its three output files; for v24.0 / v24.1,
                        which have no codeGenModules, the refusal and no files
@@ -61,6 +66,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -86,6 +92,10 @@ WELL_KNOWN_TYPES = [
 ]
 # Their default values: an enum's, and constants of several widths where the game keeps them.
 TYPES_WITH_BINARY = [("System", "DayOfWeek"), ("System", "Int32"), ("System", "Double"), ("System", "Math")]
+AMBIGUOUS_NAMES = 5
+AMBIGUOUS_PICKS = 3     # listed types tried per ambiguous name
+# One type of the list that metadata-cli prints for an ambiguous name.
+CANDIDATE = re.compile(r'^  index:(\d+)  (.+?)  "(.*?)" "(.*)"$', re.M)
 SYMBOL_EXTS = (".dd64", ".ghidra.txt", ".idc")
 # metadata-cli's sub-version labels without codeGenModules, which the symbol pipeline needs.
 NO_SYMBOLS = ("v24.0", "v24.1")
@@ -198,6 +208,30 @@ def apply_masks(data: bytes, masks: list[tuple[bytes, bytes]]) -> bytes:
     return data
 
 
+def ambiguity_errors(exe: Path, spec: str, rows_of: dict[tuple[str, str], list[int]]) -> list[str]:
+    """What is wrong with how an ambiguous type name is refused, and with the spellings offered for it."""
+    def ask(*args: str) -> tuple[int, bytes, dict[int, tuple[str, str]]]:
+        p = subprocess.run([str(exe), "--no-binary", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        text = p.stderr.decode("utf-8", "replace").replace("\r\n", "\n")
+        return p.returncode, p.stdout, {int(i): (ns, chain) for i, _, ns, chain in CANDIDATE.findall(text)}
+
+    bad = []
+    for (ns, name), rows in sample_evenly([x for x in rows_of.items() if len(x[1]) > 1], AMBIGUOUS_NAMES):
+        for args in (["type", spec, ns, name], ["method", spec, ns, name, ".ctor"]):
+            code, out, listed = ask(*args)
+            if code != 1 or out or sorted(listed) != rows:
+                bad.append(f"{args[0]} {ns}.{name}: {len(rows)} types, expected a refusal that lists them, got exit "
+                           f"code {code}, {len(out)} bytes of output and {len(listed)} types")
+        for row, (outer_ns, chain) in sample_evenly(sorted(listed.items()), AMBIGUOUS_PICKS):
+            code, out, again = ask("type", spec, "", f"index:{row}")
+            if code != 0 or json_lines(out)[0]["index"] != row:
+                bad.append(f"type index:{row}: does not lead to that type (exit code {code})")
+            code, out, again = ask("type", spec, outer_ns, chain)
+            if (json_lines(out)[0]["index"] != row) if code == 0 else (row not in again or len(again) > len(rows)):
+                bad.append(f"type {outer_ns}.{chain}: does not lead to type {row} (exit code {code})")
+    return bad
+
+
 def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
     res = Result(str(fixture))
     t0 = time.perf_counter()
@@ -228,17 +262,26 @@ def run_fixture(fixture: Path, exe: Path, work: Path) -> Result:
     methods_out = run("methods", "methods", ["methods", spec])
     run("images", "images", ["images", spec])
 
-    types = [(t.get("namespace", ""), t.get("name", ""))
-             for t in json_lines(types_out) if t.get("field_count", 0) > 0]
+    type_rows = json_lines(types_out)
+    rows_of: dict[tuple[str, str], list[int]] = {}
+    for t in type_rows:
+        rows_of.setdefault((t.get("namespace", ""), t.get("name", "")), []).append(t["index"])
+    res.errors.extend(ambiguity_errors(exe, spec, rows_of))
+
+    def named(ns: str, name: str) -> list[str]:
+        rows = rows_of.get((ns, name), [])
+        return ["", f"index:{rows[0]}"] if len(rows) > 1 else [ns, name]
+
+    types = [(t.get("namespace", ""), t.get("name", "")) for t in type_rows if t.get("field_count", 0) > 0]
     for i, (ns, name) in enumerate(WELL_KNOWN_TYPES + sample_evenly(types, TYPE_SAMPLES)):
-        run(f"type[{i:03d}]", f"type {ns}.{name}", ["--no-binary", "type", spec, ns, name])
+        run(f"type[{i:03d}]", f"type {ns}.{name}", ["--no-binary", "type", spec, *named(ns, name)])
     for i, (ns, name) in enumerate(TYPES_WITH_BINARY):
-        run(f"type-binary[{i:03d}]", f"type {ns}.{name} (with GameAssembly)", ["type", spec, ns, name])
+        run(f"type-binary[{i:03d}]", f"type {ns}.{name} (with GameAssembly)", ["type", spec, *named(ns, name)])
 
     methods = [(m.get("declaring_namespace", ""), m.get("declaring_type", ""), m.get("name", ""))
                for m in json_lines(methods_out) if m.get("parameter_count", 0) > 0]
     for i, (ns, ty, mn) in enumerate(sample_evenly(methods, METHOD_SAMPLES)):
-        run(f"method[{i:03d}]", f"method {ns}.{ty}::{mn}", ["method", spec, ns, ty, mn])
+        run(f"method[{i:03d}]", f"method {ns}.{ty}::{mn}", ["method", spec, *named(ns, ty), mn])
 
     # symbols writes <prefix>.dd64 / .ghidra.txt / .idc; its console output
     # echoes the prefix (a temp path) and the game paths, masked like the rest.

@@ -113,6 +113,13 @@ std::string ClassLeafName(Il2CppClass* klass);
 std::string ClassNamespace(Il2CppClass* klass);
 bool        ClassIsValueType(Il2CppClass* klass);
 
+// Whether `klass` is, or derives from, the class `ns`.`name`. Attaches the thread.
+bool ClassDerivesFrom(Il2CppClass* klass, const std::string& ns, const std::string& name);
+
+// Whether an object of exactly the class `klass` starts at `address`. Only reads
+// memory, so any address may be asked about.
+bool IsObjectOfClass(std::uintptr_t address, Il2CppClass* klass);
+
 struct StaticFieldAddress {
     bool          ok      = false;
     void*         address = nullptr;

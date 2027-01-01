@@ -144,10 +144,17 @@ TypePrior(F) = {
     enum-shaped:              0.85
     double/float:             0.20    (rarely meaningful keys)
     bool:                     0.10
-    pointer:                  0.05
-    array/error/null:         0.00
+    struct (its tuple):       0.05
+    pointer/object reference: 0.00    (also × 0.10 on the composite)
+    array:                    0.00
 }
 ```
+
+An object reference is recognised by what the field renders as (`ptr=…`), not
+by its type: an address is unique per object and stable within a session, so it
+scores like a perfect key, and lines nothing up in the next session. A struct
+whose tuple contains an address or an array counts as one too. A string field
+with text in some instances stays a candidate when others are null or empty.
 
 ### 4.4 Name prior (weak signal)
 
@@ -181,7 +188,10 @@ Optional helper: if the top-scored single key still has collisions
 the additional field that breaks the most collisions:
 
 ```
-for each candidate K2 ∈ fields ≠ K1, sorted by Score:
+candidates = fields with TypePrior > 0
+             and S_stable > 0                  (a value that never recurs lines up no row)
+             and not a value field in use      (nor the struct / component of one)
+for each K2 ∈ candidates ≠ K1, sorted by Score:
     collisions = count(instances with same (K1, K2) tuple)
     if collisions < current_best.collisions:
         suggest K2
@@ -189,6 +199,10 @@ for each candidate K2 ∈ fields ≠ K1, sorted by Score:
 ```
 
 UI affordance: "+ Add key field" button next to the suggested K2.
+
+No candidate means no suggestion: *Suggest key & run* stops with a message
+instead of running with whatever key was typed before. *Apply suggested key*
+refuses a suggestion whose field has become a value field since the scoring.
 
 ---
 
@@ -758,6 +772,13 @@ classes):
          gated by:  distinctValues(F) ≤ instanceCount   (drop noise)
                     AND distinctValues(F) ≥ 2            (drop constants)
      ```
+     Instances that share a key within one snapshot give that key a SET of
+     values; the key counts as changed when the sets of two snapshots differ.
+   - A field that changes in place is kept out of that key, where it would hide its
+     own change. "In place" needs the instance told again without a key: it is the only
+     one in each snapshot, or all snapshots are of one game session and its address
+     holds. Then a class without any key is ranked too, with a key score of 0.70, and
+     its Key column says `(none)`. Across sessions such a class scores 0.
    - `interestingness(C) = bestKeyScore(C) · max_F vol(F)`.
 
 Sort the shortlist by `interestingness` (new optional sort column /
@@ -1026,6 +1047,15 @@ Results-grid context-menu handlers + `OnPivotResultDoubleTapped` stay in
   are already `AutoCompleteBox`es bound to `KnownArrayFields` /
   `KnownElementFieldNames` (snapshot schema), and `ClassFqn` to `KnownClasses`;
   combined with the handoff filling the class, no copy-paste round-trip is needed.
+
+**Dialog feedback and hand-offs**:
+- Every dialog carries `PivotStatusStrip` (busy bar, `ErrorMessage`,
+  `StatusMessage`): the dialogs are modal, so the tab's banner is behind them.
+  A command clears its own status line when it starts and when it fails.
+- Loading a class, an instance hit, a primitive-array hit or a ranked row turns
+  array mode off; an `arr[].inner` hit turns it on.
+- A double-click counts only on a row (`DataGridHit.Row`), not on a header or a
+  scroll bar.
 
 **Phase 31 Class-Pivot overhaul COMPLETE** (Waves A–D) — all merged to main.
 

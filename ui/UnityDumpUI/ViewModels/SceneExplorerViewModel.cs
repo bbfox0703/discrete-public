@@ -219,13 +219,16 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
             // the user's pattern is empty.
             int filtered = 0;
             int scanned  = 0;
+            string? refusal = null;
             foreach (string addr in enumResult.Addresses)
             {
                 ct.ThrowIfCancellationRequested();
-                ++scanned;
-                string? name = await _enumerator.GetNameAsync(addr, ct).ConfigureAwait(true);
+                (string? name, refusal) = await _enumerator.ReadNameAsync(addr, ct).ConfigureAwait(true);
                 // The answer can arrive after the reset that emptied the tree.
                 ct.ThrowIfCancellationRequested();
+                // Each further name would wait out the same timeout.
+                if (refusal is not null) break;
+                ++scanned;
                 string nameOrPlaceholder = name ?? string.Empty;
 
                 if (!string.IsNullOrEmpty(pattern)
@@ -245,6 +248,17 @@ public sealed partial class SceneExplorerViewModel : ObservableObject
             }
 
             sw.Stop();
+            if (refusal is not null)
+            {
+                int listed = enumResult.Addresses.Count;
+                ErrorMessage  = $"The list is partial: the game stopped answering after {scanned} of {listed} names. {refusal}";
+                StatusMessage = string.IsNullOrEmpty(pattern)
+                    ? $"Partial: {filtered} GameObject(s) shown, {listed - scanned} not read ({enumResult.TotalInScene} in scene)."
+                    : $"Partial: {filtered} match(es) for \"{pattern}\" in the {scanned} name(s) read, {listed - scanned} not read ({enumResult.TotalInScene} in scene).";
+                _logger.Write(Constants.LogCategoryView,
+                    $"SceneExplorer: search '{Pattern}' stopped after {scanned} of {listed} names: {refusal}");
+                return;
+            }
             StatusMessage = string.IsNullOrEmpty(pattern)
                 ? $"{filtered} GameObject(s) shown of {enumResult.TotalInScene} in scene ({sw.ElapsedMilliseconds} ms; via {enumResult.UsedApiNote})."
                 : $"{filtered} match(es) for \"{pattern}\" of {scanned} scanned ({enumResult.TotalInScene} in scene, {sw.ElapsedMilliseconds} ms; via {enumResult.UsedApiNote}).";

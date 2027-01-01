@@ -47,7 +47,8 @@ public sealed class ValueLocatorQuery
     /// <summary>The value to find, as the user typed it. Compared against
     /// both the rendered form ("9410", "\"Money\"") and the raw form
     /// (9410, Money) so the user can type either; a number also matches by
-    /// value, so 9410 finds a float stored as 9410.0. Required in exact mode.</summary>
+    /// value, so 9410 finds a float stored as 9410.0, and 1.1 one stored as
+    /// 1.100000023841858 (see <see cref="FieldNumber"/>). Required in exact mode.</summary>
     public string? ExactValue { get; init; }
 
     /// <summary>Optional ± window for numeric matches (handles float jitter
@@ -167,6 +168,7 @@ public static class SnapshotValueLocatorEngine
             && double.TryParse(query.ExactValue, NumberStyles.Float | NumberStyles.AllowThousands,
                                CultureInfo.InvariantCulture, out tgtNum);
         // From 2^53 on a double no longer tells two neighbouring integers apart; the text does.
+        // A float field has no more to tell than its value, so that one always goes by value.
         bool     byValue = hasTgt && Math.Abs(tgtNum) < 9007199254740992.0;
         double?  tol    = query.NumericTolerance;
 
@@ -194,11 +196,16 @@ public static class SnapshotValueLocatorEngine
 
                         bool match;
                         if (tol.HasValue && hasTgt && o.Num is double dn)
-                            match = Math.Abs(dn - tgtNum) <= tol.Value;
+                            match = Math.Abs(dn - tgtNum) <= tol.Value
+                                 || (FieldNumber.IsSingle(o.Type)
+                                     && dn >= FieldNumber.As(o.Type, tgtNum - tol.Value)
+                                     && dn <= FieldNumber.As(o.Type, tgtNum + tol.Value));
                         else
                             match = string.Equals(o.Rendered, query.ExactValue, StringComparison.Ordinal)
                                  || string.Equals(o.Raw,      query.ExactValue, StringComparison.Ordinal)
-                                 || (byValue && !tol.HasValue && o.Num == tgtNum);
+                                 || (hasTgt && !tol.HasValue && o.Num is double v
+                                     && (byValue || FieldNumber.IsSingle(o.Type))
+                                     && FieldNumber.As(o.Type, v) == FieldNumber.As(o.Type, tgtNum));
 
                         if (!match) continue;
                         a.MatchObs++;
@@ -349,13 +356,14 @@ public static class SnapshotValueLocatorEngine
     private readonly struct Obs
     {
         public readonly string  Field;
+        public readonly string  Type;
         public readonly bool    InArr;
         public readonly string  Rendered;
         public readonly string  Raw;
         public readonly double? Num;
         public readonly string? Addr;
-        public Obs(string field, bool inArr, string rendered, string raw, double? num, string? addr)
-        { Field = field; InArr = inArr; Rendered = rendered; Raw = raw; Num = num; Addr = addr; }
+        public Obs(string field, string type, bool inArr, string rendered, string raw, double? num, string? addr)
+        { Field = field; Type = type; InArr = inArr; Rendered = rendered; Raw = raw; Num = num; Addr = addr; }
     }
 
     private static IEnumerable<Obs> Observations(SnapshotInstanceEntry inst, bool includeArrays)
@@ -363,7 +371,7 @@ public static class SnapshotValueLocatorEngine
         foreach (var (name, f) in SnapshotEnvelope.EnumerateFlatFields(inst.Fields))
         {
             var (r, raw, num) = RenderField(f);
-            yield return new Obs(name, false, r, raw, num, inst.Address);
+            yield return new Obs(name, f.Type, false, r, raw, num, inst.Address);
 
             if (!includeArrays || f.ArrayElements is not { } ae) continue;
             foreach (var el in ae.Elements)
@@ -373,13 +381,13 @@ public static class SnapshotValueLocatorEngine
                     foreach (var (innerName, ef) in SnapshotEnvelope.EnumerateFlatFields(inner))
                     {
                         var (r2, raw2, num2) = RenderField(ef);
-                        yield return new Obs($"{name}[].{innerName}", true, r2, raw2, num2, inst.Address);
+                        yield return new Obs($"{name}[].{innerName}", ef.Type, true, r2, raw2, num2, inst.Address);
                     }
                 }
                 else
                 {
                     var (r3, raw3, num3) = RenderElement(el);
-                    yield return new Obs($"{name}[]", true, r3, raw3, num3, inst.Address);
+                    yield return new Obs($"{name}[]", ae.ElementType ?? string.Empty, true, r3, raw3, num3, inst.Address);
                 }
             }
         }

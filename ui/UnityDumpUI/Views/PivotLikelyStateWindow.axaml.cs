@@ -36,13 +36,14 @@ public partial class PivotLikelyStateWindow : Window
             ["InterestScore"] = DataGridSortComparers.Double <ClassInterestRow>(r => r.InterestScore),
             ["BestKeyScore"]  = DataGridSortComparers.Double <ClassInterestRow>(r => r.BestKeyScore),
             ["MaxVolatility"] = DataGridSortComparers.Double <ClassInterestRow>(r => r.MaxVolatility),
+            ["KeyDisplay"]    = DataGridSortComparers.Ordinal<ClassInterestRow>(r => r.KeyDisplay),
+            ["ValuesDisplay"] = DataGridSortComparers.Ordinal<ClassInterestRow>(r => r.ValuesDisplay),
         };
 
     private void OnPivotInterestDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not DataGrid grid) return;
-        if (grid.SelectedItem is not ClassInterestRow row) return;
+        if (DataGridHit.Row<ClassInterestRow>(e.Source) is not { } row) return;
         vm.ClassPivot.UseInterestRow(row);
     }
 

@@ -513,4 +513,58 @@ public class SpcQueryViewModelTests : IDisposable
         Assert.True(told > 0, "the button was not told that the snapshots are gone");
         Assert.False(spc.RunGroupCommand.CanExecute(null));
     }
+
+    // ─── Statics-only after a cross-session run ────────────────────────
+
+    /// <summary>A and B share a session, C is from another. An instance field matches in A
+    /// and B, a static one in all three.</summary>
+    private SpcQueryViewModel BuildTwoSessions()
+    {
+        var (snap, spc) = BuildVms();
+        foreach (var (label, session, hour) in new[] { ("A", "sX", 10), ("B", "sX", 11), ("C", "sY", 12) })
+            snap.Snapshots.Add(MakeEnv("b1", session, label, $"2026-05-29T{hour}:00:00Z",
+                ("Foo", "kStatic", "10", true), ("Foo", "hp", "100", false)));
+        return spc;
+    }
+
+    private static Task RunOn(SpcQueryViewModel spc, params string[] labels)
+    {
+        foreach (var row in spc.SelectionRows) row.Include = labels.Contains(row.Snapshot.Label);
+        return spc.RunAsync();
+    }
+
+    [Fact]
+    public async Task Run_SameSessionAfterCrossSession_TakesTheAutomaticTickOff()
+    {
+        var spc = BuildTwoSessions();
+        await RunOn(spc, "A", "C");
+        Assert.True(spc.StaticsOnly);
+        Assert.Single(spc.Results);
+
+        await RunOn(spc, "B", "C");
+        Assert.True(spc.StaticsOnly);
+
+        await RunOn(spc, "A", "B");
+        Assert.False(spc.StaticsOnly);
+        Assert.Equal(2, spc.Results.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Run_SameSessionAfterCrossSession_KeepsATickMadeByHand(bool tickedBefore)
+    {
+        var spc = BuildTwoSessions();
+        spc.StaticsOnly = tickedBefore;
+        await RunOn(spc, "A", "C");
+        if (!tickedBefore)
+        {
+            spc.StaticsOnly = false;
+            spc.StaticsOnly = true;
+        }
+
+        await RunOn(spc, "A", "B");
+        Assert.True(spc.StaticsOnly);
+        Assert.Single(spc.Results);
+    }
 }

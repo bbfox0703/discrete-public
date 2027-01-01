@@ -181,8 +181,7 @@ public sealed partial class TeleportViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            KeepForegroundStatus = "Error toggling keep-foreground.";
-            _logger.Write("Teleport", $"setKeepForeground({enable}) failed: {ex.Message}");
+            KeepForegroundStatus = DescribeFailure("Keep-foreground", ex);
         }
     }
 
@@ -282,10 +281,14 @@ public sealed partial class TeleportViewModel : ObservableObject
     private async Task ApplyTimeScaleCoreAsync(float scale)
     {
         if (!_backend.IsConnected) { TimeScaleStatus = "Not connected — connect to a running game first."; return; }
-        (bool ok, string? error) = await _tweaks.SetTimeScaleAsync(scale).ConfigureAwait(true);
-        TimeScaleStatus = ok
-            ? $"Time scale = {scale:0.###}× ({DescribeSpeed(scale)})."
-            : $"Failed: {error ?? "unknown error"}";
+        try
+        {
+            (bool ok, string? error) = await _tweaks.SetTimeScaleAsync(scale).ConfigureAwait(true);
+            TimeScaleStatus = ok
+                ? $"Time scale = {scale:0.###}× ({DescribeSpeed(scale)})."
+                : $"Failed: {error ?? "unknown error"}";
+        }
+        catch (Exception ex) { TimeScaleStatus = DescribeFailure("Time scale", ex); }
     }
 
     [RelayCommand]
@@ -296,10 +299,7 @@ public sealed partial class TeleportViewModel : ObservableObject
         await RunGravityCommandAsync(async () =>
         {
             BaseGravity b = CurrentBaseGravity ?? await ReadBaseGravityAsync().ConfigureAwait(true);
-            (bool ok, string? error) = await _tweaks.SetGravityAsync(b.X * s, b.Y * s, b.Z * s).ConfigureAwait(true);
-            // The stand-in counts once it was written: from then on a read returns
-            // our own value.
-            if (ok || b.IsGamesOwn) _baseGravity = b;
+            (bool ok, string? error) = await WriteGravityAsync(b, s).ConfigureAwait(true);
             GravityStatus = ok
                 ? $"Gravity = {s:0.###}× {(b.IsGamesOwn ? "base" : "Unity's default, the game's own is not known")} (Y {b.Y * s:0.##})."
                 : $"Failed: {error ?? "unknown error"}";
@@ -314,8 +314,7 @@ public sealed partial class TeleportViewModel : ObservableObject
         await RunGravityCommandAsync(async () =>
         {
             BaseGravity b = CurrentBaseGravity ?? DefaultGravity(_connectedGamePid(), _backend.ConnectionId);
-            (bool ok, string? error) = await _tweaks.SetGravityAsync(b.X, b.Y, b.Z).ConfigureAwait(true);
-            if (ok) _baseGravity = b;
+            (bool ok, string? error) = await WriteGravityAsync(b, 1f).ConfigureAwait(true);
             GravityStatus = !ok ? $"Failed: {error ?? "unknown error"}"
                 : b.IsGamesOwn ? "Gravity restored to base."
                 : $"Gravity set to Unity's default (Y {b.Y:0.##}); the game's own value is not known.";
@@ -331,7 +330,21 @@ public sealed partial class TeleportViewModel : ObservableObject
             // It was meant for the game that was connected when it was pressed.
             if (connection == _backend.ConnectionId) await command().ConfigureAwait(true);
         }
+        catch (Exception ex) { GravityStatus = DescribeFailure("Gravity", ex); }
         finally { _gravityGate.Release(); }
+    }
+
+    // The base is kept before the write is sent: a write whose answer is lost can have
+    // reached the game, and from then on a read returns our own value. Only a refusal
+    // takes a stand-in back.
+    private async Task<(bool Ok, string? Error)> WriteGravityAsync(BaseGravity b, float scale)
+    {
+        BaseGravity? before = _baseGravity;
+        _baseGravity = b;
+        (bool ok, string? error) = await _tweaks.SetGravityAsync(b.X * scale, b.Y * scale, b.Z * scale)
+            .ConfigureAwait(true);
+        if (!ok && !b.IsGamesOwn) _baseGravity = before;
+        return (ok, error);
     }
 
     private async Task<BaseGravity> ReadBaseGravityAsync()
@@ -363,12 +376,12 @@ public sealed partial class TeleportViewModel : ObservableObject
         double.TryParse(value, System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out result);
 
-    /// <summary>Drop what belongs to the game that was connected: the target, its pose
-    /// and the detected candidates are addresses in that process. Saved markers are
-    /// coordinates and stay.</summary>
+    /// <summary>Drop what belongs to the game that was connected: the target, its pose,
+    /// its undo and the detected candidates. Saved markers are coordinates and stay.</summary>
     public void ResetForNewConnection()
     {
         _controller.ClearTarget();
+        RefreshMarkerRows();
         HasTarget = false;
         ClearPose();
         TargetAddressInput = string.Empty;
@@ -535,6 +548,7 @@ public sealed partial class TeleportViewModel : ObservableObject
         try
         {
             string? err = await _controller.SetTargetAsync(addr, TargetIsGameObject).ConfigureAwait(true);
+            RefreshMarkerRows();   // another target has nothing to undo
             if (err is not null)
             {
                 HasTarget = false;
@@ -559,7 +573,6 @@ public sealed partial class TeleportViewModel : ObservableObject
                     + "(CharacterController not found on it or its ancestors).";
             }
             await RefreshPoseInternalAsync().ConfigureAwait(true);
-            RefreshMarkerRows();
         }
         catch (Exception ex) { Fail("Set target", ex); }
         finally { _busy = false; }
@@ -653,10 +666,13 @@ public sealed partial class TeleportViewModel : ObservableObject
             string? err = await action().ConfigureAwait(true);
             StatusMessage = err is null ? $"{label}: OK." : $"{label} failed: {err}";
             await RefreshPoseInternalAsync().ConfigureAwait(true);
-            RefreshMarkerRows();
         }
         catch (Exception ex) { Fail(label, ex); }
-        finally { _busy = false; }
+        finally
+        {
+            RefreshMarkerRows();   // the undo is saved before the jump, which can fail
+            _busy = false;
+        }
     }
 
     private bool Guard()
@@ -699,8 +715,18 @@ public sealed partial class TeleportViewModel : ObservableObject
 
     private void Fail(string label, Exception ex)
     {
-        StatusMessage = $"{label} error: {ex.Message}";
+        StatusMessage = DescribeFailure(label, ex);
+    }
+
+    // Logs the exception and words it for a status line. A connection that ended is the
+    // user's own Disconnect or the game closing, which is no error of the command.
+    private string DescribeFailure(string label, Exception ex)
+    {
         _logger.Write("Teleport", $"{label}: {ex}");
+        if (ex is OperationCanceledException) return $"{label}: cancelled.";
+        return ex is PipeDisconnectedException || !_backend.IsConnected
+            ? $"{label}: disconnected from the game before it answered."
+            : $"{label} error: {ex.Message}";
     }
 
     // ------------------------------------------------------------------

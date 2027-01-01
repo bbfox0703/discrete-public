@@ -36,14 +36,14 @@ public partial class PivotFindByValueWindow : Window
             ["InArrayElement"] = DataGridSortComparers.Bool   <ValueLocatorHit>(r => r.InArrayElement),
             ["SnapHitCount"]   = DataGridSortComparers.Number <ValueLocatorHit>(r => r.SnapHitCount),
             ["MatchRarity"]    = DataGridSortComparers.Double <ValueLocatorHit>(r => r.MatchRarity),
+            ["SampleValue"]    = DataGridSortComparers.NumericOrString<ValueLocatorHit>(r => r.SampleValue),
             ["Score"]          = DataGridSortComparers.Double <ValueLocatorHit>(r => r.Score),
         };
 
     private void OnPivotLocatorDoubleTapped(object? sender, TappedEventArgs e)
     {
         if (DataContext is not MainWindowViewModel vm) return;
-        if (sender is not DataGrid grid) return;
-        if (grid.SelectedItem is not ValueLocatorHit hit) return;
+        if (DataGridHit.Row<ValueLocatorHit>(e.Source) is not { } hit) return;
         vm.ClassPivot.UseLocatorHit(hit);
     }
 

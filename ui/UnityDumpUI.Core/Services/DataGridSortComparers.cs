@@ -36,6 +36,7 @@
 
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace UnityDumpUI.Core.Services;
@@ -54,7 +55,8 @@ public static class DataGridSortComparers
     /// <summary>
     /// Hex-address sort comparer — parses "0x..." (or bare hex) to ulong and
     /// compares numerically so "0x100000000" doesn't sort before
-    /// "0x80000000" the way an alphabetical compare would.
+    /// "0x80000000" the way an alphabetical compare would. Blank cells sort
+    /// first, text that is no address ("static") after every address.
     /// </summary>
     public static IComparer Hex<TRow>(Func<TRow, string?> selector) where TRow : class
         => new HexAddressComparer<TRow>(selector);
@@ -69,15 +71,24 @@ public static class DataGridSortComparers
 
     /// <summary>
     /// Smart comparer for a heterogeneous display column whose cells are
-    /// stringified values that may be numbers OR text. When BOTH cells parse
-    /// as a number (invariant culture, integer / decimal / exponent, incl.
-    /// leading sign), compares numerically; otherwise falls back to an ordinal
-    /// string compare. Lets a numeric field column (Int32 Hp, Single Avoid)
-    /// sort 9 &lt; 54 &lt; 520 instead of lexicographically "520" &lt; "54"
-    /// &lt; "9", while quoted strings / "true" / "null" still sort sanely.
+    /// stringified values that may be numbers OR text. Blank cells sort first,
+    /// then the numbers (invariant culture, integer / decimal / exponent, incl.
+    /// leading sign) by value, then the text by ordinal compare. Lets a numeric
+    /// field column (Int32 Hp, Single Avoid) sort 9 &lt; 54 &lt; 520 instead of
+    /// lexicographically "520" &lt; "54" &lt; "9", while quoted strings /
+    /// "true" / "null" still sort sanely.
     /// </summary>
     public static IComparer NumericOrString<TRow>(Func<TRow, string?> selector) where TRow : class
         => new NumericOrStringComparer<TRow>(selector);
+
+    /// <summary>
+    /// Comparer for a cell that shows a sequence of values: by the first value
+    /// that differs, each compared as in <see cref="NumericOrString{TRow}"/>.
+    /// A sequence sorts before a longer one that starts with it.
+    /// </summary>
+    public static IComparer NumericOrStringSequence<TRow>(Func<TRow, IReadOnlyList<string>?> selector)
+        where TRow : class
+        => new NumericOrStringSequenceComparer<TRow>(selector);
 
     /// <summary>
     /// Numeric comparer for integer-typed properties (Int32 / UInt32 / etc.).
@@ -100,6 +111,26 @@ public static class DataGridSortComparers
 
     // ---- Concrete comparers ------------------------------------------------
 
+    // Parsed cells and text must not be compared with each other as text: 9 < 10
+    // by value while "10" < "1a" < "9" as text is a cycle, and a sort over a
+    // cyclic order leaves the rows in no order at all. So each kind has a rank.
+    private static int Rank(string cell, bool parsed) => parsed ? 1 : cell.Length == 0 ? 0 : 2;
+
+    private static int CompareNumericOrString(string a, string b)
+    {
+        bool na = TryParseNumber(a, out double da);
+        bool nb = TryParseNumber(b, out double db);
+        if (na && nb) return da.CompareTo(db);
+        int byRank = Rank(a, na).CompareTo(Rank(b, nb));
+        return byRank != 0 ? byRank : string.Compare(a, b, StringComparison.Ordinal);
+    }
+
+    // NumberStyles.Float covers leading sign, decimal point, and exponent
+    // (e.g. "6.55e-38"). Invariant culture matches the DLL's JSON
+    // GetRawText() formatting.
+    private static bool TryParseNumber(string s, out double value)
+        => double.TryParse(s.AsSpan(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+
     private sealed class HexAddressComparer<TRow> : IComparer where TRow : class
     {
         private readonly Func<TRow, string?> _selector;
@@ -107,18 +138,17 @@ public static class DataGridSortComparers
 
         public int Compare(object? x, object? y)
         {
-            string? a = x is TRow ax ? _selector(ax) : null;
-            string? b = y is TRow by ? _selector(by) : null;
-            if (TryParseHex(a, out ulong ua) && TryParseHex(b, out ulong ub))
-                return ua.CompareTo(ub);
-            return string.Compare(a ?? string.Empty, b ?? string.Empty,
-                                  StringComparison.Ordinal);
+            string a = (x is TRow ax ? _selector(ax) : null) ?? string.Empty;
+            string b = (y is TRow by ? _selector(by) : null) ?? string.Empty;
+            bool ha = TryParseHex(a, out ulong ua);
+            bool hb = TryParseHex(b, out ulong ub);
+            if (ha && hb) return ua.CompareTo(ub);
+            int byRank = Rank(a, ha).CompareTo(Rank(b, hb));
+            return byRank != 0 ? byRank : string.Compare(a, b, StringComparison.Ordinal);
         }
 
-        private static bool TryParseHex(string? s, out ulong value)
+        private static bool TryParseHex(string s, out ulong value)
         {
-            value = 0;
-            if (string.IsNullOrEmpty(s)) return false;
             ReadOnlySpan<char> span = s.AsSpan();
             if (span.Length > 2 && span[0] == '0' && (span[1] == 'x' || span[1] == 'X'))
                 span = span.Slice(2);
@@ -147,20 +177,25 @@ public static class DataGridSortComparers
         {
             string a = (x is TRow ax ? _selector(ax) : null) ?? string.Empty;
             string b = (y is TRow by ? _selector(by) : null) ?? string.Empty;
-            if (TryParseNumber(a, out double da) && TryParseNumber(b, out double db))
-                return da.CompareTo(db);
-            return string.Compare(a, b, StringComparison.Ordinal);
+            return CompareNumericOrString(a, b);
         }
+    }
 
-        private static bool TryParseNumber(string s, out double value)
+    private sealed class NumericOrStringSequenceComparer<TRow> : IComparer where TRow : class
+    {
+        private readonly Func<TRow, IReadOnlyList<string>?> _selector;
+        public NumericOrStringSequenceComparer(Func<TRow, IReadOnlyList<string>?> selector) { _selector = selector; }
+        public int Compare(object? x, object? y)
         {
-            value = 0d;
-            if (string.IsNullOrEmpty(s)) return false;
-            // NumberStyles.Float covers leading sign, decimal point, and
-            // exponent (e.g. "6.55e-38"). Invariant culture matches the
-            // DLL's JSON GetRawText() formatting.
-            return double.TryParse(s.AsSpan(), NumberStyles.Float,
-                                   CultureInfo.InvariantCulture, out value);
+            IReadOnlyList<string> a = (x is TRow ax ? _selector(ax) : null) ?? Array.Empty<string>();
+            IReadOnlyList<string> b = (y is TRow by ? _selector(by) : null) ?? Array.Empty<string>();
+            int shared = Math.Min(a.Count, b.Count);
+            for (int i = 0; i < shared; i++)
+            {
+                int c = CompareNumericOrString(a[i] ?? string.Empty, b[i] ?? string.Empty);
+                if (c != 0) return c;
+            }
+            return a.Count.CompareTo(b.Count);
         }
     }
 

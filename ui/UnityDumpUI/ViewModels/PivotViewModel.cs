@@ -284,7 +284,11 @@ public sealed partial class PivotViewModel : ObservableObject
         // A filter left from the previous class would keep this one from being found.
         if (!string.IsNullOrWhiteSpace(assembly))      AssemblyFilter = assembly.Trim();
         else if (!string.IsNullOrWhiteSpace(classFqn)) AssemblyFilter = string.Empty;
-        if (!string.IsNullOrWhiteSpace(classFqn)) ClassFqn       = classFqn.Trim();
+        if (!string.IsNullOrWhiteSpace(classFqn))
+        {
+            ClassFqn       = classFqn.Trim();
+            ArrayPivotMode = false;
+        }
         ErrorMessage  = string.Empty;
         if (!string.IsNullOrWhiteSpace(ClassFqn))
             StatusMessage = $"Class set to '{ClassFqn}'. Pick snapshots + key/value in “Pivot query…”, " +
@@ -297,7 +301,9 @@ public sealed partial class PivotViewModel : ObservableObject
     /// (a reference-type array on the class) by an inner element field via
     /// <see cref="ArrayPivotEngine"/> instead of pivoting whole instances.
     /// Requires snapshots captured with Layer B (Snapshot tab → "Capture
-    /// array element fields"); old snapshots produce 0 rows.</summary>
+    /// array element fields"); old snapshots produce 0 rows. Loading anything
+    /// but an array element field turns it off: <see cref="ArrayFieldName"/>
+    /// belongs to the class it was set for.</summary>
     [ObservableProperty] private bool _arrayPivotMode;
 
     /// <summary>Reference-array field on the class whose elements are
@@ -352,6 +358,7 @@ public sealed partial class PivotViewModel : ObservableObject
     public async Task ScoreElementFieldsAsync()
     {
         ErrorMessage = string.Empty;
+        ElementFieldScoreStatus = string.Empty;
         var selected = SelectedRows();
         if (selected.Count == 0)
         {
@@ -396,6 +403,7 @@ public sealed partial class PivotViewModel : ObservableObject
                 Assembly   = assembly!,
                 ClassFqn   = ClassFqn.Trim(),
                 ArrayField = ArrayFieldName.Trim(),
+                ExcludedKeyFields = SplitFieldList(InnerValueFieldsText),
             };
             var result = await Task.Run(() => KeyDiscoveryEngine.Run(elemQuery)).ConfigureAwait(true);
             sw.Stop();
@@ -426,6 +434,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally
         {
             IsRunning = false;
+            if (ErrorMessage.Length > 0) ElementFieldScoreStatus = string.Empty;
         }
     }
 
@@ -446,6 +455,7 @@ public sealed partial class PivotViewModel : ObservableObject
     public void ApplySuggestedInnerKey()
     {
         if (_suggestedInnerKey.Count == 0) return;
+        if (SuggestionHoldsAValueField(_suggestedInnerKey, InnerValueFieldsText, "Score element fields")) return;
         InnerKeyFieldsText = string.Join(", ", _suggestedInnerKey);
         StatusMessage = $"Inner key fields set to {string.Join(", ", _suggestedInnerKey)}.";
     }
@@ -511,6 +521,7 @@ public sealed partial class PivotViewModel : ObservableObject
     public async Task FindByValueAsync()
     {
         ErrorMessage = string.Empty;
+        LocatorStatus = string.Empty;
         LocatorHits.Clear();
 
         bool delta = LocatorDeltaMode;
@@ -596,6 +607,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally
         {
             IsRunning = false;
+            if (ErrorMessage.Length > 0) LocatorStatus = string.Empty;
         }
     }
 
@@ -607,6 +619,7 @@ public sealed partial class PivotViewModel : ObservableObject
         if (hit is null) return;
         ClassFqn       = hit.ClassFqn;
         AssemblyFilter = hit.Assembly;
+        ArrayPivotMode = false;
         RefreshKnownFieldNamesForClass();
 
         string field = hit.FieldName;
@@ -645,6 +658,7 @@ public sealed partial class PivotViewModel : ObservableObject
         try
         {
         ErrorMessage = string.Empty;
+        StatusMessage = string.Empty;
         if (ArrayPivotMode)
         {
             ErrorMessage = "Suggest-key-and-run is for instance pivots; for array hits use 'Score element fields' + Run.";
@@ -664,7 +678,7 @@ public sealed partial class PivotViewModel : ObservableObject
         await ScoreFieldsAsync().ConfigureAwait(true);
         if (!string.IsNullOrEmpty(ErrorMessage)) return;
         ApplySuggestedKey();
-        if (string.IsNullOrWhiteSpace(KeyFieldsText))
+        if (_suggestedKey.Count == 0)
         {
             ErrorMessage = "No key could be suggested — pick a key field manually, then Run.";
             return;
@@ -724,6 +738,7 @@ public sealed partial class PivotViewModel : ObservableObject
     public async Task RankLikelyGameStateAsync()
     {
         ErrorMessage = string.Empty;
+        InterestStatus = string.Empty;
         var selected = SelectedRows();
         if (selected.Count == 0)
         {
@@ -817,6 +832,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally
         {
             IsRunning = false;
+            if (ErrorMessage.Length > 0) InterestStatus = string.Empty;
         }
     }
 
@@ -827,12 +843,13 @@ public sealed partial class PivotViewModel : ObservableObject
         if (row is null) return;
         ClassFqn       = row.ClassFqn;
         AssemblyFilter = row.Assembly;
+        ArrayPivotMode = false;
         RefreshKnownFieldNamesForClass();
-        if (row.KeyFields.Count > 0)
-            KeyFieldsText = string.Join(", ", row.KeyFields);
+        KeyFieldsText = string.Join(", ", row.KeyFields);   // empty clears the previous class's key
         if (row.TopValueFieldsList.Count > 0)
             ValueFieldsText = AppendField(ValueFieldsText, row.TopValueFieldsList[0]);
-        StatusMessage = $"Loaded {row.ClassFqn}: key {row.KeyDisplay}, value {(row.TopValueFieldsList.Count > 0 ? row.TopValueFieldsList[0] : "—")}. Run to confirm.";
+        StatusMessage = $"Loaded {row.ClassFqn}: key {row.KeyDisplay}, value {(row.TopValueFieldsList.Count > 0 ? row.TopValueFieldsList[0] : "—")}. "
+                      + (row.KeyFields.Count > 0 ? "Run to confirm." : "Pick a key field, then Run.");
     }
 
     /// <summary>NavigateToInspector handoff — wired by MainWindow to
@@ -952,6 +969,7 @@ public sealed partial class PivotViewModel : ObservableObject
     public async Task AnalyzeClassesAsync()
     {
         ErrorMessage = string.Empty;
+        ShortlistStatus = string.Empty;
         var selected = SelectedRows();
         if (selected.Count == 0)
         {
@@ -1002,6 +1020,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally
         {
             IsRunning = false;
+            if (ErrorMessage.Length > 0) ShortlistStatus = string.Empty;
         }
     }
 
@@ -1041,6 +1060,7 @@ public sealed partial class PivotViewModel : ObservableObject
         if (row is null) return;
         ClassFqn       = row.ClassFqn;
         AssemblyFilter = row.Assembly;
+        ArrayPivotMode = false;
         RefreshKnownFieldNamesForClass();
         StatusMessage  = $"Class set to {row.ClassFqn} ({row.Assembly}). Now list key + value field name(s) and press Run.";
     }
@@ -1051,6 +1071,7 @@ public sealed partial class PivotViewModel : ObservableObject
     public async Task ScoreFieldsAsync()
     {
         ErrorMessage = string.Empty;
+        FieldScoreStatus = string.Empty;
         var selected = SelectedRows();
         if (selected.Count == 0)
         {
@@ -1087,6 +1108,7 @@ public sealed partial class PivotViewModel : ObservableObject
                 Snapshots = selected.Select(r => r.Snapshot).ToList(),
                 Assembly  = assembly!,
                 ClassFqn  = ClassFqn.Trim(),
+                ExcludedKeyFields = SplitFieldList(ValueFieldsText),
             };
             // Off-thread compute (scores every field across all instances).
             var result = await Task.Run(() => KeyDiscoveryEngine.Run(fieldQuery)).ConfigureAwait(true);
@@ -1117,6 +1139,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally
         {
             IsRunning = false;
+            if (ErrorMessage.Length > 0) FieldScoreStatus = string.Empty;
         }
     }
 
@@ -1143,8 +1166,21 @@ public sealed partial class PivotViewModel : ObservableObject
     public void ApplySuggestedKey()
     {
         if (_suggestedKey.Count == 0) return;
+        if (SuggestionHoldsAValueField(_suggestedKey, ValueFieldsText, "Score fields")) return;
         KeyFieldsText = string.Join(", ", _suggestedKey);
         StatusMessage = $"Key fields set to {string.Join(", ", _suggestedKey)}.";
+    }
+
+    /// <summary>A field picked as a value after the scoring can still be in the suggestion.
+    /// Applying that would hide the changes of the value, so it is refused with a reason.</summary>
+    private bool SuggestionHoldsAValueField(
+        IReadOnlyList<string> suggestion, string valueFields, string rescore)
+    {
+        List<string> values = SplitFieldList(valueFields);
+        string? clash = suggestion.FirstOrDefault(k => values.Any(v => KeyDiscoveryEngine.SameOrNested(k, v)));
+        if (clash is null) return false;
+        ErrorMessage = $"The suggested key holds '{clash}', which is a value field now. Press '{rescore}' again for a key without it.";
+        return true;
     }
 
     /// <summary>Append a field to the Key fields list (dedup, comma
@@ -1189,11 +1225,11 @@ public sealed partial class PivotViewModel : ObservableObject
     public async Task RunAsync()
     {
         ErrorMessage = string.Empty;
+        StatusMessage = string.Empty;
         var selected = SelectedRows();
         if (selected.Count == 0)
         {
             ErrorMessage = "Pick at least 1 snapshot.";
-            StatusMessage = string.Empty;
             return;
         }
         if (string.IsNullOrWhiteSpace(ClassFqn))
@@ -1371,6 +1407,7 @@ public sealed partial class PivotViewModel : ObservableObject
         finally
         {
             IsRunning = false;
+            if (ErrorMessage.Length > 0) StatusMessage = string.Empty;
         }
     }
 

@@ -230,9 +230,8 @@ public sealed partial class FieldWriteViewModel : ObservableObject
             }
             case FieldWriteEditorKind.Char:
             {
-                string s = CharText ?? string.Empty;
-                if (s.Length == 0) { error = "char cannot be empty"; return default; }
-                return SetFieldValueFactory.Char(s[0]);
+                SetFieldValueParser.TryParse(TypeInfo, CharText, out System.Text.Json.JsonElement c, out error);
+                return c;
             }
             default:
                 error = $"unsupported editor kind {TypeInfo.EditorKind}";
@@ -264,7 +263,9 @@ public sealed partial class FieldWriteViewModel : ObservableObject
                     ? s : "0x" + s;
                 break;
             case FieldWriteEditorKind.Char:
-                CharText = s.Length > 0 ? s.Substring(0, 1) : string.Empty;
+                // The game sends a char as its code.
+                CharText = ushort.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out ushort code)
+                    ? SetFieldValueParser.FormatChar((char)code) : string.Empty;
                 break;
         }
     }

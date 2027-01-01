@@ -14,6 +14,8 @@
 //   * Relative   — Unchanged / Increased / Decreased / DeltaExact / DeltaRange
 //     (compare vs the immediately preceding snapshot's value; predicate
 //     at index 0 cannot be a relative kind.)
+// An operand meets a System.Single field as a float, a delta within the rounding
+// of the two values: see FieldNumber.
 //
 // "Increased by N" / "Decreased by N" are NOT separate predicates by
 // design — DeltaRange [-N, -N] for "decreased by exactly N" /
@@ -65,7 +67,8 @@ public enum SpcPredicateKind
     /// <summary>Numeric value less than previous snapshot's value.</summary>
     Decreased,
 
-    /// <summary>(value − prev_value) equals <c>Operand</c> exactly.</summary>
+    /// <summary>(value − prev_value) equals <c>Operand</c> — on a float field within
+    /// the rounding error of the two values, see <see cref="FieldNumber.MovedBy"/>.</summary>
     DeltaExact,
 
     /// <summary>(value − prev_value) lies in <c>[Operand, Operand2]</c>.
@@ -259,7 +262,7 @@ public static class SpcQueryEngine
                 var pred = query.Predicates[i];
                 double? prevNum  = i > 0 ? numeric[i - 1] : null;
                 string?  prevText = i > 0 ? values[i - 1]  : null;
-                if (!Evaluate(pred, values[i], numeric[i], prevText, prevNum))
+                if (!Evaluate(pred, anchorVal.FieldType, values[i], numeric[i], prevText, prevNum))
                 {
                     match = false;
                     break;
@@ -292,7 +295,7 @@ public static class SpcQueryEngine
     /// snapshot, oldest→newest). The first predicate cannot be relative (no prior
     /// snapshot to compare against); returns false in that case rather than throwing
     /// (the group engine validates this up front).</summary>
-    public static bool MatchesChain(IReadOnlyList<SpcPredicate> predicates,
+    public static bool MatchesChain(IReadOnlyList<SpcPredicate> predicates, string fieldType,
                                     IReadOnlyList<string> values, IReadOnlyList<double?> nums)
     {
         if (predicates.Count == 0 || predicates[0].IsRelative) return false;
@@ -300,14 +303,14 @@ public static class SpcQueryEngine
         {
             double? prevNum  = i > 0 ? nums[i - 1]   : null;
             string? prevText = i > 0 ? values[i - 1] : null;
-            if (!Evaluate(predicates[i], values[i], nums[i], prevText, prevNum)) return false;
+            if (!Evaluate(predicates[i], fieldType, values[i], nums[i], prevText, prevNum)) return false;
         }
         return true;
     }
 
     /// <summary>Evaluate one predicate against one snapshot slot.</summary>
     private static bool Evaluate(
-        SpcPredicate pred, string value, double? numeric,
+        SpcPredicate pred, string fieldType, string value, double? numeric,
         string? prevValue, double? prevNumeric)
     {
         switch (pred.Kind)
@@ -317,16 +320,16 @@ public static class SpcQueryEngine
 
             case SpcPredicateKind.Exact:
                 return numeric.HasValue && pred.Operand.HasValue
-                       && numeric.Value == pred.Operand.Value;
+                       && Typed(numeric.Value) == Typed(pred.Operand.Value);
 
             case SpcPredicateKind.NotEqual:
                 return numeric.HasValue && pred.Operand.HasValue
-                       && numeric.Value != pred.Operand.Value;
+                       && Typed(numeric.Value) != Typed(pred.Operand.Value);
 
             case SpcPredicateKind.Range:
                 if (!numeric.HasValue) return false;
-                if (pred.Operand.HasValue  && numeric.Value < pred.Operand.Value)  return false;
-                if (pred.Operand2.HasValue && numeric.Value > pred.Operand2.Value) return false;
+                if (pred.Operand.HasValue  && Typed(numeric.Value) < Typed(pred.Operand.Value))  return false;
+                if (pred.Operand2.HasValue && Typed(numeric.Value) > Typed(pred.Operand2.Value)) return false;
                 return true;
 
             case SpcPredicateKind.Unchanged:
@@ -345,23 +348,22 @@ public static class SpcQueryEngine
                        && numeric.Value < prevNumeric.Value;
 
             case SpcPredicateKind.DeltaExact:
-            {
-                if (!numeric.HasValue || !prevNumeric.HasValue || !pred.Operand.HasValue)
-                    return false;
-                double d = numeric.Value - prevNumeric.Value;
-                return d == pred.Operand.Value;
-            }
+                return numeric.HasValue && prevNumeric.HasValue && pred.Operand.HasValue
+                       && FieldNumber.MovedBy(fieldType, prevNumeric.Value, numeric.Value, pred.Operand.Value);
 
             case SpcPredicateKind.DeltaRange:
             {
                 if (!numeric.HasValue || !prevNumeric.HasValue) return false;
                 double d = numeric.Value - prevNumeric.Value;
-                if (pred.Operand.HasValue  && d < pred.Operand.Value)  return false;
-                if (pred.Operand2.HasValue && d > pred.Operand2.Value) return false;
+                if (pred.Operand  is double lo && d < lo && !Moved(lo)) return false;
+                if (pred.Operand2 is double hi && d > hi && !Moved(hi)) return false;
                 return true;
             }
         }
         return false;
+
+        double Typed(double x) => FieldNumber.As(fieldType, x);
+        bool Moved(double by) => FieldNumber.MovedBy(fieldType, prevNumeric!.Value, numeric!.Value, by);
     }
 
     /// <summary>Mirror of <c>SnapshotViewModel.ClassifySide</c>'s numeric

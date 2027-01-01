@@ -231,8 +231,39 @@ metadata-cli types game-metadata.dat | jq 'select(.field_count > 100)'
 Drill into a single type by namespace + name:
 
 ```powershell
-metadata-cli type "C:\...\global-metadata.dat" "MainGame" "PLY_WORK"
+metadata-cli type "C:\...\global-metadata.dat" "Microsoft.Win32" "RegistryKey"
+metadata-cli type "C:\...\global-metadata.dat" "" "MainGame/PLY_WORK"
 ```
+
+##### Naming a type
+
+`type` and `method` take the same three spellings of a type:
+
+| `<namespace>` `<name>` | Meaning |
+|---|---|
+| `"System" "String"` | its own namespace and name. A nested type has an empty namespace of its own, so `"" "PLY_WORK"` finds `MainGame.PLY_WORK` while only one type has that name |
+| `"" "Outer/Inner"` | a nested type by its declaring chain, with the namespace of the outermost type |
+| `- index:4863` | the row with that `index` in `types`. The namespace is not looked at |
+
+A name is often not unique: nested types called `Status` or `<>c` repeat, and two
+assemblies can hold the same full name. Such a name is refused with exit code 1 and
+nothing on stdout, and stderr lists every match with its index, image and the
+namespace and chain to use:
+
+```text
+metadata-cli: ambiguous type: 11 types match "" "Status". Name one by its index, or by namespace and declaring chain:
+  index:3579  UnityEngine.CoreModule.dll  "UnityEngine" "TouchScreenKeyboard/Status"
+  index:4863  Assembly-CSharp-firstpass.dll  "" "CriAtomSource/Status"
+  ...
+```
+
+The index always singles one out, but it belongs to this metadata file: after a game
+update use the chain. A top-level type that shares its name with a nested one or with a
+type of another assembly has no chain that tells it apart, so only its index works; look
+the index up again after an update.
+
+PowerShell before 7.3, Windows PowerShell 5.1 included, does not pass an empty `""` to a
+program, so the command only prints its usage. Write `'""'` there.
 
 ```json
 {
@@ -301,6 +332,7 @@ emits it as a raw index — full resolution lands in the planned
 metadata-cli method "C:\...\global-metadata.dat" "System" "String" "Concat"
 ```
 
+The type is named [as for `type`](#naming-a-type), and an ambiguous one is refused.
 Returns all overloads as a JSON array — IL2CPP supports overloading,
 so a name lookup may match multiple methods:
 

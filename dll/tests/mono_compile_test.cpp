@@ -4,6 +4,7 @@
 
 #include "mono_compile_test.h"
 
+#include "ExportHelpers.h"
 #include "ManagedLayout.h"
 #include "MonoAddressFinder.h"
 #include "MonoClassWalker.h"
@@ -543,6 +544,54 @@ void Test_OpenLayout() {
     }
 }
 
+// A boxed struct is walked as the object it is, a struct inside something else from its first byte.
+void Test_BoxedStruct() {
+    Resolver r = OldMono();
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.class_is_valuetype = [](MonoClass* k) { return k->valueSize > 0 ? 1 : 0; };
+    const PublishedResolver published(r);
+
+    alignas(8) MonoClass object{"System", "Object", nullptr, nullptr, 0};
+    alignas(8) MonoClass valueType{"System", "ValueType", &object, nullptr, 0};
+    alignas(8) MonoClass slot{"", "Slot", &valueType, nullptr, 0, 12};
+    alignas(8) MonoClass other{"", "Other", &valueType, nullptr, 0, 12};
+    alignas(8) MonoClass engineObject{"UnityEngine", "Object", &object, nullptr, 0};
+    alignas(8) MonoClass player{"", "Player", &engineObject, nullptr, 0};
+    alignas(8) const std::uintptr_t vtable[3] = {reinterpret_cast<std::uintptr_t>(&slot)};
+    constexpr std::size_t kHeaderWords = Discrete::ManagedLayout::kObjectHeader / sizeof(std::uintptr_t);
+    alignas(16) std::uintptr_t boxed[kHeaderWords + 2] = {reinterpret_cast<std::uintptr_t>(vtable)};
+    boxed[kHeaderWords] = 7;
+    const auto at = reinterpret_cast<std::uintptr_t>(boxed);
+    const std::uintptr_t data = at + Discrete::ManagedLayout::kObjectHeader;
+
+    CHECK(IsObjectOfClass(at, &slot) && !IsObjectOfClass(at, &other) && !IsObjectOfClass(at, nullptr));
+    CHECK(!IsObjectOfClass(data, &slot) && !IsObjectOfClass(16, &slot) && !IsObjectOfClass(0, &slot));
+    for (const std::uintptr_t from : {at, data}) {
+        const long first = static_cast<long>(Discrete::ManagedLayout::kObjectHeader)   // as the runtime counts it
+            - Discrete::ExportHelpers::WalkOffsetAdjust(ClassIsValueType(&slot), IsObjectOfClass(from, &slot));
+        CHECK(from + static_cast<std::uintptr_t>(first) == data);
+    }
+    CHECK(Discrete::ExportHelpers::WalkOffsetAdjust(ClassIsValueType(&player), false) == 0);
+
+    CHECK(ClassDerivesFrom(&player, "UnityEngine", "Object") && ClassDerivesFrom(&engineObject, "UnityEngine", "Object"));
+    CHECK(!ClassDerivesFrom(&slot, "UnityEngine", "Object") && !ClassDerivesFrom(&object, "UnityEngine", "Object"));
+    CHECK(!ClassDerivesFrom(nullptr, "UnityEngine", "Object"));
+}
+
+// A reader that goes through many classes may not give one of them a vtable.
+void Test_BulkReadMakesNoVtable() {
+    static int vtables = 0;
+    vtables = 0;
+    Resolver r = OldMono();
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.class_vtable = [](MonoDomain*, MonoClass*) { ++vtables; return reinterpret_cast<MonoVTable*>(&g_game); };
+    const PublishedResolver published(r);
+    CHECK(ReadClassInfo(&g_plainClass, /*forceSetup=*/false).ok && vtables == 0);
+    CHECK(ReadClassInfo(&g_plainClass).ok && vtables == 1);
+}
+
 }  // namespace
 
 void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
@@ -556,6 +605,8 @@ void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_ArrayElementLayout();
     Test_TypeNameIsGivenBack();
     Test_OpenLayout();
+    Test_BoxedStruct();
+    Test_BulkReadMakesNoVtable();
     checks += g_checks;
     failures += g_failures;
 }

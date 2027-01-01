@@ -887,4 +887,46 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         SnapshotEnvelope env = Assert.Single(vm.Snapshots);
         Assert.Equal(env.PersistedId, Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct)).Id);
     }
+
+    [Fact]
+    public async Task TakeSnapshot_On32BitGame_KeepsCapsRaisedAfterConnecting()
+    {
+        const string ended = """ { "ok": true, "snapshotId": "snap-1", "dropped": true } """;
+        string begin = BeginOk.Replace("\"plan\"",
+            "\"gamePointerSize\": 4, \"gameWorkingSet\": 1000, \"gamePrivateUsage\": 2000, \"plan\"", StringComparison.Ordinal);
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { begin, ChunkOk("A", done: true), ended }, Ct);
+        var vm = BuildCaptureVm(fp.Adapter);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        vm.InstanceCap = 512;
+        vm.ArrayCap    = 512;
+        vm.OnGameConnected(4, 1, 2);
+        Assert.Equal((256, 64), (vm.InstanceCap, vm.ArrayCap));
+        vm.InstanceCap = 512;
+        vm.ArrayCap    = 256;
+
+        await vm.TakeSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Null(vm.ErrorMessage);
+        Assert.Equal((512, 256), (vm.InstanceCap, vm.ArrayCap));
+        Assert.Equal((1000UL, 2000UL), (vm.GameWorkingSet, vm.GamePrivateUsage));
+        var saved = Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct));
+        Assert.Equal((512, 256), (saved.InstanceCap, saved.ArrayCap));
+    }
+
+    [Fact]
+    public async Task TakeSnapshot_ClampsCapsOfA32BitGameThatNoHandshakeNamed()
+    {
+        const string ended = """ { "ok": true, "snapshotId": "snap-1", "dropped": true } """;
+        string begin = BeginOk.Replace("\"plan\"", "\"gamePointerSize\": 4, \"plan\"", StringComparison.Ordinal);
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { begin, ChunkOk("A", done: true), ended }, Ct);
+        var vm = BuildCaptureVm(fp.Adapter);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        vm.InstanceCap = 512;
+
+        await vm.TakeSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Equal((256, 64), (vm.InstanceCap, vm.ArrayCap));
+    }
 }

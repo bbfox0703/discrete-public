@@ -250,6 +250,65 @@ void CheckTypeInfoTokens(const std::string& assembly, std::int32_t metadataVersi
                 "static_fields at 0x%zX\n", metadataVersion, asked, waiting, sfo);
 }
 
+// The class list holds each class of an image once, on a runtime without a class list of its own
+// too: every image has a <Module>, and all of them are in the metadata's one table.
+void CheckClassListIsDistinct(const std::string& assembly) {
+    for (const auto& name : {std::string("mscorlib"), assembly}) {
+        const auto classes = IL2CPP::EnumerateClasses(IL2CPP::FindImageByName(name));
+        std::unordered_set<const IL2CPP::Il2CppClass*> distinct;
+        for (const auto& c : classes) distinct.insert(c.klass);
+        CHILD_CHECK(distinct.size() > 100);
+        CHILD_CHECK(distinct.size() == classes.size());
+        if (distinct.size() != classes.size()) {
+            std::fprintf(stderr, "  %s: %zu rows for %zu classes\n", name.c_str(), classes.size(), distinct.size());
+        }
+    }
+}
+
+// A boxed struct is walked as the object it is, a struct inside something else from its first byte.
+void CheckBoxedStruct(HMODULE ga) {
+    const auto objectNew = reinterpret_cast<ObjectNewFn>(::GetProcAddress(ga, "il2cpp_object_new"));
+    const auto& r = IL2CPP::GetResolver();
+    const IL2CPP::Il2CppImage* corlib = IL2CPP::FindImageByName("mscorlib");
+    IL2CPP::Il2CppClass* guid = IL2CPP::FindClass(corlib, "System", "Guid");
+    IL2CPP::Il2CppClass* dateTime = IL2CPP::FindClass(corlib, "System", "DateTime");
+    CHILD_CHECK(objectNew != nullptr && guid != nullptr && dateTime != nullptr);
+    if (objectNew == nullptr || guid == nullptr || dateTime == nullptr) return;
+
+    const IL2CPP::ThreadAttachGuard guard(IL2CPP::GetDomain());
+    CHILD_CHECK(guard.Attached());
+    IL2CPP::Il2CppObject* boxed = objectNew(guid);
+    r.gchandle_new(boxed, true);
+    const auto at = reinterpret_cast<std::uintptr_t>(boxed);
+    const std::uintptr_t data = at + Discrete::ManagedLayout::kObjectHeader;
+    CHILD_CHECK(IL2CPP::IsObjectOfClass(at, guid));
+    CHILD_CHECK(!IL2CPP::IsObjectOfClass(data, guid) && !IL2CPP::IsObjectOfClass(at, dateTime));
+    CHILD_CHECK(!IL2CPP::IsObjectOfClass(16, guid) && !IL2CPP::IsObjectOfClass(at, nullptr));
+
+    // The first member is behind the header either way.
+    const auto info = IL2CPP::ReadClassInfo(guid);
+    std::uintptr_t lowest[2] = {UINTPTR_MAX, UINTPTR_MAX};
+    for (const auto& f : info.info.fields) {
+        if ((f.flags & 0x10u) != 0) continue;
+        std::size_t i = 0;
+        for (const std::uintptr_t from : {at, data}) {
+            const long adjust = Discrete::ExportHelpers::WalkOffsetAdjust(IL2CPP::ClassIsValueType(guid),
+                                                                          IL2CPP::IsObjectOfClass(from, guid));
+            lowest[i] = std::min(lowest[i], from + static_cast<std::uintptr_t>(f.offset - adjust));
+            ++i;
+        }
+    }
+    CHILD_CHECK(lowest[0] == data && lowest[1] == data);
+
+    CHILD_CHECK(IL2CPP::ClassDerivesFrom(guid, "System", "ValueType"));
+    CHILD_CHECK(IL2CPP::ClassDerivesFrom(guid, "System", "Guid") && !IL2CPP::ClassDerivesFrom(guid, "UnityEngine", "Object"));
+    const IL2CPP::Il2CppImage* core = IL2CPP::FindImageByName("UnityEngine.CoreModule");
+    if (core == nullptr) core = IL2CPP::FindImageByName("UnityEngine");
+    IL2CPP::Il2CppClass* behaviour = core != nullptr ? IL2CPP::FindClass(core, "UnityEngine", "MonoBehaviour") : nullptr;
+    CHILD_CHECK(behaviour != nullptr && IL2CPP::ClassDerivesFrom(behaviour, "UnityEngine", "Object"));
+    CHILD_CHECK(!Discrete::RuntimeHealth::HasFaulted());
+}
+
 // A scan for a class pointer keeps every object of the class and hardly anything else, and
 // so do the sweep over all classes and the lookup of an address inside an object.
 void CheckObjectHeaders(HMODULE ga) {
@@ -543,6 +602,8 @@ int RunIl2CppRuntimeChildMode(const char* folder) {
         .read(reinterpret_cast<char*>(metadataHeader), sizeof(metadataHeader));
     CHILD_CHECK(metadataHeader[1] >= 24);
     if (started != 0) CheckTypeInfoTokens(required.back(), metadataHeader[1]);
+    if (started != 0) CheckClassListIsDistinct(required.back());
+    if (started != 0) CheckBoxedStruct(ga);
     if (started != 0) CheckArrayElements(ga);
     if (started != 0) CheckObjectHeaders(ga);
 

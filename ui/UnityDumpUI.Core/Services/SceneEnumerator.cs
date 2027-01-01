@@ -79,6 +79,17 @@ public sealed class SceneEnumerator
         _logger  = logger;
     }
 
+    /// <summary>What to do about a call that the paused game never took from the main-thread
+    /// queue, as a sentence to append; null for any other error.</summary>
+    internal static string? FocusHint(string? error) =>
+        error is not null && error.Contains("main-thread queue drain timeout", StringComparison.Ordinal)
+            ? " The main-thread dispatcher timed out — usually this means the game "
+                + "window isn't focused. Unity's `Application.runInBackground = false` "
+                + "default pauses Update() when the window loses focus, which prevents "
+                + "the dispatcher hook from draining the queue. Try focusing the game "
+                + "window briefly, then re-clicking Search."
+            : null;
+
     /// <summary>
     /// Returns the first <paramref name="limit"/> live <c>UnityEngine.GameObject</c>
     /// instances in the active scene as raw "0x..." addresses, in
@@ -108,22 +119,10 @@ public sealed class SceneEnumerator
                 + "\"UnityEngine.GameObject, UnityEngine.CoreModule\" (Unity 5.4+ module-split) "
                 + "and \"UnityEngine.GameObject, UnityEngine\" (legacy monolithic). "
                 + $"Last error: {_lastResolveError ?? "<none>"}.";
-            string hint;
-            if ((_lastResolveError ?? string.Empty).Contains("main-thread queue drain timeout",
-                    StringComparison.Ordinal))
-            {
-                hint = " The main-thread dispatcher timed out — usually this means the game "
-                    + "window isn't focused. Unity's `Application.runInBackground = false` "
-                    + "default pauses Update() when the window loses focus, which prevents "
-                    + "the Phase 20-MT hook from draining the queue. Try focusing the game "
-                    + "window briefly, then re-clicking Search.";
-            }
-            else
-            {
-                hint = " Probably mscorlib isn't loaded yet, Unity hasn't initialised its "
+            string hint = FocusHint(_lastResolveError)
+                ?? " Probably mscorlib isn't loaded yet, Unity hasn't initialised its "
                     + "managed assemblies, or this target ships with a non-standard engine "
                     + "assembly name.";
-            }
             return EnumerateResult.Failure(baseMsg + hint);
         }
 
@@ -370,8 +369,17 @@ public sealed class SceneEnumerator
     /// treat null as "render &lt;no name&gt;", not throw.
     /// </summary>
     public async Task<string?> GetNameAsync(string gameObjectAddress, CancellationToken ct = default)
+        => (await ReadNameAsync(gameObjectAddress, ct).ConfigureAwait(false)).Name;
+
+    /// <summary>
+    /// <see cref="GetNameAsync"/> for a caller that reads many names.
+    /// <c>Refusal</c> says why the game did not take the call, which the next object would
+    /// meet too, with what to do about it. It is null when only this object has no name to give.
+    /// </summary>
+    public async Task<(string? Name, string? Refusal)> ReadNameAsync(
+        string gameObjectAddress, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(gameObjectAddress)) return null;
+        if (string.IsNullOrEmpty(gameObjectAddress)) return (null, null);
 
         var r = await _backend.CallMethodAsync(
             UnityEngineAssembly, UnityEngineNamespace, "Object", "get_name",
@@ -380,9 +388,15 @@ public sealed class SceneEnumerator
             instanceAddress: gameObjectAddress,
             mainThread: true,
             ct: ct).ConfigureAwait(false);
-        if (!r.Ok || r.ReturnValue.ValueKind != JsonValueKind.String) return null;
-        return r.ReturnValue.GetString();
+        if (!string.IsNullOrEmpty(r.Error) && !IsAboutTheInstance(r.Error))
+            return (null, $"{Refusal("get_name", r)}.{FocusHint(r.Error)}");
+        if (!r.Ok || r.ReturnValue.ValueKind != JsonValueKind.String) return (null, null);
+        return (r.ReturnValue.GetString(), null);
     }
+
+    // The DLL's answer for an address whose object has been collected since it was listed.
+    private static bool IsAboutTheInstance(string error) =>
+        error is "instance_not_an_object" or "instance_class_mismatch";
 
     /// <summary>
     /// Returns the direct children of <paramref name="gameObjectAddress"/>
