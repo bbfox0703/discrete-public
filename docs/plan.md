@@ -25,7 +25,7 @@
 >
 > - **新增**：取該類的下一號，寫一列（做什麼、怎樣算完成、細節在哪）。其他文件要提到未完成的事，就寫編號。
 > - **完成或決定不做**：刪掉那一列，結果寫進 [dev-log.md](dev-log.md)（決定不做的移到 [決定不做](#決定不做)）。號碼不重複使用。
-> - **下一號**：BUG-13、TEST-11、LIVE-49、WORK-23、IDEA-18。
+> - **下一號**：BUG-85、TEST-11、LIVE-49、WORK-23、IDEA-18。
 >
 > 「細節」欄：`[TAG]` 到 [dev-log.md](dev-log.md) 搜尋；「舊清單」是
 > [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md)，有完整步驟與背景；
@@ -39,6 +39,118 @@
 | BUG-6 | 舊 `mono.dll` 的 class library 若被 strip 掉 `GetFunctionPointer`，取方法位址仍可能讓遊戲關閉（log 警告一次）。還沒遇過這種遊戲。完整的修法會讓這種遊戲拿不到任何方法位址，也不能用 callMethod，所以等維護者決定或真的遇到 | `[MONO-COMPILE-GUARD-2026-12-23]` |
 | BUG-11 | 擷取還在跑、還沒有完成的未存檔 snapshot 時關閉程式，那次擷取直接結束，不會先問。要先決定：等它跑完，還是取消 | `[BUG-FIXES-2026-12-29]` |
 | BUG-12 | 修 31 項時看到、沒有動的小問題：Value Search「Current Value」與 snapshot diff 的 Old / New / 差值用文字排序（100 在 9 前面）；snapshot diff 的數值範圍與 value locator 的差值模式還沒有照 float 比；載入新類別時 Pivot 的 value 欄位留著上一個類別的；Scene 搜尋沒有 Cancel；IL2CPP 2018.1 同名的巢狀類別只列出一個 | `[OLD-CODE-BUGS-2027-01-01]` |
+
+### 舊程式碼掃描的低度問題
+
+2027-01-01 掃描確認、還沒修的 72 項，分兩批修。每一項的情境、依據與修法在
+[archive/old-code-scan-2027-01-01.md](archive/old-code-scan-2027-01-01.md)，用同一個編號找。
+
+**第 1 批：UI — Teleport 與書籤**
+
+| ID | 問題 |
+|---|---|
+| BUG-13 | 動作後重讀位置失敗，會蓋掉動作本身的錯誤（包含「角色可能卡住」的警告） |
+| BUG-14 | 書籤檔讀取失敗後再加書籤，會蓋掉原檔，舊書籤全部遺失 |
+| BUG-15 | 標籤以 `#` 開頭的書籤，下次載入時消失 |
+| BUG-16 | 設定熱鍵時按下已註冊的組合，會執行它的動作，而不是被記錄 |
+| BUG-17 | 「Building the object pool...」在取樣失敗後一直留著 |
+| BUG-18 | 讀位置失敗一次，Driver 那行就不再出現 |
+| BUG-19 | Auto-detect 把有 2–4 個 instance 的類別評為 High |
+| BUG-20 | 第一次註冊失敗的熱鍵，不能用同一組合重試 |
+| BUG-21 | 熱鍵檔讀取失敗被當成全部清空，下次設定會蓋掉原本的熱鍵 |
+
+**第 1 批：UI — Inspector、欄位視窗、Browser、匯出**
+
+| ID | 問題 |
+|---|---|
+| BUG-22 | Field across instances：Vector3 / Quaternion / Color / Rect 的 Value 欄空白 |
+| BUG-23 | float / double 是 NaN 或 Infinity 時顯示空白，Write value 預填 0 |
+| BUG-24 | 整數欄位輸入小數，不提示就截斷 |
+| BUG-25 | 關閉 Field references / Field across instances 視窗後，掃描還在跑並占住 bulk pipe |
+| BUG-26 | Field references：`[ThreadStatic]` 欄位的 offset 顯示成 `+0xFFFFFFFFFFFFFFFF` |
+| BUG-47 | Inspector 的排序在每次 re-walk 後消失，再點標題時方向相反 |
+| BUG-48 | Inspector 與 Value Search 的數值用文字排序 |
+| BUG-49 | walk 進行中展開或收合的列，walk 完成後被還原 |
+| BUG-50 | Auto-refresh 在下一次更新時就清掉錯誤訊息 |
+| BUG-51 | Filter builder 在 walk 之後換成另一個同名欄位 |
+| BUG-52 | Filter builder 拒絕大於 Int64.MaxValue 的 UInt64 |
+| BUG-53 | 展開失敗的列被當成已載入，不再重試 |
+| BUG-54 | Symbol Finder 的 Search 在重新整理 assembly 清單後一直是灰色 |
+| BUG-55 | 在 Browser 的篩選框打字，會取消目前的選取並清空內容 |
+| BUG-56 | 較新的 assembly 還在載入時，進度列先消失 |
+| BUG-57 | Method overloads 搜尋失敗後仍顯示「Searching overloads...」 |
+| BUG-58 | 同一物件的兩個 Address Lookup 記錄共用一個 CE symbol，取消一個會弄壞另一個 |
+| BUG-59 | IDA `.idc`：類別或 namespace 名稱含控制字元時，整份 script 無法執行 |
+
+**第 1 批：UI — Snapshot**
+
+| ID | 問題 |
+|---|---|
+| BUG-27 | 空字串顯示成指標，兩個空字串被當成不同 |
+| BUG-28 | Assembly scope 用空白切開，名稱含空白的 assembly 擷取不到東西 |
+| BUG-29 | Array cap 填 0，實際擷取 256 個元素 |
+| BUG-30 | 「陣列元素欄位已由 DLL 關閉」的提示還沒看到就被蓋掉 |
+| BUG-31 | 擷取途中改標籤，清單與資料庫不一致 |
+| BUG-32 | Snapshot group scan 的 Run 在其他 bulk 工作結束後仍是灰色 |
+| BUG-33 | 大於 2^53 的 64-bit 整數有變化時，差值顯示 0，並歸到 Other changed |
+| BUG-34 | 改設定而清掉 snapshot 後，狀態列的資料庫大小沒有更新 |
+| BUG-35 | Snapshot 卸載後，記憶體總量不下降 |
+| BUG-36 | 換資料庫後，欄位統計、篩選結果與 cross-session 橫幅還留著 |
+| BUG-37 | Snapshot 載入後，狀態仍是「saved (load on diff)」 |
+
+**第 1 批：UI — Pivot、SPC、評分、Value Search**
+
+| ID | 問題 |
+|---|---|
+| BUG-38 | Auto-hide engine noise 會藏掉遊戲自己的 `System*`、`Mono*`、`Spine*` 類別 |
+| BUG-39 | 載入另一個類別後，Pivot 還留著上一個類別的欄位與建議 key |
+| BUG-40 | 關鍵字評分不拆巢狀類別名稱，巢狀類別拿不到加分 |
+| BUG-41 | SPC Range / Delta range 有一端無法解析時，直接忽略那一端 |
+| BUG-42 | Browse classes 把 inline struct 欄位算成 null |
+| BUG-43 | SPC group 的大型 64-bit 整數顯示成四捨五入的值 |
+| BUG-44 | Array pivot 沒有結果時，一律叫使用者重新擷取 |
+| BUG-45 | Value Search aggregate：值放不下的寬度只是隱藏，已排除的候選之後會回來 |
+| BUG-46 | 掃描進行中改 type / scan / refine 選單，會改到正在跑的掃描 |
+
+**第 2 批：DLL、Lua、工具 — DLL**
+
+| ID | 問題 |
+|---|---|
+| BUG-60 | Dictionary 的 key 是 struct 時，顯示編號或假的指標 |
+| BUG-61 | 欄位存的是 Dictionary 的子類別時，顯示「unsupported dict layout」 |
+| BUG-62 | Snapshot 額度用完的那個類別只擷取一部分，卻沒有 `truncated` |
+| BUG-63 | 命中 struct 陣列元素時，不再寫出成員名稱（只有 `[3]`） |
+| BUG-64 | Instance field xref：相同方法共用位址時，會解碼到下一個方法 |
+| BUG-65 | Class reference diagnostic 清單被截斷時，`heapCapHit` 仍是 false |
+| BUG-66 | callMethod：回傳 null 的 string 變成文字 `0x0000000000000000` |
+| BUG-67 | callMethod：超過 65536 字元或讀不到的字串，回傳空字串且 `ok:true` |
+| BUG-68 | callMethod：回傳 Infinity / NaN 時顯示 null |
+| BUG-69 | Mono：遊戲更新後 `game_build_id` 不變，cross-build 警告不會出現 |
+
+**第 2 批：DLL、Lua、工具 — CE Lua**
+
+| ID | 問題 |
+|---|---|
+| BUG-78 | `registerMethodOverloads`：humanSuffix 相同的 overload 互相覆蓋 |
+| BUG-79 | JIT 失敗（位址 nil）時先註冊沒有位址的 symbol，再丟出格式錯誤 |
+| BUG-80 | pipe 層級的錯誤顯示成 `table: 0x...` |
+
+**第 2 批：DLL、Lua、工具 — metadata-cli、建置與部署**
+
+| ID | 問題 |
+|---|---|
+| BUG-70 | `Inject-Dll.ps1`：沒有 x64 DLL 時直接失敗，32-bit 目標也不能注入 |
+| BUG-71 | `build.cmd /?` 認不出來；接在其他參數後面會直接開始建置 |
+| BUG-72 | `_Data` 路徑結尾有反斜線或是 `.` 時，找不到 `GameAssembly.dll` |
+| BUG-73 | `Capture-DotnetDump`：最大型別清單漏掉 1,000 個以上 instance 的型別 |
+| BUG-74 | `build il2cpp` 也會建置 x86 的 Mono DLL |
+| BUG-75 | 離線 symbol 的 label 在不同 assembly 之間會重複 |
+| BUG-76 | `build.cmd` 每次都印出半段「No arguments」提示 |
+| BUG-77 | Steam library 超過 256 個資料夾時，漏掉沒有 manifest 的遊戲 |
+| BUG-81 | `Install-CEScripts`：提權重新啟動時，script 路徑沒有加引號 |
+| BUG-82 | `Install-CEScripts`：提權後的複製失敗，仍回報成功 |
+| BUG-83 | `Install-CEScripts`：按 Enter 不會關閉提權視窗，部署一直等待 |
+| BUG-84 | `Install-CEScripts`：沒有部署 32-bit 的 Mono DLL |
 
 ### 測試缺口
 
@@ -261,6 +373,7 @@ Phase 之後的功能只記在 [dev-log.md](dev-log.md)。
 | **plan.md**（本檔）| 狀態、待辦、文件整理紀錄、phase 一覽 |
 | [dev-log.md](dev-log.md) | 出貨紀錄，最新在上；舊條目在 `archive/dev-log-*.md` |
 | [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md) | 整理前的狀態、待辦與 phase 長表（原文）|
+| [archive/old-code-scan-2027-01-01.md](archive/old-code-scan-2027-01-01.md) | 2027-01-01 掃描的 72 筆低度問題（原文，用 BUG 編號找）|
 | [archive/plan-batches-2026-06-to-2026-11.md](archive/plan-batches-2026-06-to-2026-11.md) | 2026-06-03 ～ 2026-11-19 的批次（原文）|
 | [archive/status-history.md](archive/status-history.md)、[STATUS-archive](archive/STATUS-archive-2026-05-29.md) | 更早的批次與交接 |
 | [audit-2026-11-23-control.md](audit-2026-11-23-control.md) | 最近一次稽核的狀態；[2026-08-13](audit-2026-08-13.md) 那次已結案 |
