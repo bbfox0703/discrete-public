@@ -14,8 +14,8 @@
 //   * Relative   — Unchanged / Increased / Decreased / DeltaExact / DeltaRange
 //     (compare vs the immediately preceding snapshot's value; predicate
 //     at index 0 cannot be a relative kind.)
-// An operand meets a System.Single field as a float, a delta within the rounding
-// of the two values: see FieldNumber.
+// An operand meets a System.Single field as a float and an integer exactly, a
+// delta within the rounding of the two values: see FieldNumber.
 //
 // "Increased by N" / "Decreased by N" are NOT separate predicates by
 // design — DeltaRange [-N, -N] for "decreased by exactly N" /
@@ -33,7 +33,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 
 namespace UnityDumpUI.ViewModels;
@@ -82,19 +81,19 @@ public enum SpcPredicateKind
 public sealed class SpcPredicate
 {
     public required SpcPredicateKind Kind { get; init; }
-    public double?                   Operand  { get; init; }
-    public double?                   Operand2 { get; init; }
+    public TypedNumber?              Operand  { get; init; }
+    public TypedNumber?              Operand2 { get; init; }
 
     public static SpcPredicate Any                 => new() { Kind = SpcPredicateKind.Any };
-    public static SpcPredicate Exact(double v)     => new() { Kind = SpcPredicateKind.Exact, Operand = v };
-    public static SpcPredicate Range(double? min, double? max)
+    public static SpcPredicate Exact(TypedNumber v) => new() { Kind = SpcPredicateKind.Exact, Operand = v };
+    public static SpcPredicate Range(TypedNumber? min, TypedNumber? max)
         => new() { Kind = SpcPredicateKind.Range, Operand = min, Operand2 = max };
-    public static SpcPredicate NotEqual(double v)  => new() { Kind = SpcPredicateKind.NotEqual, Operand = v };
+    public static SpcPredicate NotEqual(TypedNumber v) => new() { Kind = SpcPredicateKind.NotEqual, Operand = v };
     public static SpcPredicate Unchanged           => new() { Kind = SpcPredicateKind.Unchanged };
     public static SpcPredicate Increased           => new() { Kind = SpcPredicateKind.Increased };
     public static SpcPredicate Decreased           => new() { Kind = SpcPredicateKind.Decreased };
-    public static SpcPredicate DeltaExact(double v)=> new() { Kind = SpcPredicateKind.DeltaExact, Operand = v };
-    public static SpcPredicate DeltaRange(double? min, double? max)
+    public static SpcPredicate DeltaExact(TypedNumber v) => new() { Kind = SpcPredicateKind.DeltaExact, Operand = v };
+    public static SpcPredicate DeltaRange(TypedNumber? min, TypedNumber? max)
         => new() { Kind = SpcPredicateKind.DeltaRange, Operand = min, Operand2 = max };
 
     public bool IsRelative => Kind is SpcPredicateKind.Unchanged
@@ -160,7 +159,7 @@ public sealed class SpcMatch
     public required IReadOnlyList<string>  ValueDisplays { get; init; }
 
     /// <summary>Per-snapshot numeric parse result, <c>null</c> when the
-    /// value didn't parse as a finite double. Same length as
+    /// value didn't parse as a number, rounded for an integer beyond 2^53. Same length as
     /// <see cref="ValueDisplays"/>.</summary>
     public required IReadOnlyList<double?> NumericValues { get; init; }
 }
@@ -203,7 +202,7 @@ public static class SpcQueryEngine
 
         var results = new List<SpcMatch>();
         var values  = new string[query.Snapshots.Count];
-        var numeric = new double?[query.Snapshots.Count];
+        var numeric = new CapturedNumber[query.Snapshots.Count];
 
         foreach (var (key, anchorVal) in anchor.FieldIndex)
         {
@@ -241,7 +240,7 @@ public static class SpcQueryEngine
                     canonicalForDisplay ??= v;
                 }
                 values[i]  = v.ValueDisplay;
-                numeric[i] = TryParseNumeric(v.ValueDisplay);
+                numeric[i] = CapturedNumber.Read(anchorVal.FieldType, v.ValueDisplay);
             }
             if (!keyPresentInAll) continue;
 
@@ -250,7 +249,7 @@ public static class SpcQueryEngine
                 bool allNumeric = true;
                 for (int i = 0; i < numeric.Length; i++)
                 {
-                    if (!numeric[i].HasValue) { allNumeric = false; break; }
+                    if (!numeric[i].IsNumber) { allNumeric = false; break; }
                 }
                 if (!allNumeric) continue;
             }
@@ -260,8 +259,8 @@ public static class SpcQueryEngine
             for (int i = 0; i < query.Predicates.Count; i++)
             {
                 var pred = query.Predicates[i];
-                double? prevNum  = i > 0 ? numeric[i - 1] : null;
-                string?  prevText = i > 0 ? values[i - 1]  : null;
+                CapturedNumber prevNum = i > 0 ? numeric[i - 1] : default;
+                string? prevText = i > 0 ? values[i - 1] : null;
                 if (!Evaluate(pred, anchorVal.FieldType, values[i], numeric[i], prevText, prevNum))
                 {
                     match = false;
@@ -281,7 +280,7 @@ public static class SpcQueryEngine
                 IsStatic        = canonicalForDisplay.IsStatic,
                 FieldOffset     = canonicalForDisplay.FieldOffset,
                 ValueDisplays   = values.ToArray(),    // snapshot copy
-                NumericValues   = numeric.ToArray(),
+                NumericValues   = Array.ConvertAll(numeric, n => n.IsNumber ? n.Value : (double?)null),
             });
         }
 
@@ -296,12 +295,12 @@ public static class SpcQueryEngine
     /// snapshot to compare against); returns false in that case rather than throwing
     /// (the group engine validates this up front).</summary>
     public static bool MatchesChain(IReadOnlyList<SpcPredicate> predicates, string fieldType,
-                                    IReadOnlyList<string> values, IReadOnlyList<double?> nums)
+                                    IReadOnlyList<string> values, IReadOnlyList<CapturedNumber> nums)
     {
         if (predicates.Count == 0 || predicates[0].IsRelative) return false;
         for (int i = 0; i < predicates.Count; i++)
         {
-            double? prevNum  = i > 0 ? nums[i - 1]   : null;
+            CapturedNumber prevNum = i > 0 ? nums[i - 1] : default;
             string? prevText = i > 0 ? values[i - 1] : null;
             if (!Evaluate(predicates[i], fieldType, values[i], nums[i], prevText, prevNum)) return false;
         }
@@ -310,8 +309,8 @@ public static class SpcQueryEngine
 
     /// <summary>Evaluate one predicate against one snapshot slot.</summary>
     private static bool Evaluate(
-        SpcPredicate pred, string fieldType, string value, double? numeric,
-        string? prevValue, double? prevNumeric)
+        SpcPredicate pred, string fieldType, string value, CapturedNumber numeric,
+        string? prevValue, CapturedNumber prevNumeric)
     {
         switch (pred.Kind)
         {
@@ -319,17 +318,17 @@ public static class SpcQueryEngine
                 return true;
 
             case SpcPredicateKind.Exact:
-                return numeric.HasValue && pred.Operand.HasValue
-                       && Typed(numeric.Value) == Typed(pred.Operand.Value);
+                return numeric.IsNumber && pred.Operand is TypedNumber same
+                       && FieldNumber.Compare(fieldType, numeric, same) == 0;
 
             case SpcPredicateKind.NotEqual:
-                return numeric.HasValue && pred.Operand.HasValue
-                       && Typed(numeric.Value) != Typed(pred.Operand.Value);
+                return numeric.IsNumber && pred.Operand is TypedNumber other
+                       && FieldNumber.Compare(fieldType, numeric, other) != 0;
 
             case SpcPredicateKind.Range:
-                if (!numeric.HasValue) return false;
-                if (pred.Operand.HasValue  && Typed(numeric.Value) < Typed(pred.Operand.Value))  return false;
-                if (pred.Operand2.HasValue && Typed(numeric.Value) > Typed(pred.Operand2.Value)) return false;
+                if (!numeric.IsNumber) return false;
+                if (pred.Operand  is TypedNumber min && FieldNumber.Compare(fieldType, numeric, min) < 0) return false;
+                if (pred.Operand2 is TypedNumber max && FieldNumber.Compare(fieldType, numeric, max) > 0) return false;
                 return true;
 
             case SpcPredicateKind.Unchanged:
@@ -340,45 +339,23 @@ public static class SpcQueryEngine
                        && string.Equals(value, prevValue, StringComparison.Ordinal);
 
             case SpcPredicateKind.Increased:
-                return numeric.HasValue && prevNumeric.HasValue
-                       && numeric.Value > prevNumeric.Value;
+                return numeric.IsNumber && prevNumeric.IsNumber
+                       && FieldNumber.Direction(prevNumeric, numeric) > 0;
 
             case SpcPredicateKind.Decreased:
-                return numeric.HasValue && prevNumeric.HasValue
-                       && numeric.Value < prevNumeric.Value;
+                return numeric.IsNumber && prevNumeric.IsNumber
+                       && FieldNumber.Direction(prevNumeric, numeric) < 0;
 
             case SpcPredicateKind.DeltaExact:
-                return numeric.HasValue && prevNumeric.HasValue && pred.Operand.HasValue
-                       && FieldNumber.MovedBy(fieldType, prevNumeric.Value, numeric.Value, pred.Operand.Value);
+                return numeric.IsNumber && prevNumeric.IsNumber && pred.Operand is TypedNumber by
+                       && FieldNumber.CompareMove(fieldType, prevNumeric, numeric, by) == 0;
 
             case SpcPredicateKind.DeltaRange:
-            {
-                if (!numeric.HasValue || !prevNumeric.HasValue) return false;
-                double d = numeric.Value - prevNumeric.Value;
-                if (pred.Operand  is double lo && d < lo && !Moved(lo)) return false;
-                if (pred.Operand2 is double hi && d > hi && !Moved(hi)) return false;
+                if (!numeric.IsNumber || !prevNumeric.IsNumber) return false;
+                if (pred.Operand  is TypedNumber lo && FieldNumber.CompareMove(fieldType, prevNumeric, numeric, lo) < 0) return false;
+                if (pred.Operand2 is TypedNumber hi && FieldNumber.CompareMove(fieldType, prevNumeric, numeric, hi) > 0) return false;
                 return true;
-            }
         }
         return false;
-
-        double Typed(double x) => FieldNumber.As(fieldType, x);
-        bool Moved(double by) => FieldNumber.MovedBy(fieldType, prevNumeric!.Value, numeric!.Value, by);
-    }
-
-    /// <summary>Mirror of <c>SnapshotViewModel.ClassifySide</c>'s numeric
-    /// branch — local copy so the engine stays free of ViewModel
-    /// internals. Returns null for empty / error / pointer / quoted
-    /// string displays.</summary>
-    private static double? TryParseNumeric(string s)
-    {
-        if (string.IsNullOrEmpty(s)) return null;
-        if (s[0] == '"') return null;                                  // quoted string
-        if (s.StartsWith("(err:",     StringComparison.Ordinal)) return null;
-        if (s.StartsWith("(arr-err:", StringComparison.Ordinal)) return null;
-        if (s.StartsWith("ptr=",      StringComparison.Ordinal)) return null;
-        return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
-            ? d
-            : (double?)null;
     }
 }

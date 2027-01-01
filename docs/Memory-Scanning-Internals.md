@@ -614,7 +614,7 @@ ConcurrentBag<ulong> results;                                   // 115 — lock-
 - `ScanThreadCount()`（已 export 到 `Memory.h`）= `clamp(hardware_concurrency - 2, 1, 16)`，留核心給遊戲 + pipe/UI 執行緒。
 - `ScanWorkItem{base, scanSize}` + `BuildScanChunks(regions, elemSize, stride)`：把已過濾區段切成 `kScanWorkChunk = 1 MB`、**stride 對齊**的 chunk worklist。每個 chunk `scanSize = min(ownLen + elemSize-1, rend-base)` 折入尾端 overlap，使跨 chunk 接縫的元素仍被「擁有其起始位置的那個 chunk」找到恰好一次（數學推導見原始碼註解；8/8 的 pointer/snapshot 情形 overlap 自然為 0）。
 - `RunParallelScan<ResultT>(chunks, limit, &readFailureBytes, chunkScanFn)`：N 執行緒以 `atomic nextChunk.fetch_add` work-steal，結果寫入 `perChunk[idx]` slot（放在這次掃描專用的 `OwnMemory::Arena`，掃描看不到；依 index 串接 → **位址升冪、免排序**）；`atomic totalMatches` 達 `limit` 即提前停（grabbed 集合恆為低 index 連續前綴 → 截斷保留最低位址，符合舊序列語意）。`nthreads<=1` 走 inline 不開執行緒。
-- `FilterScanRegions(skipMapped)`：序列過濾 (RW / 非 image / 選擇性非 mapped / 非 stack)，一次填好 region-level 統計。
+- `FilterScanRegions(skipMapped)`：序列過濾 (RW / 非 image / 選擇性非 mapped / 非 stack)，一次填好 region-level 統計。區段與 stack 由 `ListScanMemory()` 一起列出：在兩份清單之間結束的執行緒，它的 stack 只在區段表裡，而接著啟動的 worker 可能拿到同一段位址，掃描就會讀到自己的 stack；所以列完 stack 後，區段開頭已經不在的部分會從表中拿掉：stack 是整段消失，heap 區段則可能只歸還前面幾頁，其餘照常掃描。32-bit 行程在 64-bit Windows 上，每個執行緒另有一個 64-bit stack，`CollectThreadStackRanges` 也會列出。IL2CPP 的 `CollectSweepChunks` 用同一個函式。
 - **拿掉 per-chunk `IsReadable`**：region 表已濾 guard/no-access，內層 `__try` 接住罕見 AC-stripped page（只損該 1 MB chunk，計入 `readFailureBytes`）。
 
 **三個掃描器改寫**：`ScanForPointer`（stride/elem=8，沿用 Phase 29h arena 排除，per-call local `exc` 計數→atomic 合併）、`ScanForValue`（stride=alignment 或 sizeof(T)）、`ScanForString`（elem=needle 長度，overlap 取代舊的手動 chunk overlap）皆改為 `FilterScanRegions → BuildScanChunks → RunParallelScan`。預設參數使 Mono 等其他呼叫者行為不變。

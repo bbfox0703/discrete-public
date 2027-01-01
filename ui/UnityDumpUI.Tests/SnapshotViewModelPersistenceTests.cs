@@ -466,6 +466,75 @@ public class SnapshotViewModelPersistenceTests : IDisposable
 
     // ─── ApplySettingsAsync ────────────────────────────────────────────
 
+    [Fact]
+    public async Task SettingsThatComeLate_LeaveTheOpenFolder_UntilTheUserSavesThem()
+    {
+        var vm = BuildVm(out UserSettings settings, out _);
+        Assert.Null(vm.FolderNotOfTheSettings);
+        await vm.OnGameDbContextAsync("build1", "mono-2.0-bdwgc.dll", Ct);
+        Assert.Null(vm.FolderNotOfTheSettings);
+        string open = vm.Store!.DatabasePath;
+
+        UserSettings late = settings.Clone();
+        late.SnapshotDbDirectory = Path.Combine(_tempDir, "my own");
+        vm.ApplyLoadedSettings(late);
+        Assert.Equal(open, vm.Store!.DatabasePath);
+        Assert.Equal(Path.GetDirectoryName(open), vm.FolderNotOfTheSettings);
+
+        await vm.ApplySettingsAsync(vm.Settings.Clone(), Ct);
+        Assert.StartsWith(late.SnapshotDbDirectory, vm.Store!.DatabasePath);
+        Assert.Null(vm.FolderNotOfTheSettings);
+    }
+
+    [Fact]
+    public Task AFailedSaveOfTheSettings_IsNotSaidAnyMore_OnceTheyAreSaved() => UiThread.Run(async () =>
+    {
+        string path = Path.Combine(_tempDir, "held.json");
+        File.WriteAllText(path, "{}");
+        using var logger = new FileLogger(Path.Combine(_tempDir, "held-logs"));
+        var store = new UserSettingsStore(path);
+        var vm = new SnapshotViewModel(new BackendAdapter(new PipeClient("tests-never-connect")), logger, store);
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await store.LoadAsync(Ct);
+            await vm.ApplySettingsAsync(vm.Settings.Clone(), Ct);
+            Assert.StartsWith("Settings save failed", vm.ErrorMessage);
+        }
+        await store.LoadAsync(Ct);
+        vm.ErrorMessage += " Another error.";
+        await store.SaveAsync(vm.Settings, Ct);
+        await UiThread.Until(() => vm.ErrorMessage == "Another error.", "the message gone");
+    });
+
+    [Fact]
+    public Task AFailedSave_IsNotSaidAgain_WhenTheSettingsAreSavedWhileTheFolderOpens() => UiThread.Run(async () =>
+    {
+        string path = Path.Combine(_tempDir, "held.json");
+        File.WriteAllText(path, "{}");
+        using var logger = new FileLogger(Path.Combine(_tempDir, "held-logs"));
+        var store = new UserSettingsStore(path);
+        var vm = new SnapshotViewModel(new BackendAdapter(new PipeClient("tests-never-connect")), logger, store,
+            new UserSettings { SnapshotDbDirectory = Path.Combine(_tempDir, "a") });
+        await vm.OnGameDbContextAsync("build1", "game.exe", Ct);
+
+        var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        await store.LoadAsync(Ct);
+        bool saved = false;
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (saved || e.PropertyName != nameof(vm.ErrorMessage) || vm.ErrorMessage?.StartsWith("Settings save failed") != true) return;
+            saved = true;
+            held.Dispose();
+            Task.Run(async () => { await store.LoadAsync(Ct); await store.SaveAsync(vm.Settings, Ct); }, Ct).GetAwaiter().GetResult();
+        };
+        UserSettings other = vm.Settings.Clone();
+        other.SnapshotDbDirectory = Path.Combine(_tempDir, "b");
+        await vm.ApplySettingsAsync(other, Ct);
+        Assert.True(saved);
+        await UiThread.Until(() => vm.ErrorMessage is null, "no message");
+        await vm.Store!.DisposeAsync();
+    });
+
     // ─── Auto-eviction ─────────────────────────────────────────────────
 
     [Fact]

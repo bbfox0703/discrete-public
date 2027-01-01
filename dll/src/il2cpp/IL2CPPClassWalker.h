@@ -79,6 +79,8 @@ struct ClassInfoResult {
     ClassInfo info;
 };
 
+// The classes `image` declares, nested ones included. FindClass also finds the ones it
+// forwards to another image.
 OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image);
 Il2CppClass*            FindClass(const Il2CppImage* image,
                                   const std::string& ns, const std::string& name);
@@ -91,6 +93,10 @@ ClassInfoResult         ReadClassInfo(Il2CppClass* klass);
 
 // What singles `klass` out in global-metadata.dat. False when it is not a class.
 bool                    IdentifyClass(Il2CppClass* klass, Metadata::TypeIdentity& out);
+
+// Image that declares `klass`, which is not always one that finds it by name (a type
+// forwarder). nullptr when not known. The thread is attached.
+const Il2CppImage*      ClassImage(Il2CppClass* klass);
 
 // Assembly that declares `klass`, without ".dll". Empty when not known.
 std::string             ClassAssembly(Il2CppClass* klass);

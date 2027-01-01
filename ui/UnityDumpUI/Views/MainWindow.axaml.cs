@@ -1124,12 +1124,13 @@ public partial class MainWindow : Window
         if (DataContext is not MainWindowViewModel vm) return;
         try
         {
-            var draft = vm.Snapshot.Settings.Clone();
-            var dialog = new SnapshotSettingsWindow(draft, this.StorageProvider);
+            UserSettings shown = vm.Snapshot.Settings.Clone();
+            var dialog = new SnapshotSettingsWindow(shown.Clone(), this.StorageProvider);
             var result = await dialog.ShowDialog<UserSettings?>(this);
             if (result is not null)
             {
-                await vm.Snapshot.ApplySettingsAsync(result).ConfigureAwait(true);
+                // The settings in use can have changed while the dialog was open.
+                await vm.Snapshot.ApplySettingsAsync(vm.Snapshot.Settings.WithChanges(shown, result)).ConfigureAwait(true);
             }
         }
         catch (Exception ex)

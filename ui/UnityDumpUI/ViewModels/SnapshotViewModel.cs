@@ -117,6 +117,15 @@ public sealed partial class SnapshotViewModel : ObservableObject
         _settingsStore = settingsStore;
         _settings      = initialSettings ?? new UserSettings();
         _bulkGate      = bulkGate;
+        if (_settingsStore is not null)
+        {
+            var ui = System.Threading.SynchronizationContext.Current;
+            _settingsStore.Saved += () =>
+            {
+                if (ui is null) OnSettingsSaved();
+                else            ui.Post(static self => ((SnapshotViewModel)self!).OnSettingsSaved(), this);
+            };
+        }
         if (_bulkGate is not null)
         {
             _bulkGate.PropertyChanged += (_, _) =>
@@ -358,6 +367,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
         OnPropertyChanged(nameof(DbStatusLine));
     }
 
+    /// <summary>The folder of the open DB when the settings name another one; null otherwise.</summary>
+    public string? FolderNotOfTheSettings =>
+        _store is { } store && System.IO.Path.GetDirectoryName(store.DatabasePath) is { } folder
+        && !IsSameFolder(folder, ResolveSnapshotDbDirectory()) ? folder : null;
+
     /// <summary>One-line summary of the active per-game SQLite store.
     /// Bound to the Snapshot tab status line. Empty when no DB is open
     /// (UI hides the row in that case).</summary>
@@ -420,14 +434,14 @@ public sealed partial class SnapshotViewModel : ObservableObject
     {
         if (updated is null) return;
         ErrorMessage = null;
-        string? notSaved = null;
+        _notSaved = null;
         _settings = updated;
         if (_settingsStore is not null)
         {
             try { await _settingsStore.SaveAsync(updated, ct).ConfigureAwait(true); }
             catch (Exception ex)
             {
-                ErrorMessage = notSaved = $"Settings save failed: {ex.Message}";
+                ErrorMessage = _notSaved = $"Settings save failed: {ex.Message}";
                 _logger.Write(SnapshotStore.LogCategory,
                     $"ApplySettingsAsync save FAILED: {ex.GetType().Name}: {ex.Message}");
             }
@@ -441,7 +455,8 @@ public sealed partial class SnapshotViewModel : ObservableObject
         {
             // Reopen against the same buildId/module under the new dir.
             await SwitchStoreAsync(buildId, _currentGameModule ?? "unknown", ct).ConfigureAwait(true);
-            if (notSaved is not null && ErrorMessage != notSaved) ErrorMessage = $"{notSaved} {ErrorMessage}";
+            // Read only now: the settings can have been saved while the folder opened.
+            if (_notSaved is { } notSaved && ErrorMessage != notSaved) ErrorMessage = $"{notSaved} {ErrorMessage}".TrimEnd();
         }
         else
         {
@@ -452,6 +467,18 @@ public sealed partial class SnapshotViewModel : ObservableObject
             await RefreshDbStatusAsync(ct).ConfigureAwait(true);
         }
         OnPropertyChanged(nameof(DbStatusLine));
+    }
+
+    private string? _notSaved;
+
+    // Something else saved the settings, these ones with them.
+    private void OnSettingsSaved()
+    {
+        if (_notSaved is not { } told) return;
+        _notSaved = null;
+        if (ErrorMessage?.StartsWith(told, StringComparison.Ordinal) != true) return;
+        string rest = ErrorMessage[told.Length..].Trim();
+        ErrorMessage = rest.Length == 0 ? null : rest;
     }
 
     private static bool IsSameFolder(string? a, string? b)
@@ -3840,7 +3867,7 @@ public sealed class SnapshotDiffRow
         {
             if (number is not double v) return false;
             // From 2^53 on a double no longer tells two neighbouring integers apart; the text does.
-            if (Math.Abs(v) >= 9007199254740992.0 && FieldNumber.TryInteger(text, out Int128 whole))
+            if (Math.Abs(v) >= FieldNumber.ExactBelow && FieldNumber.TryInteger(text, out Int128 whole))
                 return (min is null || (decimal)whole >= min) && (max is null || (decimal)whole <= max);
             v = FieldNumber.As(FieldType, v);
             return (min is not decimal lo || v >= FieldNumber.As(FieldType, AsTyped(lo)))

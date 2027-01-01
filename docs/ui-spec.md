@@ -684,13 +684,50 @@ because a `File.Replace` that ends between its two renames leaves just that.
 Deleting only the main file therefore brings the previous state back; delete the
 `.bak` too to start over. The window placement has no backup. `settings.json` has
 its own writer (`UserSettingsStore`), and its `.bak` is never loaded: it is the
-copy of a file that could not be read.
+copy of a file that was damaged.
 
 A save that fails is told where the user made the change (Inspector error line,
 hotkey status, the error banner for settings without an Apply button, the
 Snapshot tab for its settings dialog), and the values stay in memory for the next
 save. The window placement is saved while the program closes, so its failure goes
 to the `view` log.
+
+### A `settings.json` that is not loaded
+
+`SettingsLoad` says it in the main error banner, and again after a connect as long
+as it holds: with the defaults in use, a snapshot folder the user had chosen is not
+opened, which looks like lost snapshots.
+
+- **Damaged** (not JSON): the defaults stay. The next save replaces the file and
+  keeps it as `settings.json.bak`; the banner names that path. It goes once both a
+  snapshot folder and a size limit are set, or with the next connect.
+- **Cannot be read** (held by another program, no access): the file is good, so
+  saves are refused and the load is tried again every two seconds. When it works,
+  the file's settings come into use, except for those changed since the start,
+  which are kept and saved; the banner says so. A snapshot DB that is open stays
+  open: the banner says how to open the folder of the settings. When the file goes
+  away instead and stays away for about ten seconds, the defaults stay. A
+  change, also one made before that, then writes a new file; without one the file
+  is still looked for, and read when it is back.
+
+Wherever the defaults stand in for a file that was not loaded, the size limit that
+deletes old snapshots is off, because the user's own may be higher or off: opening
+their folder again must not delete anything. It stays off until the user sets it.
+
+### `ExportFile`
+
+How a file the user exports is written: into `<name>.discrete-tmp` beside the
+target, then moved over it. A failed or cancelled write, or the program closing
+meanwhile, leaves the old file, never half of a new one under its name; closing
+does not wait for an export or ask about it. Only a program that ends during the
+write itself leaves the temporary file, and the next export to the same name
+takes it over.
+
+There is no fallback to writing in place. A target that is read-only or open in a
+program that does not let others replace it, and a folder that takes no new file,
+end the export with an error, and the old file stays. A new file takes the place of
+the old one, so permissions set on the old file itself are not kept; a symbolic
+link stays and its target is replaced.
 
 ### `FileLogger`
 

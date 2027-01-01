@@ -311,8 +311,8 @@ public class SnapshotValueLocatorEngineTests
     private static SnapshotFieldEntry NumF(string type, string raw)
         => new() { Name = "v", Type = type, Value = JsonDocument.Parse(raw).RootElement.Clone() };
 
-    private static ValueLocatorHit? MovedFrom(string type, string from, string to, double delta,
-                                              double? tolerance = null, Int128? whole = null)
+    private static ValueLocatorHit? MovedFrom(string type, string from, string to, TypedNumber delta,
+                                              double? tolerance = null)
         => Find(SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
         {
             Snapshots = new[]
@@ -320,7 +320,7 @@ public class SnapshotValueLocatorEngineTests
                 MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", NumF(type, from)))),
                 MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", NumF(type, to)))),
             },
-            SnapA = 0, SnapB = 1, Delta = delta, WholeDelta = whole, NumericTolerance = tolerance,
+            SnapA = 0, SnapB = 1, Delta = delta, NumericTolerance = tolerance,
         }), "Game.Unit", "v");
 
     private static string Raw(float f) => ((double)f).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
@@ -373,13 +373,16 @@ public class SnapshotValueLocatorEngineTests
     public void Delta_OfIntegers_IsExact(string from, string to, double delta, double? tolerance, bool found)
         => Assert.Equal(found, MovedFrom("System.Int64", from, to, delta, tolerance) is not null);
 
-    [Fact]
-    public void Delta_ABigTypedInteger_IsNotItsNeighbour()
+    [Theory]
+    [InlineData("9007199254740993")]
+    [InlineData("9007199254740993.0")]
+    [InlineData("9.007199254740993e15")]
+    public void Delta_ABigTypedInteger_IsNotItsNeighbour(string text)
     {
-        Int128 typed = 9007199254740993;
-        ValueLocatorHit? hit = MovedFrom("System.Int64", "1", "9007199254740994", (double)typed, null, typed);
+        Assert.True(TypedNumber.TryParse(text, out TypedNumber typed));
+        ValueLocatorHit? hit = MovedFrom("System.Int64", "1", "9007199254740994", typed);
         Assert.Equal("1 → 9007199254740994", hit?.SampleValue);
-        Assert.Null(MovedFrom("System.Int64", "1", "9007199254740993", (double)typed, null, typed));
+        Assert.Null(MovedFrom("System.Int64", "1", "9007199254740993", typed));
     }
 
     [Fact]
@@ -448,9 +451,34 @@ public class SnapshotValueLocatorEngineTests
         {
             Name = name, Type = "System.Int64", Value = JsonDocument.Parse(v).RootElement.Clone(),
         };
-        ValueLocatorResult r = Exact("9007199254740993", Long("same", "9007199254740993"), Long("next", "9007199254740992"));
-        Assert.NotNull(Find(r, "Game.Unit", "same"));
-        Assert.Null(Find(r, "Game.Unit", "next"));
+        foreach (string typed in new[] { "9007199254740993", "9,007,199,254,740,993", "9007199254740993.0", "9.007199254740993e15" })
+        {
+            ValueLocatorResult r = Exact(typed, Long("same", "9007199254740993"), Long("next", "9007199254740992"));
+            Assert.NotNull(Find(r, "Game.Unit", "same"));
+            Assert.Null(Find(r, "Game.Unit", "next"));
+        }
+    }
+
+    [Theory]
+    [InlineData("638000000000000001", "638000000000000003", 2, true)]
+    [InlineData("638000000000000001", "638000000000000004", 2, false)]
+    [InlineData("9007199254740993",   "9007199254740991",   1, false)]
+    [InlineData("-9223372036854775807", "-9223372036854775808", 1, true)]
+    public void Exact_TheToleranceAroundABigInteger_IsExact(string typed, string held, double tolerance, bool found)
+    {
+        ValueLocatorResult r = SnapshotValueLocatorEngine.Run(new ValueLocatorQuery
+        {
+            Snapshots  = new[] { MakeEnv("s1", MakeClass("Game.Unit", Inst("0x1", NumF("System.Int64", held)))) },
+            ExactValue = typed, NumericTolerance = tolerance,
+        });
+        Assert.Equal(found, Find(r, "Game.Unit", "v") is not null);
+    }
+
+    [Fact]
+    public void Exact_ABigDouble_IsFoundByItsValue()
+    {
+        ValueLocatorResult r = Exact("1e20", NumF("System.Double", "100000000000000000000.0"));
+        Assert.NotNull(Find(r, "Game.Unit", "v"));
     }
 
     [Theory]

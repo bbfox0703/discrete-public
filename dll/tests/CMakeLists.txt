@@ -41,6 +41,7 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoClassWalker.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoDomain.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoExceptionText.cpp
+    ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoFieldXref.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoGenericGuard.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoMethodCompiler.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/mono/MonoMethodInvoker.cpp
@@ -64,6 +65,17 @@ add_executable(discrete_dll_test
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ValueRefineRs.cpp
     ${CMAKE_SOURCE_DIR}/dll/src/shared/ValueScanSession.cpp
 )
+
+# Reads x64 unwind data, which a 32-bit build has no API for.
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    target_sources(discrete_dll_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPChainDetectorRs.cpp
+        ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPFieldXref.cpp
+        ${CMAKE_SOURCE_DIR}/dll/src/il2cpp/IL2CPPFieldXrefScanRs.cpp
+        ${CMAKE_SOURCE_DIR}/dll/src/shared/RustCore.cpp
+    )
+    target_include_directories(discrete_dll_test PRIVATE ${CMAKE_BINARY_DIR}/generated)   # BuildInfo.h
+endif()
 
 add_dependencies(discrete_dll_test discrete_pin_probe)
 

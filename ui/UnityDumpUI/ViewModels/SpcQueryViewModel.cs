@@ -519,8 +519,8 @@ public sealed partial class SpcSnapshotRow : SnapshotPickRow
     /// numeric input becomes <c>null</c> (engine treats as missing).</summary>
     public SpcPredicate BuildPredicate()
     {
-        TryParseOperand(OperandText,  out double? op);
-        TryParseOperand(Operand2Text, out double? op2);
+        TryParseOperand(OperandText,  out TypedNumber? op);
+        TryParseOperand(Operand2Text, out TypedNumber? op2);
         return new SpcPredicate
         {
             Kind     = PredicateKind,
@@ -539,14 +539,12 @@ public sealed partial class SpcSnapshotRow : SnapshotPickRow
 
     /// <summary>Reads an operand box: <paramref name="value"/> is null for an empty one. False
     /// when its text is not a finite number.</summary>
-    internal static bool TryParseOperand(string? text, out double? value)
+    internal static bool TryParseOperand(string? text, out TypedNumber? value)
     {
         value = null;
         if (string.IsNullOrWhiteSpace(text)) return true;
-        if (!double.TryParse(text, System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out double d)
-            || !double.IsFinite(d)) return false;
-        value = d;
+        if (!TypedNumber.TryParse(text, out TypedNumber number)) return false;
+        value = number;
         return true;
     }
 }

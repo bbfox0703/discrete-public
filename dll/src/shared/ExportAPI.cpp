@@ -5065,9 +5065,12 @@ void RegisterCoreHandlers() {
         json fieldInfo = json::object();
         fieldInfo["name"]    = fieldNm;
         fieldInfo["token"]   = fr.fieldToken;
+        // The scanned methods are those of the assembly that declares the class.
+        std::string scanned = assembly;
         // Walk the resolved class once more for the headline metadata —
         // ReadClassInfo is O(num_fields_on_class), trivially fast.
         if (Mono::MonoClass* targetK = Mono::FindClass(img, ns, klassNm)) {
+            if (std::string declaring = Mono::ClassAssembly(targetK); !declaring.empty()) scanned = std::move(declaring);
             auto info = Mono::ReadClassInfo(targetK);
             if (info.ok) {
                 for (const auto& f : info.info.fields) {
@@ -5084,7 +5087,7 @@ void RegisterCoreHandlers() {
         json refs = json::array();
         for (const auto& m : fr.matches) {
             refs.push_back({
-                {"assembly",       assembly},
+                {"assembly",       scanned},
                 {"namespace",      m.ns},
                 {"class",          m.className},
                 {"method",         m.methodName},
@@ -7364,7 +7367,7 @@ void RegisterCoreHandlers() {
     //     class's own methods for `[gpReg + fieldOffset]` accesses (base !=
     //     rip/rsp/rbp). confidence="heuristic" (displacement match, no taint).
     // Each hit is attributed to its enclosing method via the sorted method-
-    // pointer index built from the target image.
+    // pointer index built from the image that declares the class.
     PipeServer::RegisterHandler(MagicStrings::CmdFindFieldReferences,
         [formatHex](const json& args) -> json {
         if (!IL2CPP::IsResolved()) return json{{"error", "il2cpp runtime not resolved"}};
@@ -7455,10 +7458,14 @@ void RegisterCoreHandlers() {
             }
         }
 
+        // The scanned methods are those of the assembly that declares the class.
+        const std::string declaring = IL2CPP::ClassAssembly(targetClassForFlags);
+        const std::string& scanned  = declaring.empty() ? assembly : declaring;
+
         json refs = json::array();
         for (const auto& m : fr.matches) {
             refs.push_back({
-                {"assembly",       assembly},
+                {"assembly",       scanned},
                 {"namespace",      m.ns},
                 {"class",          m.className},
                 {"method",         m.methodName},

@@ -26,7 +26,7 @@ public class GroupMatchTests
         {
             Offset = offset,
             FieldType = type,
-            Num = nums.Select(n => (double?)n).ToList(),
+            Num = nums.Select(n => new CapturedNumber(n)).ToList(),
             Display = nums.Select(n => n.ToString(CultureInfo.InvariantCulture)).ToList(),
         };
 
@@ -36,7 +36,7 @@ public class GroupMatchTests
             Offset = offset,
             FieldType = type,
             Display = displays.ToList(),
-            Num = displays.Select(GroupMatch.TryParseNumeric).ToList(),
+            Num = displays.Select(d => CapturedNumber.Read(type, d)).ToList(),
         };
 
     private static GroupMatch.Slot Exact(double v, GroupMatch.Scope scope = GroupMatch.Scope.NumericNoByte)

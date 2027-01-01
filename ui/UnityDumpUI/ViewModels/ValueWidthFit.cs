@@ -16,7 +16,7 @@ internal static class ValueWidthFit
 
     /// <summary>False, with the reason, when the text is no number of any width.</summary>
     public static bool IsNumber(string? text, out string error)
-        => ValueScanWireEncoder.TryEncodeNumericArg(ValueScanWireEncoder.AggregateAll, text, out _, out error);
+        => ValueScanWireEncoder.TryEncodeNumber(text, out _, out error);
 
     /// <summary>A number as an argument for <paramref name="type"/>. False when the type has no
     /// such value.</summary>
@@ -63,8 +63,7 @@ internal static class ValueWidthFit
     {
         exact = 0;
         real  = 0;
-        if (!ValueScanWireEncoder.TryEncodeNumericArg(
-                ValueScanWireEncoder.AggregateAll, text, out JsonElement e, out _)) return false;
+        if (!ValueScanWireEncoder.TryEncodeNumber(text, out JsonElement e, out _)) return false;
         real = e.GetDouble();
         if (decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out exact))
         {

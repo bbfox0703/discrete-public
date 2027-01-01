@@ -16,14 +16,12 @@ internal sealed class SettingsAutoSave : IDisposable
 
     private readonly UserSettingsStore   _store;
     private readonly Func<UserSettings>  _settings;
-    private readonly Func<string?>       _shownError;
-    private readonly Action<string?>     _showError;
+    private readonly OwnMessage          _message;
     private readonly FileLogger          _logger;
 
     private readonly SynchronizationContext? _ui = SynchronizationContext.Current;
 
     private CancellationTokenSource? _pending;
-    private string? _told;
 
     /// <param name="settings">Gives the live settings object, asked when the save runs:
     /// another save can have replaced the object since the change.</param>
@@ -33,8 +31,7 @@ internal sealed class SettingsAutoSave : IDisposable
     {
         _store      = store;
         _settings   = settings;
-        _shownError = shownError;
-        _showError  = showError;
+        _message    = new OwnMessage(shownError, showError);
         _logger     = logger;
         store.Saved += OnSaved;
     }
@@ -73,21 +70,14 @@ internal sealed class SettingsAutoSave : IDisposable
         catch (Exception ex)
         {
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryInit, $"Settings auto-save failed: {ex.Message}");
-            Tell($"The settings could not be saved ({ex.Message.TrimEnd('.')}). They stay as they are until the program closes; the next change to them tries again.");
+            _message.Say($"The settings could not be saved ({ex.Message.TrimEnd('.')}). They stay as they are until the program closes; the next change to them tries again.");
         }
     }
 
     // The settings are one object, so a save that something else asked for has written them too.
     private void OnSaved()
     {
-        if (_ui is null) Tell(null);
-        else             _ui.Post(static self => ((SettingsAutoSave)self!).Tell(null), this);
-    }
-
-    private void Tell(string? text)
-    {
-        if (text is not null)            _showError(text);
-        else if (_shownError() == _told) _showError(null);
-        _told = text;
+        if (_ui is null) _message.Change(null);
+        else             _ui.Post(static self => ((SettingsAutoSave)self!)._message.Change(null), this);
     }
 }

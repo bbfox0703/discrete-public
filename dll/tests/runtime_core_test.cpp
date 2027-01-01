@@ -1008,13 +1008,110 @@ void Test_ScanOmitsItsRegionLists() {
 
     const Discrete::Memory::RegionListScope scope;
     const auto word = reinterpret_cast<std::uintptr_t>(page);
-    CHECK(Discrete::Memory::ScanForPointer(word, 4096u).empty());
+    // In 32 bits the address may also equal a number: the thread snapshot a scan takes leaves
+    // the memory use of every process behind, in whole pages. An entry of a region list goes
+    // on with the region's size or end. It is looked at while the scan still has its lists.
+    const auto isANumber = [&](std::uintptr_t at) {
+        std::uintptr_t next = 0;
+        if (at == word || !Discrete::Memory::SafeReadBytes(reinterpret_cast<const void*>(at + sizeof(word)),
+                                                           &next, sizeof(next))) return false;
+        return next != kPage && next != word + kPage;
+    };
+    CHECK(Discrete::Memory::ScanForPointer(word, 4096u, nullptr, isANumber).empty());
     if (page != nullptr) {
         *static_cast<std::uintptr_t*>(page) = word;
-        const auto matches = Discrete::Memory::ScanForPointer(word, 4096u);
+        const auto matches = Discrete::Memory::ScanForPointer(word, 4096u, nullptr, isANumber);
         CHECK(matches.size() == 1u && matches.front() == page);
     }
     ::VirtualFree(reserved, 0, MEM_RELEASE);
+}
+
+// The stack of a thread that ends while a scan makes its lists is not scanned: the next worker
+// of that scan may be given the same addresses.
+void Test_ScanOmitsAStackThatIsGone() {
+    std::atomic<const void*> onStack{nullptr};
+    std::atomic<bool> end{false};
+    std::thread thread([&] {
+        volatile int here = 0;
+        onStack = const_cast<const int*>(&here);
+        while (!end) ::Sleep(1);
+    });
+    while (onStack == nullptr) ::Sleep(1);
+    CHECK(RegionListed(onStack));   // while it runs, its stack is a region like any other
+
+    const auto memory = Discrete::Memory::ListScanMemory([&] { end = true; thread.join(); });
+    const auto* at = static_cast<const std::uint8_t*>(onStack.load());
+    bool listed = false;
+    for (const auto& r : memory.regions) listed = listed || (at >= r.base && at < r.base + r.size);
+    CHECK(!listed || Discrete::Memory::IsReadable(at, 1));   // or something else is there by now
+}
+
+// A heap that gives back the first page of a region meanwhile does not take the rest off the list.
+void Test_ScanKeepsWhatIsLeftOfARegion() {
+    constexpr std::size_t kPage = 4096;
+    auto* block = static_cast<std::uint8_t*>(::VirtualAlloc(nullptr, 8 * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(block != nullptr);
+    if (block == nullptr) return;
+    const auto memory = Discrete::Memory::ListScanMemory([&] { ::VirtualFree(block, 2 * kPage, MEM_DECOMMIT); });
+    const auto listed = [&](const std::uint8_t* at) {
+        for (const auto& r : memory.regions) if (at >= r.base && at < r.base + r.size) return true;
+        return false;
+    };
+    CHECK(!listed(block) && !listed(block + 2 * kPage - 1));
+    CHECK(listed(block + 2 * kPage) && listed(block + 8 * kPage - 1));
+    ::VirtualFree(block, 0, MEM_RELEASE);
+}
+
+// When the start of a region is gone, what follows can be the stack of a thread that came since.
+void Test_ScanDropsAStackThatTookARegionsPlace() {
+    constexpr std::size_t kPage = 4096;
+    auto* block = static_cast<std::uint8_t*>(::VirtualAlloc(nullptr, 8 * kPage, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(block != nullptr);
+    if (block == nullptr) return;
+    DWORD old = 0;
+    const auto memory = Discrete::Memory::ListScanMemory([&] {
+        ::VirtualFree(block, 2 * kPage, MEM_DECOMMIT);
+        ::VirtualProtect(block + 2 * kPage, kPage, PAGE_READWRITE | PAGE_GUARD, &old);
+    });
+    bool listed = false;
+    for (const auto& r : memory.regions) listed = listed || (block < r.base + r.size && r.base < block + 8 * kPage);
+    CHECK(!listed);
+    ::VirtualFree(block, 0, MEM_RELEASE);
+}
+
+// Every stack of a thread is known, on 64-bit Windows also the one a 32-bit thread makes its system calls on.
+void Test_EveryThreadStackIsListed() {
+    std::atomic<const std::uint8_t*> onStack{nullptr};
+    std::atomic<const std::uint8_t*> teb{nullptr};
+    std::atomic<bool> end{false};
+    std::thread thread([&] {
+        volatile std::uint8_t here = 0;
+        teb = reinterpret_cast<const std::uint8_t*>(::NtCurrentTeb());
+        onStack = const_cast<const std::uint8_t*>(&here);
+        while (!end) ::Sleep(1);
+    });
+    while (onStack == nullptr) ::Sleep(1);
+    std::vector<const std::uint8_t*> in{onStack.load()};
+    BOOL wow64 = FALSE;
+    ::IsWow64Process(::GetCurrentProcess(), &wow64);
+    if (wow64) {
+        std::uint64_t base = 0;   // StackBase of the 64-bit TEB
+        CHECK(Discrete::Memory::SafeReadBytes(teb.load() - 0x2000 + 8, &base, sizeof(base)) && base != 0);
+        in.push_back(reinterpret_cast<const std::uint8_t*>(static_cast<std::uintptr_t>(base)) - 1);
+    }
+    const auto ranges = Discrete::Memory::CollectThreadStackRanges();
+    for (const std::uint8_t* at : in) {
+        const auto r = std::find_if(ranges.begin(), ranges.end(), [&](const auto& x) { return at >= x.low && at < x.high; });
+        CHECK(r != ranges.end());
+        if (r == ranges.end()) continue;
+        MEMORY_BASIC_INFORMATION top{}, below{};
+        CHECK(::VirtualQuery(r->high - 1, &top, sizeof(top)) != 0 && top.State == MEM_COMMIT && top.Type == MEM_PRIVATE);
+        // A stack grows into its own reservation: what is below is not ordinary memory in use.
+        CHECK(::VirtualQuery(r->low - 1, &below, sizeof(below)) != 0);
+        CHECK(below.State != MEM_COMMIT || (below.Protect & PAGE_GUARD) != 0 || below.AllocationBase != top.AllocationBase);
+    }
+    end = true;
+    thread.join();
 }
 
 void Test_RegionListScope() {
@@ -1271,6 +1368,10 @@ void RunRuntimeCoreTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_BR12_LongKlassNames();
     Test_BR13_PublishOnce();
     Test_ScanOmitsItsRegionLists();
+    Test_ScanOmitsAStackThatIsGone();
+    Test_ScanKeepsWhatIsLeftOfARegion();
+    Test_ScanDropsAStackThatTookARegionsPlace();
+    Test_EveryThreadStackIsListed();
     Test_RegionListScope();
     Test_BR14_SystemEnum();
     Test_AR15_OwnMemoryIsNotScanned();

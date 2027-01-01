@@ -1290,8 +1290,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
     const Memory::RegionListScope regionList;
-    auto regions = Memory::EnumerateCommittedRegions();
-    auto stacks  = Memory::CollectThreadStackRanges();
+    const auto [regions, stacks] = Memory::ListScanMemory();
 
     std::pmr::vector<std::uintptr_t> qwords(&walkMemory);
     std::vector<const std::uint8_t*> slots;
@@ -1490,8 +1489,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 
     const Memory::RegionListScope regionList;
-    auto regions = Memory::EnumerateCommittedRegions();
-    auto stacks  = Memory::CollectThreadStackRanges();
+    const auto [regions, stacks] = Memory::ListScanMemory();
 
     // Per-scan vtable→klass memo (a class with N instances pays ONE deref +
     // domain check, then N-1 cache hits). Not merged into the global cache —

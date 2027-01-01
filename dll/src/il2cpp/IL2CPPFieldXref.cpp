@@ -465,6 +465,13 @@ std::vector<ExecutableSection> EnumerateExecutableSections(void* moduleBase) {
     return out;
 }
 
+// The image whose methods are looked through: a class found through a type forwarder
+// has its methods, and its neighbours, in the image that declares it.
+const Il2CppImage* DeclaringImage(const ResolvedStaticField& target, const Il2CppImage* asked) {
+    const Il2CppImage* own = ClassImage(target.klass);
+    return own != nullptr ? own : asked;
+}
+
 }  // namespace
 
 FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
@@ -515,8 +522,8 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
 
     // Method-pointer index drives the IP → method attribution. Built once,
     // reused for every hit.
-    OwnMemory::Vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
-                                                                 &result.scannedMethods);
+    OwnMemory::Vector<MethodIndexEntry> methodIndex =
+        BuildMethodIndex(DeclaringImage(target, image), &result.scannedMethods);
     if (ScanCancel::IsCancelRequested()) {
         result.cancelled = true;
         result.ok = false;
@@ -843,8 +850,8 @@ FindFieldRefsResult FindInstanceFieldReferences(const Il2CppImage* image,
 
     // Full sorted method index (drives method-end via next-greater address
     // and the scanned-method count).
-    OwnMemory::Vector<MethodIndexEntry> methodIndex = BuildMethodIndex(image,
-                                                                 &result.scannedMethods);
+    OwnMemory::Vector<MethodIndexEntry> methodIndex =
+        BuildMethodIndex(DeclaringImage(target, image), &result.scannedMethods);
     if (ScanCancel::IsCancelRequested()) {
         result.cancelled = true;
         result.ok = false;

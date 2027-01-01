@@ -45,11 +45,13 @@ leaf = `{ownerObject, fieldOffset, width, bytes/value}`。matcher 是純 SDR;每
 > Mono BDWGC 風險不會擴大(同一條已 live-verified 的 scan+resolve 路徑)。
 
 關鍵差異(vs UE5):discrete snapshot 數值是 **display-string 解析**(`ValueDisplay`→
-`double`,規則同 `SpcQueryEngine.TryParseNumeric`),**非 hex/byte 解碼**;且 **無
+`CapturedNumber`,SPC 也用它),**非 hex/byte 解碼**;且 **無
 `FloatRoundMode`**。輸入值與 `System.Single` 欄位比較時兩邊都先轉成 `float`(capture 存的是
-加寬後的 double,1.1f → 1.100000023841858),其他型別用 `double`;規則在 `FieldNumber.cs`,
+加寬後的 double,1.1f → 1.100000023841858),`System.Double` 用 `double`,整數欄位一律精確:
+2^53 以上的擷取值存成整數,輸入值(`TypedNumber`)除了 `double` 也保留精確值,科學記號與小數點
+寫法相同(6.38000000000000001e17 就是 638000000000000001)。規則在 `FieldNumber.cs`,
 SPC 與 value locator 共用。欄位寬度只限制 Exact 的目標值,不限制 Bigger / Smaller / Between
-的邊界。結果列顯示擷取時的原文,不經過 `double`:比對用的值在 2^53 以上會失真,顯示的不會。
+的邊界。結果列顯示擷取時的原文,不經過 `double`。
 `FieldType` 是 fully-qualified CLR 名
 (`System.Int32` / `System.Single`…),width-scope gate 依此(對齊
 `ClassInterestEngine.NumericTypes`)。
@@ -62,7 +64,7 @@ SPC 與 value locator 共用。欄位寬度只限制 Exact 的目標值,不限�
   `CompareCandidateForRefine` 決定,所以 matcher 不需 per-width/predicate 機制(那些在
   C# 雙生 + DB 側才需要)。**G2 wiring 後隨 DLL build 驗證編譯。**
 - **C#** `ui/UnityDumpUI/ViewModels/GroupMatch.cs`(`UnityDumpUI.ViewModels`)—— DB 用,
-  數值以 `double` 存放。純 SDR 核心(`HasDistinctAssignment`/`Assignment`)+ Snapshot 風格
+  數值以 `CapturedNumber` 存放。純 SDR 核心(`HasDistinctAssignment`/`Assignment`)+ Snapshot 風格
   predicate 評估(absolute Exact/Bigger/Smaller/Between + relative
   Changed/Unchanged/Increased/Decreased,over 每 leaf 的 value 序列)。SPC group 只重用
   SDR 核心、用自己的 `SpcPredicateKind` chain 建命中清單。

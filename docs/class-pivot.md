@@ -848,8 +848,7 @@ public sealed class ValueLocatorQuery {
     // delta mode (across exactly two chosen snaps):
     public int?     SnapA { get; init; }
     public int?     SnapB { get; init; }
-    public double?  Delta { get; init; }              // e.g. -750 (10160 → 9410)
-    public Int128?  WholeDelta { get; init; }         // the same when typed as an integer: exact beyond 2^53
+    public TypedNumber? Delta { get; init; }          // e.g. -750 (10160 → 9410); exact beyond 2^53
     public bool     IncludeArrayElements { get; init; }
     public bool     NumericOnly { get; init; }
 }
@@ -909,8 +908,9 @@ no Jaccard). Delta mode is two set builds + a membership test per field.
   snaps; ignores fields that didn't.
 - array-element hit (Layer A primitive + Layer B inner field).
 - a number matches by value: float `9410.0` matches `"9410"` and `"9410.0"`;
-  with a tolerance, everything within ± of it. From 2^53 on the text decides,
-  because a double does not tell two neighbouring integers apart.
+  with a tolerance, everything within ± of it. An integer is compared exactly from
+  2^53 on too, where a double does not tell two neighbours apart, however the number
+  is written (`9,007,199,254,740,993`, `9.007199254740993e15`).
 - a struct component is found under its dotted name (`_position.x`), in an
   array element too (`_items[].slot.count`).
 - cross-session snaps (mixed session_id) — engine is address-agnostic, so

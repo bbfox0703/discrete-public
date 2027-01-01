@@ -4,6 +4,10 @@
 // its leaf name may be that of a dozen others. Its outer class leads to it. What has been
 // listed is told by the class pointer, since a name is not an identity.
 //
+// A lookup by name in one image also finds a class another image took over (a type
+// forwarder: UnityEngine.dll answers for the classes of the UnityEngine modules), so the
+// image asked does not tell where a class belongs.
+//
 // Runtime-free: the caller passes in how a row is filled and how nested classes are read.
 #pragma once
 
@@ -11,6 +15,13 @@
 #include <utility>
 
 namespace Discrete::IL2CPP {
+
+// Whether the list of `image` has `klass`, `own` being the image the runtime names for
+// it. A class of no known image is kept: two rows for it are better than none.
+template <typename Image>
+bool BelongsToImage(const Image* own, const Image* image) {
+    return own == nullptr || own == image;
+}
 
 // Appends `klass`, then what is nested in it at any depth, each unless `listed` has it.
 // `describe(klass, row)` fills a row whose `klass` member is the class. `nextNested(outer,

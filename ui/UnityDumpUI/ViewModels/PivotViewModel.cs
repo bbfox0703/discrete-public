@@ -650,7 +650,7 @@ public sealed partial class PivotViewModel : ObservableObject
         List<PivotSnapshotRow> rowsForHydrate;
         List<SnapshotEnvelope>  snaps;
         int snapA = -1, snapB = -1;
-        double deltaVal = 0;
+        TypedNumber deltaVal = default;
 
         if (delta)
         {
@@ -661,8 +661,7 @@ public sealed partial class PivotViewModel : ObservableObject
             if (snapA < 0 || snapB < 0)
             { ErrorMessage = "Pick snapshot A and snapshot B for delta mode."; return; }
             if (snapA == snapB) { ErrorMessage = "Snapshot A and B must differ."; return; }
-            if (!double.TryParse(LocatorDelta, NumberStyles.Float, CultureInfo.InvariantCulture, out deltaVal)
-                || !double.IsFinite(deltaVal))
+            if (!TypedNumber.TryParse(LocatorDelta, out deltaVal))
             { ErrorMessage = "Enter a numeric Delta (e.g. -750 or 1.5)."; return; }
             rowsForHydrate = new List<PivotSnapshotRow> { all[snapA], all[snapB] };
             snaps = all.Select(r => r.Snapshot).ToList();
@@ -694,9 +693,7 @@ public sealed partial class PivotViewModel : ObservableObject
             NumericTolerance     = tol,
             SnapA                = delta ? snapA : (int?)null,
             SnapB                = delta ? snapB : (int?)null,
-            Delta                = delta ? deltaVal : (double?)null,
-            WholeDelta           = delta && Int128.TryParse(LocatorDelta, NumberStyles.Integer,
-                                                            CultureInfo.InvariantCulture, out Int128 whole) ? whole : null,
+            Delta                = delta ? deltaVal : null,
             IncludeArrayElements = LocatorIncludeArrays,
             NumericOnly          = LocatorNumericOnly,
             IncludeSynthetic     = LocatorIncludeSynthetic,

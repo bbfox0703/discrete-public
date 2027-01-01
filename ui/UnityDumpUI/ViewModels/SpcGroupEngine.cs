@@ -89,7 +89,7 @@ public static class SpcGroupEngine
                 continue;
 
             var values = new string[n];
-            var nums   = new double?[n];
+            var nums   = new CapturedNumber[n];
             bool inAll = true;
             for (int i = 0; i < n; i++)
             {
@@ -98,7 +98,7 @@ public static class SpcGroupEngine
                 else if (!indexes[i].TryGetValue(key, out var found)) { inAll = false; break; }
                 else fv = found;
                 values[i] = fv.ValueDisplay;
-                nums[i]   = GroupMatch.TryParseNumeric(fv.ValueDisplay);
+                nums[i]   = CapturedNumber.Read(anchorVal.FieldType, fv.ValueDisplay);
             }
             if (!inAll) continue;
 
@@ -150,11 +150,11 @@ public static class SpcGroupEngine
 
     private readonly struct FieldSeq
     {
-        public FieldSeq(SnapshotFieldValue anchor, string[] values, double?[] nums)
+        public FieldSeq(SnapshotFieldValue anchor, string[] values, CapturedNumber[] nums)
         { Anchor = anchor; Values = values; Nums = nums; }
         public SnapshotFieldValue Anchor { get; }
-        public string[]  Values { get; }
-        public double?[] Nums   { get; }
+        public string[]         Values { get; }
+        public CapturedNumber[] Nums   { get; }
     }
 
     private static GroupCandidate BuildCandidate(

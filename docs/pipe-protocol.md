@@ -490,6 +490,10 @@ The map is in-memory; it does not survive DLL unload.
 | --- | --- | --- |
 | `assembly` | string | required |
 
+Lists the classes the assembly declares, nested ones included. A type it forwards to
+another assembly (`UnityEngine.dll` forwards those of the `UnityEngine.*` modules) is in
+the list of that one; a *class spec* naming the forwarding assembly finds it all the same.
+
 ```jsonc
 // → { "assembly": "Assembly-CSharp", "count": 1503, "classes": [ <entry>, ... ] }
 // IL2CPP entry: { "namespace": "...", "name": "..." }
@@ -1130,7 +1134,7 @@ accessors are missed; prefer Mono for exactness).
 
 | Arg | Type | Notes |
 | --- | --- | --- |
-| `assembly`  | string | required; declaring assembly name (e.g. `"Assembly-CSharp"`). |
+| `assembly`  | string | required; declaring assembly name (e.g. `"Assembly-CSharp"`). Also one that forwards the class: the declaring assembly is then scanned, and is the `assembly` of each row. |
 | `ns`        | string | optional, `""` allowed for top-level types. |
 | `class`     | string | required; class simple name. Use `"Outer/Inner"` for nested types. |
 | `fieldName` | string | required; field simple name. |

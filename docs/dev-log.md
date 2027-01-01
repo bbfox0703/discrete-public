@@ -25,6 +25,43 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-02 (build 1652) — Exports are never cut off, a settings file that was not loaded is said, and big integers are compared exactly `[BUG-89-92-2027-01-02]`
+
+- **Exports (BUG-89):** every export (`.CT`, `.csx`, `.h`, x64dbg, Ghidra, IDA, `il2cpp.h`) is written beside the target and then moved over it.
+  Closing the program or a full disk leaves the old file. A read-only target, one another program holds, or a folder that takes no new file is an error.
+- **Settings (BUG-90):** a `settings.json` that is damaged, held by another program or gone is said in the red banner. One that is held is never
+  written over; it is read again every 2 seconds and taken over, with what was changed meanwhile. A damaged one is kept as `.bak`.
+- **Snapshots are not deleted because of lost settings:** the limit that deletes old snapshots is off while defaults stand in for a file that was
+  not loaded. With the default of 200 MB, following the advice to choose the own folder again would have deleted snapshots in it.
+- **IL2CPP 2018.1 (BUG-91):** `UnityEngine.dll` lists only its own classes, so a search over all assemblies shows each class once. On the
+  R-Type runtime the lists of all images go from 4536 rows to 3841, and no class is lost.
+- **findFieldReferences** with an assembly that only forwards the class looks in the assembly that declares it, and names that one in each row, on
+  IL2CPP and Mono. It used to find nothing there.
+- **64-bit integers (BUG-92):** SPC, SPC group, the snapshot group search and *Find by value* compare integers exactly over the whole range,
+  however the number is typed (`6.38000000000000001e17`). The live group search refuses a number whose fraction a double would round away
+  (`638000000000000001.5`), because the rounded one would match an integer field.
+- **Scans (TEST-12):** a thread that ended while a scan made its lists left its stack in them, and the scan could report the stack of its own worker.
+  In a 32-bit game on 64-bit Windows, each thread's second, 64-bit stack is left out too.
+- **AOBMaker and Connect (TEST-11):** Windows skips names in its pipe list while other pipes close: 8 of 522 listings missed a running AOBMaker, 11
+  of 605 a game pipe. AOBMaker is asked for by name now, and the game list is read in one call; no miss in about 1,800 listings. With two games
+  open, Connect could go to the other one without asking.
+- **Speed:** SPC on 300,000 small integers takes about 90 ms instead of 77; on integers above 2^53 about 190 instead of 125.
+- **Rejected:** writing an export in place when the move fails (it brings the cut-off file back); switching an open snapshot database when the settings
+  come late; `decimal` or `Int128` for every comparison (slower, and wrong for float fields); listing the stacks before the regions (a game
+  allocation that took over the addresses would be skipped).
+- **How it was checked:** three groups in separate worktrees, each reviewed by an agent that wrote none of it; then the corrections were reviewed
+  twice more. Corrected on the way: the banner's advice that would have deleted snapshots, a scan that skipped a live heap region when only its
+  first page was given back, a settings file that came back late and was replaced by the defaults, and messages that stayed or went at the wrong time.
+- **Tests:** C# 3158 (1 skipped: it needs the right to create symbolic links), Rust 128 / 129, C++ 3368 / 3357, CE Lua 117 + 569,
+  golden 2076 (9 games) + 41, `metadata-cli` type names 38 and paths 145, build scripts 38, none failed. The x86 C++ tests failed in 7 of 45
+  runs before the scan fix and in 0 of 60 after it. The publish build of the UI gave no trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,336,064 bytes (AOT), sha256 `7d6cec45b2be1140…`; `Discrete-IL2CPP.dll` 2,238,976, `cb94da655def30ba…`;
+  `Discrete-Mono.dll` 1,688,064, `fe38f6536b66de3e…` (x86 1,517,568, `ed2f2dc259eb7d59…`); `metadata-cli.exe` 745,472, `848be806f630ddb3…`.
+- **Not verified:** the program was not started and nothing ran in a game: LIVE-56. `Test_ValueScanDoesNotFindItsOwnHits` was never seen failing, so
+  that the scan fix cures it is an assumption.
+
+-----
+
 ## 2027-01-02 (build 1651) — Closing the program cancels a running capture, and the Scene search has a Cancel `[BUG-11-12-88-2027-01-02]`
 
 - **Closing during a capture (BUG-11):** the capture is cancelled, the game is told to drop its session, and no partial snapshot stays. If unsaved

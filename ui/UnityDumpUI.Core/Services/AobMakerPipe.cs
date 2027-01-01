@@ -65,8 +65,7 @@ internal sealed class AobMakerPipe : IDisposable
 
     internal bool IsAvailable => _isAvailable;
 
-    /// <summary>Whether a server of this name is running, busy or not. Lists pipe
-    /// names; never connects.</summary>
+    /// <summary>Whether a server of this name is running, busy or not. Never connects.</summary>
     internal bool Exists => _pipeExists(_pipeName);
 
     /// <summary>Fires once per <see cref="IsAvailable"/> transition; the argument is the new value.</summary>
@@ -107,20 +106,21 @@ internal sealed class AobMakerPipe : IDisposable
             : await lease.ProbeAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>Does any instance of this pipe exist, busy or not? Lists names and
-    /// never opens a pipe, so it cannot take the server's single instance. A refused
-    /// listing answers false.</summary>
-    internal static bool PipeExists(string name)
-    {
-        try
-        {
-            foreach (string p in Directory.EnumerateFiles(@"\\.\pipe\"))
-                if (string.Equals(Path.GetFileName(p), name, StringComparison.OrdinalIgnoreCase))
-                    return true;
-        }
-        catch (Exception) { /* cannot tell */ }
-        return false;
-    }
+    /// <summary>Does any instance of this pipe exist, busy or not? Waiting for a free
+    /// instance does not open it, so this cannot take the server's single one. The list of
+    /// <c>\\.\pipe\</c> is no way to ask: it skips names while other pipes close. False
+    /// when it cannot be told.</summary>
+    internal static bool PipeExists(string name) =>
+        WaitNamedPipe(@"\\.\pipe\" + name, ShortestWaitMs)
+        || System.Runtime.InteropServices.Marshal.GetLastPInvokeError() == ErrorSemTimeout;
+
+    private const uint ShortestWaitMs  = 1;     // 0 is the wait the server chose
+    private const int  ErrorSemTimeout = 121;   // the pipe is there, without a free instance
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", SetLastError = true,
+        CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool WaitNamedPipe(string name, uint timeoutMs);
 
     private void SetAvailable(bool value)
     {

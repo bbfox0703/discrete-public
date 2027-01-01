@@ -14,6 +14,7 @@
 #include "IL2CPPClassReferenceDiagnostic.h"
 #include "IL2CPPClassWalker.h"
 #include "IL2CPPDomain.h"
+#include "IL2CPPFieldXref.h"
 #include "IL2CPPMetadataRegistration.h"
 #include "IL2CPPMethodInvoker.h"
 #include "IL2CPPResolver.h"
@@ -311,6 +312,61 @@ void CheckClassList(const std::string& assembly) {
         CHILD_CHECK(unnamed == 0);
         std::printf("  class list of %s: %zu, %zu of them nested\n", name.c_str(), classes.size(), nested);
     }
+}
+
+// The list of an image holds the classes that image declares and no other, so a walk over all images
+// meets each class once. UnityEngine.dll forwards the types of the UnityEngine modules: it still
+// answers for them by name, with the class that stands in the list of its own image.
+void CheckClassesOfEachImage() {
+    const auto& r = IL2CPP::GetResolver();
+    CHILD_CHECK(r.class_get_image != nullptr);
+    if (r.class_get_image == nullptr) return;
+    const IL2CPP::ThreadAttachGuard guard(IL2CPP::GetDomain());
+    CHILD_CHECK(guard.Attached());
+
+    std::unordered_map<const IL2CPP::Il2CppClass*, const IL2CPP::Il2CppImage*> listedIn;
+    std::size_t rows = 0, foreign = 0;
+    for (const auto& assembly : IL2CPP::EnumerateAssemblies()) {
+        for (const auto& c : IL2CPP::EnumerateClasses(assembly.image)) {
+            ++rows;
+            if (r.class_get_image(c.klass) != assembly.image) ++foreign;
+            listedIn.emplace(c.klass, assembly.image);
+        }
+    }
+    CHILD_CHECK(foreign == 0);
+    CHILD_CHECK(rows == listedIn.size());
+
+    const IL2CPP::Il2CppImage* engine = IL2CPP::FindImageByName("UnityEngine");
+    std::size_t byName = 0, forwarded = 0;
+    for (const char* name : {"GameObject", "Transform", "Application", "Camera", "Object", "Vector3"}) {
+        IL2CPP::Il2CppClass* k = IL2CPP::FindClass(engine, "UnityEngine", name);
+        if (k == nullptr) continue;
+        ++byName;
+        const auto at = listedIn.find(k);
+        CHILD_CHECK(at != listedIn.end() && at->second == IL2CPP::ClassImage(k));
+        if (at == listedIn.end() || at->second == engine) continue;
+        ++forwarded;
+        CHILD_CHECK(IL2CPP::FindClass(at->second, "UnityEngine", name) == k);
+    }
+    // Where the runtime has no class list (Unity 2018.1), UnityEngine.dll forwards all of these.
+    if (r.image_get_class == nullptr) CHILD_CHECK(byName == 6 && forwarded == 6);
+
+    std::size_t uses = 0;
+#if defined(_M_X64)
+    // The methods that use a field are looked for where its class is, whichever image found it.
+    IL2CPP::Il2CppClass* vector = IL2CPP::FindClass(engine, "UnityEngine", "Vector3");
+    if (vector != nullptr) {
+        const auto asked = IL2CPP::FindInstanceFieldReferences(engine, "UnityEngine", "Vector3", "y",
+                                                               IL2CPP::FieldRefKind::Any, 200);
+        const auto own = IL2CPP::FindInstanceFieldReferences(IL2CPP::ClassImage(vector), "UnityEngine", "Vector3", "y",
+                                                             IL2CPP::FieldRefKind::Any, 200);
+        uses = own.matches.size();
+        CHILD_CHECK(own.ok && uses > 0);
+        CHILD_CHECK(asked.ok && asked.matches.size() == uses && asked.scannedMethods == own.scannedMethods);
+    }
+#endif
+    std::printf("  classes of all images: %zu, %zu of them in an image that does not declare them; UnityEngine.dll "
+                "names %zu of 6, %zu forwarded; %zu uses of Vector3.y\n", rows, foreign, byName, forwarded, uses);
 }
 
 // A boxed struct is walked as the object it is, a struct inside something else from its first byte.
@@ -732,6 +788,8 @@ int RunIl2CppRuntimeChildMode(const char* folder) {
     if (started != 0) CheckObjectHeaders(ga);
     if (started != 0) CheckDerivedDictionaries();
     if (started != 0) CheckHeapCapFlag();
+    // Last: it leaves the pointer of every class on the process heap, where the scans above count hits.
+    if (started != 0) CheckClassesOfEachImage();
 
     std::printf("  IL2CPP runtime %s: %zu assemblies, %d checks, %d failed\n",
                 sample.value("game", std::string{"?"}).c_str(), assemblies, g_childChecks, g_childFailures);

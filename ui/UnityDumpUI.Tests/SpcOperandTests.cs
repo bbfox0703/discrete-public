@@ -113,11 +113,11 @@ public sealed class SpcOperandTests : IDisposable
     public void AGroupSlot_IgnoresTheBoxesItDoesNotShow()
     {
         var slot = new SpcGroupSlotInput { FirstKind = "Exact", Operand = "5", Operand2 = "x" };
-        Assert.Equal(5, slot.BuildFirst().Operand);
+        Assert.Equal(5, slot.BuildFirst().Operand?.Value);
         slot.FirstKind = "Any";
         slot.Operand   = "x";
         Assert.Equal(SpcPredicateKind.Any, slot.BuildFirst().Kind);
         (slot.FirstKind, slot.Operand, slot.Operand2) = ("Range", "", "12");
-        Assert.Equal(((double?)null, 12d), (slot.BuildFirst().Operand, slot.BuildFirst().Operand2));
+        Assert.Equal(((double?)null, 12d), (slot.BuildFirst().Operand?.Value, slot.BuildFirst().Operand2?.Value));
     }
 }

@@ -200,9 +200,9 @@ public sealed partial class SpcGroupSlotInput : ObservableObject
     /// missing or unreadable operand so the run surfaces a clear per-slot message.</summary>
     public SpcPredicate BuildFirst()
     {
-        if (!SpcSnapshotRow.TryParseOperand(Operand, out double? op) && RequiresOperand)
+        if (!SpcSnapshotRow.TryParseOperand(Operand, out TypedNumber? op) && RequiresOperand)
             throw new ArgumentException($"{FirstKind} value '{Operand}' is not a number.");
-        if (!SpcSnapshotRow.TryParseOperand(Operand2, out double? op2) && RequiresOperand2)
+        if (!SpcSnapshotRow.TryParseOperand(Operand2, out TypedNumber? op2) && RequiresOperand2)
             throw new ArgumentException($"{FirstKind} upper bound '{Operand2}' is not a number.");
         return FirstKind switch
         {

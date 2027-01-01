@@ -8,6 +8,9 @@
 // the source-gen JsonSerializerContext at the bottom of this file.
 
 using System;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace UnityDumpUI.Core.Services;
@@ -149,6 +152,29 @@ public sealed class UserSettings
         ExportFindScripts            = ExportFindScripts,
         ExportFindSkipFlatUpTo       = ExportFindSkipFlatUpTo,
     };
+
+    /// <summary>A copy with every setting that differs between <paramref name="before"/> and
+    /// <paramref name="after"/> taken from <paramref name="after"/>.</summary>
+    public UserSettings WithChanges(UserSettings before, UserSettings after)
+    {
+        JsonObject result = Json(this), from = Json(before), to = Json(after);
+        // A null setting has no key.
+        foreach (string key in from.Concat(to).Select(p => p.Key).Distinct().ToList())
+        {
+            if (JsonNode.DeepEquals(from[key], to[key])) continue;
+            if (to[key] is { } value) result[key] = value.DeepClone();
+            else                      result.Remove(key);
+        }
+        return result.Deserialize(UserSettingsJsonContext.Default.UserSettings)!;
+
+        static JsonObject Json(UserSettings s) =>
+            JsonSerializer.SerializeToNode(s, UserSettingsJsonContext.Default.UserSettings)!.AsObject();
+    }
+
+    /// <summary>Every setting has the same value.</summary>
+    public bool SameAs(UserSettings other) =>
+        JsonSerializer.Serialize(this, UserSettingsJsonContext.Default.UserSettings)
+        == JsonSerializer.Serialize(other, UserSettingsJsonContext.Default.UserSettings);
 }
 
 [JsonSourceGenerationOptions(

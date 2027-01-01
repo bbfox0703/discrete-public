@@ -4208,6 +4208,14 @@ static void Test_ClassTreeList() {
     append(&state2);
     append(nullptr);
     CHECK(names() == all);
+
+    // An image that only forwards a type to the one that declares it does not list it.
+    struct Image {};
+    const Image engine{}, module{};
+    using Discrete::IL2CPP::BelongsToImage;
+    CHECK(BelongsToImage(&module, &module) && !BelongsToImage(&module, &engine));
+    // Without the export that names a class's image nothing is left out.
+    CHECK(BelongsToImage<Image>(nullptr, &engine));
 }
 
 // The assemblies that load after the class sets were built.

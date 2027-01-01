@@ -1033,7 +1033,7 @@ public sealed partial class AssemblyBrowserViewModel : ObservableObject
                 CurrentExportOptions, _backend, ct, report).ConfigureAwait(true);
             ct.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_exportCts, myCts)) return;
-            await File.WriteAllTextAsync(path, text, ct).ConfigureAwait(true);
+            await ExportFile.WriteAllTextAsync(path, text, ct).ConfigureAwait(true);
             if (!ReferenceEquals(_exportCts, myCts)) return;
             CopyCeXmlProgress = report.Status($"exported {CountLines(text):N0} lines");
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,

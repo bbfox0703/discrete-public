@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1651**（2027-01-02，publish 模式，修 BUG-11、BUG-12、BUG-88，`[BUG-11-12-88-2027-01-02]`）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1652**（2027-01-02，publish 模式，修 BUG-89～92、TEST-11、TEST-12，`[BUG-89-92-2027-01-02]`）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 3051、Rust 128（x64）/ 129（x86）、C++ 3349 / 3333、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
+| **Tests** | C# 3158、Rust 128（x64）/ 129（x86）、C++ 3368 / 3357、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
 | **Mid-flight** | 無 |
 
 **Last updated**: 2027-01-01
@@ -25,7 +25,7 @@
 >
 > - **新增**：取該類的下一號，寫一列（做什麼、怎樣算完成、細節在哪）。其他文件要提到未完成的事，就寫編號。
 > - **完成或決定不做**：刪掉那一列，結果寫進 [dev-log.md](dev-log.md)（決定不做的移到 [決定不做](#決定不做)）。號碼不重複使用。
-> - **下一號**：BUG-93、TEST-13、LIVE-56、WORK-23、IDEA-18。
+> - **下一號**：BUG-93、TEST-13、LIVE-57、WORK-23、IDEA-18。
 >
 > 「細節」欄：`[TAG]` 到 [dev-log.md](dev-log.md) 搜尋；「舊清單」是
 > [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md)，有完整步驟與背景；
@@ -37,10 +37,6 @@
 |---|---|---|
 | BUG-2 | 遊戲已因失焦暫停時才開 Keep Foreground，要先切回遊戲一次才會繼續跑。**修正已進 #1646，等 LIVE-43 確認後結案** | `[BUG-FIXES-2026-12-29]` |
 | BUG-6 | 舊 `mono.dll` 的 class library 若被 strip 掉 `GetFunctionPointer`，取方法位址仍可能讓遊戲關閉（log 警告一次）。還沒遇過這種遊戲。完整的修法會讓這種遊戲拿不到任何方法位址，也不能用 callMethod，所以等維護者決定或真的遇到 | `[MONO-COMPILE-GUARD-2026-12-23]` |
-| BUG-89 | 匯出檔還在寫的時候關閉程式，會留下被截斷的檔案，也會蓋掉原本好的那份，而且沒有提示。匯出是直接寫目標檔，不是先寫暫存檔再換 | `[BUG-11-12-88-2027-01-02]` |
-| BUG-90 | `settings.json` 在啟動時讀不到（被別的程式占用、或檔案壞掉）就用預設值，只有 log 知道；之後改一個選項就把預設值存回去（舊檔留成 `.bak`） | `[BUG-11-12-88-2027-01-02]` |
-| BUG-91 | IL2CPP 2018.1：`il2cpp_class_from_name` 會跟著 type forwarder 走，所以 `UnityEngine.dll` 的類別清單也列出其他 module 的類別（R-Type 的 511 個裡有 510 個），搜尋全部 assembly 時每個出現兩次 | `[BUG-11-12-88-2027-01-02]` |
-| BUG-92 | SPC 的差值條件、SPC 與 snapshot group search 的數值條件，把 64-bit 整數當 double 比，2^53 以上分不出相鄰的值 | `[BUG-11-12-88-2027-01-02]` |
 
 ### 測試缺口
 
@@ -56,8 +52,6 @@
 | TEST-8 | 被混淆或部分 strip 的遊戲（Beebyte、Eazfuscator）：確認警告橫幅與 `getMetadataStats` 的 `partial_strip` | [test-matrix.md](test-matrix.md#phase-coverage-gaps) |
 | TEST-9 | x86 的 proxy pre-CRT 測試：本機沒有 32-bit Python 直譯器 | [proxy-dlls.md](proxy-dlls.md)；`A-R11` |
 | TEST-10 | 各版本 metadata 的公開 fixture：遊戲檔不能 commit，要另外合成 | [CONTRIBUTING.md](../CONTRIBUTING.md#what-we-dont-have-yet) |
-| TEST-11 | `AobMakerPushTests` 偶爾失敗，原因不明：`TheAppsBuildNumber_…`、`Sync33_TheQuestion_…` 與 `ThePluginsFeatures_AreAskedByName` 在負載高時各失敗過一次，單獨跑都通過。再發生時先保留失敗訊息 | `[OLD-CODE-LOW-2027-01-01]` |
-| TEST-12 | x86 的 `discrete_dll_test` 偶爾在記憶體掃描的測試失敗（34 次裡 2 次）：heap 上剛好留著和掃描目標一樣的值。`Test_ScanOmitsItsRegionLists`、`Test_ValueScanDoesNotFindItsOwnHits` 與 `strays == 0u` 那個檢查 | `[BUG-11-12-88-2027-01-02]` |
 
 ### 待實機驗證
 
@@ -108,6 +102,7 @@
 | LIVE-53 | 展開鈕載入中再點一次就收回；換資料庫後 group 結果清空；沒有連線時看得到 `bookmarks.default.txt` 的書籤，連上遊戲後換成該遊戲的；aggregate group 掃描用 -10 ～ 40000 找得到 16-bit 欄位；Export Symbols 匯入 x64dbg、Ghidra 或 IDA，同名類別的方法都在 | `[BUG-85-86-2027-01-01]` |
 | LIVE-54 | SPC 與 Pivot：刪掉結果用到的 snapshot，結果和提示一起消失，其他 snapshot 不影響；之後再按 Run 看得到進度條。把書籤檔設成唯讀再加書籤，Inspector 會說沒有存到，取消唯讀後下一次就存進去 | `[BUG-87-2027-01-02]` |
 | LIVE-55 | 擷取中關閉程式：直接關閉、有未存檔的 snapshot 時按 Cancel（擷取繼續）與 Discard、遊戲暫停時（約 4 秒內關閉）；登出 Windows 時擷取中。Scene 搜尋與 Enable runInBackground 的 Cancel。IL2CPP 2018.1（R-Type Dimensions EX）的類別清單有 `Outer/Inner`，搜尋與 snapshot 的時間可以接受 | `[BUG-11-12-88-2027-01-02]` |
+| LIVE-56 | 啟動時讓別的程式占住 `settings.json`：橫幅有說明，放開後自己的設定與 snapshot 資料夾回來；把檔案改壞：橫幅有說明，重選資料夾後連線，舊的 snapshot 一個都沒少。IL2CPP 2018.1 搜尋 `GameObject` 只出現一次。32-bit Mono 遊戲的 findInstances 結果正常。兩個遊戲同時開時，Connect 每次都詢問要連哪一個 | `[BUG-89-92-2027-01-02]` |
 
 **Mono x64**
 

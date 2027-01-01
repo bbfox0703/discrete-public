@@ -244,6 +244,11 @@ std::string AssemblyOf_Attached(MonoClass* klass) {
 
 }  // namespace
 
+MonoImage* ClassImage(MonoClass* klass) {
+    const auto& r = GetResolver();
+    return klass != nullptr && r.class_get_image != nullptr ? SehClassImageProbe(r.class_get_image, klass) : nullptr;
+}
+
 std::string ClassAssembly(MonoClass* klass) {
     const auto& r = GetResolver();
     MonoDomain* domain = (klass != nullptr && r.resolved) ? GetRootDomain() : nullptr;

@@ -257,6 +257,11 @@ void* ReadMethodPointer(const MethodInfo* m) {
 
 }  // namespace
 
+const Il2CppImage* ClassImage(Il2CppClass* klass) {
+    const auto& r = GetResolver();
+    return klass != nullptr && r.class_get_image != nullptr ? SehCall(r.class_get_image, klass) : nullptr;
+}
+
 std::string ClassLeafName(Il2CppClass* klass) {
     const auto& r = GetResolver();
     if (klass == nullptr || r.class_get_name == nullptr) return {};
@@ -332,10 +337,9 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
     // Fallback path — Unity 2018.x IL2CPP runtimes don't export the two
     // image-iter APIs above. Walk the global TypeDefinitions table from
     // global-metadata.dat, attempt il2cpp_class_from_name for each
-    // (namespace, name) against the requested image. class_from_name
-    // returns null for types belonging to a different image, so we
-    // implicitly filter without needing class_get_image. Slower
-    // (O(N_global_typedefs) regardless of image size) but functional.
+    // (namespace, name) against the requested image, and keep the classes
+    // that are the image's own. Slower (O(N_global_typedefs) regardless of
+    // image size) but functional.
     //
     // Caveats:
     //   * Nested types are stored in metadata with their unqualified name
@@ -371,7 +375,8 @@ OwnMemory::Vector<ClassEntry> EnumerateClasses(const Il2CppImage* image) {
         if (!td || td->name.empty()) continue;
         Il2CppClass* k = SehClassFromName(
             r.class_from_name, image, td->ns.c_str(), td->name.c_str());
-        if (k != nullptr) AppendClassTree(k, out, listed, DescribeClass, nextNested);
+        if (k == nullptr || !BelongsToImage(ClassImage(k), image)) continue;
+        AppendClassTree(k, out, listed, DescribeClass, nextNested);
     }
     return out;
 }

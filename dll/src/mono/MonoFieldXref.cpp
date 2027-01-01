@@ -1,6 +1,7 @@
 // MonoFieldXref.cpp — findFieldReferences for Mono.
 //
-// Walks the IL of every declared method of every class in `image`. At each
+// Walks the IL of every declared method of every class in the image that declares the
+// target's class, which need not be the one it was found through. At each
 // `ldfld` / `stfld` / `ldsfld` / `stsfld` (plus the address-loading variants
 // `ldflda` / `ldsflda`, which count as reads) the 4-byte metadata token operand
 // is compared with the target:
@@ -514,6 +515,11 @@ FindFieldRefsResult FindFieldReferences(MonoImage*         image,
     ResolvedField target = ResolveTargetField(image, ns, className, fieldName);
     if (!target.error.empty()) { result.error = std::move(target.error); return result; }
     result.fieldToken = target.token;
+
+    // A class found through a type forwarder has its methods, its neighbours and the rows its
+    // tokens name in the image that declares it.
+    MonoImage* const own = ClassImage(target.klass);
+    if (own != nullptr) image = own;
 
     ImageMetadata metadata(image);
     std::unordered_map<std::uint32_t, bool> memberRefCache;

@@ -10,6 +10,7 @@
 #include "MonoAddressFinder.h"
 #include "MonoClassWalker.h"
 #include "MonoExceptionText.h"
+#include "MonoFieldXref.h"
 #include "MonoMethodCompiler.h"
 #include "MonoMethodInvoker.h"
 #include "MonoResolver.h"
@@ -672,6 +673,46 @@ void Test_BulkReadMakesNoVtable() {
     CHECK(ReadClassInfo(&g_plainClass).ok && vtables == 1);
 }
 
+// A class found through an assembly that only forwards it is used by the methods of the one that declares it.
+void Test_FieldUsesOfAForwardedClass() {
+    static MonoImage facade{3}, module{4};
+    static MonoClassField y{"y", 0x14};
+    static MonoClass vector{"UnityEngine", "Vector3", nullptr, &y, 1};
+    static MonoMethod getLength{0x06000001u, 0, nullptr, nullptr, false};
+    static const std::uint8_t il[] = {0x02, 0x7B, 0x07, 0x00, 0x00, 0x04, 0x2A};   // ldarg.0, ldfld 0x04000007, ret
+    Resolver r = OldMono();
+    r.get_root_domain = [] { return reinterpret_cast<MonoDomain*>(&g_corlib); };
+    r.thread_attach = [](MonoDomain*) { return reinterpret_cast<MonoThread*>(&g_game); };
+    r.class_from_name = [](MonoImage* img, const char*, const char* name) -> MonoClass* {
+        return (img == &facade || img == &module) && std::strcmp(name, "Vector3") == 0 ? &vector : nullptr;
+    };
+    r.class_get_image = [](MonoClass*) { return &module; };
+    r.image_get_table_info = [](MonoImage* img, int) -> const MonoTableInfo* {
+        return img == &module ? reinterpret_cast<const MonoTableInfo*>(kSignatureRows) : nullptr;
+    };
+    r.table_info_get_rows = [](const MonoTableInfo* t) { return t != nullptr ? 2 : 0; };   // <Module> and the class
+    r.class_get = [](MonoImage*, std::uint32_t) -> MonoClass* { return &vector; };
+    r.class_get_field_token = [](MonoClassField*) -> std::uint32_t { return 0x04000007u; };
+    r.class_get_methods = [](MonoClass*, void** iter) -> MonoMethod* {
+        if (*iter != nullptr) return nullptr;
+        *iter = &getLength;
+        return &getLength;
+    };
+    r.method_get_header = [](MonoMethod* m) { return reinterpret_cast<MonoMethodHeader*>(m); };
+    r.method_header_get_code = [](MonoMethodHeader*, std::uint32_t* size, std::uint32_t*) {
+        *size = sizeof(il);
+        return static_cast<const unsigned char*>(il);
+    };
+    r.method_get_name = [](MonoMethod*) { return "get_length"; };
+    const PublishedResolver published(r);
+    Discrete::RuntimeHealth::ResetForTests();
+    for (MonoImage* asked : {&module, &facade}) {
+        const auto found = FindFieldReferences(asked, "UnityEngine", "Vector3", "y", FieldRefKind::Any, 10);
+        CHECK(found.ok && found.matches.size() == 1u);
+        CHECK(!found.matches.empty() && found.matches.front().methodName == "get_length");
+    }
+}
+
 }  // namespace
 
 void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
@@ -688,6 +729,7 @@ void RunMonoCompileTests(std::atomic<int>& checks, std::atomic<int>& failures) {
     Test_OpenLayout();
     Test_BoxedStruct();
     Test_BulkReadMakesNoVtable();
+    Test_FieldUsesOfAForwardedClass();
     checks += g_checks;
     failures += g_failures;
 }

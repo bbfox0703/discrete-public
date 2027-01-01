@@ -339,4 +339,16 @@ public sealed class ValueSearchWidthTests : IDisposable
         Assert.Equal(200000, begin.GetProperty("retainCap").GetInt32());
         Assert.False(begin.TryGetProperty("parallel", out _));
     });
+
+    /// <summary>A range bound may have a fraction that a double has no room for: it rounds inwards.</summary>
+    [Fact]
+    public void ABoundWithAFractionBeyondADouble_IsANumber_AndRoundsInwards()
+    {
+        foreach (string to in new[] { "638500000000000123.5", "5000000000000000.5" })
+        {
+            Assert.True(ValueWidthFit.IsNumber(to, out string error), error);
+            Assert.True(ValueWidthFit.TryRange("int64", "0", to, out _, out JsonElement hi));
+            Assert.Equal(to[..^2], hi.GetRawText());
+        }
+    }
 }

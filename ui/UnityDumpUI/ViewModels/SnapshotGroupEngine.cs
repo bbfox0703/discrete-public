@@ -32,8 +32,8 @@ public sealed class SnapshotGroupSlot
 {
     public GroupMatch.Scope     Scope     { get; init; } = GroupMatch.Scope.NumericNoByte;
     public GroupMatch.Predicate Predicate { get; init; } = GroupMatch.Predicate.Exact;
-    public double? Target  { get; init; }
-    public double? Target2 { get; init; }
+    public TypedNumber? Target  { get; init; }
+    public TypedNumber? Target2 { get; init; }
 }
 
 /// <summary>Inputs to <see cref="SnapshotGroupEngine.Run"/>. Snapshots MUST have
@@ -130,20 +130,20 @@ public static class SnapshotGroupEngine
                     .IndexOf(classFilter, StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
 
-            string[]  displays;
-            double?[] nums;
+            string[] displays;
+            CapturedNumber[] nums;
             if (otherIndex is null)
             {
                 displays = new[] { fv.ValueDisplay };
-                nums     = new[] { GroupMatch.TryParseNumeric(fv.ValueDisplay) };
+                nums     = new[] { CapturedNumber.Read(fv.FieldType, fv.ValueDisplay) };
             }
             else
             {
                 // Mode B: the field must exist in BOTH snapshots to compare.
                 if (!otherIndex.TryGetValue(key, out var fvB)) continue;
                 displays = new[] { fv.ValueDisplay, fvB.ValueDisplay };
-                nums     = new[] { GroupMatch.TryParseNumeric(fv.ValueDisplay),
-                                   GroupMatch.TryParseNumeric(fvB.ValueDisplay) };
+                nums     = new[] { CapturedNumber.Read(fv.FieldType, fv.ValueDisplay),
+                                   CapturedNumber.Read(fv.FieldType, fvB.ValueDisplay) };
             }
 
             var leaf = new GroupMatch.Leaf

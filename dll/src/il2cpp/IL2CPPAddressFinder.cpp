@@ -1666,8 +1666,7 @@ OwnMemory::Vector<SweepChunk> CollectSweepChunks(BulkInstancesResult* stats) {
         PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     constexpr std::size_t kChunk = 1u * 1024u * 1024u;   // multiple of 8
 
-    auto regions = Memory::EnumerateCommittedRegions();
-    auto stacks  = Memory::CollectThreadStackRanges();
+    const auto [regions, stacks] = Memory::ListScanMemory();
     BulkInstancesResult ignored;
     BulkInstancesResult& st = (stats != nullptr) ? *stats : ignored;
 

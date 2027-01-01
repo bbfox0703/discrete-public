@@ -102,6 +102,10 @@ struct ClassInfoResult {
 // class shows no fields, and the vtable is never touched.
 ClassInfoResult ReadClassInfo(MonoClass* klass, bool forceSetup = true);
 
+// Image that declares `klass`, which is not always one that finds it by name (a type
+// forwarder). nullptr when not known. The thread is attached.
+MonoImage*      ClassImage(MonoClass* klass);
+
 // Assembly that declares `klass`. Empty when not known.
 std::string     ClassAssembly(MonoClass* klass);
 

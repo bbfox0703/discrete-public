@@ -10,7 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -110,10 +109,10 @@ public sealed partial class SnapshotViewModel
         for (int i = 0; i < GroupInputs.Count; i++)
         {
             var s = GroupInputs[i];
-            double? t = null, t2 = null;
+            TypedNumber? t = null, t2 = null;
             if (s.RequiresTarget)
             {
-                if (!double.TryParse(s.Target, NumberStyles.Float, CultureInfo.InvariantCulture, out double tv))
+                if (!TypedNumber.TryParse(s.Target, out TypedNumber tv))
                 {
                     ErrorMessage = $"Slot {i + 1}: '{s.Target}' is not a valid number.";
                     return;
@@ -121,7 +120,7 @@ public sealed partial class SnapshotViewModel
                 t = tv;
                 if (s.RequiresTarget2)
                 {
-                    if (!double.TryParse(s.Target2, NumberStyles.Float, CultureInfo.InvariantCulture, out double t2v))
+                    if (!TypedNumber.TryParse(s.Target2, out TypedNumber t2v))
                     {
                         ErrorMessage = $"Slot {i + 1}: upper bound '{s.Target2}' is not a valid number.";
                         return;

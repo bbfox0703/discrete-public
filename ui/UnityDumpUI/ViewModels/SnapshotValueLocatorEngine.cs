@@ -61,10 +61,7 @@ public sealed class ValueLocatorQuery
     public int?    SnapA { get; init; }
     public int?    SnapB { get; init; }
     /// <summary>Cross-snap change to find, e.g. -750 for 10160 → 9410.</summary>
-    public double? Delta { get; init; }
-    /// <summary>The same delta when it was typed as an integer: from 2^53 on the double is
-    /// not always the number typed. Optional.</summary>
-    public Int128? WholeDelta { get; init; }
+    public TypedNumber? Delta { get; init; }
 
     // ── Shared options ─────────────────────────────────────────────────
     /// <summary>Also sweep array elements: Layer A primitive element values
@@ -168,13 +165,10 @@ public static class SnapshotValueLocatorEngine
 
         string?  asm    = string.IsNullOrWhiteSpace(query.AssemblyFilter) ? null : query.AssemblyFilter;
         // Without parentheses: "(1,2)" is a struct's rendering, not -12.
-        double   tgtNum = 0;
+        TypedNumber target = default;
         bool     hasTgt = HasThousandsOnly(query.ExactValue)
-            && double.TryParse(query.ExactValue, NumberStyles.Float | NumberStyles.AllowThousands,
-                               CultureInfo.InvariantCulture, out tgtNum);
-        // From 2^53 on a double no longer tells two neighbouring integers apart; the text does.
-        // A float field has no more to tell than its value, so that one always goes by value.
-        bool     byValue = hasTgt && Math.Abs(tgtNum) < 9007199254740992.0;
+            && TypedNumber.TryParse(query.ExactValue, out target, NumberStyles.Float | NumberStyles.AllowThousands);
+        double   tgtNum = target.Value;
         double?  tol    = query.NumericTolerance;
 
         var acc = new Dictionary<(string Asm, string Fqn, string Field, bool InArr), ExactAcc>();
@@ -201,7 +195,7 @@ public static class SnapshotValueLocatorEngine
 
                         bool match;
                         if (tol.HasValue && hasTgt && o.Num is double dn)
-                            match = Math.Abs(dn - tgtNum) <= tol.Value
+                            match = FieldNumber.Distance(o.Type, CapturedNumber.Read(o.Type, o.Raw, dn), target) <= tol.Value
                                  || (FieldNumber.IsSingle(o.Type)
                                      && dn >= FieldNumber.As(o.Type, tgtNum - tol.Value)
                                      && dn <= FieldNumber.As(o.Type, tgtNum + tol.Value));
@@ -209,8 +203,7 @@ public static class SnapshotValueLocatorEngine
                             match = string.Equals(o.Rendered, query.ExactValue, StringComparison.Ordinal)
                                  || string.Equals(o.Raw,      query.ExactValue, StringComparison.Ordinal)
                                  || (hasTgt && !tol.HasValue && o.Num is double v
-                                     && (byValue || FieldNumber.IsSingle(o.Type))
-                                     && FieldNumber.As(o.Type, v) == FieldNumber.As(o.Type, tgtNum));
+                                     && FieldNumber.Compare(o.Type, CapturedNumber.Read(o.Type, o.Raw, v), target) == 0);
 
                         if (!match) continue;
                         a.MatchObs++;
@@ -267,19 +260,18 @@ public static class SnapshotValueLocatorEngine
     private readonly record struct ObservedNumber(double Value, Int128? Whole)
     {
         public override string ToString()
-            => Whole is Int128 w ? w.ToString(CultureInfo.InvariantCulture) : Fmt(Value);
+            => Whole is Int128 w ? w.ToString(CultureInfo.InvariantCulture)
+                                 : Value.ToString("0.######", CultureInfo.InvariantCulture);
     }
 
-    private readonly record struct WantedMove(double Delta, Int128? Whole, double? Tolerance)
+    private readonly record struct WantedMove(TypedNumber Typed, double? Tolerance)
     {
+        private double Delta => Typed.Value;
+
         public bool IsMetBy(string fieldType, ObservedNumber from, ObservedNumber to)
         {
             if (from.Whole is Int128 a && to.Whole is Int128 b)
-            {
-                if (Whole is Int128 whole)
-                    return Tolerance is double near ? (double)Int128.Abs(b - a - whole) <= near : b - a == whole;
-                return Tolerance is double tol && Math.Abs((double)(b - a) - Delta) <= tol;
-            }
+                return Tolerance is double near ? Typed.DistanceFrom(b - a) <= near : Typed.CompareFrom(b - a) == 0;
 
             // Cheap and wider than any rounding of these numbers; most pairs end here.
             double off = Math.Abs(to.Value - from.Value - Delta), t = Tolerance ?? 0;
@@ -302,10 +294,8 @@ public static class SnapshotValueLocatorEngine
         if (ia == ib)
             throw new ArgumentException("Delta mode needs two DIFFERENT snapshots.", nameof(query));
 
-        double delta = query.Delta!.Value;
-        Int128? whole = query.WholeDelta
-            ?? (double.IsInteger(delta) && Math.Abs(delta) < 1e30 ? (Int128)delta : null);
-        var wanted   = new WantedMove(delta, whole, query.NumericTolerance);
+        TypedNumber delta = query.Delta!.Value;
+        var wanted   = new WantedMove(delta, query.NumericTolerance);
         string? asm  = string.IsNullOrWhiteSpace(query.AssemblyFilter) ? null : query.AssemblyFilter;
 
         var acc = new Dictionary<(string Asm, string Fqn, string Field, bool InArr), DeltaAcc>();
@@ -352,7 +342,7 @@ public static class SnapshotValueLocatorEngine
         return new ValueLocatorResult
         {
             Hits    = hits,
-            Summary = $"Delta {whole?.ToString(CultureInfo.InvariantCulture) ?? Fmt(delta)} (snap {ia} → {ib}): {total} candidate field(s){capNote}.",
+            Summary = $"Delta {delta} (snap {ia} → {ib}): {total} candidate field(s){capNote}.",
         };
     }
 
@@ -458,7 +448,4 @@ public static class SnapshotValueLocatorEngine
 
     private static string Fqn(SnapshotClassEntry c)
         => string.IsNullOrEmpty(c.Namespace) ? c.Name : $"{c.Namespace}.{c.Name}";
-
-    private static string Fmt(double d)
-        => d.ToString("0.######", CultureInfo.InvariantCulture);
 }

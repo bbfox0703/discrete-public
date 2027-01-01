@@ -89,6 +89,13 @@ il2cpp_image_get_class_count(image) → count
        • il2cpp_class_get_declaring(class) → outer class for nested types
        • il2cpp_class_get_nested_types(class, &iter) → enumerate inner
 
+Unity 2018.1 exports no il2cpp_image_get_class_count / _get_class:
+   for each type definition of global-metadata.dat:
+       il2cpp_class_from_name(image, namespace, name) → Il2CppClass*
+       keep it when il2cpp_class_get_image(class) == image   (the lookup follows
+                     type forwarders, so UnityEngine.dll answers for its modules)
+       add the classes nested in it
+
 For getClassInfo (one specific class):
    • il2cpp_class_get_fields(class, &iter) → FieldInfo*
    • il2cpp_class_get_methods(class, &iter) → const MethodInfo*

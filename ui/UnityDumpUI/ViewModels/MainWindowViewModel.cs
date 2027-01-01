@@ -119,13 +119,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         // Also receives the UserSettingsStore so the
         // per-game SQLite DB respects the user's custom directory /
         // auto-save / auto-prune preferences. Settings load is async
-        // so we kick it off as fire-and-forget; until LoadAsync
-        // returns, Snapshot uses the defaults baked into UserSettings.
+        // so we kick it off as fire-and-forget; until it is done,
+        // Snapshot uses the defaults and no size limit.
         SettingsStore   = new UserSettingsStore(logger: _logger);
-        _settings       = new UserSettings();
+        _settings       = new UserSettings { AutoPruneThresholdBytes = 0 };   // nothing is deleted before the user's own limit is known
         Snapshot        = new SnapshotViewModel(_backend, _logger, SettingsStore, _settings, BulkGate);
         _settingsSave   = new SettingsAutoSave(SettingsStore, SettingsToSave,
             () => ErrorMessage, text => ErrorMessage = text, _logger);
+        _settingsLoad   = new SettingsLoad(SettingsStore, SettingsToSave, ApplySettings, ScheduleSettingsSave,
+            () => Snapshot.FolderNotOfTheSettings, () => ErrorMessage, text => ErrorMessage = text);
+        // The hint stores that it was shown, and has to know the ones of earlier sessions.
+        _settingsLoad.Settled += () => AobMakerHint!.Start();
+        Snapshot.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(SnapshotViewModel.DbStatusLine)) _settingsLoad.OnFolderChanged();
+        };
         Snapshot.NavigateToInspectorRequested     += OnSnapshotNavigateToInspector;
         Snapshot.NavigateToAddressLookupRequested += OnSnapshotNavigateToAddressLookup;
 
@@ -427,27 +435,34 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     // initial load has even finished. Flipped true once load completes.
     private bool _exportSettingsLoaded;
     private readonly SettingsAutoSave _settingsSave;
+    private readonly SettingsLoad     _settingsLoad;
 
     private async Task LoadUserSettingsAsync()
     {
         try
         {
-            _settings = await SettingsStore.LoadAsync().ConfigureAwait(true);
-            Snapshot.ApplyLoadedSettings(_settings);
-            // Apply through the SAME object the Snapshot tab now owns
-            // (ApplyLoadedSettings stored it as Snapshot.Settings) so both tabs
-            // mutate one settings instance — see OnBrowserExportOptionsChanged.
-            Browser.ApplyExportSettings(Snapshot.Settings);
-            _exportSettingsLoaded = true;
+            await _settingsLoad.RunAsync().ConfigureAwait(true);
         }
         catch (Exception ex)
         {
             _exportSettingsLoaded = true;   // still allow saves of fresh defaults
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryInit,
                 $"UserSettings load failed: {ex.Message}");
+            AobMakerHint.Start();
         }
+    }
+
+    private void ApplySettings(UserSettings loaded)
+    {
+        _exportSettingsLoaded = false;
+        _settings = loaded;
+        Snapshot.ApplyLoadedSettings(_settings);
+        // Apply through the SAME object the Snapshot tab now owns
+        // (ApplyLoadedSettings stored it as Snapshot.Settings) so both tabs
+        // mutate one settings instance — see OnBrowserExportOptionsChanged.
+        Browser.ApplyExportSettings(Snapshot.Settings);
+        _exportSettingsLoaded = true;
         ApplyPushFolder();
-        AobMakerHint.Start();
     }
 
     /// <summary>An Export-options knob changed — persist the full settings.</summary>
@@ -512,7 +527,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void ScheduleSettingsSave()
     {
-        if (_exportSettingsLoaded) _settingsSave.Schedule();
+        if (!_exportSettingsLoaded) return;
+        if (_settingsLoad.HoldsSaves) _settingsLoad.TellAgain();
+        else                          _settingsSave.Schedule();
     }
 
     // Persist through Snapshot.Settings — the SINGLE live settings object.
@@ -947,8 +964,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private async Task ConnectToAsync(Func<CancellationToken, Task<PipeTarget?>> findTarget)
     {
         // Wipe every red banner so a fresh attempt isn't visually polluted
-        // by leftovers from the last failed/torn-down session.
+        // by leftovers from the last failed/torn-down session. Settings that were not
+        // loaded stay said: this connection can show the snapshots of another folder.
         ErrorMessage           = null;
+        _settingsLoad.TellAgain();
         Browser.ErrorMessage   = null;
         Inspector.ErrorMessage = null;
         IsBusy = true;
@@ -1055,6 +1074,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         {
             ConnectionStatus = "Error";
             ErrorMessage     = ex.Message;
+            _settingsLoad.TellAgain();
             IsConnected      = false;
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
                 $"connect failed: {ex.GetType().Name}: {ex.Message}");
@@ -1260,6 +1280,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             if (!result.Ok)
             {
                 ErrorMessage = result.ErrorMessage;
+                _settingsLoad.TellAgain();
                 ConnectionStatus = "Inject failed";
                 _logger.Write(UnityDumpUI.Core.Constants.LogCategoryPipe,
                     $"inject {dllPath} -> PID {row.Pid} failed: {result.ErrorMessage}");
@@ -1576,7 +1597,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             }
 
             string text = renderer(dump.Rows, dump.ModuleName, modBase);
-            await File.WriteAllTextAsync(path, text).ConfigureAwait(true);
+            await ExportFile.WriteAllTextAsync(path, text).ConfigureAwait(true);
 
             _logger.Write(UnityDumpUI.Core.Constants.LogCategoryView,
                 $"export symbols {ext} -> {path} ({dump.Rows.Count} rows, " +
@@ -1661,7 +1682,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
                 .Run(() => Il2cppHeaderBatchExporter.RenderFromBulk(userAssemblies, bulk))
                 .ConfigureAwait(true);
 
-            await File.WriteAllTextAsync(path, text).ConfigureAwait(true);
+            await ExportFile.WriteAllTextAsync(path, text).ConfigureAwait(true);
 
             _logger.Write(
                 UnityDumpUI.Core.Constants.LogCategoryView,
@@ -2045,6 +2066,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         _connectCts?.Cancel();
         _connectCts?.Dispose();
+        _settingsLoad.Dispose();
         _settingsSave.Dispose();
         Browser.ExportOptionsChanged -= OnBrowserExportOptionsChanged;
         _ = Inspector.DisposeAsync();

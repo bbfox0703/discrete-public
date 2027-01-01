@@ -156,6 +156,34 @@ public class UserSettingsStoreTests : IDisposable
         Assert.Equal(UserSettings.DefaultAutoPruneThresholdBytes, s.AutoPruneThresholdBytes);
     }
 
+    /// <summary>The settings of a save that waited for the read are not made of the file: they would replace it.</summary>
+    [Fact]
+    public async Task ASaveAskedForBeforeTheFileWasTakenOver_IsRefused()
+    {
+        var path = SettingsPath();
+        const string mine = """{ "push_folder": "Mine" }""";
+        await File.WriteAllTextAsync(path, mine, Ct);
+        var store = new UserSettingsStore(path);
+        var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        await store.LoadAsync(Ct);
+        Task<SettingsRead?> reading = store.ReadAsync(again: true, Ct);
+        Task waiting = store.SaveAsync(new UserSettings(), Ct);
+        held.Dispose();
+
+        SettingsRead? read = await reading;
+        Assert.Equal((SettingsLoadProblem.None, "Mine"), (read!.Problem, read.Settings.PushFolder));
+        await Assert.ThrowsAsync<IOException>(() => waiting);
+        await Assert.ThrowsAsync<IOException>(() => store.SaveAsync(new UserSettings(), Ct));
+        Assert.Equal(mine, await File.ReadAllTextAsync(path, Ct));
+
+        store.TakenOver(read);
+        read.Settings.PushFolder = "Changed";
+        await store.SaveAsync(read.Settings, Ct);
+        Assert.Equal("Changed", (await new UserSettingsStore(path).LoadAsync(Ct)).PushFolder);
+        Assert.Null(await store.ReadAsync(again: true, Ct));   // nothing is left to take over
+        Assert.Equal("Changed", (await store.ReadAsync(again: false, Ct))!.Settings.PushFolder);
+    }
+
     // ─── Corrupt JSON ──────────────────────────────────────────────────
 
     [Fact]
@@ -166,7 +194,7 @@ public class UserSettingsStoreTests : IDisposable
         var s = await new UserSettingsStore(path).LoadAsync(Ct);
         Assert.NotNull(s);
         Assert.False(s.AutoSaveSnapshots);
-        Assert.Equal(UserSettings.DefaultAutoPruneThresholdBytes, s.AutoPruneThresholdBytes);
+        Assert.Equal(0, s.AutoPruneThresholdBytes);
     }
 
     [Fact]
@@ -326,7 +354,27 @@ public class UserSettingsStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task SaveAsync_KeepsASettingsFileThatCouldNotBeLoaded()
+    public async Task SaveAsync_KeepsADamagedSettingsFileAsBackup()
+    {
+        const string mine = """{ "auto_save_snapshots": true, "snapshot_db_directory": "D:\\mine" """;
+        var path = SettingsPath();
+        await File.WriteAllTextAsync(path, mine, Ct);
+        var store = new UserSettingsStore(path);
+        Assert.False((await store.LoadAsync(Ct)).AutoSaveSnapshots);   // defaults
+        Assert.Equal(SettingsLoadProblem.Damaged, store.LoadProblem);
+
+        await store.SaveAsync(new UserSettings { AutoPruneThresholdBytes = 7 }, Ct);
+        Assert.Equal(SettingsLoadProblem.None, store.LoadProblem);
+        Assert.Equal(7, (await store.LoadAsync(Ct)).AutoPruneThresholdBytes);
+        Assert.Equal(mine, await File.ReadAllTextAsync(path + ".bak", Ct));
+
+        // The copy is of the damaged file: later saves leave it alone.
+        await store.SaveAsync(new UserSettings { AutoPruneThresholdBytes = 8 }, Ct);
+        Assert.Equal(mine, await File.ReadAllTextAsync(path + ".bak", Ct));
+    }
+
+    [Fact]
+    public async Task SaveAsync_DoesNotWriteOverAFileThatWasNotRead_UntilItIs()
     {
         const string mine = """{ "auto_save_snapshots": true, "snapshot_db_directory": "D:\\mine" }""";
         var path = SettingsPath();
@@ -334,19 +382,36 @@ public class UserSettingsStoreTests : IDisposable
         var store = new UserSettingsStore(path);
         using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            Assert.False((await store.LoadAsync(Ct)).AutoSaveSnapshots);   // defaults
-            Exception? refused = await Record.ExceptionAsync(() => store.SaveAsync(new UserSettings(), Ct));
-            Assert.True(refused is IOException or UnauthorizedAccessException, refused?.ToString());
+            UserSettings defaults = await store.LoadAsync(Ct);
+            Assert.False(defaults.AutoSaveSnapshots);
+            Assert.Equal(0, defaults.AutoPruneThresholdBytes);   // nothing of the user's is deleted by a limit that is not theirs
+            Assert.Equal(SettingsLoadProblem.Unreadable, store.LoadProblem);
         }
+        await Assert.ThrowsAsync<IOException>(() => store.SaveAsync(new UserSettings(), Ct));
         Assert.Equal(mine, await File.ReadAllTextAsync(path, Ct));
+        Assert.Equal(new[] { path }, Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + "*"));
 
+        Assert.True((await store.LoadAsync(Ct)).AutoSaveSnapshots);
         await store.SaveAsync(new UserSettings { AutoPruneThresholdBytes = 7 }, Ct);
         Assert.Equal(7, (await store.LoadAsync(Ct)).AutoPruneThresholdBytes);
-        Assert.Equal(mine, await File.ReadAllTextAsync(path + ".bak", Ct));
+        Assert.False(File.Exists(path + ".bak"));
+    }
 
-        // The copy is of the unread file: later saves leave it alone.
-        await store.SaveAsync(new UserSettings { AutoPruneThresholdBytes = 8 }, Ct);
-        Assert.Equal(mine, await File.ReadAllTextAsync(path + ".bak", Ct));
+    [Fact]
+    public void WithChanges_TakesWhatDiffers_AndNothingElse()
+    {
+        var saved  = new UserSettings { SnapshotDbDirectory = @"D:\mine", PushFolder = "Mine", ExportArrayLimit = 64, AutoPruneThresholdBytes = 5 };
+        var before = new UserSettings { PushFolder = "Old", ExportArrayLimit = 16, ExportDrilldownDepth = 1 };
+        var after  = new UserSettings { ExportArrayLimit = 16, ExportDrilldownDepth = 3, PushAutoActivate = true };
+
+        UserSettings merged = saved.WithChanges(before, after);
+
+        Assert.True(merged.SameAs(new UserSettings
+        {
+            SnapshotDbDirectory = @"D:\mine", ExportArrayLimit = 64, AutoPruneThresholdBytes = 5,   // not changed
+            ExportDrilldownDepth = 3, PushAutoActivate = true,                                     // changed; the push folder was cleared
+        }));
+        Assert.Equal("Mine", saved.PushFolder);
     }
 
     // ─── Concurrency ───────────────────────────────────────────────────

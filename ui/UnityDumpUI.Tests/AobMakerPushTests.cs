@@ -42,7 +42,19 @@ public class AobMakerPushTests : IDisposable
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static uint Me => (uint)Environment.ProcessId;
-    private static AobMakerBridge Bridge(RawPipeServer s) => new(logger: null, s.Name);
+    private static AobMakerBridge Bridge(RawPipeServer s, Func<string, bool>? pipeExists = null) =>
+        new(logger: null, s.Name, Patient, RawPipeServer.PatientMs, pipeExists);
+
+    private static AobMakerBridge.Timeouts Patient => new()
+    {
+        Short = RawPipeServer.PatientMs, Create = RawPipeServer.PatientMs,
+        Activate = RawPipeServer.PatientMs, Attach = RawPipeServer.PatientMs,
+    };
+
+    private static AobMakerAppClient App(RawPipeServer s, int importTimeoutMs = RawPipeServer.PatientMs,
+                                         Func<uint, Version?>? fileVersionOf = null) =>
+        new(logger: null, s.Name, RawPipeServer.PatientMs, RawPipeServer.PatientMs, pipeExists: null,
+            importTimeoutMs, RawPipeServer.PatientMs, fileVersionOf);
     private static JsonElement Json(string s) => JsonDocument.Parse(s).RootElement;
     private static BackendAdapter Disconnected() => new(new PipeClient(pipeName: "tests-never-connect"));
 
@@ -64,7 +76,7 @@ public class AobMakerPushTests : IDisposable
         string moduleMember = replyModule is null ? "" : $",\"module\":\"{replyModule}\"";
         await using var server = RawPipeServer.Replying(
             $"{{\"type\":\"GenerateAobResult\",\"success\":true,\"aob\":\"AA BB CC\",\"matchCount\":{matches}{moduleMember}}}");
-        using var app = new AobMakerAppClient(logger: null, server.Name);
+        using var app = App(server);
         await app.CheckAvailabilityAsync(Ct);
         await using var pipe = await TeleportFakePipe.StartAsync(new[] { Il2cppPattern }, Ct);
         var vm = new MethodOverloadsViewModel(pipe.Adapter, _logger, "A", "N", "Hero", "Hit", new FakeAobMakerBridge(),
@@ -153,7 +165,7 @@ public class AobMakerPushTests : IDisposable
     public async Task Sync32_AFailureWithoutASuccessMember_IsAnOldApp(string reply, AobMakerAppBuild expected)
     {
         await using var server = RawPipeServer.Replying(reply);
-        using var app = new AobMakerAppClient(null, server.Name);
+        using var app = App(server);
 
         Assert.False((await app.GenerateAobAsync("m.dll", "1000", ct: Ct)).Success);
 
@@ -225,7 +237,7 @@ public class AobMakerPushTests : IDisposable
             await server.WriteAsync(reply, Ct);
             server.WaitForPipeDrain();
         }, Ct);
-        using var bridge = new AobMakerBridge(null, name, new AobMakerBridge.Timeouts { Attach = 30_000 }, connectTimeoutMs: 30_000);
+        using var bridge = new AobMakerBridge(null, name, Patient, RawPipeServer.PatientMs);
 
         CeAttachedProcess? got = await bridge.GetAttachedProcessAsync(Ct);
         await serve.WaitAsync(TimeSpan.FromSeconds(30), Ct);   // a loaded machine fails here, and does not hang
@@ -249,12 +261,12 @@ public class AobMakerPushTests : IDisposable
     {
         Assert.True(new AobMakerBridge.Timeouts().Attach <= 2_000);
 
-        using var absent = new AobMakerBridge(null, $"AobMakerTest_{Guid.NewGuid():N}", connectTimeoutMs: 30_000);
-        Assert.Null(await absent.GetAttachedProcessAsync(Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        using var absent = new AobMakerBridge(null, $"AobMakerTest_{Guid.NewGuid():N}", connectTimeoutMs: Timeout.Infinite);
+        Assert.Null(await absent.GetAttachedProcessAsync(Ct).WaitAsync(TimeSpan.FromMinutes(1), Ct));
 
         await using var stuck = new RawPipeServer(async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); return null; });
         using var bridge = new AobMakerBridge(null, stuck.Name, new AobMakerBridge.Timeouts { Attach = 100 });
-        Assert.Null(await bridge.GetAttachedProcessAsync(Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct));
+        Assert.Null(await bridge.GetAttachedProcessAsync(Ct).WaitAsync(TimeSpan.FromMinutes(1), Ct));
     }
 
     [Fact]
@@ -269,17 +281,59 @@ public class AobMakerPushTests : IDisposable
             await release.Task.WaitAsync(ct);
             return Ok;
         });
-        using var bridge = new AobMakerBridge(null, server.Name, connectTimeoutMs: 50);
+        // A question that does not wait finds a pipe that has not answered yet, and looks whether it exists.
+        bool looked = false;
+        using AobMakerBridge bridge = Bridge(server, _ => looked = true);
 
         Task<AobMakerResult> push = bridge.CreateAAScriptAsync("d", Script, ct: Ct);
         await reached.Task.WaitAsync(Ct);
         Task<CeAttachedProcess?> question = bridge.GetAttachedProcessAsync(Ct);
-        await Task.Delay(150, Ct);
         Assert.False(question.IsCompleted);
         release.SetResult();
 
         Assert.True((await push).Ok);
         Assert.Equal(1u, (await question)!.Value.ProcessId);
+        Assert.False(looked);
+    }
+
+    [Fact]
+    public async Task APipe_IsFound_WhileOthersClose()
+    {
+        int asked = 0;
+        for (int round = 0; round < 40; ++round)
+        {
+            // They come before this test's pipe in the system's list.
+            var others = Enumerable.Range(0, 60).Select(_ => new System.IO.Pipes.NamedPipeServerStream(
+                $"AobMakerTest_{Guid.NewGuid():N}", System.IO.Pipes.PipeDirection.InOut, 1)).ToList();
+            await using var server = RawPipeServer.Replying(Ok);
+            Task closing = Task.Run(() => { foreach (var other in others) { other.Dispose(); Thread.SpinWait(3000); } }, Ct);
+            do
+            {
+                ++asked;
+                Assert.True(AobMakerPipe.PipeExists(server.Name), $"round {round}, question {asked}");
+            }
+            while (!closing.IsCompleted);
+            await closing;
+        }
+    }
+
+    [Fact]
+    public async Task APipeExists_WhenItIsBusy_AndNotWhenItIsGone_AndAskingDoesNotTakeIt()
+    {
+        string name = $"AobMakerTest_{Guid.NewGuid():N}";
+        Assert.False(AobMakerPipe.PipeExists(name));
+        await using (var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1,
+            System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous))
+        {
+            Task accepted = server.WaitForConnectionAsync(Ct);
+            Assert.True(AobMakerPipe.PipeExists(name));
+            Assert.False(accepted.IsCompleted);
+            await using var client = new System.IO.Pipes.NamedPipeClientStream(name);
+            await client.ConnectAsync(RawPipeServer.PatientMs, Ct);
+            await accepted;
+            Assert.True(AobMakerPipe.PipeExists(name));
+        }
+        Assert.False(AobMakerPipe.PipeExists(name));
     }
 
     [Fact]
@@ -432,8 +486,7 @@ public class AobMakerPushTests : IDisposable
     {
         await using var server = RawPipeServer.Replying(Ok);
         uint asked = 0;
-        using var app = new AobMakerAppClient(null, server.Name,
-            fileVersionOf: pid => { asked = pid; return version is null ? null : Version.Parse(version); });
+        using var app = App(server, fileVersionOf: pid => { asked = pid; return version is null ? null : Version.Parse(version); });
 
         Assert.Equal(build, await app.GetBuildNumberAsync(Ct));
 
@@ -1000,7 +1053,7 @@ public class AobMakerPushTests : IDisposable
         const string reply = "{\"type\":\"ImportCheatTableXmlResult\",\"success\":true,\"totalCreated\":2,\"message\":\"Imported\","
             + "\"dropped\":[{\"element\":\"Color\",\"recordCount\":4,\"firstNodeId\":0,\"firstDescription\":\"Skill\"}]}";
         await using var server = RawPipeServer.Replying(AppProbeAnswer, reply, reply);
-        using var app = new AobMakerAppClient(null, server.Name);
+        using var app = App(server);
 
         CeTableImportResult r = await app.ImportCheatTableXmlAsync(Plain, "what", Ct);
         Assert.True(r.Ok);
@@ -1021,7 +1074,7 @@ public class AobMakerPushTests : IDisposable
     public async Task Sync36_AnAppThatDropsThingsSilently_IsNotAsked()
     {
         await using var server = RawPipeServer.Replying((string?)null);
-        using var app = new AobMakerAppClient(null, server.Name);
+        using var app = App(server);
 
         CeTableImportResult r = await app.ImportCheatTableXmlAsync(Plain, "what", Ct);
 
@@ -1045,7 +1098,7 @@ public class AobMakerPushTests : IDisposable
     {
         await using var server = RawPipeServer.Replying(AppProbeAnswer,
             "{\"type\":\"ImportCheatTableXmlResult\",\"success\":false," + members + "}");
-        using var app = new AobMakerAppClient(null, server.Name);
+        using var app = App(server);
 
         CeTableImportResult r = await app.ImportCheatTableXmlAsync(Plain, "what", Ct);
 
@@ -1063,7 +1116,7 @@ public class AobMakerPushTests : IDisposable
             await Task.Delay(Timeout.Infinite, ct);
             return null;
         });
-        using var app = new AobMakerAppClient(null, server.Name, importTimeoutMs: 200);
+        using var app = App(server, importTimeoutMs: 2_000);
 
         CeTableImportResult r = await app.ImportCheatTableXmlAsync(Plain, "what", Ct);
 
@@ -1076,7 +1129,7 @@ public class AobMakerPushTests : IDisposable
     public async Task Sync36_AnOversizeTable_IsNotSent()
     {
         await using var server = RawPipeServer.Replying(Ok);
-        using var app = new AobMakerAppClient(null, server.Name);
+        using var app = App(server);
 
         CeTableImportResult r = await app.ImportCheatTableXmlAsync(new string('x', CeTableImportPlan.MaxBytes), "what", Ct);
 
