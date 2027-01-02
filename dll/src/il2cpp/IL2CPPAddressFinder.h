@@ -97,8 +97,10 @@ void ReleaseReverseIndexCache();
 ClassRangeStats GetClassRangeStats();
 
 // For Memory::ScanForPointer(target): refuses the metadata words that hold
-// `target` but start no object, the same rule the sweeps and lookups below apply.
-// Null when the class cache is unavailable. The predicate makes no runtime call.
+// `target` but start no object, as the sweeps below do: by the word and the one behind
+// it, and by the ranges of the managed heap where the runtime lists them fast. A lookup of a
+// single address goes by the words alone. Null when the class cache is unavailable. The
+// predicate makes no runtime call.
 std::function<bool(std::uintptr_t)> MetadataHitFilter(Il2CppClass* target);
 
 // Strategy A backward scan from `addr`. Walks backwards in 8-byte strides up

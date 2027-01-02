@@ -151,8 +151,12 @@ public class MethodCallArgumentTests : IDisposable
         Assert.Equal(MethodCallEditorKind.Enum, vm.Params[0].EditorKind);
     }
 
-    [Fact]
-    public async Task Call_WithAnEmptiedNumberBox_IsRefused_NotSentWithTheOldNumber()
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("99999999999")]
+    [InlineData("1.5")]
+    public async Task Call_WithTextThatIsNoNumber_IsRefused_NotSentWithTheOldNumber(string typed)
     {
         var vm = new MethodCallViewModel(
             new BackendAdapter(new PipeClient(pipeName: "tests-never-connect")),
@@ -160,13 +164,12 @@ public class MethodCallArgumentTests : IDisposable
             "Assembly-CSharp", "Game", "Hero", "AddGold", "(System.Int32)", "(System.Int32)",
             new[] { "System.Int32" }, new[] { "amount" }, "System.Void", isStatic: true);
         MethodCallParamRow row = Assert.Single(vm.Params);
-        row.NumericValue = 100;
-        Assert.Equal("100", row.ValueText);
+        Assert.True(row.IsEditorText);   // the box that hands over its text as it is
+        row.ValueText = "100";
 
-        row.NumericValue = null;
+        row.ValueText = typed;
         await vm.CallCommand.ExecuteAsync(null);
 
-        Assert.Equal(string.Empty, row.ValueText);
         Assert.Equal("Argument parse failed.", vm.StatusMessage);
         Assert.Contains("amount", vm.ResultError);
     }

@@ -14,7 +14,8 @@
 //    relative HEX with a `0x` prefix (x64dbg reads any other form as 0).
 //
 //  - **Ghidra** — text, one symbol per line: `LABEL ADDRESS TYPE`
-//    (absolute hex with `0x`, type `f` for function).
+//    (absolute hex with `0x`, type `f` for function, `l` for a further
+//    name of the same address).
 //    Compatible with Ghidra's `ImportSymbolsScript.py`.
 //
 //  - **IDA `.idc`** — IDC script calling `MakeName(addr, name)` and
@@ -99,21 +100,23 @@ public static class SymbolExporter
 
     /// <summary>
     /// Render a Ghidra-importable symbol text file. One symbol per line in
-    /// "LABEL ADDRESS TYPE" form — type is `f`, a function symbol.
-    /// Compatible with Ghidra's bundled `ImportSymbolsScript.py`, which reads
+    /// "LABEL ADDRESS TYPE" form, for Ghidra's `ImportSymbolsScript.py`, which reads
     /// every line as a symbol: the file has no comment line.
+    /// Type `f` names the function at the address and replaces the name it has, so the
+    /// first method of an address gets it and each further one is a label, `l`.
     /// <paramref name="moduleBase"/> goes into labels alone; the addresses stay absolute.
     /// </summary>
     public static string RenderGhidraSymbols(IReadOnlyList<SymbolDumpRow> rows, ulong moduleBase)
     {
         ArgumentNullException.ThrowIfNull(rows);
         var sb = new StringBuilder(rows.Count * 80);
-        foreach ((SymbolDumpRow row, _, string label) in AssignLabels(rows, moduleBase))
+        var named = new HashSet<ulong>();
+        foreach ((SymbolDumpRow row, ulong rva, string label) in AssignLabels(rows, moduleBase))
         {
             sb.Append(label);
             sb.Append(' ');
             sb.Append(row.Address);   // absolute hex with 0x — Ghidra accepts that shape
-            sb.AppendLine(" f");
+            sb.AppendLine(named.Add(rva) ? " f" : " l");
         }
         return sb.ToString();
     }

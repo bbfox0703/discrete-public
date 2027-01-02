@@ -242,9 +242,9 @@ visibility:
   Fields / Methods / Inspector filter results via
   `HighlightedTextBlock` + `HighlightSegmenter`.
 - ~~**Phase 19d-3 smart-typed editors**~~ ✅ shipped 2026-05-19 —
-  `MethodCallWindow` picks NumericUpDown / ComboBox / TextBox per
-  row via `MethodCallEditorKind`; sized-int range clamps at the
-  editor; enum params probe `getEnumValues` on window-open.
+  `MethodCallWindow` picks ComboBox / TextBox per
+  row via `MethodCallEditorKind`; Call checks the sized-int range;
+  enum params probe `getEnumValues` on window-open.
   `System.Boolean` rows get an `AutoCompleteBox` suggesting
   true/false but accepting any text the existing `bool.TryParse`
   consumes.

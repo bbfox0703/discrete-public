@@ -200,9 +200,10 @@ void ReplayActivation() {
     // An activated fullscreen game may restore itself over what the user is doing.
     if (!window || ::IsIconic(window)) return;
     // Posted, not sent: a blocked game thread must not hold up the caller.
-    // WM_ACTIVATE stays out: DefWindowProc answers it with SetFocus, which activates
-    // the window and could take the foreground from the user.
+    // WM_ACTIVATE is the one Unity's player resumes on. DefWindowProc answers it with
+    // SetFocus, which Windows keeps inside a process that is not in the foreground.
     ::PostMessageW(window, WM_ACTIVATEAPP, TRUE, 0);
+    ::PostMessageW(window, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
     ::PostMessageW(window, WM_SETFOCUS, 0, 0);
     LogF("[ForegroundHook] Replayed activation to window %p", reinterpret_cast<void*>(window));
 }

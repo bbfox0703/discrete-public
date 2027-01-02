@@ -102,6 +102,16 @@ def main() -> int:
     }
     want = [(label, rva) for _, rva, label in CASES]
     failed = 0
+    # Only one row of an address may name its function; a second would take the name away.
+    seen: set[int] = set()
+    want_kinds = []
+    for _, rva, _ in CASES:
+        want_kinds.append("l" if rva in seen else "f")
+        seen.add(rva)
+    kinds = [line.split()[2] for line in ghidra.splitlines()]
+    if kinds != want_kinds or "l" not in kinds:
+        failed += 1
+        print(f"FAIL: ghidra: types {kinds}, want {want_kinds}")
     for name, rows in got.items():
         if rows != want:
             failed += 1
@@ -110,7 +120,7 @@ def main() -> int:
                 print(f"    {'  ' if g == w else '->'} got {g[0]} @ {g[1]:#x}, want {w[0]} @ {w[1]:#x}")
             if len(rows) != len(want):
                 print(f"    {len(rows)} rows, want {len(want)}")
-    print(f"test_metadata_cli_symbols: {len(got) - failed}/{len(got)} files passed")
+    print(f"test_metadata_cli_symbols: {len(got) + 1 - failed}/{len(got) + 1} checks passed")
     return 1 if failed else 0
 
 

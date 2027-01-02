@@ -151,11 +151,11 @@
                             Binding="{Binding Method}"
                             SortMemberPath="Method" CanUserSort="True"
                             FontFamily="Consolas,Cascadia Mono,monospace" />
-        <DataGridTextColumn Header="{StaticResource FieldRefs.ColAddress}" Width="160"
+        <DataGridTextColumn Header="{StaticResource FieldRefs.ColAddress}" Width="Auto" MinWidth="120"
                             Binding="{Binding Address}"
                             SortMemberPath="Address" CanUserSort="True"
                             FontFamily="Consolas,Cascadia Mono,monospace" />
-        <DataGridTextColumn Header="{StaticResource FieldRefs.ColHitAddress}" Width="160"
+        <DataGridTextColumn Header="{StaticResource FieldRefs.ColHitAddress}" Width="Auto" MinWidth="120"
                             Binding="{Binding HitAddress}"
                             SortMemberPath="HitAddress" CanUserSort="True"
                             FontFamily="Consolas,Cascadia Mono,monospace" />

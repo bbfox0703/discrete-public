@@ -79,6 +79,12 @@ public sealed class SceneEnumerator
         _logger  = logger;
     }
 
+    /// <summary>To append to the advice to set the flag: that alone does not wake a game that
+    /// has stopped.</summary>
+    internal const string AlreadyPausedHint =
+        "A game that is already paused goes on once its window is clicked, or when \"Keep the game "
+        + "running when unfocused\" in the Teleport tab is switched on.";
+
     /// <summary>What to do about a call that the paused game never took from the main-thread
     /// queue, as a sentence to append; null for any other error.</summary>
     internal static string? FocusHint(string? error) =>
@@ -254,9 +260,10 @@ public sealed class SceneEnumerator
                 return "Game's Update() loop isn't ticking — the dispatcher hook is armed "
                     + "but no engine tick has fired recently. This usually means "
                     + "Application.runInBackground = false and the game window has lost "
-                    + "focus. Either click \"Enable runInBackground\" on the connection bar "
-                    + "(one-shot fix for the session), or set Focus delay (s) above to ≥3 "
-                    + "so you can alt-tab back to the game during the countdown.";
+                    + "focus. Press \"Focus fix\" in the Scene tab: either click \"Enable "
+                    + "runInBackground\" there (one-shot fix for the session), or set Focus "
+                    + "delay (s) to ≥3 so you can alt-tab back to the game during the countdown. "
+                    + AlreadyPausedHint;
             }
             return null;
         }

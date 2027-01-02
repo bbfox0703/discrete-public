@@ -34,6 +34,9 @@ using fn_class_get_element_class = Il2CppClass*  (*)(Il2CppClass*);
 using fn_class_get_rank         = int             (*)(const Il2CppClass*);
 using fn_class_value_size       = int             (*)(Il2CppClass*, std::uint32_t* /*align*/);
 using fn_class_instance_size    = std::int32_t    (*)(const Il2CppClass*);
+// The first argument of the callback points to { void* start; <32- or 64-bit> size; }.
+using fn_gc_foreach_heap        = void            (*)(void (*)(void* section, void* userData), void* userData);
+using fn_gc_get_used_size       = std::int64_t    (*)();
 using fn_object_get_size        = std::uint32_t   (*)(Il2CppObject*);
 using fn_class_is_valuetype     = int             (*)(Il2CppClass*);
 using fn_class_is_enum          = bool            (*)(const Il2CppClass*);
@@ -146,6 +149,9 @@ struct Resolver {
 
     // Disconnect-time GC drain — see header comment on fn_gc_collect.
     fn_gc_collect             gc_collect             = nullptr;
+    // Where the managed heap lies; see HeapSections.h.
+    fn_gc_foreach_heap        gc_foreach_heap        = nullptr;
+    fn_gc_get_used_size       gc_get_used_size       = nullptr;
 };
 
 const Resolver& GetResolver();

@@ -120,9 +120,9 @@ public sealed class InspectorValueTests : IDisposable
     public async Task AFractionForAWholeNumberField_IsRefused(string type, string typed)
     {
         FieldWriteViewModel vm = Editor(type, "100");
-        vm.NumericValue = decimal.Parse(typed, System.Globalization.CultureInfo.InvariantCulture);
+        vm.IntegerText = typed;
         await vm.WriteCommand.ExecuteAsync(null);
-        Assert.Equal($"{typed} is not a whole number", vm.ErrorMessage);
+        Assert.Equal($"'{typed}' is not a whole number", vm.ErrorMessage);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public sealed class InspectorValueTests : IDisposable
     {
         await using CommandPipe game = await CommandPipe.StartAsync((_, _) => Task.FromResult("{\"ok\":true,\"written\":4}"));
         var vm = new FieldWriteViewModel(game.Adapter, _logger, "f", "System.Int32", "Game.Hero", "0x1000", "100");
-        vm.NumericValue = 2.0m;
+        vm.IntegerText = "2.0";
         await vm.WriteCommand.ExecuteAsync(null);
         Assert.Null(vm.ErrorMessage);
         Assert.Equal("2", Assert.Single(game.Seen).Args.GetProperty("value").GetRawText());

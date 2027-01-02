@@ -29,6 +29,17 @@ public class SetFieldValueParserTests
         Assert.Equal(40000UL, v.GetUInt64());
     }
 
+    [Theory]
+    [InlineData("System.Int32", "99999999999")]
+    [InlineData("System.SByte", "128")]
+    [InlineData("System.Int64", "9223372036854775808")]
+    [InlineData("System.UInt64", "18446744073709551616")]
+    public void Integer_OutsideTheField_FailsWithTheRange(string type, string input)
+    {
+        Assert.False(Parse(type, input, out _, out string? err));
+        Assert.Contains("range", err);
+    }
+
     [Fact]
     public void Float_Parses()
     {

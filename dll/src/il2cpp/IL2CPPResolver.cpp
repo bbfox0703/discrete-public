@@ -137,6 +137,8 @@ void DoResolve(Resolver& out) {
     // run at game shutdown. Exported by every modern Unity IL2CPP runtime under
     // the canonical name.
     bindOpt("il2cpp_gc_collect",                out.gc_collect);
+    bindOpt("il2cpp_gc_foreach_heap",           out.gc_foreach_heap);
+    bindOpt("il2cpp_gc_get_used_size",          out.gc_get_used_size);
 
     out.resolved = (okReq == totalReq);
 

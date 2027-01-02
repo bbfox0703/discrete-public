@@ -158,7 +158,7 @@
                             Binding="{Binding ReturnType}"
                             IsReadOnly="True"
                             SortMemberPath="ReturnType" CanUserSort="True" />
-        <DataGridTextColumn Header="{StaticResource MethodOverloads.ColAddress}" Width="160"
+        <DataGridTextColumn Header="{StaticResource MethodOverloads.ColAddress}" Width="Auto" MinWidth="120"
                             Binding="{Binding Address}"
                             IsReadOnly="True"
                             SortMemberPath="Address" CanUserSort="True"

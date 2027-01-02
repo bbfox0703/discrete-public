@@ -481,10 +481,31 @@ void CheckObjectHeaders(HMODULE ga) {
         CHILD_CHECK(stats.excludedMatches > 0);
     }
     CHILD_CHECK(asked >= 12 && raw >= 60);
-    CHILD_CHECK(kept * 20 <= raw);
+    // A runtime that says where its heap lies leaves none of them: metadata is outside it.
+    const bool knowsHeap = r.gc_foreach_heap != nullptr && r.gc_get_used_size != nullptr;
+    CHILD_CHECK(knowsHeap ? kept == 0 : kept * 20 <= raw);
+
+    // Words outside the heap that pass for the header of an object in every other way.
+    constexpr std::size_t kFakes = 64;
+    auto* fake = static_cast<std::uintptr_t*>(::VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHILD_CHECK(fake != nullptr);
+    if (fake == nullptr) return;
+    for (std::size_t i = 0; i < kFakes; ++i) fake[i * 4] = reinterpret_cast<std::uintptr_t>(objectClass);
+    Discrete::Memory::ScanStats fakeStats;
+    const auto withFakes = scan(objectClass, true, fakeStats);
+    std::size_t fakesKept = 0;
+    for (std::size_t i = 0; i < kFakes; ++i) fakesKept += withFakes.count(reinterpret_cast<std::uintptr_t>(fake + i * 4));
+    CHILD_CHECK(fakesKept == (knowsHeap ? 0 : kFakes));
 
     // The sweep keeps the lowest addresses of a class up to its cap, and skips none of them.
     const auto all = IL2CPP::FindAllInstances(1u << 20);
+    if (knowsHeap) {
+        const auto it = all.byClass.find(objectClass);
+        CHILD_CHECK(it != all.byClass.end() && std::none_of(it->second.begin(), it->second.end(), [&](std::uintptr_t o) {
+            return o - reinterpret_cast<std::uintptr_t>(fake) < 4096u;
+        }));
+    }
+    ::VirtualFree(fake, 0, MEM_RELEASE);
     for (const auto& [klass, objects] : made) {
         const auto it = all.byClass.find(klass);
         CHILD_CHECK(it != all.byClass.end());
@@ -541,8 +562,9 @@ void CheckObjectHeaders(HMODULE ga) {
     const std::uintptr_t text = made[stringClass][90];
     const auto hit = IL2CPP::WhatIsAt(text + Discrete::ManagedLayout::kStringLengthOffset, 4096);
     CHILD_CHECK(hit.found && hit.instance == text && hit.field.scalarTypes == std::vector<std::string>{"System.Int32"});
-    std::printf("  object headers: %zu objects made, %zu of %zu metadata hits left\n",
-                made[objectClass].size() + made[stringClass].size(), kept, raw);
+    std::printf("  object headers: %zu objects made, %zu of %zu metadata hits left%s\n",
+                made[objectClass].size() + made[stringClass].size(), kept, raw,
+                knowsHeap ? "" : ", the runtime does not list its heap");
 }
 
 // An array says what it holds, and an address in it says which primitive starts there.

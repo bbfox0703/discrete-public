@@ -10,7 +10,7 @@
 //   * DecodeIl2CppFieldDefaultByTag & ClrTypeNameToIl2CppTag (v24/v27 raw LE + v29+ compressed I4/U4)
 //   * ScanForValue / ScanForString non-noexcept + RunWorkerPool spawn-failure & worker-exception safety
 //     + live ScanForValue / ScanForString over VirtualAlloc RW pages
-//   * CanBeIl2CppObjectHeader, the group-scan leaf rule, ScanForPointer's reject and skipDenormals
+//   * CanBeIl2CppObjectHeader, HeapSections, the group-scan leaf rule, ScanForPointer's reject and skipDenormals
 //   * ManagedString: a String object told by its header, the fields of a String slot, the text limit of a reply
 //   * MonoVtableFilter x86 4-mod-8 IMT-prefixed vtable acceptance vs x64 8-byte alignment
 
@@ -23,6 +23,7 @@
 #include "GroupProbeRule.h"
 #include "GroupScanSession.h"
 #include "GroupSlotProbes.h"
+#include "HeapSections.h"
 #include "LateImages.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
@@ -183,6 +184,22 @@ void Test_Il2CppObjectHeaderRule() {
     CHECK(!can(kAddr, kKlass));                    // two classes in a row: a table
     CHECK(!can(kAddr, 0x0400012300000018ull));     // a field's offset and token
     if constexpr (sizeof(void*) == 8) CHECK(!can(kAddr, kInImage));
+}
+
+void Test_HeapSections() {
+    Discrete::HeapSections s;
+    CHECK(s.Empty() && !s.Contains(0));
+    s.Add(0x50000, 0x1000);
+    s.Add(0x10000, 0x20);          // an object, and the rest of its block
+    s.Add(0x10020, 0xFE0);
+    s.Add(0x11010, 0x1000);        // a few bytes off: both pages it touches belong to it
+    s.Add(0x20000, 0);
+    s.Add(UINTPTR_MAX - 0xFFF, 0x2000);
+    s.Seal();
+    CHECK(s.Count() == 2 && s.Bytes() == 0x4000);
+    CHECK(!s.Contains(0xFFFF) && s.Contains(0x10000) && s.Contains(0x12FFF) && !s.Contains(0x13000));
+    CHECK(!s.Contains(0x20000));
+    CHECK(s.Contains(0x50000) && s.Contains(0x50FFF) && !s.Contains(0x51000) && !s.Contains(UINTPTR_MAX));
 }
 
 void Test_MonoObjectHeaderRule() {
@@ -3281,6 +3298,17 @@ void Test_CL4_CL5_CL7_ValidationAndBuildId() {
             CHECK(budget > allowed + real / 25 && budget < real - real / 8);
         }
         CHECK(ComputeSnapshotMemoryBudget(kGiB, 100, 4, 4ULL * kGiB) == kGiB + 100);
+
+        // The address space can be full long before the private memory says so. One that lets a
+        // snapshot start leaves it room before the decode has to stop.
+        using namespace Discrete::ExportHelpers;
+        for (const std::uint64_t space : {2ULL * kGiB, 4ULL * kGiB}) {
+            CHECK(FreeShareBelow(space / 20, space, kSnapshotStopFreePercent));
+            CHECK(FreeShareBelow(space / 8, space, kSnapshotRefuseFreePercent));
+            CHECK(!FreeShareBelow(space / 8, space, kSnapshotStopFreePercent));
+            CHECK(!FreeShareBelow(space / 4, space, kSnapshotRefuseFreePercent));
+        }
+        CHECK(!FreeShareBelow(0, 0, kSnapshotRefuseFreePercent));
         CHECK(ComputeSnapshotMemoryBudget(6ULL * kGiB, 4ULL * kGiB, 8, 128ULL * 1024 * kGiB) == 10ULL * kGiB);
         CHECK(ComputeSnapshotMemoryBudget(6ULL * kGiB, 4ULL * kGiB, 8, 0) == 10ULL * kGiB);
     }
@@ -4669,6 +4697,7 @@ int main(int argc, char** argv) {
     Test_FieldShape();
     Test_CH2_PlanArraySlots();
     Test_Il2CppObjectHeaderRule();
+    Test_HeapSections();
     Test_MonoObjectHeaderRule();
     Test_GroupProbeRule();
     Test_ScanRejectAndDenormals();

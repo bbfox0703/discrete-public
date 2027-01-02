@@ -4,6 +4,7 @@
 
 #include "../shared/AddressBounds.h"
 #include "../shared/DynamicKlassMemo.h"
+#include "../shared/HeapSections.h"
 #include "../shared/LateImages.h"
 #include "../shared/Logger.h"
 #include "../shared/MagicStrings.h"
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -436,9 +438,81 @@ std::size_t ComputeIl2CppInstanceExtent(std::uintptr_t instanceAddr, Il2CppClass
     return Discrete::AddressBounds::ComputeObjectExtent(spec);
 }
 
+// The runtime's own answer to where objects can lie. Null when it has none to give (an
+// old runtime without the export) or one that does not add up; the header rule then
+// decides alone. Objects made after the walk may lie outside.
+using HeapSectionsPtr = std::shared_ptr<const HeapSections>;
+
+struct HeapWalk {
+    HeapSections* sections;
+    bool          complete;
+};
+
+void OnHeapSection(void* section, void* userData) {
+    struct Head { std::uintptr_t start; std::uint32_t size; };   // a wider size keeps its low half here
+    const auto* head = static_cast<const Head*>(section);
+    auto*       walk = static_cast<HeapWalk*>(userData);
+    try {
+        walk->sections->Add(head->start, head->size);
+    } catch (...) {   // must not unwind through the runtime's frames
+        walk->complete = false;
+    }
+}
+
+bool SehForeachHeap(fn_gc_foreach_heap fn, HeapWalk* walk) {
+    __try { fn(&OnHeapSection, walk); return true; }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return false; }
+}
+
+std::int64_t SehGcUsedSize(fn_gc_get_used_size fn) {
+    __try { return fn(); }
+    __except (Seh::RuntimeCallExceptionFilter(GetExceptionCode(), GetExceptionInformation())) { return 0; }
+}
+
+// Some runtimes search their free lists again for every free block they pass, so in a
+// fragmented heap a walk can take longer than the request it serves. What is asked for
+// once per class does without the ranges then.
+constexpr std::chrono::milliseconds kSlowHeapWalk{200};
+std::atomic<bool> g_heapWalkIsSlow{false};
+
+HeapSectionsPtr WalkManagedHeap() {
+    const auto& r = GetResolver();
+    if (r.gc_foreach_heap == nullptr || r.gc_get_used_size == nullptr) return nullptr;
+    // The game keeps running, so a walk can meet a block that is being handed out and lose
+    // its way. One that missed much of the heap shows in the sum; less of it where the
+    // runtime lists free blocks too, which `used` leaves out.
+    constexpr std::uint64_t kGrowthSlack = 16u * 1024u * 1024u;
+    std::uint64_t used = 0, found = 0;
+    const auto begun = std::chrono::steady_clock::now();
+    const auto took  = [&] {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begun);
+        g_heapWalkIsSlow.store(ms > kSlowHeapWalk, std::memory_order_relaxed);
+        return " ms=" + std::to_string(ms.count());
+    };
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        auto sections = std::allocate_shared<HeapSections>(OwnMemory::Allocator<HeapSections>());
+        HeapWalk walk{sections.get(), true};
+        if (!SehForeachHeap(r.gc_foreach_heap, &walk) || !walk.complete) continue;
+        sections->Seal();
+        used  = static_cast<std::uint64_t>((std::max)(SehGcUsedSize(r.gc_get_used_size), std::int64_t{0}));
+        found = sections->Bytes();
+        if (used != 0 && found + (std::min)(kGrowthSlack, used / 8u) >= used) {
+            Log::Write(MagicStrings::LogCategoryScan,
+                       "AddrFinder(IL2CPP): managed heap sections=" + std::to_string(sections->Count()) +
+                       " bytes=" + std::to_string(found) + " used=" + std::to_string(used) + took());
+            return sections;
+        }
+    }
+    Log::Write(MagicStrings::LogCategoryScan,
+               "AddrFinder(IL2CPP): managed heap sections not usable, bytes=" + std::to_string(found) +
+               " used=" + std::to_string(used) + took());
+    return nullptr;
+}
+
 // Sorted membership set for one heap sweep.
 struct SweepSet {
     OwnMemory::Vector<std::uintptr_t> klasses;
+    HeapSectionsPtr             heap;
     std::uintptr_t              lo = 0;
     std::uintptr_t              hi = 0;
 
@@ -452,7 +526,8 @@ struct SweepSet {
         return p >= lo && p <= hi && std::binary_search(klasses.begin(), klasses.end(), p);
     }
     bool IsHeader(std::uintptr_t addr) const {
-        return IsHeaderAt(addr, [this](std::uintptr_t a) { return InsideKlassStruct(klasses, a); },
+        return (heap == nullptr || heap->Contains(addr)) &&
+               IsHeaderAt(addr, [this](std::uintptr_t a) { return InsideKlassStruct(klasses, a); },
                           [this](std::uintptr_t w) { return Contains(w); });
     }
 };
@@ -1235,6 +1310,7 @@ std::function<bool(std::uintptr_t)> MetadataHitFilter(Il2CppClass* target) {
     known->klasses = sets->classSet;
     for (const auto& [klass, kind] : sets->dynamic.Klasses()) known->klasses.push_back(klass);
     known->klasses.push_back(reinterpret_cast<std::uintptr_t>(target));
+    if (!g_heapWalkIsSlow.load(std::memory_order_relaxed)) known->heap = WalkManagedHeap();
     known->Seal();
     return [known](std::uintptr_t addr) { return !known->IsHeader(addr); };
 }
@@ -1819,6 +1895,7 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
     for (const auto& [klass, kind] : sets->dynamic.Klasses()) known.klasses.push_back(klass);
     set.Seal();
     known.Seal();
+    known.heap = WalkManagedHeap();
 
     // Each thread caps its per-class list; the merge sorts by address and
     // truncates again, so the captured subset is the lowest-address one whatever
@@ -1961,6 +2038,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     set.klasses = sets->classSet;
     for (const auto& [klass, kind] : sets->dynamic.Klasses()) set.klasses.push_back(klass);
     set.Seal();
+    set.heap = WalkManagedHeap();
 
     const unsigned int nthreads = SweepThreads(chunks.size());
     std::vector<OwnMemory::Vector<std::pair<std::uintptr_t, std::uintptr_t>>> perThread(nthreads);

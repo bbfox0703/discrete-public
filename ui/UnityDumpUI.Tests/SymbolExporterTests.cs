@@ -128,7 +128,9 @@ public class SymbolExporterTests
 
             using var db = JsonDocument.Parse(SymbolExporter.RenderX64dbgDatabase(rows, "GameAssembly.dll", GameBase));
             Assert.Equal(labels, db.RootElement.GetProperty("labels").EnumerateArray().Select(l => l.GetProperty("text").GetString()));
-            Assert.Equal(order.Select(e => $"{e.Label} {e.Row.Address} f"),
+            // Only the first name of an address may be its function's: the next 'f' would replace it.
+            var named = new HashSet<string>();
+            Assert.Equal(order.Select(e => $"{e.Label} {e.Row.Address} {(named.Add(e.Row.Address) ? 'f' : 'l')}"),
                 SymbolExporter.RenderGhidraSymbols(rows, GameBase).ReplaceLineEndings("\n").TrimEnd('\n').Split('\n'));
             Assert.Equal(order.Select(e => $"    MakeName({e.Row.Address}, \"{e.Label}\");"),
                 SymbolExporter.RenderIdaScript(rows, GameBase).ReplaceLineEndings("\n").Split('\n').Where(l => l.Contains("MakeName")));
@@ -301,6 +303,23 @@ public class SymbolExporterTests
                 "Game_Player__Move_Vector3 0x00007FF6DEADBEEF f",
             },
             text.TrimEnd().Split('\n').Select(l => l.TrimEnd('\r')));
+    }
+
+    [Fact]
+    public void RenderGhidraSymbols_MethodsThatShareAnAddress_KeepAllTheirNames()
+    {
+        SymbolDumpRow[] rows =
+        [
+            Method("Game", "A", "Run", "noargs", 0x10), Method("Game", "B", "Stop", "noargs", 0x20),
+            Method("Game", "C", "Run", "noargs", 0x10), Method("Game", "D", "Run", "noargs", 0x10),
+        ];
+        Assert.Equal(
+            new[]
+            {
+                "A__Run_noargs 0x00007FF600000010 f", "B__Stop_noargs 0x00007FF600000020 f",
+                "C__Run_noargs 0x00007FF600000010 l", "D__Run_noargs 0x00007FF600000010 l",
+            },
+            SymbolExporter.RenderGhidraSymbols(rows, GameBase).ReplaceLineEndings("\n").TrimEnd('\n').Split('\n'));
     }
 
     // ---- IDA .idc ---------------------------------------------------------

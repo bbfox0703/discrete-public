@@ -1,11 +1,8 @@
 // SetFieldValueParser.cs — parse a single user string into the typed wire value
 // for setInstanceField, driven by an InspectorWriteTypeMap FieldWriteTypeInfo.
 //
-// The Inspector's FieldWriteViewModel uses per-editor input controls (a
-// NumericUpDown, a bool box, …); the class-wide Freeze feature has a single
-// "freeze at" textbox, so it needs a one-string parser. Same SetFieldValueFactory
-// output as the Inspector write path, so a frozen write is byte-identical to a
-// one-shot write of the same value.
+// A one-shot write and a freeze of the same text send the same bytes: what a field
+// takes, and the reason for what it does not, is decided here and not in the editors.
 
 using System;
 using System.Globalization;
@@ -72,22 +69,21 @@ public static class SetFieldValueParser
                 return false;
 
             case FieldWriteEditorKind.Integer:
-                if (info.IsUnsigned)
+                if (!decimal.TryParse(s, NumberStyles.Integer | NumberStyles.AllowDecimalPoint,
+                                      CultureInfo.InvariantCulture, out decimal number)
+                    || decimal.Truncate(number) != number)
                 {
-                    if (!ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong u))
-                    {
-                        error = $"'{s}' is not an unsigned integer";
-                        return false;
-                    }
-                    value = SetFieldValueFactory.UInt(u);
-                    return true;
-                }
-                if (!long.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out long v))
-                {
-                    error = $"'{s}' is not an integer";
+                    error = $"'{s}' is not a whole number";
                     return false;
                 }
-                value = SetFieldValueFactory.Int(v);
+                // Checked before the casts below, which throw outside their type.
+                if (number < info.MinValue || number > info.MaxValue)
+                {
+                    error = string.Create(CultureInfo.InvariantCulture,
+                        $"'{s}' is outside the range of the field ({info.MinValue} to {info.MaxValue})");
+                    return false;
+                }
+                value = info.IsUnsigned ? SetFieldValueFactory.UInt((ulong)number) : SetFieldValueFactory.Int((long)number);
                 return true;
 
             case FieldWriteEditorKind.Float:

@@ -282,13 +282,13 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
         if (!_freezeTypeInfo.Supported)
         {
             FreezeStatus = "This field's type can't be frozen (not a writable scalar).";
-            RevertFrozen();
+            _ = RevertFrozenAsync();
             return;
         }
         if (!SetFieldValueParser.TryParse(_freezeTypeInfo, FreezeValueInput, out _, out string? err))
         {
             FreezeStatus = err ?? "Enter a value to freeze at.";
-            RevertFrozen();
+            _ = RevertFrozenAsync();
             return;
         }
         _freezeGen++;
@@ -297,8 +297,14 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
         _freezeLoop = FreezeLoopAsync(cts.Token);
     }
 
-    private void RevertFrozen()
+    // A toggle does not listen while it hands over the value that was clicked, and would
+    // stay on over an IsFrozen that is false: the revert waits until that is done. A click
+    // that came first has the say.
+    private async Task RevertFrozenAsync()
     {
+        int gen = ++_freezeGen;
+        await Task.Yield();
+        if (gen != _freezeGen) return;
         _applyingFreeze = true;
         IsFrozen = false;
         _applyingFreeze = false;
@@ -366,11 +372,10 @@ public sealed partial class FieldAcrossInstancesViewModel : ObservableObject
             _logger.Write(Constants.LogCategoryView, $"field freeze ended: {reason}");
         }
         if (ct.IsCancellationRequested) return;
-        _freezeGen++;
         _freezeCts?.Dispose();
         _freezeCts  = null;
         _freezeLoop = null;
-        RevertFrozen();
+        _ = RevertFrozenAsync();
         FreezeStatus = $"Freeze stopped: {reason}";
     }
 

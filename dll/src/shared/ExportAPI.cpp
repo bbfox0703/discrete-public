@@ -155,12 +155,40 @@ std::uint64_t QueryTotalVirtualBytes() noexcept {
     return ::GlobalMemoryStatusEx(&ms) ? static_cast<std::uint64_t>(ms.ullTotalVirtual) : 0ULL;
 }
 
-// Dynamic 32-bit guard threshold — 75% of the process's actual virtual
-// address space (`ullTotalVirtual` = 2 GB on non-LAA x86, 3 GB on /3GB, 4 GB
-// on WOW64 + LARGEADDRESSAWARE). Protects both 2 GB legacy Unity builds and
-// 4 GB WOW64 builds against snapshot OOM CTDs.
-std::uint64_t QueryX86PrivateUsageRefuseThreshold() noexcept {
-    return Discrete::ExportHelpers::ComputeX86PrivateUsageRefuseThreshold(QueryTotalVirtualBytes());
+// Whether a 32-bit game has less than `percent` of its address space left.
+bool AddressSpaceBelow([[maybe_unused]] unsigned percent) noexcept {
+    if constexpr (sizeof(void*) == 4) {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        return ::GlobalMemoryStatusEx(&ms) &&
+               Discrete::ExportHelpers::FreeShareBelow(ms.ullAvailVirtual, ms.ullTotalVirtual, percent);
+    } else {
+        return false;
+    }
+}
+
+// The reply that refuses a snapshot of a 32-bit game with too little room for it;
+// nullopt when it may go on. The total is this process's own (2 GB without
+// LARGEADDRESSAWARE, 4 GB with it on 64-bit Windows).
+std::optional<json> RefuseSnapshotWithoutRoom(const ProcessMemorySnapshot& mem) {
+    if (mem.pointerSize != 4) return std::nullopt;
+    if (mem.privateUsage < Discrete::ExportHelpers::ComputeX86PrivateUsageRefuseThreshold(
+                               QueryTotalVirtualBytes()) &&
+        !AddressSpaceBelow(Discrete::ExportHelpers::kSnapshotRefuseFreePercent)) {
+        return std::nullopt;
+    }
+    const double gb = static_cast<double>(mem.privateUsage) / (1024.0 * 1024.0 * 1024.0);
+    return json{
+        {"ok", false},
+        {"error",
+         "Game process at " + std::to_string(static_cast<int>(gb * 100) / 100.0).substr(0, 4)
+         + " GB private memory, with too little of its 32-bit address space left — refusing the "
+           "snapshot, which could crash the game. Restart the game to free memory, then take the "
+           "snapshot early. Lower InstanceCap and ArrayCap values make a snapshot smaller."},
+        {"gamePointerSize",  mem.pointerSize},
+        {"gameWorkingSet",   mem.workingSet},
+        {"gamePrivateUsage", mem.privateUsage},
+    };
 }
 
 // Available physical RAM right now. A snapshot decode of a huge game can balloon
@@ -976,7 +1004,9 @@ private:
     void CheckMemBudget() {
         const std::uint64_t pu = QueryProcessMemory().privateUsage;
         if (pu > peakPrivate_) peakPrivate_ = pu;
-        if (pu >= memBudgetBytes_) memBudgetHit_ = true;
+        if (pu >= memBudgetBytes_ || AddressSpaceBelow(Discrete::ExportHelpers::kSnapshotStopFreePercent)) {
+            memBudgetHit_ = true;
+        }
     }
 
     bool ShouldCaptureInner(const std::string& fqn, const std::string& fieldName) {
@@ -3957,21 +3987,7 @@ void RegisterCoreHandlers() {
         // already near its user-space ceiling: the DLL-side JSON would push it over
         // and CTD it. The user lowers caps and retries.
         const ProcessMemorySnapshot memBefore = QueryProcessMemory();
-        if (memBefore.pointerSize == 4 &&
-            memBefore.privateUsage >= QueryX86PrivateUsageRefuseThreshold()) {
-            const double gb = memBefore.privateUsage / (1024.0 * 1024.0 * 1024.0);
-            return json{
-                {"ok", false},
-                {"error",
-                 "Game process at " + std::to_string(static_cast<int>(gb * 100) / 100.0).substr(0, 4)
-                 + " GB private memory — refusing snapshot to avoid OOM crash on this 32-bit Mono target. "
-                   "Lower InstanceCap (try 128) and ArrayCap (try 32) then retry, "
-                   "or restart the game to free memory before snapshotting."},
-                {"gamePointerSize", memBefore.pointerSize},
-                {"gameWorkingSet",  memBefore.workingSet},
-                {"gamePrivateUsage", memBefore.privateUsage},
-            };
-        }
+        if (auto refusal = RefuseSnapshotWithoutRoom(memBefore)) return *std::move(refusal);
 
         // Snapshot memory budget (mirror of the IL2CPP handler) — stop the
         // decode before the game OOMs. budget = pre-snapshot private usage +
@@ -4271,7 +4287,9 @@ void RegisterCoreHandlers() {
         auto checkMemBudgetMono = [&]() {
             const std::uint64_t pu = QueryProcessMemory().privateUsage;
             if (pu > peakPrivateMono) peakPrivateMono = pu;
-            if (pu >= memBudgetBytesMono) memBudgetHitMono = true;
+            if (pu >= memBudgetBytesMono || AddressSpaceBelow(Discrete::ExportHelpers::kSnapshotStopFreePercent)) {
+                memBudgetHitMono = true;
+            }
         };
 
         if (domain != nullptr) {
@@ -8065,21 +8083,7 @@ void RegisterCoreHandlers() {
         // 32-bit OOM guard — mirrors the Mono handler. There is no IL2CPP x86
         // target (the UI rejects it at inject time); kept for symmetry.
         const ProcessMemorySnapshot memBeforeIl = QueryProcessMemory();
-        if (memBeforeIl.pointerSize == 4 &&
-            memBeforeIl.privateUsage >= QueryX86PrivateUsageRefuseThreshold()) {
-            const double gb = memBeforeIl.privateUsage / (1024.0 * 1024.0 * 1024.0);
-            return json{
-                {"ok", false},
-                {"error",
-                 "Game process at " + std::to_string(static_cast<int>(gb * 100) / 100.0).substr(0, 4)
-                 + " GB private memory — refusing snapshot to avoid OOM crash on this 32-bit IL2CPP target. "
-                   "Lower InstanceCap and ArrayCap then retry, "
-                   "or restart the game to free memory before snapshotting."},
-                {"gamePointerSize", memBeforeIl.pointerSize},
-                {"gameWorkingSet",  memBeforeIl.workingSet},
-                {"gamePrivateUsage", memBeforeIl.privateUsage},
-            };
-        }
+        if (auto refusal = RefuseSnapshotWithoutRoom(memBeforeIl)) return *std::move(refusal);
 
         // Snapshot memory budget — stop the decode before the game OOMs.
         // budget = pre-snapshot private usage + headroom, headroom clamped to

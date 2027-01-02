@@ -21,6 +21,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -1005,6 +1006,60 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         if (!autoSave) await vm.SaveSnapshotAsync(vm.Snapshots[0]);
         Assert.Equal("v1", Assert.Single(await vm.Store!.ListSnapshotsAsync(Ct)).GameCodeId);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TakeSnapshot_ShowsTheTimeTheCaptureBegan_AlsoAfterAReload(bool autoSave)
+    {
+        await using TeleportFakePipe fp = await TeleportFakePipe.StartAsync(
+            new[] { BeginOk, ChunkOk("A", done: true), """ { "ok": true, "snapshotId": "snap-1", "dropped": true } """ }, Ct);
+        var vm = BuildCaptureVm(fp.Adapter, autoSave);
+        await vm.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        await vm.TakeSnapshotAsync().WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        SnapshotEnvelope taken = Assert.Single(vm.Snapshots);
+        Assert.Equal(new DateTime(2026, 5, 29, 12, 0, 0, DateTimeKind.Utc).ToLocalTime(), taken.CapturedAt);
+        if (!autoSave) await vm.SaveSnapshotAsync(taken);
+
+        var later = BuildCaptureVm(new BackendAdapter(new PipeClient("tests-never-connect")), autoSave);
+        await later.OnGameDbContextAsync("build1", "Game.exe", Ct);
+        Assert.Equal(taken.CapturedAt, Assert.Single(later.Snapshots).CapturedAt);
+    }
+
+    [Fact]
+    public void CaptureTime_HasItsDate_UnlessItIsToday()
+    {
+        CultureInfo before = CultureInfo.CurrentCulture;
+        try
+        {
+            // Another time separator, another group separator.
+            var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+            culture.DateTimeFormat.TimeSeparator = ".";
+            culture.NumberFormat.NumberGroupSeparator = " ";
+            CultureInfo.CurrentCulture = culture;
+
+            var old = new SnapshotEnvelope { CapturedAt = new DateTime(2026, 5, 29, 9, 8, 7), TotalClasses = 1234 };
+            Assert.Equal("2026-05-29 09:08:07", old.ShortLabel);
+            Assert.StartsWith("2026-05-29 09:08:07 — 1,234 cls", old.DisplayName);
+            old.Label = "boss";
+            Assert.StartsWith("boss — 2026-05-29 09:08:07 — ", old.DisplayName);
+
+            DateTime now = DateTime.Now;
+            string shown = new SnapshotEnvelope { CapturedAt = now }.ShortLabel;
+            if (DateTime.Today == now.Date)   // not when midnight came in between
+                Assert.Equal(now.ToString("HH:mm:ss", CultureInfo.InvariantCulture), shown);
+        }
+        finally { CultureInfo.CurrentCulture = before; }
+    }
+
+    [Theory]
+    [InlineData(0L, "+0.00 MB")]
+    [InlineData(3L * 1024 * 1024 / 2, "+1.50 MB")]
+    [InlineData(-3L * 1024 * 1024 / 2, "-1.50 MB")]
+    [InlineData(-2L * 1024 * 1024 * 1024, "-2.00 GB")]
+    public void MemoryChange_HasOneSign(long bytes, string shown) =>
+        Assert.Equal(shown, SnapshotViewModel.FormatMemoryChange(bytes));
 
     [Fact]
     public async Task TakeSnapshot_CancelledBetweenChunks_LeavesNoSessionAndNoRow()

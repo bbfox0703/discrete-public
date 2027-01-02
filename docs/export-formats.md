@@ -606,14 +606,22 @@ Import via: Tools → Database management → Import.
 ```
 Game_Player__Stop_noargs 0x00007FF6CAFEBABE f
 Game_Player__Move_Vector3 0x00007FF6DEADBEEF f
+Game_Enemy__Move_Vector3 0x00007FF6DEADBEEF l
 ```
 
 - Absolute hex with `0x` prefix (Ghidra wants it that way).
 - No comment or blank line: the script reads every line as a symbol and stops at
   one that is none.
-- Type letter: `f` (Ghidra marks them as function symbols).
-- Import via the bundled `ImportSymbolsScript.py` once the
-  `GameAssembly.dll` image is loaded into the project.
+- Type letter: `f` for the first method of an address, which names the function there, and
+  `l` (a label) for each further one. The linker folds equal code, so several methods can
+  share an address; a second `f` would replace the name that the first one gave.
+- The addresses are those of the running game, where Windows chose the place of the module.
+  Before the import, set the image base in Ghidra (Window → Memory Map → Set Image Base) to
+  the base of `GameAssembly.dll` in that run of the game.
+- Import with Ghidra's `ImportSymbolsScript.py` once the `GameAssembly.dll` image is loaded
+  into the project. Ghidra 12 ships the script in its Jython extension, which is not
+  installed by default: install it under File → Install Extensions in the
+  project window and restart Ghidra.
 
 #### IDA `.idc`
 

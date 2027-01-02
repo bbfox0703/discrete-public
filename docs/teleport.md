@@ -1,6 +1,6 @@
 # Teleport (Unity) — feature spec / status
 
-> **Status: shipped; live checks are LIVE-14 to LIVE-16 and LIVE-43 in [plan.md](plan.md#open-backlog--todo).** Ported in spirit from
+> **Status: shipped; live checks are LIVE-14 to LIVE-16 in [plan.md](plan.md#open-backlog--todo).** Ported in spirit from
 > UE5CEDumper's Teleport tab, but re-architected for Unity's very different
 > object model. See the porting assessment behind the design in the
 > `project_ue5_teleport_port_assessment` memory.
@@ -373,11 +373,11 @@ compiled into both DLLs; one atomic `g_enabled` gates three illusions):
    desktop-wide; pass through when the game is genuinely foreground.
 
 Switched on while the game is already in the background, it also posts
-`WM_ACTIVATEAPP(TRUE)` and `WM_SETFOCUS` to the largest game window, because the
-game has handled its deactivation by then and may have paused. Switching it on
-again repeats that. `WM_ACTIVATE` is not posted: `DefWindowProc` answers it with
-`SetFocus`, which could take the foreground from the user. A minimized game is
-left alone and stays paused.
+`WM_ACTIVATEAPP(TRUE)`, `WM_ACTIVATE(WA_ACTIVE)` and `WM_SETFOCUS` to the largest
+game window, because the game has handled its deactivation by then and may have
+paused; Unity's player resumes on `WM_ACTIVATE` alone. The window in front stays in
+front. Switching the lock on again repeats the messages. A minimized game is left
+alone and stays paused.
 
 Disable is **soft** (flip the atomic + release the cursor) — hooks/subclass are
 never removed in place to avoid a teardown race; they pass through when off.
@@ -396,7 +396,8 @@ freed, normal when focused).
 
 ## 待 live-smoke (needs a running Unity game)
 
-LIVE-14 (1–7), LIVE-16 (8–10) and LIVE-43 (11) in [plan.md](plan.md#open-backlog--todo).
+LIVE-14 (1–7) and LIVE-16 (8–10) in [plan.md](plan.md#open-backlog--todo). Row 11 passed in
+build 1654 (Silksong, Ara Fell).
 
 | # | Check | Pass sign |
 |---|---|---|

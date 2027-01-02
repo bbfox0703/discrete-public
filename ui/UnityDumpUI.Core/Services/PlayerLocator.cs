@@ -1813,8 +1813,8 @@ public sealed class PlayerLocator
         "Auto-detect aborted: the game's Update() loop isn't ticking (main-thread "
         + "dispatcher drain timeout). Unity pauses when the game window loses focus "
         + "(Application.runInBackground = false default). Click \"Enable "
-        + "runInBackground\" on the connection bar, or keep the game window focused, "
-        + "then retry.";
+        + "runInBackground\" in the Scene tab (under \"Focus fix\"), or keep the game "
+        + "window focused, then retry. " + SceneEnumerator.AlreadyPausedHint;
 
     public const string ConnectionChangedHint =
         "The connection to the game changed during the search — start it again.";
