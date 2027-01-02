@@ -55,17 +55,18 @@
     <Border DockPanel.Dock="Top" IsVisible="{Binding CanFreeze}"
             BorderBrush="#4066AAFF" BorderThickness="1" CornerRadius="4"
             Padding="10,6" Margin="0,0,0,8">
-      <StackPanel Orientation="Horizontal" Spacing="8">
-        <TextBlock Text="❄ Freeze at:" VerticalAlignment="Center" />
-        <TextBox Width="140" VerticalAlignment="Center"
+      <!-- A star column for the status: a horizontal StackPanel would never wrap it. -->
+      <Grid ColumnDefinitions="Auto,Auto,Auto,*" ColumnSpacing="8">
+        <TextBlock Grid.Column="0" Text="❄ Freeze at:" VerticalAlignment="Center" />
+        <TextBox Grid.Column="1" Width="140" VerticalAlignment="Center"
                  Text="{Binding FreezeValueInput, Mode=TwoWay}"
                  PlaceholderText="value" />
-        <ToggleSwitch OffContent="Off" OnContent="Frozen"
+        <ToggleSwitch Grid.Column="2" OffContent="Off" OnContent="Frozen"
                       IsChecked="{Binding IsFrozen, Mode=TwoWay}"
                       ToolTip.Tip="Continuously write this value to the field on every live instance, up to Limit (respawn-safe)." />
-        <TextBlock Text="{Binding FreezeStatus}" VerticalAlignment="Center"
+        <TextBlock Grid.Column="3" Text="{Binding FreezeStatus}" VerticalAlignment="Center"
                    Opacity="0.75" TextWrapping="Wrap" />
-      </StackPanel>
+      </Grid>
     </Border>
 
     <!-- Footer: Close button. -->
@@ -143,12 +144,12 @@
              SortMemberPath + CanUserSort=True on every column; the
              string then drives reflection on the row at sort time
              (preserved by Avalonia.Controls.DataGrid TrimmerRootAssembly). -->
-        <DataGridTextColumn Header="{StaticResource FieldAcross.ColInstance}" Width="200"
+        <DataGridTextColumn Header="{StaticResource FieldAcross.ColInstance}" Width="Auto" MinWidth="120"
                             Binding="{Binding Instance}"
                             SortMemberPath="Instance"
                             CanUserSort="True"
                             FontFamily="Consolas,Cascadia Mono,monospace" />
-        <DataGridTextColumn Header="{StaticResource FieldAcross.ColFieldAddress}" Width="200"
+        <DataGridTextColumn Header="{StaticResource FieldAcross.ColFieldAddress}" Width="Auto" MinWidth="120"
                             Binding="{Binding FieldAddress}"
                             SortMemberPath="FieldAddress"
                             CanUserSort="True"

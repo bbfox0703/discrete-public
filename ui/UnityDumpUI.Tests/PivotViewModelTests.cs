@@ -265,6 +265,76 @@ public class PivotViewModelTests : IDisposable
         Assert.Empty(pivot.Results);
     }
 
+    // ─── Field names that are in no snapshot ───────────────────────────
+
+    private async Task<PivotViewModel> PivotStatAsync(string keys, string values)
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z",
+            MakeClass("Game.Stat", "asm", MakeInstance("0x1", ("id", "System.Int32", 1), ("hp", "System.Int32", 10)))));
+        // A field that came with a later version of the class is not missing.
+        snap.Snapshots.Add(MakeEnv("B", "b1", "s1", "2026-05-29T11:00:00Z",
+            MakeClass("Game.Stat", "asm",
+                MakeInstance("0x1", ("id", "System.Int32", 1), ("hp", "System.Int32", 20), ("mp", "System.Int32", 5)))));
+        pivot.ClassFqn        = "Game.Stat";
+        pivot.KeyFieldsText   = keys;
+        pivot.ValueFieldsText = values;
+        await pivot.RunAsync();
+        return pivot;
+    }
+
+    [Theory]
+    [InlineData("id", "hp, mp", null)]
+    [InlineData("id", "Hp", "value 'Hp'")]
+    [InlineData("id, nope", "hp, hq, hr", "key 'nope'; value 'hq', 'hr'")]
+    public async Task Run_AFieldNameOfNoSnapshot_IsNamedNextToTheResult(string keys, string values, string? named)
+    {
+        PivotViewModel pivot = await PivotStatAsync(keys, values);
+
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Single(pivot.Results);
+        if (named is null) Assert.DoesNotContain("⚠", pivot.StatusMessage);
+        else Assert.Contains($" ⚠ No selected snapshot has these instance fields (case-sensitive): {named}.", pivot.StatusMessage);
+    }
+
+    [Fact]
+    public async Task Run_WithoutAnyKeyField_IsAnError()
+    {
+        PivotViewModel pivot = await PivotStatAsync("ID, nope", "hp");
+
+        Assert.Contains("the key field(s) 'ID', 'nope'", pivot.ErrorMessage);
+        Assert.Empty(pivot.Results);
+    }
+
+    [Theory]
+    [InlineData("owner", "id", "amount", null, null)]
+    [InlineData("owner", "id", "owner", "value 'owner'", null)]   // the instance has it, the element has not
+    [InlineData("owner, x", "id, y", "amount", "key 'x'; inner key 'y'", null)]
+    [InlineData("owner", "owner", "amount", null, "the inner key field(s) 'owner' in an array element")]
+    [InlineData("id", "id", "amount", null, "the key field(s) 'id'")]
+    public async Task Run_ArrayMode_LooksForEachNameWhereItIsRead(
+        string outer, string inner, string values, string? warned, string? refused)
+    {
+        var (snap, pivot) = BuildVms();
+        snap.Snapshots.Add(MakeEnv("A", "b1", "s1", "2026-05-29T10:00:00Z",
+            MakeClass("Game.Stat", "asm", MakeInstanceWithArray("0x1", "_list", "Game.Item",
+                [ElemNoFields("0x10"), Elem("0x11", ("id", "System.Int32", 7), ("amount", "System.Int32", 3))],
+                ("owner", "System.Int32", 1)))));
+        pivot.ClassFqn             = "Game.Stat";
+        pivot.ArrayPivotMode       = true;
+        pivot.ArrayFieldName       = "_list";
+        pivot.KeyFieldsText        = outer;
+        pivot.InnerKeyFieldsText   = inner;
+        pivot.InnerValueFieldsText = values;
+        await pivot.RunAsync();
+
+        if (refused is not null) { Assert.Contains(refused, pivot.ErrorMessage); return; }
+        Assert.Empty(pivot.ErrorMessage);
+        Assert.Single(pivot.Results);
+        if (warned is null) Assert.DoesNotContain("⚠", pivot.StatusMessage);
+        else Assert.Contains($"(case-sensitive): {warned}.", pivot.StatusMessage);
+    }
+
     // ─── Find by value ─────────────────────────────────────────────────
 
     // "1,5" is one and a half in half the world, and never fifteen.

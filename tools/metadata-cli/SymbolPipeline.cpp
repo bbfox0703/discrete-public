@@ -395,15 +395,18 @@ std::string RenderDd64(const PipelineResult& r,
 
 std::string RenderGhidra(const PipelineResult& r, std::uint64_t moduleBase) {
     // Mirror of SymbolExporter.cs::RenderGhidraSymbols. One symbol per line:
-    //   LABEL ABSOLUTE_HEX TYPE   (TYPE = 'f' for function)
+    //   LABEL ABSOLUTE_HEX TYPE
+    // TYPE 'f' names the function at the address and replaces the name it has, so the first
+    // method of an address gets it and each further one is a label, 'l'.
     // The import script reads every line as a symbol, so there is no comment line.
     // Absolute address = moduleBase + RVA.
     std::ostringstream out;
+    std::unordered_set<std::uint64_t> named;
     for (const auto& m : r.methods) {
         char hex[32];
         ::_snprintf_s(hex, sizeof(hex), _TRUNCATE, "0x%llX",
                       static_cast<unsigned long long>(moduleBase + m.addressRva));
-        out << m.label << ' ' << hex << " f\n";
+        out << m.label << ' ' << hex << (named.insert(m.addressRva).second ? " f\n" : " l\n");
     }
     return out.str();
 }

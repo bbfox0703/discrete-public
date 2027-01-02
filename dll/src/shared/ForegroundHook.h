@@ -13,7 +13,7 @@
 //      when the game is genuinely foreground so in-game mouse-look is unaffected.
 //
 // A game that is in the background already when the lock goes on may have paused.
-// It is posted the messages of a return to the front (WM_ACTIVATEAPP, WM_SETFOCUS),
+// It is posted the messages of a return to the front (WM_ACTIVATEAPP, WM_ACTIVATE, WM_SETFOCUS),
 // while the real foreground window stays as it is. A minimized game is left alone.
 //
 // Why native, and not only the managed UnityEngine.Application.set_runInBackground

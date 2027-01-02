@@ -355,7 +355,7 @@ keeping Unity ticking when unfocused even when IL2CPP strips
 ```
 
 Enabling while the game is in the background also posts it the messages of a return to
-the front (`WM_ACTIVATEAPP`, `WM_SETFOCUS`), so a game that paused before the call can go
+the front (`WM_ACTIVATEAPP`, `WM_ACTIVATE`, `WM_SETFOCUS`), so a game that paused before the call goes
 on. The window in front stays in front. Each further `enable: true` in the background
 repeats the messages; a minimized game gets none.
 
@@ -708,7 +708,7 @@ no instances; the call returns an `error` that says so.
 > **Reducing false positives — which lever?** Three fake profiles, three tools:
 > 1. *Transient stack/register slots* → `validate` (on by default).
 > 2. *Destroyed Unity shells* → `aliveOnly` (m_CachedPtr); or Mono `liveOnly`.
-> 3. *Dead/uncollected objects + runtime bookkeeping* → Mono `liveOnly` (`mono_gc_walk_heap`); `excludeArena` (default on, both backends): drops a word that holds the class or vtable pointer without starting an object (IL2CPP: a metadata table, a class struct; Mono: the runtime's lists of vtables, constants in compiled code), judged by the word itself and the one behind it, and never counts it toward `limit`.
+> 3. *Dead/uncollected objects + runtime bookkeeping* → Mono `liveOnly` (`mono_gc_walk_heap`); `excludeArena` (default on, both backends): drops a word that holds the class or vtable pointer without starting an object (IL2CPP: a metadata table, a class struct; Mono: the runtime's lists of vtables, constants in compiled code), judged by the word itself and the one behind it, on IL2CPP also by whether it lies in the managed heap (`il2cpp_gc_foreach_heap`, Unity 2019.3 and later, unless listing it takes longer than 200 ms), and never counts it toward `limit`.
 > 3b. *Stale / freed / torn slots* (valid header, but reference fields hold garbage) → `sane` (reference-field pointer validation). Generic, both backends.
 > 4. *Live but semantically-uninteresting siblings* (pooled / template / prefab instances of the same class — e.g. Core Keeper's ~80 PlayerControllers) → **only `fieldFilter`** can separate these, because they are genuinely live, valid objects. Liveness/arena filters do not remove them.
 
@@ -2124,7 +2124,7 @@ reports is captured except the system / engine ones.
 | `instanceCap` | uint | instances per class; default `100`, max `8192` |
 | `arrayCap` | uint | elements per array; default `50`, max `4096` |
 | `instanceDecodeBudget` | uint | decoded instances in total; default `50000`, max `2000000`, `0` = unlimited. Low-population classes are decoded first; the class it runs out in has `truncated: "instance_budget"` and the instances decoded so far, a class after it has the marker and no instances |
-| `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. In a 32-bit game the decode also stops when the private memory reaches 80% of the address space. `truncated: "memory_budget"` marks the class it stops in and those after it, as for `instanceDecodeBudget` |
+| `memHeadroomMB` | int | how much the game's private memory may grow during the decode; default 4096, capped at 60% of the free physical memory. In a 32-bit game the decode also stops when the private memory reaches 80% of the address space or less than 10% of that space is free. `truncated: "memory_budget"` marks the class it stops in and those after it, as for `instanceDecodeBudget` |
 | `valueStructFields` | bool | default `true`; expand inline struct fields into `fields` |
 | `structMemberCap` | uint | members per expanded struct; default `32`, max `256` |
 | `captureStaticValues` | bool | default `false`; IL2CPP only. Mono never reads static values here. The reply does not echo it |
@@ -2175,7 +2175,9 @@ Response:
 
 On x86 targets whose `PrivateUsage` reaches **75% of the process virtual
 address space** (`GlobalMemoryStatusEx().ullTotalVirtual`, i.e. 1.5 GB for
-2 GB non-LAA games and 3.0 GB for 4 GB WOW64 LAA games), the server **refuses**
+2 GB non-LAA games and 3.0 GB for 4 GB WOW64 LAA games), or that have less than
+15% of it free (`ullAvailVirtual`: reserved heap arenas, images and file views fill
+it too), the server **refuses**
 the snapshot with `{ "ok": false, "error": "Game process at X.X GB ...",
 "gamePointerSize": 4, "gameWorkingSet": ..., "gamePrivateUsage": ... }` to
 prevent an OOM crash. Hard caps are `instanceCap <= 8192`, `arrayCap <= 4096`,

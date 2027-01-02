@@ -122,6 +122,27 @@ public class KeepForegroundTests : IDisposable
         finally { await fp.DisposeAsync().ConfigureAwait(true); }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public Task Toggle_WhenTheCommandFails_ShowsTheStateBeforeTheClick(int before) => UiThread.Run(async () =>
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var fp = await TeleportFakePipe.StartAsync(
+            new[] { $$""" { "state": {{before}} } """, "[]" }, ct);   // the second is no answer to read
+        try
+        {
+            var vm = new TeleportViewModel(fp.Adapter, _logger);
+            await vm.SyncKeepForegroundStateAsync().ConfigureAwait(true);
+
+            vm.KeepForegroundEnabled = before == 0;
+
+            await UiThread.Until(() => vm.KeepForegroundEnabled == (before == 1), "the revert");
+            Assert.Contains("Keep-foreground", vm.KeepForegroundStatus);
+        }
+        finally { await fp.DisposeAsync().ConfigureAwait(true); }
+    });
+
     [Fact]
     public async Task Sync_State1_SetsEnabled_AndOnBadge()
     {
@@ -156,16 +177,14 @@ public class KeepForegroundTests : IDisposable
     }
 
     [Fact]
-    public void Toggle_On_WhenDisconnected_Reverts_AndReportsNotConnected()
+    public Task Toggle_On_WhenDisconnected_Reverts_AndReportsNotConnected() => UiThread.Run(async () =>
     {
-        // Unconnected backend → IsConnected false; the revert path is synchronous
-        // (no await before it returns), so the toggle is back to false right after.
         var backend = new BackendAdapter(new PipeClient("Discrete_KFTest_" + Guid.NewGuid().ToString("N")));
         var vm = new TeleportViewModel(backend, _logger);
 
         vm.KeepForegroundEnabled = true;
 
-        Assert.False(vm.KeepForegroundEnabled);
+        await UiThread.Until(() => !vm.KeepForegroundEnabled, "the revert");
         Assert.Contains("Not connected", vm.KeepForegroundStatus);
-    }
+    });
 }

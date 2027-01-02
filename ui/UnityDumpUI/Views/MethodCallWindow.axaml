@@ -177,12 +177,9 @@
                             Binding="{Binding Name}"
                             IsReadOnly="True"
                             FontFamily="Consolas,Cascadia Mono,monospace" />
-        <!-- Smart-typed value editor: TextBox / NumericUpDown /
-             ComboBox picked per row via MethodCallParamRow.EditorKind.
-             Sized integer params render NumericUpDown bounded to the type's
-             range (clamps invalid input at the editor instead of post-Call);
-             enum params render a ComboBox seeded by getEnumValues. Other
-             params (string, hex, float, bool) stay on TextBox. -->
+        <!-- Value editor picked per row via MethodCallParamRow.EditorKind:
+             an enum param gets a ComboBox seeded by getEnumValues, a bool its
+             suggestions, and the others a TextBox whose text Call checks. -->
         <DataGridTemplateColumn Header="{StaticResource MethodCall.ParamColValue}" Width="*" MinWidth="220"
                                 CanUserSort="False">
           <DataGridTemplateColumn.CellTemplate>
@@ -194,16 +191,6 @@
                          FontFamily="Consolas,Cascadia Mono,monospace"
                          VerticalAlignment="Center"
                          Margin="0,2,0,2" />
-                <NumericUpDown Value="{Binding NumericValue, Mode=TwoWay}"
-                               Minimum="{Binding NumericMinimum}"
-                               Maximum="{Binding NumericMaximum}"
-                               Increment="1"
-                               FormatString="0"
-                               IsEnabled="{Binding !IsNull}"
-                               IsVisible="{Binding IsEditorNumeric}"
-                               FontFamily="Consolas,Cascadia Mono,monospace"
-                               VerticalAlignment="Center"
-                               Margin="0,2,0,2" />
                 <ComboBox ItemsSource="{Binding EnumChoices}"
                           SelectedItem="{Binding SelectedEnumChoice, Mode=TwoWay}"
                           IsEnabled="{Binding !IsNull}"

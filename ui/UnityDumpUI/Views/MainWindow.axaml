@@ -1465,7 +1465,7 @@
                            cross-referencing with CE's memory viewer). The
                            pointer dereference value, when relevant, lives
                            in the Value column so it's not duplicated here. -->
-                      <DataGridTextColumn Header="{StaticResource Inspector.ColAddress}" Width="155"
+                      <DataGridTextColumn Header="{StaticResource Inspector.ColAddress}" Width="Auto" MinWidth="120"
                                           Binding="{Binding Address}"
                                           SortMemberPath="Address" CanUserSort="True"
                                           FontFamily="Consolas,Cascadia Mono,monospace" />
@@ -1602,7 +1602,7 @@
                       </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                   </DataGridTemplateColumn>
-                  <DataGridTextColumn Header="{StaticResource Browser.ColAddress}" Width="160"
+                  <DataGridTextColumn Header="{StaticResource Browser.ColAddress}" Width="Auto" MinWidth="120"
                                       Binding="{Binding Address}"
                                       SortMemberPath="Address" CanUserSort="True" />
                   <DataGridTextColumn Header="{StaticResource Browser.ColToken}"   Width="100"
@@ -1933,7 +1933,7 @@
                                       SortMemberPath="OffsetLabel" CanUserSort="True"
                                       FontFamily="Consolas,Cascadia Mono,monospace" />
                   <DataGridTextColumn Header="{StaticResource SymbolFinder.ColAddress}"
-                                      Binding="{Binding Address}" Width="170"
+                                      Binding="{Binding Address}" Width="Auto" MinWidth="120"
                                       SortMemberPath="Address" CanUserSort="True"
                                       FontFamily="Consolas,Cascadia Mono,monospace" />
                 </DataGrid.Columns>
@@ -2629,10 +2629,10 @@
                     <DataGridTextColumn Header="Current Value" Binding="{Binding CurrentValue}"
                                          Width="120" SortMemberPath="CurrentValue" CanUserSort="True"/>
                     <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}"
-                                         Width="180" FontFamily="Consolas,Menlo,monospace"
+                                         Width="Auto" MinWidth="120" FontFamily="Consolas,Menlo,monospace"
                                          SortMemberPath="InstanceAddr" CanUserSort="True"/>
                     <DataGridTextColumn Header="Address" Binding="{Binding Address}"
-                                         Width="180" FontFamily="Consolas,Menlo,monospace"
+                                         Width="Auto" MinWidth="120" FontFamily="Consolas,Menlo,monospace"
                                          SortMemberPath="Address" CanUserSort="True"/>
                     <DataGridTextColumn Header="Kind" Binding="{Binding FieldKind}"
                                          Width="100" SortMemberPath="FieldKind" CanUserSort="True"/>
@@ -2667,7 +2667,7 @@
                                          Width="260" MinWidth="120"
                                          SortMemberPath="ClassDisplay" CanUserSort="True"/>
                     <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}"
-                                         Width="180" MinWidth="120"
+                                         Width="Auto" MinWidth="120"
                                          FontFamily="Consolas,Menlo,monospace"
                                          SortMemberPath="InstanceAddr" CanUserSort="True"/>
                     <DataGridTextColumn Header="Matched (each value → field=value)"
@@ -2878,42 +2878,54 @@
                    hints moved into the 🗄 Store strip below. -->
               <Border DockPanel.Dock="Top" Padding="6" Margin="0,0,0,6"
                       Background="#1F808080" CornerRadius="3">
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto,*,Auto,Auto,Auto"
-                      RowDefinitions="Auto">
-                  <TextBlock Grid.Column="0" Text="A:"
-                             VerticalAlignment="Center" Margin="0,0,6,0"/>
-                  <ComboBox Grid.Column="1"
-                            ItemsSource="{Binding Snapshot.Snapshots}"
-                            SelectedItem="{Binding Snapshot.SelectedSnapshotA, Mode=TwoWay}"
-                            DisplayMemberBinding="{Binding DisplayName}"
-                            HorizontalAlignment="Stretch" Margin="0,0,4,0"/>
-                  <Button Grid.Column="2" Content="Drop A"
-                          Command="{Binding Snapshot.DropSnapshotACommand}"
-                          MinWidth="70" Margin="0,0,4,0"
-                          ToolTip.Tip="Drop the snapshot selected in A from memory. Does NOT touch the saved DB copy."/>
+                <!-- A WrapPanel and not one row of star columns: the other
+                     controls take their width first, and in a narrow window
+                     nothing is left for the pickers. Within its own group a
+                     picker gives way, so that its button stays in view. -->
+                <WrapPanel>
+                  <WrapPanel.Styles>
+                    <Style Selector="WrapPanel > :is(Control)">
+                      <Setter Property="Margin" Value="0,0,12,3" />
+                    </Style>
+                  </WrapPanel.Styles>
 
-                  <TextBlock Grid.Column="3" Text="B:"
-                             VerticalAlignment="Center" Margin="0,0,6,0"/>
-                  <ComboBox Grid.Column="4"
-                            ItemsSource="{Binding Snapshot.Snapshots}"
-                            SelectedItem="{Binding Snapshot.SelectedSnapshotB, Mode=TwoWay}"
-                            DisplayMemberBinding="{Binding DisplayName}"
-                            HorizontalAlignment="Stretch" Margin="0,0,4,0"/>
-                  <Button Grid.Column="5" Content="Drop B"
-                          Command="{Binding Snapshot.DropSnapshotBCommand}"
-                          MinWidth="70" Margin="0,0,12,0"
-                          ToolTip.Tip="Drop the snapshot selected in B. Independent from Drop A — no need to swap sides."/>
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <TextBlock Grid.Column="0" Text="A:"
+                               VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox Grid.Column="1" MinWidth="160" MaxWidth="480"
+                              ItemsSource="{Binding Snapshot.Snapshots}"
+                              SelectedItem="{Binding Snapshot.SelectedSnapshotA, Mode=TwoWay}"
+                              DisplayMemberBinding="{Binding DisplayName}"
+                              HorizontalAlignment="Stretch" Margin="0,0,4,0"/>
+                    <Button Grid.Column="2" Content="Drop A"
+                            Command="{Binding Snapshot.DropSnapshotACommand}"
+                            MinWidth="70"
+                            ToolTip.Tip="Drop the snapshot selected in A from memory. Does NOT touch the saved DB copy."/>
+                  </Grid>
 
-                  <CheckBox Grid.Column="6"
-                            Content="Include unchanged"
+                  <Grid ColumnDefinitions="Auto,*,Auto">
+                    <TextBlock Grid.Column="0" Text="B:"
+                               VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox Grid.Column="1" MinWidth="160" MaxWidth="480"
+                              ItemsSource="{Binding Snapshot.Snapshots}"
+                              SelectedItem="{Binding Snapshot.SelectedSnapshotB, Mode=TwoWay}"
+                              DisplayMemberBinding="{Binding DisplayName}"
+                              HorizontalAlignment="Stretch" Margin="0,0,4,0"/>
+                    <Button Grid.Column="2" Content="Drop B"
+                            Command="{Binding Snapshot.DropSnapshotBCommand}"
+                            MinWidth="70"
+                            ToolTip.Tip="Drop the snapshot selected in B. Independent from Drop A — no need to swap sides."/>
+                  </Grid>
+
+                  <CheckBox Content="Include unchanged"
                             IsChecked="{Binding Snapshot.IncludeUnchangedRows, Mode=TwoWay}"
-                            VerticalAlignment="Center" Margin="0,0,12,0"
+                            VerticalAlignment="Center"
                             ToolTip.Tip="When ON, the next Diff also emits rows where the value is identical in A and B. Lets you use the value-range / field-name filters to find fields by their value even when they didn't change between snapshots (e.g. spotting other money / HP fields in the same numeric range). Cost: 10–100× more rows on a wide diff."/>
 
-                  <Button Grid.Column="7" Content="Diff A → B"
+                  <Button Content="Diff A → B"
                           Command="{Binding Snapshot.DiffCommand}"
                           MinWidth="120"/>
-                </Grid>
+                </WrapPanel>
               </Border>
 
               <!-- Snapshot store strip — behind the 🗄 Store toggle, 0 px when
@@ -3117,7 +3129,7 @@
                     <DataGridTextColumn Header="Offset" Binding="{Binding OffsetLabel}"
                                          Width="80" SortMemberPath="FieldOffset" CanUserSort="True"/>
                     <DataGridTextColumn Header="Instance" Binding="{Binding InstanceLabel}"
-                                         Width="180" FontFamily="Consolas,Menlo,monospace"
+                                         Width="Auto" MinWidth="120" FontFamily="Consolas,Menlo,monospace"
                                          SortMemberPath="InstanceLabel" CanUserSort="True"/>
                     <DataGridTextColumn Header="Old" Binding="{Binding OldValue}"
                                          Width="160" SortMemberPath="OldValue" CanUserSort="True"/>
@@ -3286,7 +3298,7 @@
                         Name="SnapshotGroupGrid">
                 <DataGrid.Columns>
                   <DataGridTextColumn Header="Class" Binding="{Binding ClassDisplay}" Width="260" MinWidth="120" SortMemberPath="ClassDisplay" CanUserSort="True"/>
-                  <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}" Width="180" MinWidth="120"
+                  <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}" Width="Auto" MinWidth="120"
                                        FontFamily="Consolas,Menlo,monospace"
                                        SortMemberPath="InstanceAddr" CanUserSort="True"/>
                   <DataGridTextColumn Header="Matched (each value → field=value)"
@@ -3596,7 +3608,7 @@
                                             SortMemberPath="FieldType" CanUserSort="True"/>
                         <DataGridTextColumn Header="Instance"
                                             Binding="{Binding InstanceAddress}"
-                                            Width="160"
+                                            Width="Auto" MinWidth="120"
                                             SortMemberPath="InstanceAddress" CanUserSort="True"/>
                         <DataGridTextColumn Header="Values (per snap →)"
                                             Binding="{Binding ValueDisplays, Converter={x:Static converters:SpcValueSequenceConverter.Instance}}"
@@ -3725,7 +3737,7 @@
                           Name="SpcGroupGrid">
                   <DataGrid.Columns>
                     <DataGridTextColumn Header="Class" Binding="{Binding ClassDisplay}" Width="260" MinWidth="120" SortMemberPath="ClassDisplay" CanUserSort="True"/>
-                    <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}" Width="180" MinWidth="120"
+                    <DataGridTextColumn Header="Instance" Binding="{Binding InstanceAddr}" Width="Auto" MinWidth="120"
                                          FontFamily="Consolas,Menlo,monospace"
                                          SortMemberPath="InstanceAddr" CanUserSort="True"/>
                     <DataGridTextColumn Header="Matched (each value → field=value)"

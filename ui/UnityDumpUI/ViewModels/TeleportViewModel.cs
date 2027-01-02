@@ -174,6 +174,9 @@ public sealed partial class TeleportViewModel : ObservableObject
 
     private async Task ApplyKeepForegroundAsync(bool enable)
     {
+        // A check box does not listen while it hands over the value that was clicked, and
+        // would miss a revert made before that is done.
+        await Task.Yield();
         if (!_backend.IsConnected)
         {
             KeepForegroundStatus = "Not connected — connect to a running game first.";
@@ -189,6 +192,9 @@ public sealed partial class TeleportViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            // Nothing answered for the new state, so the box shows the one before the click;
+            // without a game there is no hook.
+            SetKeepForegroundToggle(_backend.IsConnected && !enable);
             KeepForegroundStatus = DescribeFailure("Keep-foreground", ex);
         }
     }

@@ -148,4 +148,30 @@ public class DispatcherStatsTests
             await server.DisposeAsync().ConfigureAwait(true);
         }
     }
+
+    // ---- the advice to a user whose game is paused ------------------------
+
+    [Fact]
+    public async Task APausedGame_TheAdviceNamesTheButtonWhereItIs()
+    {
+        await using CommandPipe game = await CommandPipe.StartAsync((_, _) =>
+            Task.FromResult("{\"hook_installed\":true,\"is_healthy\":false}"));
+        string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DispatcherStatsTests_" + System.Guid.NewGuid().ToString("N"));
+        using var logger = new FileLogger(dir);
+        string? preflight = await new SceneEnumerator(game.Adapter, logger)
+            .PreflightDispatcherCheckAsync(TestContext.Current.CancellationToken);
+
+        // The button and the toggle it is behind are in the Scene tab.
+        string window = System.IO.File.ReadAllText(System.IO.Path.Combine(TestRepo.Root(), "ui", "UnityDumpUI", "Views", "MainWindow.axaml"));
+        Assert.Contains("Focus fix\"", window);
+        Assert.Contains("Content=\"Keep the game running when unfocused", window);
+        foreach (string? advice in new[] { preflight, PlayerLocator.DrainTimeoutHint })
+        {
+            Assert.Contains("\"Enable runInBackground\"", advice);
+            Assert.Contains("Scene tab", advice);
+            Assert.Contains("\"Focus fix\"", advice);
+            Assert.DoesNotContain("connection bar", advice);
+            Assert.Contains("\"Keep the game running when unfocused\" in the Teleport tab", advice);
+        }
+    }
 }

@@ -2,9 +2,8 @@
 //
 // Drives the "Write value…" modal that lets the user edit a primitive
 // Inspector field's storage in the host process. One row per call (single
-// field, single value), one editor flavor (NumericUpDown / Bool /
-// Float-textbox / Address / Char) picked via InspectorWriteTypeMap based on
-// the CLR type the inspector reported.
+// field, single value), one editor flavor picked via InspectorWriteTypeMap
+// based on the CLR type the inspector reported.
 //
 // Wire path: BackendAdapter.SetInstanceFieldAsync — see
 // `docs/pipe-protocol.md` §"setInstanceField". This VM owns the editor
@@ -82,14 +81,11 @@ public sealed partial class FieldWriteViewModel : ObservableObject
     /// </summary>
     public string[] BoolSuggestions { get; } = new[] { "true", "false" };
 
-    // NumericUpDown ranges — mirror MethodCallParamRow.
-    public decimal NumericMin => TypeInfo.MinValue;
-    public decimal NumericMax => TypeInfo.MaxValue;
-
     // ---------- Bound editor state --------------------------------------
 
-    /// <summary>Null while the box is empty, which is no number to write.</summary>
-    [ObservableProperty] private decimal? _numericValue;
+    /// <summary>Text and not a number: a numeric box keeps its last number while it holds text
+    /// that it cannot read, and that number would be written without a word.</summary>
+    [ObservableProperty] private string  _integerText = string.Empty;
     [ObservableProperty] private string  _floatText = string.Empty;
     [ObservableProperty] private string  _boolText = "false";
     [ObservableProperty] private string  _addressText = "0x0000000000000000";
@@ -191,42 +187,16 @@ public sealed partial class FieldWriteViewModel : ObservableObject
                 return default;
             }
             case FieldWriteEditorKind.Integer:
-            {
-                // NumericUpDown gives us a decimal already clamped to [Min, Max].
-                // For unsigned we route through ulong; for signed through long.
-                if (NumericValue is not { } number)
-                {
-                    error = "enter a number";
-                    return default;
-                }
-                // The box redraws a fraction rounded, so name the number that was typed.
-                if (decimal.Truncate(number) != number)
-                {
-                    error = string.Create(CultureInfo.InvariantCulture, $"{number} is not a whole number");
-                    return default;
-                }
-                if (TypeInfo.IsUnsigned)
-                {
-                    if (number < 0m)
-                    {
-                        error = "value cannot be negative for unsigned type";
-                        return default;
-                    }
-                    ulong u = (ulong)number;
-                    return SetFieldValueFactory.UInt(u);
-                }
-                long v = (long)number;
-                return SetFieldValueFactory.Int(v);
-            }
             case FieldWriteEditorKind.Float:
             {
-                if (string.IsNullOrWhiteSpace(FloatText))
+                string text = TypeInfo.EditorKind == FieldWriteEditorKind.Integer ? IntegerText : FloatText;
+                if (string.IsNullOrWhiteSpace(text))
                 {
                     error = "enter a number";
                     return default;
                 }
-                SetFieldValueParser.TryParse(TypeInfo, FloatText, out System.Text.Json.JsonElement f, out error);
-                return f;
+                SetFieldValueParser.TryParse(TypeInfo, text, out System.Text.Json.JsonElement n, out error);
+                return n;
             }
             case FieldWriteEditorKind.Address:
             {
@@ -259,12 +229,7 @@ public sealed partial class FieldWriteViewModel : ObservableObject
                 BoolText = s.Length > 0 ? s : "false";
                 break;
             case FieldWriteEditorKind.Integer:
-                if (decimal.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out decimal d))
-                {
-                    if (d < TypeInfo.MinValue) d = TypeInfo.MinValue;
-                    if (d > TypeInfo.MaxValue) d = TypeInfo.MaxValue;
-                    NumericValue = d;
-                }
+                IntegerText = SetFieldValueParser.TryParse(TypeInfo, s, out _, out _) ? s : string.Empty;
                 break;
             case FieldWriteEditorKind.Float:
                 // NaN and the infinities cannot be written, and a prefilled 0 would replace

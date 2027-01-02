@@ -57,14 +57,17 @@ struct Seen {
     WPARAM wParam;
 };
 std::vector<Seen> g_seen;
-bool g_paused = false;   // as a game that pauses when it is deactivated
+bool g_paused = false;   // as in Unity's player: paused by a deactivation, resumed by WM_ACTIVATE alone
 
 LRESULT CALLBACK GameWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     switch (msg) {
         case WM_ACTIVATEAPP:
-            g_paused = w == FALSE;
-            [[fallthrough]];
+            if (w == FALSE) g_paused = true;
+            g_seen.push_back({h, msg, w});
+            return 0;
         case WM_ACTIVATE:
+            g_paused = LOWORD(w) == WA_INACTIVE;
+            [[fallthrough]];
         case WM_NCACTIVATE:
         case WM_SETFOCUS:
         case WM_KILLFOCUS:
@@ -112,16 +115,15 @@ void Test_ForegroundLock() {
     const LONG_PTR ownProc = ProcOf(game);
 
     // The game lost the focus and paused before the lock goes on. It is told that it is active, on its
-    // largest window, and nothing it is sent can activate the window for real.
+    // largest window.
     ::SendMessageW(game, WM_ACTIVATEAPP, FALSE, 0);
     CHECK(g_paused);
     g_seen.clear();
     CHECK(Lock::SetKeepForeground(true) == 1);
     Pump();
     CHECK(!g_paused);
-    CHECK(Count(game, WM_ACTIVATEAPP) == 1 && Count(game, WM_SETFOCUS) == 1);
-    CHECK(Count(game, WM_ACTIVATE) == 0 && Count(game, WM_NCACTIVATE) == 0);
-    CHECK(Count(small_, WM_ACTIVATEAPP) == 0 && Count(small_, WM_SETFOCUS) == 0);
+    CHECK(Count(game, WM_ACTIVATEAPP) == 1 && Count(game, WM_ACTIVATE) == 1 && Count(game, WM_SETFOCUS) == 1);
+    CHECK(Count(small_, WM_ACTIVATEAPP) == 0 && Count(small_, WM_ACTIVATE) == 0 && Count(small_, WM_SETFOCUS) == 0);
 
     // Enabling again in the background says it again.
     g_seen.clear();
@@ -151,7 +153,7 @@ void Test_ForegroundLock() {
     g_seen.clear();
     CHECK(Lock::SetKeepForeground(true) == 1);
     Pump();
-    CHECK(Count(game, WM_ACTIVATEAPP) == 0 && Count(game, WM_SETFOCUS) == 0);
+    CHECK(Count(game, WM_ACTIVATEAPP) == 0 && Count(game, WM_ACTIVATE) == 0 && Count(game, WM_SETFOCUS) == 0);
     ::ShowWindow(game, SW_SHOWNOACTIVATE);
     Pump();
     CHECK(::IsIconic(game) == 0);

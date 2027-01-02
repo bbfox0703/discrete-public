@@ -50,14 +50,28 @@ public class FieldAcrossInstancesViewModelTests : IDisposable
     }
 
     [Fact]
-    public Task Freeze_AtANumberThatIsNotFinite_IsRefused() => WithWindow((vm, _) =>
+    public Task Freeze_AtANumberThatIsNotFinite_IsRefused() => WithWindow(async (vm, game) =>
     {
         vm.FreezeValueInput = "1e999";
         vm.IsFrozen = true;
 
-        Assert.False(vm.IsFrozen);
+        await UiThread.Until(() => !vm.IsFrozen, "the revert");
         Assert.Contains("finite", vm.FreezeStatus);
-        return Task.CompletedTask;
+        Assert.Empty(game.Seen);
+    });
+
+    // The second click came while the revert of the first was under way.
+    [Fact]
+    public Task Freeze_WithACorrectedValue_RightAfterARefusal_IsOn() => WithWindow(async (vm, _) =>
+    {
+        vm.FreezeValueInput = "abc";
+        vm.IsFrozen = true;
+        vm.IsFrozen = false;
+        vm.FreezeValueInput = "5";
+        vm.IsFrozen = true;
+
+        await UiThread.Until(() => vm.FreezeStatus == "Frozen 5/5 instance(s) at 5.", "the writes");
+        Assert.True(vm.IsFrozen);
     });
 
     [Fact]

@@ -25,6 +25,43 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-02 (build 1654) — Keep Foreground wakes a paused game, IL2CPP snapshots lose their phantom rows, and twelve more faults found in three live games `[LIVE-CHECKS-2027-01-02]`
+
+- **What was checked:** LIVE-43, 44, 45, 47, 48, 50, 51, 52, 53 and 54 in Silksong (Mono x64), Ara Fell (Mono x86) and SaGa Frontier 2 (IL2CPP),
+  first with build 1653. LIVE-43, the 32-bit part of LIVE-48 and the Ghidra part of LIVE-53 failed; the rest passed. What was found is fixed here.
+- **Keep Foreground (BUG-2, open again since build 1646):** a game that had paused when the box was ticked stayed paused. Unity's player resumes on
+  `WM_ACTIVATE`, which was left out for fear of the focus. It is posted now. Silksong and Ara Fell go from 0 to 120 and 60 frames a second in the
+  background; the window in front stays in front, and a minimized game stays minimized (5 of 5 each).
+- **32-bit snapshots (BUG-95):** the guard looked at private memory only. In Ara Fell the address space was full at 2.6 GB, and the snapshot ended
+  with "bad allocation". A snapshot is refused below 15 % free address space and stops below 10 %. At 8 % free it stopped and the game went on.
+- **IL2CPP phantom rows (BUG-96):** more than half of the snapshot's "instances" in SaGa Frontier 2 were metadata that holds a class pointer. The
+  runtime lists its heap (`il2cpp_gc_foreach_heap`), and what lies outside is no object. About 37,800 rows became 16,144; rows with a second word
+  that no object has went from about 23,700 to 3. v1640 has the same fault. On 6 of 7 runtimes of installed games no metadata is left; Unity 2018.1 has no such
+  list and keeps the old rule. A list that takes longer than 200 ms is not asked for again by *Find instances*.
+- **Write and Call windows (BUG-97):** an integer that could not be read (`abc`, or one too big for the field) was not refused: the number before it was
+  written or sent. Both windows say what is wrong and stay open.
+- **Freeze and Keep Foreground switches (BUG-98):** after a refusal the switch stayed on, and the next click did the opposite. It goes back now, and so
+  does the Keep Foreground box when the command itself fails.
+- **Ghidra symbols (BUG-99):** of 26,734 names 6,266 were lost in the import, because a second `f` row renames the function of a shared address.
+  Later rows are `l` (a label). All 26,734 are there after an import into Ghidra 12.1.2. `metadata-cli` does the same; its golden hashes changed in
+  that letter only (compared line by line, 8 games).
+- **The hint on a paused game (BUG-100)** named a button that is not always there.
+- **Address columns (BUG-101)** cut 64-bit addresses at 200 % scaling. They take the width they need.
+- **Snapshot messages:** a drop in memory read `(+-41.10 MB)` (BUG-102). A snapshot showed another time after a reload, and no date (BUG-104): it shows the
+  time the capture began, with the date when that is not today.
+- **The A / B pickers of a diff (BUG-103)** shrank to nothing in a narrow window. The row wraps, and *Drop* stays in view.
+- **Pivot (BUG-105)** said nothing about a misspelled key or value field. It names it.
+- **Snapshot refusal (BUG-106):** the message advised lower caps, which the check does not look at. It says to restart the game.
+- **Rejected:** telling an object from metadata by the address range between the first and last object (metadata lies between the sections).
+- **Tests:** C# 3210 (1 skipped: it needs the right to create symbolic links), Rust 128 / 129, C++ 3381 / 3370, CE Lua 117 + 569,
+  golden 2076 (9 games) + 41, `metadata-cli` type names 38, symbols 4 and paths 145, build scripts 38, none failed. No trim or AOT warning.
+- **Sizes:** `DiscreteUI.exe` 61,350,912 bytes (AOT), sha256 `2dffc518102bf483…`; `Discrete-IL2CPP.dll` 2,249,216, `4d166f930bbcc567…`;
+  `Discrete-Mono.dll` 1,689,088, `2615e3886caf42a0…` (x86 1,519,104, `f26a8cff72d3f093…`); `metadata-cli.exe` 747,008, `35a577fdfc690c9e…`.
+- **Not verified:** the heap list of an older runtime after hours of play (LIVE-57); symbols in x64dbg and IDA (LIVE-34); a dictionary with struct keys and
+  entries in an IL2CPP game (the ones in SaGa Frontier 2 were empty). The Keep Foreground box after a failed command was tested without a game.
+
+-----
+
 ## 2027-01-02 (build 1653) — A settings file that is repaired or finished later is taken over, and the diff range compares big integers exactly `[BUG-93-94-2027-01-02]`
 
 - **Settings (BUG-94), corrections to build 1652:**

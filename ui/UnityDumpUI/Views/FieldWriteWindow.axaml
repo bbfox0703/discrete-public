@@ -97,14 +97,12 @@
                  Foreground="#FF7B7B7B"
                  VerticalAlignment="Center" />
 
-      <!-- Sized integer — NumericUpDown bounded to the type's [Min, Max]. -->
-      <NumericUpDown Grid.Column="1"
-                     Value="{Binding NumericValue, Mode=TwoWay}"
-                     Minimum="{Binding NumericMin}"
-                     Maximum="{Binding NumericMax}"
-                     Increment="1"
-                     FormatString="0"
-                     IsVisible="{Binding IsEditorInteger}" />
+      <!-- Sized integer — TextBox, not a NumericUpDown: that one keeps its
+           last number behind text it cannot read, so Write would send it. -->
+      <TextBox Grid.Column="1"
+               Text="{Binding IntegerText, Mode=TwoWay}"
+               IsVisible="{Binding IsEditorInteger}"
+               FontFamily="Consolas,Cascadia Mono,monospace" />
 
       <!-- Float / Double — TextBox (decimal can't represent the full double
           range, as in MethodCallWindow). -->

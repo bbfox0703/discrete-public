@@ -297,10 +297,10 @@ inline constexpr std::uintptr_t kIl2CppObjectAlignment = 16u;
 /// object. The runtime's metadata holds the same pointer in many places
 /// (FieldInfo.parent, MethodInfo.klass, tables of classes, the class structs
 /// themselves) in the same kind of memory as the heap, and metadata blocks lie
-/// between heap sections, so no address range separates the two. What does is
-/// the word behind it: an object keeps its monitor there, null or a pointer to
-/// private memory, while metadata keeps a class, a pointer into a loaded file or
-/// a packed offset and token.
+/// between heap sections, so the span from the first object to the last does not
+/// separate the two. What does, without asking the runtime, is the word behind it:
+/// an object keeps its monitor there, null or a pointer to private memory, while
+/// metadata keeps a class, a pointer into a loaded file or a packed offset and token.
 ///
 /// `insideKlass(addr)`: addr lies in a class struct. `isKlass(word)`: word is a
 /// class. `isLoadedFile(word)`: word points into an image or a mapped file.

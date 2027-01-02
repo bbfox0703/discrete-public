@@ -1496,6 +1496,16 @@ public sealed partial class PivotViewModel : ObservableObject
             string? keyFilterArg = input.KeyFilter.Length == 0 ? null : input.KeyFilter;
 
             var sw = Stopwatch.StartNew();
+            MissingFieldNames missing = await Task.Run(() => FindMissingFieldNames(
+                InstancesOf(snaps, assembly!, classFqnArg), input.ArrayMode ? input.ArrayField : null,
+                keyFields, innerKeyFields, valueFields)).ConfigureAwait(true);
+            // Every row would have the key '(missing)', whatever the field holds.
+            if (missing.AllOf(keyFields, innerKeyFields) is { } noKey)
+            {
+                ErrorMessage = $"No selected snapshot has {noKey} in an instance of '{classFqnArg}'. Check the key fields (case-sensitive).";
+                return;
+            }
+
             // Off-thread compute (groups every instance across all snapshots).
             List<PivotRow> matches;
             string noRowsNote = string.Empty;
@@ -1585,7 +1595,7 @@ public sealed partial class PivotViewModel : ObservableObject
             string collisionNote = collisionCount > 0 ? $", {collisionCount} with collisions" : string.Empty;
             string changedNote = input == InputOnScreen()
                 ? string.Empty : " The query was changed meanwhile: press Run for the one on screen.";
-            StatusMessage = _resultsOf.Status = $"Pivot of {classFqnArg} [{assembly}]: {matches.Count:N0} row(s){collisionNote} across {snapCount:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.{noRowsNote}{assemblyNote}{changedNote}";
+            StatusMessage = _resultsOf.Status = $"Pivot of {classFqnArg} [{assembly}]: {matches.Count:N0} row(s){collisionNote} across {snapCount:N0} snapshot(s) in {sw.ElapsedMilliseconds} ms{evictionNote}.{missing.Note}{noRowsNote}{assemblyNote}{changedNote}";
             _logger.Write(SnapshotStore.LogCategory,
                 $"Pivot: class={classFqnArg} asm='{assembly}' keys=[{string.Join(',', keyFields)}] vals=[{string.Join(',', valueFields)}] " +
                 $"snaps={snapCount} → {matches.Count} rows ({collisionCount} collisions) in {sw.ElapsedMilliseconds}ms evicted={evicted}");
@@ -1644,6 +1654,69 @@ public sealed partial class PivotViewModel : ObservableObject
             string.Equals(c.Assembly, assembly, StringComparison.Ordinal)
             && SnapshotEnvelope.ClassFqnEquals(
                 string.IsNullOrEmpty(c.Namespace) ? c.Name : $"{c.Namespace}.{c.Name}", fqn));
+
+    private static IEnumerable<SnapshotInstanceEntry> InstancesOf(
+        IEnumerable<SnapshotEnvelope> snaps, string assembly, string fqn)
+        => snaps.SelectMany(s => s.Classes)
+                .Where(c => string.Equals(c.Assembly, assembly, StringComparison.Ordinal)
+                    && SnapshotEnvelope.ClassFqnEquals(
+                        string.IsNullOrEmpty(c.Namespace) ? c.Name : $"{c.Namespace}.{c.Name}", fqn))
+                .SelectMany(c => c.Instances ?? []);
+
+    /// <summary>Field names of a query that no captured object has, by the box they are in.
+    /// <c>InnerKeys</c> are looked for in the array elements, and so are <c>Values</c> of an
+    /// array pivot.</summary>
+    private sealed record MissingFieldNames(List<string> Keys, List<string> InnerKeys, List<string> Values)
+    {
+        /// <summary>The names of a key that has no field at all, or null.</summary>
+        public string? AllOf(List<string> keys, List<string> innerKeys) =>
+            Keys.Count > 0 && keys.All(Keys.Contains) ? $"the key field(s) {Quoted(Keys)}"
+            : InnerKeys.Count > 0 && innerKeys.All(InnerKeys.Contains)
+                ? $"the inner key field(s) {Quoted(InnerKeys)} in an array element" : null;
+
+        /// <summary>A warning to go behind the result; empty when every name was found.</summary>
+        public string Note
+        {
+            get
+            {
+                string[] parts = new[] { ("key", Keys), ("inner key", InnerKeys), ("value", Values) }
+                    .Where(p => p.Item2.Count > 0).Select(p => $"{p.Item1} {Quoted(p.Item2)}").ToArray();
+                return parts.Length == 0 ? string.Empty
+                    : $" ⚠ No selected snapshot has these instance fields (case-sensitive): {string.Join("; ", parts)}.";
+            }
+        }
+
+        private static string Quoted(List<string> names) => string.Join(", ", names.Select(n => $"'{n}'"));
+    }
+
+    private static MissingFieldNames FindMissingFieldNames(
+        IEnumerable<SnapshotInstanceEntry> instances, string? arrayField,
+        List<string> keys, List<string> innerKeys, List<string> values)
+    {
+        var owners = instances.Select(i => i.Fields);
+        // An element without fields says nothing about what its class has.
+        var elements = arrayField is null ? [] : owners
+            .SelectMany(fs => fs.Find(f => f.Name == arrayField)?.ArrayElements?.Elements ?? [])
+            .Where(el => el.Fields is { Count: > 0 }).Select(el => el.Fields!);
+        return new MissingFieldNames(
+            NamesInNone(owners, keys), NamesInNone(elements, innerKeys),
+            NamesInNone(arrayField is null ? owners : elements, values));
+    }
+
+    /// <summary>Of <paramref name="names"/>, those that none of the objects has. Empty without an
+    /// object to look in: nothing is known about the names then.</summary>
+    private static List<string> NamesInNone(IEnumerable<List<SnapshotFieldEntry>> objects, List<string> names)
+    {
+        var open = names.Distinct(StringComparer.Ordinal).ToList();
+        bool looked = false;
+        foreach (List<SnapshotFieldEntry> fields in objects)
+        {
+            if (open.Count == 0) break;
+            looked = true;
+            open.RemoveAll(n => SnapshotEnvelope.ResolveDottedFieldValue(fields, n) is not null);
+        }
+        return looked ? open : [];
+    }
 
     private static string? ResolveAssemblyForClass(SnapshotEnvelope env, string fqn)
     {

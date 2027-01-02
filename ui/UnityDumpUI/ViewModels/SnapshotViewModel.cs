@@ -552,22 +552,22 @@ public sealed partial class SnapshotViewModel : ObservableObject
         }
     }
 
+    /// <summary>The time shown for a snapshot. Always read from the stored one, so that a
+    /// snapshot shows the same time before and after a reload.</summary>
+    private static DateTime LocalCaptureTime(string? capturedAtUtc) =>
+        DateTime.TryParse(capturedAtUtc, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime captured)
+            ? captured.ToLocalTime() : DateTime.Now;
+
     private static SnapshotEnvelope BuildEnvelopeFromMeta(PersistedSnapshotMeta meta)
     {
         // Lazy envelope — Classes / FieldIndex stay empty until the
         // user picks this snapshot for diff. EnsureLoadedAsync hydrates.
-        DateTime captured;
-        if (!DateTime.TryParse(meta.CapturedAtUtc, System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
-                out captured))
-        {
-            captured = DateTime.UtcNow;
-        }
         return new SnapshotEnvelope
         {
             ServerId       = string.Empty,
             Label          = meta.Label ?? string.Empty,
-            CapturedAt     = captured.ToLocalTime(),
+            CapturedAt     = LocalCaptureTime(meta.CapturedAtUtc),
             CapturedAtUtc  = meta.CapturedAtUtc,
             GameBuildId    = meta.GameBuildId,
             GameCodeId     = meta.GameCodeId ?? string.Empty,
@@ -1571,11 +1571,11 @@ public sealed partial class SnapshotViewModel : ObservableObject
                     ? $" — game {FormatMemory((long)GameWorkingSet)}"
                     : string.Empty;
                 StatusMessage = string.Format(CultureInfo.InvariantCulture,
-                    "Streaming chunk {0}/{1} ({2:N0} of {3:N0} classes)… capture {4:F1}s + stream {5:F1}s — UI {6} (+{7}){8}",
+                    "Streaming chunk {0}/{1} ({2:N0} of {3:N0} classes)… capture {4:F1}s + stream {5:F1}s — UI {6} ({7}){8}",
                     chunkCount, expectedChunks,
                     classesDone, totalClasses,
                     beginElapsedSec, chunkPhaseSw.Elapsed.TotalSeconds,
-                    FormatMemory(wsNow), FormatMemory(wsNow - _captureStartWorkingSet),
+                    FormatMemory(wsNow), FormatMemoryChange(wsNow - _captureStartWorkingSet),
                     gameMem);
                 if (chunk.Done) break;
                 cursor = chunk.NextCursor;
@@ -1626,7 +1626,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 {
                     ServerId       = begin.SnapshotId,
                     Label          = envLabel,
-                    CapturedAt     = DateTime.Now,
+                    CapturedAt     = LocalCaptureTime(begin.CapturedAt),
                     CapturedAtUtc  = begin.CapturedAt,
                     GameBuildId    = begin.GameBuildId,
                     GameCodeId     = begin.GameCodeId ?? string.Empty,
@@ -1668,7 +1668,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 {
                     ServerId       = begin.SnapshotId,
                     Label          = envLabel,
-                    CapturedAt     = DateTime.Now,
+                    CapturedAt     = LocalCaptureTime(begin.CapturedAt),
                     CapturedAtUtc  = begin.CapturedAt,
                     GameBuildId    = begin.GameBuildId,
                     GameCodeId     = begin.GameCodeId ?? string.Empty,
@@ -1727,7 +1727,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
                 : string.Empty;
             long wsEnd = GetWorkingSet();
             string memNote = wsEnd > 0
-                ? $", UI {FormatMemory(wsEnd)} (+{FormatMemory(wsEnd - _captureStartWorkingSet)})"
+                ? $", UI {FormatMemory(wsEnd)} ({FormatMemoryChange(wsEnd - _captureStartWorkingSet)})"
                 : string.Empty;
             string gameMemNote = GameWorkingSet > 0
                 ? $", game {FormatMemory((long)GameWorkingSet)} ws / {FormatMemory((long)GamePrivateUsage)} committed"
@@ -3004,7 +3004,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         {
             long ws = GetWorkingSet();
             string memNote = ws > 0
-                ? $" — process {FormatMemory(ws)} (+{FormatMemory(ws - _captureStartWorkingSet)})"
+                ? $" — process {FormatMemory(ws)} ({FormatMemoryChange(ws - _captureStartWorkingSet)})"
                 : string.Empty;
             StatusMessage = $"{verb}… {_elapsedStopwatch.Elapsed.TotalSeconds:F1} s{memNote}";
         }
@@ -3026,6 +3026,10 @@ public sealed partial class SnapshotViewModel : ObservableObject
             return 0;
         }
     }
+
+    /// <summary>A change in memory use with its sign, which a collection makes negative.</summary>
+    internal static string FormatMemoryChange(long bytes) =>
+        bytes < 0 ? FormatMemory(bytes) : "+" + FormatMemory(bytes);
 
     /// <summary>Human-friendly bytes formatter. Switches to GB at 1 GB
     /// so the snapshot status doesn't read "1843 MB" once we're past
@@ -3062,6 +3066,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
 {
     public string   ServerId       { get; init; } = string.Empty;
     public string   Label          { get; set; }  = string.Empty;
+    /// <summary>When the capture began, in local time.</summary>
     public DateTime CapturedAt     { get; init; }
     public string   CapturedAtUtc  { get; init; } = string.Empty;
     public string   GameBuildId    { get; init; } = string.Empty;
@@ -3272,11 +3277,14 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         ClassesLoaded = false;
     }
 
-    /// <summary>Short label for status messages / dropdown display.
-    /// Falls back to "#N (capture time)" if no user label was set.</summary>
+    /// <summary>The time of day, after the date unless that is today.</summary>
+    private string CaptureTimeText => CapturedAt.ToString(
+        CapturedAt.Date == DateTime.Today ? "HH:mm:ss" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+
+    /// <summary>Short label for status messages: the user's, or else the capture time.</summary>
     public string ShortLabel
         => string.IsNullOrEmpty(Label)
-            ? CapturedAt.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+            ? CaptureTimeText
             : $"\"{Label}\"";
 
     /// <summary>Heuristic UI-side memory cost of this envelope, in bytes; 0 while
@@ -3301,9 +3309,9 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     {
         get
         {
-            string body = string.IsNullOrEmpty(Label)
-                ? $"{CapturedAt:HH:mm:ss} — {TotalClasses:N0} cls / {TotalInstances:N0} inst / ~{FormatMb(EstimatedMemoryBytes)}"
-                : $"{Label} — {CapturedAt:HH:mm:ss} — {TotalClasses:N0} cls / {TotalInstances:N0} inst / ~{FormatMb(EstimatedMemoryBytes)}";
+            string body = string.Create(CultureInfo.InvariantCulture,
+                $"{CaptureTimeText} — {TotalClasses:N0} cls / {TotalInstances:N0} inst / ~{FormatMb(EstimatedMemoryBytes)}");
+            if (!string.IsNullOrEmpty(Label)) body = $"{Label} — {body}";
             // Prefix a "● unsaved" badge when the
             // envelope is in-memory only, so the snapshot dropdown shows
             // at a glance which entries would be lost on app close.

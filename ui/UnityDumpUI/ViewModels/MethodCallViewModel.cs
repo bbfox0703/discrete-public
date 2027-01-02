@@ -34,10 +34,9 @@ public enum MethodCallEditorKind
 {
     /// <summary>Plain TextBox. Default for strings, floats, IntPtr / reference types.</summary>
     Text,
-    /// <summary>NumericUpDown bounded to the param's signed integer range.</summary>
-    NumericInt,
-    /// <summary>NumericUpDown bounded to the param's unsigned integer range.</summary>
-    NumericUInt,
+    /// <summary>TextBox accepting a whole number. Not a NumericUpDown: that one keeps its last
+    /// number behind text it cannot read, and the call would be made with it.</summary>
+    Integer,
     /// <summary>ComboBox seeded from <c>getEnumValues</c>.</summary>
     Enum,
     /// <summary>AutoCompleteBox suggesting "true"/"false" but accepting free text.</summary>
@@ -717,17 +716,9 @@ public sealed partial class MethodCallParamRow : ObservableObject
         IsReference = !IsValueType(typeName);
         ValueText   = DefaultValueFor(typeName);
 
-        // Pick the matching editor up front for primitive
-        // integer types. Enum-typed params start out as Text; the VM's
-        // async enum probe flips them to Enum once getEnumValues lands.
-        (NumericMinimum, NumericMaximum, EditorKind) = NumericRangeFor(typeName);
-        if (EditorKind is MethodCallEditorKind.NumericInt
-                       or MethodCallEditorKind.NumericUInt
-            && decimal.TryParse(ValueText, NumberStyles.Integer, CultureInfo.InvariantCulture,
-                                out decimal seed))
-        {
-            _numericValue = seed;
-        }
+        // Enum-typed params start out as Text; the VM's async enum probe flips them
+        // to Enum once getEnumValues lands.
+        EditorKind = EditorKindFor(typeName);
     }
 
     public string TypeName    { get; }
@@ -753,16 +744,13 @@ public sealed partial class MethodCallParamRow : ObservableObject
     /// <summary>Which control to render in the Value column for this row.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsEditorText))]
-    [NotifyPropertyChangedFor(nameof(IsEditorNumeric))]
     [NotifyPropertyChangedFor(nameof(IsEditorEnum))]
     [NotifyPropertyChangedFor(nameof(IsEditorBool))]
     private MethodCallEditorKind _editorKind;
 
-    public bool IsEditorText    => EditorKind == MethodCallEditorKind.Text;
-    public bool IsEditorNumeric => EditorKind is MethodCallEditorKind.NumericInt
-                                              or MethodCallEditorKind.NumericUInt;
-    public bool IsEditorEnum    => EditorKind == MethodCallEditorKind.Enum;
-    public bool IsEditorBool    => EditorKind == MethodCallEditorKind.Bool;
+    public bool IsEditorText => EditorKind is MethodCallEditorKind.Text or MethodCallEditorKind.Integer;
+    public bool IsEditorEnum => EditorKind == MethodCallEditorKind.Enum;
+    public bool IsEditorBool => EditorKind == MethodCallEditorKind.Bool;
 
     /// <summary>
     /// Suggestion list bound to the Boolean
@@ -772,23 +760,6 @@ public sealed partial class MethodCallParamRow : ObservableObject
     /// "True"/"False", surrounding whitespace).
     /// </summary>
     public static IReadOnlyList<string> BoolSuggestions { get; } = new[] { "true", "false" };
-
-    public decimal NumericMinimum { get; }
-    public decimal NumericMaximum { get; }
-
-    /// <summary>
-    /// Two-way binding target for <c>NumericUpDown.Value</c>. Setter syncs the
-    /// invariant-culture text representation into <see cref="ValueText"/> so
-    /// the existing wire serializer keeps working unchanged.
-    /// </summary>
-    [ObservableProperty]
-    private decimal? _numericValue;
-
-    partial void OnNumericValueChanged(decimal? value)
-    {
-        // An emptied box is no number: ValueText is what gets sent.
-        ValueText = value?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
-    }
 
     /// <summary>
     /// The enum's underlying integer CLR type (e.g. <c>System.Int32</c>).
@@ -856,25 +827,11 @@ public sealed partial class MethodCallParamRow : ObservableObject
         _ => string.Empty,
     };
 
-    /// <summary>
-    /// Pick the NumericUpDown range + editor kind for <paramref name="typeName"/>.
-    /// Returns <see cref="MethodCallEditorKind.Text"/> + zero bounds for any
-    /// type not in the sized-int set — floats keep the existing TextBox so the
-    /// decimal-based NumericUpDown can't silently truncate <c>System.Double</c>
-    /// inputs that fall outside the decimal range.
-    /// </summary>
-    private static (decimal Min, decimal Max, MethodCallEditorKind Kind)
-        NumericRangeFor(string typeName) => typeName switch
+    private static MethodCallEditorKind EditorKindFor(string typeName) => typeName switch
     {
-        "System.SByte"   => ((decimal)sbyte.MinValue, (decimal)sbyte.MaxValue,  MethodCallEditorKind.NumericInt),
-        "System.Int16"   => ((decimal)short.MinValue, (decimal)short.MaxValue,  MethodCallEditorKind.NumericInt),
-        "System.Int32"   => ((decimal)int.MinValue,   (decimal)int.MaxValue,    MethodCallEditorKind.NumericInt),
-        "System.Int64"   => ((decimal)long.MinValue,  (decimal)long.MaxValue,   MethodCallEditorKind.NumericInt),
-        "System.Byte"    => (0m, (decimal)byte.MaxValue,   MethodCallEditorKind.NumericUInt),
-        "System.UInt16"  => (0m, (decimal)ushort.MaxValue, MethodCallEditorKind.NumericUInt),
-        "System.UInt32"  => (0m, (decimal)uint.MaxValue,   MethodCallEditorKind.NumericUInt),
-        "System.UInt64"  => (0m, (decimal)ulong.MaxValue,  MethodCallEditorKind.NumericUInt),
-        "System.Boolean" => (0m, 0m,                       MethodCallEditorKind.Bool),
-        _                => (0m, 0m,                       MethodCallEditorKind.Text),
+        "System.SByte" or "System.Int16"  or "System.Int32"  or "System.Int64" or
+        "System.Byte"  or "System.UInt16" or "System.UInt32" or "System.UInt64" => MethodCallEditorKind.Integer,
+        "System.Boolean" => MethodCallEditorKind.Bool,
+        _                => MethodCallEditorKind.Text,
     };
 }

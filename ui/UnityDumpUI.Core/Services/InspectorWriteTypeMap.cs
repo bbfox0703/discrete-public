@@ -2,9 +2,9 @@
 // type name (the value-typed field's `Type` as reported by walkInstance)
 // onto:
 //   • the wire-type tag the setInstanceField RPC accepts,
-//   • the editor flavor the Inspector should render (NumericUpDown vs
-//     CheckBox vs TextBox vs AutoCompleteBox),
-//   • the inclusive [Min, Max] range for sized-int editors.
+//   • the editor flavor the Inspector should render (a TextBox or an
+//     AutoCompleteBox, and how its text is read),
+//   • the inclusive [Min, Max] range of a sized integer.
 //
 // Mirror of pipe-protocol.md §"setInstanceField" and of
 // MethodCallEditorKind — keep the editor selection rules in sync with both
@@ -20,13 +20,11 @@ using System;
 namespace UnityDumpUI.Core.Services;
 
 /// <summary>
-/// Per-row UI flavor for the field-write editor. Mirrors
-/// MethodCallEditorKind so the inspector and method-call paths render
-/// equivalent inputs for equivalent types.
+/// Per-row UI flavor for the field-write editor.
 /// </summary>
 public enum FieldWriteEditorKind
 {
-    /// <summary>NumericUpDown bound to a decimal value with min/max range — sized integers.</summary>
+    /// <summary>TextBox accepting a whole number in the type's range — sized integers.</summary>
     Integer,
     /// <summary>TextBox accepting any double-parseable text — float / double (decimal can't represent doubles).</summary>
     Float,
@@ -47,13 +45,13 @@ public sealed class FieldWriteTypeInfo
     public bool                  Supported   { get; init; }
     public string                WireType    { get; init; } = string.Empty;
     public FieldWriteEditorKind  EditorKind  { get; init; }
-    /// <summary>Inclusive minimum for sized-int editors. Zero for unsigned.</summary>
+    /// <summary>Inclusive minimum of a sized integer. Zero for unsigned.</summary>
     public decimal               MinValue    { get; init; }
-    /// <summary>Inclusive maximum for sized-int editors.</summary>
+    /// <summary>Inclusive maximum of a sized integer.</summary>
     public decimal               MaxValue    { get; init; }
     /// <summary>Byte width of the underlying field — informational, used for status text.</summary>
     public int                   ByteSize    { get; init; }
-    /// <summary>True when the editor takes an unsigned value (drives the default seed when current value can't be parsed).</summary>
+    /// <summary>True when the field holds an unsigned value.</summary>
     public bool                  IsUnsigned  { get; init; }
 }
 
@@ -145,15 +143,11 @@ public static class InspectorWriteTypeMap
                     ByteSize = 8,
                 };
             case "System.UInt64":
-                // NumericUpDown is decimal-backed and decimal can't represent
-                // every value in [0, ulong.MaxValue] — values above
-                // 79_228_162_514_264_337_593_543_950_335 (decimal max) clamp.
-                // The DLL still does the final range check on the wire.
                 return new FieldWriteTypeInfo
                 {
                     Supported = true, WireType = "uint64",
                     EditorKind = FieldWriteEditorKind.Integer,
-                    MinValue = 0m, MaxValue = decimal.MaxValue,
+                    MinValue = ulong.MinValue, MaxValue = ulong.MaxValue,
                     ByteSize = 8, IsUnsigned = true,
                 };
             case "System.Single":

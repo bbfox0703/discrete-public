@@ -1120,6 +1120,18 @@ inline std::uint64_t ComputeX86PrivateUsageRefuseThreshold(
     return (totalVirtualBytes / 4ULL) * 3ULL;
 }
 
+// Private memory is only part of what fills a 32-bit address space: reserved heap
+// arenas, images and file views count too, and a game can run out far below the share
+// above. So a snapshot also needs this much of it free to start, and stops at the
+// smaller share.
+inline constexpr unsigned kSnapshotRefuseFreePercent = 15;
+inline constexpr unsigned kSnapshotStopFreePercent   = 10;
+
+/// Whether `free` is less than `percent` of `total`; false when the total is unknown.
+inline constexpr bool FreeShareBelow(std::uint64_t free, std::uint64_t total, unsigned percent) noexcept {
+    return total != 0 && free < total / 100u * percent;
+}
+
 // Private usage at which a snapshot's decode stops: what the process had before, plus
 // `headroomBytes`. A 32-bit process also stops at 80% of its address space, however
 // much memory the machine has: images, stacks and fragments need the rest. That is
