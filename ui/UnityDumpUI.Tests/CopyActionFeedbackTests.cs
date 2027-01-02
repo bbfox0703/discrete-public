@@ -166,4 +166,22 @@ public class CopyActionFeedbackTests : IDisposable
         await vm.CopyCeFieldNodeCommand.ExecuteAsync(null);
         Assert.Contains("no address", vm.CopyCeXmlProgress);
     }
+
+    [Theory]
+    [InlineData("UnityEngine", "UnityEngine.CoreModule", "UnityEngine.CoreModule", "UnityEngine")]
+    [InlineData("", "Assembly-CSharp-firstpass", "Assembly-CSharp-firstpass", "")]   // the global namespace is an answer
+    [InlineData(null, null, "Assembly-CSharp", "Game")]                                // an older DLL
+    public void DeclaringClass_OfAnInheritedField_IsWhereItIsDeclared(
+        string? fromNamespace, string? fromAssembly, string assembly, string ns)
+    {
+        var node = new WalkedFieldNode("m_Id", "System.Int32", 16, "Base", "0x10", "1", null, 0, WalkedFieldKind.Leaf, "0x10",
+            actions: null, source: new WalkedField { Name = "m_Id", From = "Base", FromNamespace = fromNamespace, FromAssembly = fromAssembly });
+        Assert.Equal((assembly, ns, "Base"), node.DeclaringClassOr("Assembly-CSharp", "Game", "Hero"));
+    }
+
+    [Fact]
+    public void DeclaringClass_OfAnArraySlot_IsTheTarget()
+        => Assert.Equal(("Assembly-CSharp", "Game", "Hero"),
+            new WalkedFieldNode("[0]", "System.Int32", -1, "", "0x10", "1", null, 1, WalkedFieldKind.Leaf, "0x10", actions: null)
+                .DeclaringClassOr("Assembly-CSharp", "Game", "Hero"));
 }

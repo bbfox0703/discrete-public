@@ -1862,13 +1862,7 @@ public partial class MainWindow : Window
         await win.ShowDialog(this);
     }
 
-    /// <summary>Inspector right-click. Uses the row's DeclaredIn
-    /// to identify the declaring class (which may differ from the inspector's
-    /// TargetClass when the field is inherited from a parent), and the
-    /// inspector's TargetAssembly. Inherited fields whose declaring class
-    /// lives in a *different* assembly (e.g. UnityEngine.MonoBehaviour from
-    /// UnityEngine.CoreModule) will surface a "class not found" error from
-    /// the DLL — out of scope for v1.</summary>
+    /// <summary>Inspector right-click.</summary>
     private async void OnFindFieldReferencesFromInspectorClicked(
         object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
@@ -1878,41 +1872,18 @@ public partial class MainWindow : Window
         if (node is null || !inspector.HasTarget) return;
         if (string.IsNullOrEmpty(node.Name)) return;
 
-        // Prefer the field's DeclaredIn class — inherited fields belong on
-        // the parent class, not the target. Fall back to the inspector's
-        // TargetClass when DeclaredIn is empty (synthetic / array-slot rows).
-        //
-        // Caveat: walkInstance's `from` field returns `res.info.self.name`
-        // (the SIMPLE class name, without namespace) — so a field declared
-        // on `Mortal.Core.GameStat` shows DeclaredIn=`"GameStat"`, not the
-        // FQN. When ParseClassFqn finds no namespace dot we fall back to
-        // the inspector's TargetNamespace; this is correct for the common
-        // case (field declared on target class or on a parent in the same
-        // namespace) and surfaces a clean "class not found" error for the
-        // cross-namespace inheritance edge case (e.g. UnityEngine.MonoBehaviour
-        // parent in Assembly-CSharp inspector) which is v1-out-of-scope.
-        string declaredIn = node.DeclaredIn ?? string.Empty;
-        string ns; string clsName;
-        if (!string.IsNullOrEmpty(declaredIn))
-        {
-            (ns, clsName) = ParseClassFqn(declaredIn);
-            if (string.IsNullOrEmpty(ns))
-            {
-                ns = inspector.TargetNamespace ?? string.Empty;
-            }
-        }
-        else
-        {
-            ns = inspector.TargetNamespace ?? string.Empty;
-            clsName = inspector.TargetName ?? string.Empty;
-        }
+        // An inherited field belongs to the class that declares it, not to the target.
+        var (assembly, ns, clsName) = node.DeclaringClassOr(
+            inspector.TargetAssembly ?? string.Empty,
+            inspector.TargetNamespace ?? string.Empty,
+            inspector.TargetName ?? string.Empty);
 
         // Flags isn't on the row — we can't tell static vs instance from the
         // walked-node directly. Pass `false` and let the DLL surface the
         // real status in the response header (the modal renders it from
         // result.Field.IsStatic).
         await OpenFieldReferencesAsync(
-            assembly:   inspector.TargetAssembly ?? string.Empty,
+            assembly:   assembly,
             ns:         ns,
             className:  clsName,
             fieldName:  node.Name,

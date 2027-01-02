@@ -2612,6 +2612,20 @@ void Test_BM1_BM2_BM3_MethodInvokeValidationAndGcRoots() {
         auto pRef = ClassifyReturnObject("UnityEngine.Transform", false, false, {}, false, false);
         CHECK(pRef.action == ReturnDecodeAction::ReferenceAddr);
 
+        // An object-typed return is a reference whatever is in it: a boxed int, struct or enum
+        // has an address of its own, and the declared type tells the caller to expect one.
+        for (const char* holder : {"System.Object", "System.ValueType", "System.Enum"}) {
+            CHECK(ClassifyReturnObject(holder, false, false, {}, true, false).action == ReturnDecodeAction::ReferenceAddr);
+            CHECK(ClassifyReturnObject(holder, false, true, "System.Int32", true, true).action == ReturnDecodeAction::ReferenceAddr);
+            CHECK(ClassifyReturnObject(holder, true, false, {}, false, false).action == ReturnDecodeAction::NullReference);
+        }
+
+        // The same for an interface, which the names cannot tell from a struct.
+        CHECK(ClassifyReturnObject("System.IComparable", false, false, {}, true, false, true).action == ReturnDecodeAction::ReferenceAddr);
+        CHECK(ClassifyReturnObject("System.IComparable", false, true, "System.Int32", true, true, true).action == ReturnDecodeAction::ReferenceAddr);
+        CHECK(ClassifyReturnObject("System.IComparable", true, false, {}, false, false, true).action == ReturnDecodeAction::NullReference);
+        CHECK(ClassifyReturnObject("System.String", false, false, {}, false, false, true).action == ReturnDecodeAction::String);
+
         auto pNullRef = ClassifyReturnObject("UnityEngine.Transform", true, false, {}, false, false);
         CHECK(pNullRef.action == ReturnDecodeAction::NullReference);
         // "0x0" is an address; as a string it would be text that the method never returned.

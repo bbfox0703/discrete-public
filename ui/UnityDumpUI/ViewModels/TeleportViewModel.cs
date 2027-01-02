@@ -651,8 +651,8 @@ public sealed partial class TeleportViewModel : ObservableObject
             return;
         }
         string text = p.HasRotation
-            ? TeleportCoordinateParser.Format(p.X, p.Y, p.Z, p.EulerX, p.EulerY, p.EulerZ)
-            : TeleportCoordinateParser.Format(p.X, p.Y, p.Z);
+            ? TeleportCoordinateParser.FormatExact(p.X, p.Y, p.Z, p.EulerX, p.EulerY, p.EulerZ)
+            : TeleportCoordinateParser.FormatExact(p.X, p.Y, p.Z);
         StatusMessage = await copy(text).ConfigureAwait(true)
             ? "Copied coordinates to clipboard."
             : ClipboardCopy.FailedText;

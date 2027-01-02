@@ -2589,6 +2589,18 @@ public sealed partial class WalkedFieldNode : ObservableObject, IInspectorFieldN
             Ptr     = Ptr,
         };
 
+    /// <summary>The class that declares the field, for a lookup by name. A row without one (an
+    /// array slot) gives the class passed in, the Inspector's target. A DLL that does not say where
+    /// the declaring class is gets the target's namespace and assembly for it.</summary>
+    public (string Assembly, string Namespace, string Name) DeclaringClassOr(
+        string assembly, string ns, string name)
+    {
+        if (DeclaredIn.Length == 0) return (assembly, ns, name);
+        return _source?.FromAssembly is { Length: > 0 } from
+            ? (from, _source.FromNamespace ?? string.Empty, DeclaredIn)
+            : (assembly, ns, DeclaredIn);
+    }
+
     public string  Name         { get; }
     public string  Type         { get; }
     public int     Offset       { get; }

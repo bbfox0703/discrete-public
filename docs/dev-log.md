@@ -25,6 +25,45 @@ Entries for **builds ≤1580** are archived (update this number on every split):
 
 -----
 
+## 2027-01-02 (build 1658) — IL2CPP snapshots start in a second instead of a minute, large snapshot queries no longer freeze the window, and five more faults found in seven live games `[LIVE-CHECKS-2027-01-02B]`
+
+- **What was checked:** what this PC can show of LIVE-9 to 26, 31, 32, 33, 35 to 38, 41, 55 and 56, in Silksong and 活俠傳 (Mono x64), Ara Fell (Mono x86), SaGa
+  Frontier (IL2CPP v24), SaGa Frontier 2 (v29), Farthest Frontier (v31) and Songs of Silence (v39), from the UI and over the pipe. Values were compared with
+  `ReadProcessMemory`, references were decoded with a disassembler. Everything not named below passed. What stays open is in the plan.
+- **IL2CPP snapshots (BUG-111):** `snapshotBegin` took 43 to 59 s in Farthest Frontier, nearly all of it in the kernel: each of 40,296 dynamic classes was read
+  with its own `VirtualQuery`. They go through one region list now, as the Mono walks did. 0.6 to 1.3 s, with the same number of objects. The first value scan
+  builds its index the same way and gains too.
+- **Snapshot queries (BUG-110):** the window did not answer while the field index of each snapshot was built, and then for 5 s more while the suggestion lists were
+  filled one name at a time. The index, the name lists and the comparison of a diff are made off the UI thread, and a list is replaced in one step. SPC over
+  seven Silksong snapshots: no pause above 0.25 s in 36 s. Diff: one of 0.4 s.
+- **Keep Foreground (BUG-112):** switched off while the game was behind another window, it left the game running, because the loss of focus had been kept from it
+  and Windows does not repeat it. It is posted now. Ara Fell pauses again within 2 s; the window in front stays in front.
+- **Field references of an inherited field (BUG-109):** the Inspector knew the name of the declaring class but not where it is, and looked in the target's namespace
+  and assembly: "class not found". `walkInstance` says it per field (`from_namespace`, `from_assembly`). Found in Silksong: fields of `UnityEngine.Object` and of
+  PlayMaker's base classes. With an older DLL the lookup is the old one.
+  The name is kept with the cached class, so a walk makes no extra thread attach.
+- **Field references in generic code:** on IL2CPP, accesses in the shared code of generic methods were left out without a word (Farthest Frontier: 383 users
+  expected from the Mono build's IL, 4 listed). `note` says how many accesses have no row,
+  beside what an empty list means. Naming the methods is WORK-24.
+- **Call Method (BUG-107):** a boxed value returned as `System.Object` or as an interface was decoded as a number, or refused as a struct, and its address was lost. The address is
+  returned, as for other objects.
+- **Copy coords (BUG-108)** rounded to three decimals, so a pasted position was not the same place. It copies the exact value; the display still rounds.
+- **A second diff while one runs:** the box *Force include instances* starts a diff of its own. Now that the comparison runs beside the UI, a slow earlier one could have
+  replaced the result of a later one. The later one stays.
+- **Class Pivot** said "Hydrating…" for as long as it ranked. It says what it does. That it is slow is WORK-23.
+- **Found, not changed:** the gravity factor has no effect in a 2D game (IDEA-21); the Fields tab stops at a parent in another assembly without saying so (IDEA-22).
+- **Proxy Deploy:** *Find leftovers* found the 5 folders and nothing else in 91; 15 DLLs went to the Recycle Bin, 4 empty folders were removed, and the one with other
+  files stayed.
+- **Tests:** C# 3220 (1 skipped: it needs the right to create symbolic links), Rust 128 / 129, C++ 3397 / 3386, CE Lua 117 + 569, golden 2076 (9 games) + 41,
+  `metadata-cli` type names 38, symbols 4 and paths 145, build scripts 38, none failed.
+- **Sizes:** `DiscreteUI.exe` 61,379,584 bytes (AOT), sha256 `e50ba4881fd5cf6d…`; `Discrete-IL2CPP.dll` 2,252,800, `7601bced18c320b6…`;
+  `Discrete-Mono.dll` 1,693,184, `07141e638a751145…` (x86 1,521,152, `8c26e06bc88b3b24…`); `metadata-cli.exe` 747,008, `d7dee7c0106f9714…`.
+- **Not verified:** the Keep Foreground difference in an IL2CPP game (the three tried run on in the background by themselves); a class name outside ASCII (no game has
+  one); a static field asked for under a forwarded assembly name; anything inside Cheat Engine. A boxed value behind an interface, an empty reference list
+  with unlisted accesses, and two diffs at once come from a review of this change: the first and the last have unit tests, the second has none, and none was seen in a game.
+
+-----
+
 ## 2027-01-02 (build 1654) — Keep Foreground wakes a paused game, IL2CPP snapshots lose their phantom rows, and twelve more faults found in three live games `[LIVE-CHECKS-2027-01-02]`
 
 - **What was checked:** LIVE-43, 44, 45, 47, 48, 50, 51, 52, 53 and 54 in Silksong (Mono x64), Ara Fell (Mono x86) and SaGa Frontier 2 (IL2CPP),

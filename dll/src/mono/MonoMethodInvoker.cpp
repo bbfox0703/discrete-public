@@ -350,6 +350,7 @@ struct ResolvedMethod {
     std::vector<Shared::FormalParamDescriptor>  params;
     std::string                                 returnType;
     bool                                        returnIsValueType = false;
+    bool                                        returnIsReference = false;  // known to be one
     bool                                        returnIsEnum      = false;
     std::string                                 returnEnumBaseType;
     std::string                                 signatureString;
@@ -423,6 +424,7 @@ bool ResolveOverload(MonoClass* klass,
                         Shared::FormalParamDescriptor rd = BuildParamDescriptor(rt);
                         cand.returnType         = std::move(rd.typeName);
                         cand.returnIsValueType  = rd.isValueType;
+                        cand.returnIsReference  = rd.metaKnown && !rd.isValueType;
                         cand.returnIsEnum       = rd.isEnum;
                         cand.returnEnumBaseType = std::move(rd.enumBaseType);
                     }
@@ -566,7 +568,8 @@ void DecodeReturnValue(const ResolvedMethod& m,
     const bool objIsValueType = objIsEnum || ((vk != nullptr) ? IsValueTypeClass(vk) : m.returnIsValueType);
 
     const Shared::ReturnDecodePlan plan = Shared::ClassifyReturnObject(
-        m.returnType, boxed == nullptr, objIsEnum, enumBase, objIsValueType, wantStructReturn);
+        m.returnType, boxed == nullptr, objIsEnum, enumBase, objIsValueType, wantStructReturn,
+        m.returnIsReference);
 
     auto unbox = [&](std::size_t n, void* dst) -> bool {
         if (r.object_unbox == nullptr) return false;

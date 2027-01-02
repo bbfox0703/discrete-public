@@ -359,6 +359,10 @@ the front (`WM_ACTIVATEAPP`, `WM_ACTIVATE`, `WM_SETFOCUS`), so a game that pause
 on. The window in front stays in front. Each further `enable: true` in the background
 repeats the messages; a minimized game gets none.
 
+Disabling it then posts the messages of a loss of focus (`WM_ACTIVATE`, `WM_ACTIVATEAPP`,
+`WM_KILLFOCUS`), which the hook had kept from the game: one that pauses in the background
+pauses again. A game in front gets none.
+
 ---
 
 ## Memory commands
@@ -773,6 +777,10 @@ decode every managed instance field. Static and literal fields are skipped.
 // }
 ```
 
+`from` is the class that declares the field, without its namespace; `from_namespace` and
+`from_assembly` say where it is, which for an inherited field need not be where the walked class
+is. Together they are a class spec. Every top-level entry has them (left out above).
+
 An entry also carries the type facts of [`getClassInfo`](#getclassinfo-both)
 (`is_enum`, `is_value_type`, `underlying_type`, `value_size`, `enum_class`) where they
 apply. A chain of 16 classes or more is an `error`: the address does not lead to a
@@ -1115,6 +1123,9 @@ single Unity field, returns every method that reads or writes it.
   followed through chained entries (shrink-wrapped or cold code) to the function's
   primary entry, must be a method of the scanned assembly. The compiler inlines
   short methods, so a method that only calls a getter can be listed itself.
+  Accesses without a row are counted in `note`, also when there are rows: the shared
+  code of generic methods belongs to no method the runtime names, and the code of other
+  assemblies is out of scope.
 * **IL2CPP instance** fields: decode the **declaring class's own
   methods** for `[gpReg + fieldOffset]` accesses (base ≠ `rip`/`rsp`/`rbp`,
   no index, `disp == field.offset`), classified read/write by the memory
@@ -1980,7 +1991,7 @@ Argument kinds must match the formal parameter type; anything else answers
 | signed ints | signed int |
 | Enum types | underlying signed/unsigned int |
 | `System.Single` / `Double` | number. NaN and the infinities, which JSON has no number for, are the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, as in a float argument. (A *field* value has `value: null` + `value_kind` instead.) |
-| `System.IntPtr` / `UIntPtr` / any reference type but `System.String` | hex string `"0x..."`; `"0x0000000000000000"` for null |
+| `System.IntPtr` / `UIntPtr` / any reference type but `System.String` | hex string `"0x..."`; `"0x0000000000000000"` for null. A boxed value returned as `System.Object` or as an interface is its address too: read it with `walkInstance`. Nothing keeps a new object alive, so read it soon |
 | `System.String` | UTF-8 string (decoded from the managed UTF-16 buffer). `null` for a null string. `null` + `note` when the text could not be read or has more than 65536 UTF-16 units; the note has the length and the address of the string object |
 | Value type by value (Vector3 etc.) | `returnValue:null`; with `returnStruct:true` in the request, raw little-endian bytes in `returnStructBytes` (hex) + `returnStructSize`. Without the flag, `null` + `note`. |
 

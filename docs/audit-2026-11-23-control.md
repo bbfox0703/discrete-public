@@ -227,38 +227,38 @@
 ## Waiting for a live check
 
 程式碼已確認，但需要實機（或目前沒有的檔案）才能證明的項目；不影響上面的 State。依遊戲種類排好的清單在
-[plan.md](plan.md#待實機驗證)（LIVE-7、18–25、27、31、35、37、39、40，TEST-7、9）；驗完時兩邊都更新。
+[plan.md](plan.md#待實機驗證)（LIVE-7、18、22、27、31、35、39、40，TEST-7、9）；驗完時兩邊都更新。
 
 | Finding | Check | State |
 |---|---|---|
-| `A-H1` | 對已注入的遊戲 FreeLibrary | 靜態安全；未實機 |
-| `A-M2` | pipelined request 走真正的 kernel pipe | 單元測試涵蓋 LineBuffer；未實機 |
+| `A-H1` | 對已注入的遊戲 FreeLibrary | 2027-01-02 實機通過（Ara Fell、Silksong；模組依設計留在記憶體） |
+| `A-M2` | pipelined request 走真正的 kernel pipe | 2027-01-02 實機通過 |
 | `A-M5` | 有 resolution dialog（>5 s）的舊版 Unity | 未實機 |
-| `A-M7` | x86 Mono 上 `Discrete_Shutdown` 的時間 | 未實機 |
-| `B-H1` | x86 object header `% 8 == 4` | 兩種結果程式碼都正確；未實機 |
-| `B-M2` | 兩個 string 參數的 callMethod 壓力 | 未實機 |
-| `B-M5` | 非 ASCII 類別名稱 | 單元測試；未實機 |
-| `B-M8` | Mono generic static 的 field xref | 未實機 |
-| `B-M9` | IL2CPP 跨 assembly static 的 field xref | 未實機 |
+| `A-M7` | x86 Mono 上 `Discrete_Shutdown` 的時間 | 2027-01-02 實機通過：0.27 s |
+| `B-H1` | x86 object header `% 8 == 4` | 兩種結果程式碼都正確；Ara Fell 的物件都對齊到 8，沒遇過 `% 8 == 4` |
+| `B-M2` | 兩個 string 參數的 callMethod 壓力 | 2027-01-02 實機通過 |
+| `B-M5` | 非 ASCII 類別名稱 | 單元測試；七款遊戲都沒有這種類別 |
+| `B-M8` | Mono generic static 的 field xref | 2027-01-02 實機通過 |
+| `B-M9` | IL2CPP 跨 assembly static 的 field xref | 2027-01-02 實機通過（v24/29/31/39）；轉送的 assembly 名稱未驗（LIVE-35） |
 | `B-L9` | legacy `mono.dll` 的 open generic | 未實機 |
-| `C-H2` | `UserClass[]` walkArray 對照 CE | 未實機 |
-| `C-M1` | findInstances 進行中取消 | 未實機 |
-| `C-M5` | snapshot Begin 與 Chunk 之間失效的 instance | 未實機 |
-| `D-H1` | 32-bit Mono AOB 在重開後重掃 | 未實機 |
+| `C-H2` | `UserClass[]` walkArray 對照 CE | 2027-01-02 對照記憶體相同；沒有開 CE 比對 |
+| `C-M1` | findInstances 進行中取消 | 2027-01-02 實機通過 |
+| `C-M5` | snapshot Begin 與 Chunk 之間失效的 instance | 2027-01-02 實機通過 |
+| `D-H1` | 32-bit Mono AOB 在重開後重掃 | 2027-01-02 實機通過：40 個方法全部找到 |
 | `D-M3` | v38 檔案（列數 255/256、65535/65536） | 沒有 v38 檔案 |
-| `E-H1` | x86 Mono `List<T>` 的 CE XML | 單元測試；未實機 |
-| `E-M4` | 遊戲暫停時的 main-thread call | 未實機 |
+| `E-H1` | x86 Mono `List<T>` 的 CE XML | 2027-01-02 實機通過 |
+| `E-M4` | 遊戲暫停時的 main-thread call | 2027-01-02 實機通過 |
 | `E-M5` | Mono 簽章字串的實際格式 | 未實機 |
 | `E-L5` | CE 載入含 Vector3 的 template `.CT` | 未實機 |
-| `A-R1 / A-R2 / A-R14` | 兩個遊戲同時開：第二個在第一個關閉後接手 pipe，`unity_dump.lua` 說明衝突 | 未實機 |
-| `A-R4` | 遊戲正常結束的 exit code 不是 0xC0000409 | 未實機 |
-| `A-R5` | callMethod 除以零：回報例外，遊戲不崩 | 未實機 |
+| `A-R1 / A-R2 / A-R14` | 兩個遊戲同時開：第二個在第一個關閉後接手 pipe，`unity_dump.lua` 說明衝突 | 2027-01-02 實機通過；以系統管理員執行的遊戲未驗（LIVE-18） |
+| `A-R4` | 遊戲正常結束的 exit code 不是 0xC0000409 | 2027-01-02 實機通過：7 款都是 0 |
+| `A-R5` | callMethod 除以零：回報例外，遊戲不崩 | 2027-01-02 實機通過 |
 | `A-R11` | 裝 winmm proxy 的 x86 遊戲（pre-CRT 呼叫；本機沒有 32-bit 直譯器） | 未實機 |
-| `A-R15` | OwnMemory：假 instance 消失、32-bit 遊戲的記憶體用量 | 未實機 |
-| `B-R1 / D-R8` | IL2CPP field xref 的命中與 hitAddress | 未實機 |
-| `B-R4` | snapshot 的 generic 列：內容、雜訊、額外掃描成本 | 未實機 |
-| `B-R8` | Mono `int?`／`byte*` 參數 | 未實機 |
-| `C-R1 / C-R2` | 含 `[ThreadStatic]` 的 snapshot、v29+ 的 byte／負值 enum | 未實機 |
-| `D-R1` | 32-bit Mono AOB 重開後仍找得到 | 未實機 |
+| `A-R15` | OwnMemory：假 instance 消失、32-bit 遊戲的記憶體用量 | 2027-01-02 實機通過 |
+| `B-R1 / D-R8` | IL2CPP field xref 的命中與 hitAddress | 2027-01-02 實機通過：四個版本的命中都解得出該欄位 |
+| `B-R4` | snapshot 的 generic 列：內容、雜訊、額外掃描成本 | 2027-01-02 實機通過 |
+| `B-R8` | Mono `int?`／`byte*` 參數 | 2027-01-02 實機通過 |
+| `C-R1 / C-R2` | 含 `[ThreadStatic]` 的 snapshot、v29+ 的 byte／負值 enum | 2027-01-02 實機通過 |
+| `D-R1` | 32-bit Mono AOB 重開後仍找得到 | 2027-01-02 實機通過 |
 | `E-R4 / E-R6 / E-R7 / E-R12` | CE 內：NaN 參數、generic 參數註冊、失敗的註冊 AA 不打勾 | 未實機 |
 | `E-R15` | x86 `struct { long; int; }[]` 的 template 匯出位址 | 未實機 |

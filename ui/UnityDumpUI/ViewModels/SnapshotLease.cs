@@ -58,7 +58,8 @@ public sealed class SnapshotLease : IDisposable
             if (withIndex && !env.FieldIndexBuilt)
             {
                 env.ReleaseIndexOnRelease = true;
-                env.EnsureFieldIndex();
+                await env.EnsureFieldIndexAsync().ConfigureAwait(true);
+                if (!env.FieldIndexBuilt) throw NoLongerThere(env);
             }
             if (keep)
             {

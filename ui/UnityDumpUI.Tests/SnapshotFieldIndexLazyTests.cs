@@ -15,6 +15,7 @@
 // The Diff/SPC eviction behaviour is exercised in
 // SnapshotViewModelPersistenceTests.
 
+using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -138,5 +139,30 @@ public class SnapshotFieldIndexLazyTests
         env.ReleaseFieldIndex();  // must not throw
         Assert.False(env.FieldIndexBuilt);
         Assert.Equal(5, env.FieldValueCount);
+    }
+
+    [Fact]
+    public async Task EnsureFieldIndexAsync_OverlappingCallers_ShareOneBuild()
+    {
+        var env = SampleEnv();
+        await Task.WhenAll(env.EnsureFieldIndexAsync(), env.EnsureFieldIndexAsync());
+        var built = env.EnsureFieldIndex();
+        Assert.Equal(5, built.Count);
+        Assert.Equal(5, env.FieldValueCount);
+
+        await env.EnsureFieldIndexAsync();
+        Assert.Same(built, env.EnsureFieldIndex());
+        env.ReleaseFieldIndex();
+        await env.EnsureFieldIndexAsync();
+        Assert.NotSame(built, env.EnsureFieldIndex());
+    }
+
+    [Fact]
+    public async Task EnsureFieldIndexAsync_UnloadedEnvelope_KeepsNothing()
+    {
+        var env = SampleEnv();
+        env.ClassesLoaded = false;
+        await env.EnsureFieldIndexAsync();
+        Assert.False(env.FieldIndexBuilt);
     }
 }

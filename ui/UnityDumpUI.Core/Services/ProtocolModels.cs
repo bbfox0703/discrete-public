@@ -314,6 +314,11 @@ public sealed class WalkedField
     [JsonPropertyName("offset"), JsonConverter(typeof(FieldOffsetJsonConverter))]
     public int Offset { get; set; }
     [JsonPropertyName("from")]          public string?      From         { get; set; }
+    /// <summary>Where <see cref="From"/> is, which for an inherited field need not be where
+    /// the walked class is. Null from a DLL that does not say.</summary>
+    [JsonPropertyName("from_namespace")] public string?     FromNamespace { get; set; }
+    /// <inheritdoc cref="FromNamespace"/>
+    [JsonPropertyName("from_assembly")] public string?      FromAssembly  { get; set; }
     [JsonPropertyName("address")]       public string?      Address      { get; set; }
 
     // Decoded payload — exactly one of these is meaningful per row.

@@ -1867,6 +1867,9 @@ public sealed partial class SnapshotViewModel : ObservableObject
             _ = DiffAsync();
     }
 
+    // The box above starts a diff beside a running one: the later one is the answer.
+    private int _diffRun;
+
     [RelayCommand(CanExecute = nameof(CanDiff))]
     public async Task DiffAsync()
     {
@@ -1883,6 +1886,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
         // The boxes can change while the snapshots load.
         bool includeUnchanged = IncludeUnchangedRows;
         bool forceInstances   = ForceIncludeInstancesCrossSession;
+        int run = ++_diffRun;
 
         // Lazy-load class blobs on demand. The
         // FieldIndex is no longer built at load — build it here (only for the
@@ -1903,7 +1907,7 @@ public sealed partial class SnapshotViewModel : ObservableObject
             return;
         }
         // One of them can go while the other is read.
-        if (!Snapshots.Contains(a) || !Snapshots.Contains(b)) return;
+        if (run != _diffRun || !Snapshots.Contains(a) || !Snapshots.Contains(b)) return;
 
         // Pick session mode + apply statics-only auto-filter.
         var sessionMode = ClassifySessionMode(a, b);
@@ -1911,43 +1915,13 @@ public sealed partial class SnapshotViewModel : ObservableObject
                            && !forceInstances;
 
         var sw = Stopwatch.StartNew();
+        DiffResult diff = await Task.Run(() => CompareIndexes(ai, bi, staticsOnly, includeUnchanged)).ConfigureAwait(true);
+        if (run != _diffRun || !Snapshots.Contains(a) || !Snapshots.Contains(b)) return;
         DiffRows.Clear();
         _diffOf = [a, b];
-        int changed = 0, added = 0, removed = 0, unchanged = 0, suppressed = 0;
-
-        // Walk A → B keys to find changed + removed (+ optionally unchanged);
-        // second pass walks B → A to catch the added.
-        foreach (var (key, va) in ai)
-        {
-            if (staticsOnly && !va.IsStatic) { suppressed++; continue; }
-            if (bi.TryGetValue(key, out var vb))
-            {
-                if (!string.Equals(va.ValueDisplay, vb.ValueDisplay, StringComparison.Ordinal))
-                {
-                    DiffRows.Add(SnapshotDiffRow.Changed(va, vb));
-                    changed++;
-                }
-                else if (includeUnchanged)
-                {
-                    DiffRows.Add(SnapshotDiffRow.Unchanged(va, vb));
-                    unchanged++;
-                }
-            }
-            else
-            {
-                DiffRows.Add(SnapshotDiffRow.Removed(va));
-                removed++;
-            }
-        }
-        foreach (var (key, vb) in bi)
-        {
-            if (staticsOnly && !vb.IsStatic) { suppressed++; continue; }
-            if (!ai.ContainsKey(key))
-            {
-                DiffRows.Add(SnapshotDiffRow.Added(vb));
-                added++;
-            }
-        }
+        foreach (SnapshotDiffRow row in diff.Rows) DiffRows.Add(row);
+        int changed = diff.Changed, added = diff.Added, removed = diff.Removed,
+            unchanged = diff.Unchanged, suppressed = diff.Suppressed;
 
         sw.Stop();
         RecomputeFieldStats();
@@ -1975,6 +1949,53 @@ public sealed partial class SnapshotViewModel : ObservableObject
             ? $" — evicted {evicted:N0} stale envelope(s) from RAM"
             : string.Empty;
         StatusMessage = _diffStatus = $"Diff {a.ShortLabel} → {b.ShortLabel}: {changed:N0} changed, {added:N0} added, {removed:N0} removed{unchangedNote}{suppressedNote} (in {sw.ElapsedMilliseconds} ms){evictionNote}.";
+    }
+
+    private sealed record DiffResult(List<SnapshotDiffRow> Rows, int Changed, int Added, int Removed,
+                                     int Unchanged, int Suppressed);
+
+    // Off the UI thread: a large pair has millions of values.
+    private static DiffResult CompareIndexes(
+        Dictionary<string, SnapshotFieldValue> ai, Dictionary<string, SnapshotFieldValue> bi,
+        bool staticsOnly, bool includeUnchanged)
+    {
+        var rows = new List<SnapshotDiffRow>();
+        int changed = 0, added = 0, removed = 0, unchanged = 0, suppressed = 0;
+
+        // Walk A → B keys to find changed + removed (+ optionally unchanged);
+        // second pass walks B → A to catch the added.
+        foreach (var (key, va) in ai)
+        {
+            if (staticsOnly && !va.IsStatic) { suppressed++; continue; }
+            if (bi.TryGetValue(key, out var vb))
+            {
+                if (!string.Equals(va.ValueDisplay, vb.ValueDisplay, StringComparison.Ordinal))
+                {
+                    rows.Add(SnapshotDiffRow.Changed(va, vb));
+                    changed++;
+                }
+                else if (includeUnchanged)
+                {
+                    rows.Add(SnapshotDiffRow.Unchanged(va, vb));
+                    unchanged++;
+                }
+            }
+            else
+            {
+                rows.Add(SnapshotDiffRow.Removed(va));
+                removed++;
+            }
+        }
+        foreach (var (key, vb) in bi)
+        {
+            if (staticsOnly && !vb.IsStatic) { suppressed++; continue; }
+            if (!ai.ContainsKey(key))
+            {
+                rows.Add(SnapshotDiffRow.Added(vb));
+                added++;
+            }
+        }
+        return new DiffResult(rows, changed, added, removed, unchanged, suppressed);
     }
 
     /// <summary>Free memory from every envelope
@@ -3240,6 +3261,32 @@ public sealed partial class SnapshotEnvelope : ObservableObject
         return _fieldIndex!;
     }
 
+    // The list the running build reads, and its result.
+    private (List<SnapshotClassEntry> Of, Task<Dictionary<string, SnapshotFieldValue>> Map)? _indexBuild;
+
+    /// <summary>The same as <see cref="EnsureFieldIndex"/>, with the work off the UI thread:
+    /// on a large snapshot it takes seconds. Call it on the UI thread. Callers that overlap
+    /// share one build. Nothing is built, or kept, when the envelope is unloaded.</summary>
+    public async Task EnsureFieldIndexAsync()
+    {
+        if (_fieldIndex is not null || !ClassesLoaded) return;
+        List<SnapshotClassEntry> classes = Classes;
+        if (_indexBuild is not { } build || !ReferenceEquals(build.Of, classes))
+            _indexBuild = build = (classes, Task.Run(() => IndexOf(classes)));
+        try
+        {
+            Dictionary<string, SnapshotFieldValue> map = await build.Map.ConfigureAwait(true);
+            if (!ClassesLoaded || !ReferenceEquals(classes, Classes) || _fieldIndex is not null) return;
+            _fieldIndex      = map;
+            _fieldValueCount = map.Count;
+        }
+        finally
+        {
+            // It would hold the index in memory after ReleaseFieldIndex.
+            if (_indexBuild is { } now && ReferenceEquals(now.Map, build.Map)) _indexBuild = null;
+        }
+    }
+
     /// <summary>Drop the built FieldIndex (its composite-key +
     /// ValueDisplay strings, <see cref="SnapshotFieldValue"/> objects, and
     /// dictionary bucket array) but KEEP <see cref="Classes"/> so it can be
@@ -3361,8 +3408,14 @@ public sealed partial class SnapshotEnvelope : ObservableObject
     /// Layer B and needs DLL changes — deferred.</summary>
     public void BuildFieldIndex()
     {
+        _fieldIndex      = IndexOf(Classes);
+        _fieldValueCount = _fieldIndex.Count;
+    }
+
+    private static Dictionary<string, SnapshotFieldValue> IndexOf(List<SnapshotClassEntry> classes)
+    {
         var map = new Dictionary<string, SnapshotFieldValue>(StringComparer.Ordinal);
-        foreach (var c in Classes)
+        foreach (var c in classes)
         {
             string fqn = string.IsNullOrEmpty(c.Namespace) ? c.Name : $"{c.Namespace}.{c.Name}";
             bool synthetic = IsSyntheticClassName(c.Name);
@@ -3424,8 +3477,7 @@ public sealed partial class SnapshotEnvelope : ObservableObject
                 }
             }
         }
-        _fieldIndex      = map;
-        _fieldValueCount = map.Count;
+        return map;
     }
 
     /// <summary>Refresh the cached <see cref="FieldValueCount"/>

@@ -86,5 +86,19 @@ public static partial class TeleportCoordinateParser
     public static string Format(double x, double y, double z, double rx, double ry, double rz) =>
         $"({F(x)}, {F(y)}, {F(z)}) ({F(rx)}, {F(ry)}, {F(rz)})";
 
+    /// <summary>Like <c>Format</c>, without rounding: pasted back, the numbers are the same.</summary>
+    public static string FormatExact(double x, double y, double z) =>
+        $"({Exact(x)}, {Exact(y)}, {Exact(z)})";
+
+    /// <inheritdoc cref="FormatExact(double, double, double)"/>
+    public static string FormatExact(double x, double y, double z, double rx, double ry, double rz) =>
+        $"({Exact(x)}, {Exact(y)}, {Exact(z)}) ({Exact(rx)}, {Exact(ry)}, {Exact(rz)})";
+
     private static string F(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
+
+    // Unity's coordinates are floats: as one they need far fewer digits, and read back they
+    // become the same float.
+    private static string Exact(double v) =>
+        (float)v == v ? ((float)v).ToString("R", CultureInfo.InvariantCulture)
+                      : v.ToString("R", CultureInfo.InvariantCulture);
 }
