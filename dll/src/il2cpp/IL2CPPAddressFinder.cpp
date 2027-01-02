@@ -1869,6 +1869,8 @@ BulkInstancesResult FindAllInstances(std::size_t perClassCap,
         return out;
     }
 
+    // The runtime can have tens of thousands of dynamic klasses, each read on its own.
+    const Memory::RegionListScope regionList;
     const OwnMemory::Vector<SweepChunk> chunks = CollectSweepChunks(&out);
 
     SweepSet set, known;
@@ -2028,6 +2030,7 @@ bool ReverseLookupIndex::Build(std::uint32_t reuseWindowMs) {
     const KlassSetsPtr sets = CurrentSets();
     if (!sets) return false;
 
+    const Memory::RegionListScope regionList;
     const OwnMemory::Vector<SweepChunk> chunks = CollectSweepChunks(nullptr);
 
     // Every klass WhatIsAt accepts: TypeDefs plus the generic instantiations and

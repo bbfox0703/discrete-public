@@ -8,11 +8,11 @@
 
 | 項目 | 值 |
 |---|---|
-| **Current build** | **#1654**（2027-01-02，publish 模式，在三款遊戲上驗證後修 BUG-2 與 BUG-95 ～ BUG-106，`[LIVE-CHECKS-2027-01-02]`）；已發佈 release **v1640**（2026-12-24）|
+| **Current build** | **#1658**（2027-01-02，publish 模式，在七款遊戲上驗證後修 BUG-107 ～ BUG-112，`[LIVE-CHECKS-2027-01-02B]`）；已發佈 release **v1640**（2026-12-24）|
 | **Current phase** | 2026-11-23 稽核全數結案（118 筆 + 複檢殘留），狀態看 [control table](audit-2026-11-23-control.md)。目前沒有進行中的 phase。|
 | **Toolchain** | Python 一律走 uv（`uv run python …`）；Lua 測試跑 CE 自己的 5.3 VM；Avalonia 12.2.2（SkiaSharp 3.119.4 / HarfBuzzSharp 8.3.1.3 / MicroCom 0.11.7）；xunit.v3 4.0.4 |
 | **Branches** | `dev` |
-| **Tests** | C# 3210、Rust 128（x64）/ 129（x86）、C++ 3381 / 3370、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38、符號 4 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
+| **Tests** | C# 3220、Rust 128（x64）/ 129（x86）、C++ 3397 / 3386、CE Lua 117 + 569、golden 2076 + 41、metadata-cli 型別名稱 38、符號 4 與路徑 145、建置 script 38（遊戲檔只從 private repo 讀）|
 | **Mid-flight** | 無 |
 
 **Last updated**: 2027-01-02
@@ -25,7 +25,7 @@
 >
 > - **新增**：取該類的下一號，寫一列（做什麼、怎樣算完成、細節在哪）。其他文件要提到未完成的事，就寫編號。
 > - **完成或決定不做**：刪掉那一列，結果寫進 [dev-log.md](dev-log.md)（決定不做的移到 [決定不做](#決定不做)）。號碼不重複使用。
-> - **下一號**：BUG-107、TEST-13、LIVE-58、WORK-23、IDEA-21。
+> - **下一號**：BUG-113、TEST-13、LIVE-58、WORK-25、IDEA-23。
 >
 > 「細節」欄：`[TAG]` 到 [dev-log.md](dev-log.md) 搜尋；「舊清單」是
 > [archive/plan-backlog-until-2026-12-29.md](archive/plan-backlog-until-2026-12-29.md)，有完整步驟與背景；
@@ -75,31 +75,16 @@
 
 | ID | 驗什麼 | 細節 |
 |---|---|---|
-| LIVE-9 | 錯的參數與換遊戲：Inspector 的 base address、static 欄位點名、Recall 書籤、`List<T>` 展開、Call method 的 enum 清單、`settings.json` 被占用（② ～ ⑦ 的剩餘部分）| 舊清單「錯的參數與換遊戲會明說」；`[CALL-ARGS-AND-GAME-CHANGE-2026-12-24]` |
-| LIVE-10 | 關掉遊戲後連到另一款：Scene、Teleport、重力、未存檔的 snapshot、取消擷取、SPC 全用 Any | 舊清單「換遊戲後的 UI 狀態」；`[UI-STATE-2026-12-24]` |
-| LIVE-11 | 之後才載入的 assembly 查得到；static enum 是數字；Limit 欄位；關閉遊戲後各分頁清空；兩個遊戲時腳本要求指定 PID | 舊清單「低度問題收尾」①③④⑤；`[LOW-FINDINGS-2026-12-24]` |
-| LIVE-12 | Find 進行中換類別；Find by value 找 struct 內的整數；巢狀類別的 `.csx` 與結構 XML；Detect by movement；舊 `mono.dll` | 舊清單「Inspector 換目標、snapshot 查詢與巢狀匯出」；`[TARGET-AND-FIELDS-2026-12-24]` |
-| LIVE-13 | 群組掃描：負數、`rawTotal=` 不會越掃越大；數值掃描取消後繼續 Next Scan；展開 `Vector3[]` / `Color[]` / enum 陣列；繼承來的方法位址 | 舊清單「不再靜默漏掉」②③④⑤、「數值掃描不再找到自己」；`[SILENT-RESULTS-2026-12-24]` |
-| LIVE-14 | Teleport：Refresh、Save / Recall、Undo、貼上座標、Forward / Back、遊戲聚焦時的熱鍵、旋轉還原 | [teleport.md](teleport.md) live-smoke 表 1–7 |
-| LIVE-15 | Auto-detect 與 Detect by movement：第一名是玩家，不是相機 | [teleport.md](teleport.md)；舊清單「Teleport line」 |
-| LIVE-16 | Keep Foreground 取消後恢復暫停、滑鼠釋放、重連後同步；重力倍率與還原 | [teleport.md](teleport.md) live-smoke 表 8–10（第 11 列已驗過）|
-| LIVE-17 | Log：舊設定搬移、21 天清理、超過 8 MB 時封存 | 舊清單「Log 路徑」 |
-| LIVE-18 | 兩個遊戲同時開：各自的 pipe，第二個在第一個關閉後接手；以系統管理員執行的遊戲 | `A-R1` `A-R2` `A-R14`；`[PIPE-PER-PROCESS-2026-11-29]` |
-| LIVE-19 | 遊戲正常結束的 exit code；callMethod 除以零；暫停時的 main-thread 呼叫；進行中取消 findInstances；連續送出的請求；FreeLibrary | `A-R4` `A-R5` `E-M4` `C-M1` `A-M2` `A-H1` |
-| LIVE-20 | 在 struct 內的位址（`Vector3.y`）反查，得到 `Class.field.y` | [value-type-structs.md](value-type-structs.md) §5–§6；舊清單 Phase 31-5 |
-| LIVE-21 | Snapshot：`[ThreadStatic]`、generic 列的內容與成本、Begin 與 Chunk 之間失效的物件；元素評分與 interest 排序 | `C-R1` `C-R2` `B-R4` `C-M5`；舊清單 Phase 29i |
-| LIVE-22 | 假的 instance 消失（OwnMemory）；非 ASCII 的類別名稱；`UserClass[]` 對照 CE | `A-R15` `B-M5` `C-H2` |
-| LIVE-23 | 「Nothing found」的說明與 Kind 篩選在真的欄位上；泛型共用程式碼裡的參照 | `[OPEN-GENERIC-2026-12-23]` |
-| LIVE-55 | 擷取中關閉程式：直接關閉、有未存檔的 snapshot 時按 Cancel（擷取繼續）與 Discard、遊戲暫停時（約 4 秒內關閉）；登出 Windows 時擷取中。Scene 搜尋與 Enable runInBackground 的 Cancel。IL2CPP 2018.1（R-Type Dimensions EX）的類別清單有 `Outer/Inner`，搜尋與 snapshot 的時間可以接受 | `[BUG-11-12-88-2027-01-02]` |
-| LIVE-56 | 啟動時讓別的程式占住 `settings.json`：橫幅有說明，放開後自己的設定與 snapshot 資料夾回來；把檔案改壞：橫幅有說明，改回來後幾秒內就套用；沒改回來而重選資料夾後連線，舊的 snapshot 一個都沒少。IL2CPP 2018.1 搜尋 `GameObject` 只出現一次。32-bit Mono 遊戲的 findInstances 結果正常。兩個遊戲同時開時，Connect 每次都詢問要連哪一個 | `[BUG-89-92-2027-01-02]` |
+| LIVE-12 | 舊 `mono.dll` 的遊戲：Find 進行中換類別、巢狀類別的匯出、Detect by movement。新版 Mono 已全部驗過 | `[LIVE-CHECKS-2027-01-02B]` |
+| LIVE-18 | 以系統管理員執行的遊戲：UI 連得上，或說明原因。兩個遊戲同時開已驗過 | `A-R1`；`[PIPE-PER-PROCESS-2026-11-29]` |
+| LIVE-22 | 非 ASCII 的類別名稱：七款遊戲的類別都是 ASCII（只有 enum 成員有中文、日文），沒有樣本 | `B-M5` |
+| LIVE-55 | 登出 Windows 時擷取中；R-Type Dimensions EX（IL2CPP 2018.1）的類別清單有 `Outer/Inner`，搜尋與 snapshot 的時間可以接受 | `[BUG-11-12-88-2027-01-02]` |
+| LIVE-56 | IL2CPP 2018.1（R-Type Dimensions EX）搜尋 `GameObject` 只出現一次 | `[BUG-89-92-2027-01-02]` |
 
 **Mono x64**
 
 | ID | 驗什麼 | 細節 |
 |---|---|---|
-| LIVE-24 | 自訂的泛型定義（`Pair<K,V>`）按 Find instances 只顯示錯誤；generic static 的 xref；`int?` 與 `byte*` 參數 | `[OPEN-GENERIC-2026-12-23]`；`B-M8` `B-R8` |
-| LIVE-25 | Silksong：Inspect → Related 之後遊戲能正常關閉；兩個 string 參數的呼叫；拒絕在別的類別的物件上呼叫 | `[GCHANDLE-V2-2026-12-13]`、`[INSTANCE-CLASS-CHECK-2026-12-13]`；`B-M2` |
-| LIVE-26 | Copy CE XML 時 walk log 的 `EnumerateAssemblies` 約一秒最多一行（IL2CPP 也看一次）| `[IMAGE-MAP-CACHE-2026-12-13]` |
 | LIVE-27 | x64 的舊版 `mono.dll`（例如 Endless Legend）：掃描、snapshot、open generic | `[OBJECT-HEADERS-2026-12-24]`；`B-L9`。init log 沒有 `missing export g_free` |
 
 **Mono x86**（Cities in Motion 2、Kingdom: Classic、LEAVES、Ara Fell；活俠傳已改成 x64）
@@ -109,19 +94,16 @@
 | LIVE-28 | 單一 `UnityEngine.dll` 的遊戲，UI 的 Teleport、速度與重力、Auto-detect、Scene → Inspect（Kingdom、LEAVES；Endless Legend 是 x64）| 舊清單「單一 `UnityEngine.dll`」①②③④；`[ONE-ENGINE-DLL-2026-12-24]` |
 | LIVE-29 | 靜態建構式會失敗的類別：取方法位址只顯示原因，遊戲不關閉 | 舊清單「舊版 Mono 的方法編譯」；`[MONO-COMPILE-GUARD-2026-12-23]` |
 | LIVE-30 | Rust core 在 Cities in Motion 2（注入執行中的遊戲）| [rust-core.md](rust-core.md)；舊清單「Rust core」 |
-| LIVE-31 | AOB 在重開遊戲後仍找得到；`List<T>` 的 CE XML；`struct { long; int; }[]` 的位址；`Discrete_Shutdown` 的時間；object header 對齊；記憶體用量 | `D-H1` `D-R1` `E-H1` `E-R15` `A-M7` `B-H1` `A-R15` |
-| LIVE-32 | 自訂 struct 的成員與 CE 逐 byte 相同（IL2CPP x64 也做一次）；活俠傳的 `GameStat._statAdditionData` | [value-type-structs.md](value-type-structs.md) §7；舊清單 29f-5 |
-| LIVE-33 | Ara Fell：UI、CE、寫入、載入存檔後 | `[ARA-FELL-SMOKE-2026-12-26]` |
+| LIVE-31 | x86 的 `struct { long; int; }[]`：template 匯出的位址。object header `% 8 == 4`：Ara Fell 的物件都對齊到 8，沒遇過 | `E-R15` `B-H1` |
+| LIVE-32 | 自訂 struct 的成員在 CE 裡的樣子。值已用 ReadProcessMemory 比對過，五款遊戲全部相同 | [value-type-structs.md](value-type-structs.md) §7；`[LIVE-CHECKS-2027-01-02B]` |
+| LIVE-33 | Ara Fell：從 app 送到 CE、貼進 CE。UI、寫入與載入存檔後已驗過 | `[ARA-FELL-SMOKE-2026-12-26]`；`[LIVE-CHECKS-2027-01-02B]` |
 
 **IL2CPP**
 
 | ID | 驗什麼 | 細節 |
 |---|---|---|
 | LIVE-34 | 匯出的符號匯入 x64dbg 與 IDA，標籤落在正確的函式。Ghidra 12.1.2 已驗過：26,734 個名稱都在自己的位址 | `[SYMBOL-METHODS-ONLY-2026-12-25]`、`[LIVE-CHECKS-2027-01-02]` |
-| LIVE-35 | field xref 的命中與 hitAddress；跨 assembly 的 static 欄位；v29、v39 的 static xref | `B-R1` `D-R8` `B-M9`；`[OPEN-GENERIC-2026-12-23]` |
-| LIVE-36 | SaGa Frontier 2 重測 snapshot 與掃描 | `[OBJECT-HEADERS-2026-12-24]` |
-| LIVE-37 | v29+ 的 byte 與負值 enum；Find instances 的假陽性（Phase 29h）| `C-R1` `C-R2`；舊清單「待補的 live-smoke」 |
-| LIVE-38 | field-object 壓縮後的 UI 記憶體用量 | [snapshot-streaming-dedup.md](snapshot-streaming-dedup.md) §7 |
+| LIVE-35 | 被轉送（type forward）的 assembly 名稱查 static 欄位。v24、v29、v31、v39 的命中已驗過 | `B-M9`；`[LIVE-CHECKS-2027-01-02B]` |
 | LIVE-57 | 舊版 runtime（SaGa Frontier Remastered）玩久之後按 Find instances：scan log 的 `managed heap … ms=` 多少。超過 200 ms 時，Find instances 之後就不用 heap 範圍 | `[LIVE-CHECKS-2027-01-02]` |
 
 **Proxy 與安裝**
@@ -130,7 +112,7 @@
 |---|---|---|
 | LIVE-39 | `AcGenral.dll` 真的在 module list 裡的遊戲，裝 `version.dll` proxy 能啟動；x86 遊戲裝 winmm proxy | 舊清單「Proxy pre-CRT gate」；`A-R11` |
 | LIVE-40 | Unity 的 crash handler 不載入 backend；有解析度對話框（超過 5 秒）的舊版 Unity | `[PROXY-HOST-FILTER-2026-11-29]`；`A-M5` |
-| LIVE-41 | Proxy Deploy 移除遺留的 DLL（AOT 版、x86 遊戲、資源回收筒容量不足）| `[PROXY-LEFTOVER-2026-12-23]` |
+| LIVE-41 | Proxy Deploy 移除遺留的 DLL：x86 遊戲、資源回收筒容量不足。AOT 版的 x64 已驗過 | `[PROXY-LEFTOVER-2026-12-23]`；`[LIVE-CHECKS-2027-01-02B]` |
 | LIVE-42 | Proton / Wine 下的 proxy | [proxy-dlls.md](proxy-dlls.md) |
 
 ### 可以做的工作
@@ -159,6 +141,8 @@
 | WORK-20 | `dxgi.dll` proxy。開始前先讀風險 | [lessons-learned.md](lessons-learned.md#if-you-add-a-dxgidll-proxy-this-stops-being-latent) |
 | WORK-21 | Rust R3：`PipeServer` 的 framing（選配）| [rust-core.md](rust-core.md) |
 | WORK-22 | 單次讀取的 `VirtualQuery` 成本：掃描已改用區段清單，IL2CPP instance xref 若很慢再查 | 舊清單「Rust core」；`[OBJECT-HEADERS-2026-12-24]` |
+| WORK-23 | Class Pivot「Likely game-state」在大型快照上很慢（Silksong 6 份約 107 秒）：先分析哪一段慢再改 | `[LIVE-CHECKS-2027-01-02B]` |
+| WORK-24 | IL2CPP 的 static 欄位參照：泛型方法與泛型類別的共用程式碼沒有列出方法，只在 `note` 說有幾個。要從 metadata registration 的泛型方法表找出是哪個方法（Farthest Frontier 383 個預期使用者中列出 4 個）| `[LIVE-CHECKS-2027-01-02B]` |
 
 ### 擱置：有需求才做
 
@@ -184,6 +168,8 @@
 | IDEA-18 | Aggregate group 掃描：範圍條件（例如 -10 ～ 40000）單獨就會碰到命中上限。改成只套用在已被精確條件命中的物件上 | `[LIVE-CHECKS-2027-01-02]` |
 | IDEA-19 | Inspector 的 `System.Nullable<T>`、`DateTime`、`Decimal` 欄位沒有顯示值（空白）| 同上 |
 | IDEA-20 | 單一位址反查（`whatIsAt`）也用 IL2CPP 的 heap 範圍判斷；現在只看指標與它後面的 word | 同上 |
+| IDEA-21 | 重力倍率只改 `Physics.gravity`，2D 遊戲（`Physics2D`）沒有效果，畫面也沒說 | `[LIVE-CHECKS-2027-01-02B]` |
+| IDEA-22 | Browse 的 Fields 分頁：父類別在別的 assembly 時就停住，不列它的欄位，也沒說 | `[LIVE-CHECKS-2027-01-02B]` |
 
 ### 長期留意
 
@@ -249,7 +235,7 @@ Phase 之後的功能只記在 [dev-log.md](dev-log.md)。
 | 31 | Value-type struct | Vector3 等與自訂 struct 的成員 | ✅ |
 | 32 | `findInstances` 假陽性 | `validate`、`aliveOnly`、`sane`、`fieldFilter` | ✅ |
 | R0–R2 | Rust core | metadata、AOB、群組比對、xref | ✅；R3 見 WORK-21 |
-| — | Teleport、Keep Foreground、速度與重力 | [teleport.md](teleport.md) | ✅；驗證見 LIVE-14–16 |
+| — | Teleport、Keep Foreground、速度與重力 | [teleport.md](teleport.md) | ✅ |
 
 ---
 

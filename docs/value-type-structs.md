@@ -367,8 +367,8 @@ in walkInstance + snapshot on both backends. **Live-verified Mono x64** (Core
 Keeper `<WorldPosition>k__BackingField` .x/.y/.z in diff/SPC/pivot).
 **Shipped 2026-06-02 (build #965)**: 31-5 — the reverse-lookup / address-finder
 now names the struct component (`_position.y`) on an interior value-struct hit
-(DLL-only, both backends). **Pending live-smoke** (LIVE-20; value-scan a Vec3 component →
-reverse-lookup shows `Class.field.component`).
+(DLL-only, both backends). Checked live on 2027-01-02: the reverse lookup shows
+`Class.field.component`.
 **New 31-6**: the live-smoke exposed two pre-existing bugs in the live
 Inspector's ValueStruct expansion — (a) +0x10 header double-count (shows the
 wrong/shifted members), (b) nested-type (`Outer.Inner`) name resolution

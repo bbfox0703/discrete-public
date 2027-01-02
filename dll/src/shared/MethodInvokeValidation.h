@@ -386,12 +386,18 @@ inline bool IsKnownPrimitiveReturnType(const std::string& typeName) {
     return PrimitiveWidthBytes(typeName) != 0u;
 }
 
+// Reference types by name, for a runtime that cannot tell what the declared type is.
+inline bool IsReferenceTypeThatHoldsBoxes(const std::string& typeName) {
+    return typeName == "System.Object" || typeName == "System.ValueType" || typeName == "System.Enum";
+}
+
 inline ReturnDecodePlan ClassifyReturnObject(const std::string& returnType,
                                              bool boxedIsNull,
                                              bool objectIsEnum,
                                              const std::string& enumBaseType,
                                              bool objectIsValueType,
-                                             bool wantStructReturn) {
+                                             bool wantStructReturn,
+                                             bool declaredReference = false) {
     if (returnType.empty() || returnType == "System.Void") {
         return {ReturnDecodeAction::Void, {}};
     }
@@ -404,6 +410,12 @@ inline ReturnDecodePlan ClassifyReturnObject(const std::string& returnType,
     }
     if (returnType == "System.String") {
         return {ReturnDecodeAction::String, {}};
+    }
+    // A method declared to return a reference type (an interface, System.Object) returns an
+    // object, also when that object is a boxed value: runtime_invoke then hands back the
+    // method's own box, not one it made.
+    if (declaredReference || IsReferenceTypeThatHoldsBoxes(returnType)) {
+        return {ReturnDecodeAction::ReferenceAddr, {}};
     }
     if (objectIsEnum) {
         const std::string base = IsKnownPrimitiveReturnType(enumBaseType)

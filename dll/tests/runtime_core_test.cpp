@@ -504,6 +504,9 @@ void Test_EmptyStaticXref() {
         return ClassifyEmptyStaticXref(f);
     };
     using F = EmptyXrefFacts;
+    CHECK(UnlistedAccessesText(0).empty());
+    CHECK(UnlistedAccessesText(1).rfind("1 access is not listed", 0) == 0);
+    CHECK(UnlistedAccessesText(12).rfind("12 accesses are not listed", 0) == 0);
     CHECK(verdict([](F&) {}) == EmptyXref::AllCodeScanned);
     CHECK(verdict([](F& f) { f.hasStorage = false; }) == EmptyXref::AllCodeScanned);
 

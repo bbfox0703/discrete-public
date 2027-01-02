@@ -1,6 +1,6 @@
 # Teleport (Unity) — feature spec / status
 
-> **Status: shipped; live checks are LIVE-14 to LIVE-16 in [plan.md](plan.md#open-backlog--todo).** Ported in spirit from
+> **Status: shipped, checked in live games.** Ported in spirit from
 > UE5CEDumper's Teleport tab, but re-architected for Unity's very different
 > object model. See the porting assessment behind the design in the
 > `project_ue5_teleport_port_assessment` memory.
@@ -379,6 +379,11 @@ paused; Unity's player resumes on `WM_ACTIVATE` alone. The window in front stays
 front. Switching the lock on again repeats the messages. A minimized game is left
 alone and stays paused.
 
+Switched off while the game is in the background, it posts the loss of focus that it had
+kept from the game (`WM_ACTIVATE(WA_INACTIVE)`, `WM_ACTIVATEAPP(FALSE)`, `WM_KILLFOCUS`).
+Windows does not repeat those, so without them the game would run on until the focus next
+changes.
+
 Disable is **soft** (flip the atomic + release the cursor) — hooks/subclass are
 never removed in place to avoid a teardown race; they pass through when off.
 Full teardown at DLL shutdown (`ForegroundHook::Shutdown`). MinHook is
@@ -394,10 +399,12 @@ pipe + post-hook client-count decrement make a reliable "last client left"
 trigger racy, and the enabled state is benign (game runs when unfocused, cursor
 freed, normal when focused).
 
-## 待 live-smoke (needs a running Unity game)
+## Live smoke (needs a running Unity game)
 
-LIVE-14 (1–7) and LIVE-16 (8–10) in [plan.md](plan.md#open-backlog--todo). Row 11 passed in
-build 1654 (Silksong, Ara Fell).
+Rows 1–8 and 10 passed on 2027-01-02 (Silksong, Ara Fell), row 11 in build 1654. Row 9: the
+hook goes on and the cursor stays free, but the IL2CPP games tried (SaGa Frontier 1 and 2, Songs of
+Silence) run on in the background by themselves, so none could show the difference. In a 2D game *Forward* and *Back* move
+along Z, which the game may put back at once (Silksong does).
 
 | # | Check | Pass sign |
 |---|---|---|

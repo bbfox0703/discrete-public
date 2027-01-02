@@ -640,6 +640,7 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
     // When the static IS baked into the module image the direct scan is
     // authoritative and has already returned the matches.
     EmptyXrefFacts facts;
+    std::size_t unlisted = droppedNoEnclose;  // accesses of the asked kind without a row
     {
         const std::size_t gaSize = ModuleHelper::GetModuleSize(MagicStrings::ModuleIL2CPP);
         const std::uintptr_t gaLo = reinterpret_cast<std::uintptr_t>(gaBase);
@@ -710,12 +711,15 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
                         }
                         const MethodIndexEntry* enc =
                             FindEnclosing(methodIndex, c.hitIP);
+                        const bool otherKind =
+                            (kindFilter == FieldRefKind::Read  && c.refKind != "read") ||
+                            (kindFilter == FieldRefKind::Write && c.refKind != "write");
                         if (enc == nullptr) {
-                            ++v2Dropped;  // hit in a different assembly's code
+                            ++v2Dropped;
+                            if (!otherKind) ++unlisted;
                             continue;
                         }
-                        if ((kindFilter == FieldRefKind::Read  && c.refKind != "read") ||
-                            (kindFilter == FieldRefKind::Write && c.refKind != "write")) {
+                        if (otherKind) {
                             facts.foundOtherKind = true;
                             ++v2Dropped;
                             continue;
@@ -760,6 +764,12 @@ FindFieldRefsResult FindStaticFieldReferences(const Il2CppImage* image,
             return result;
         }
         result.note = EmptyXrefText(verdict);
+    }
+    // Beside what the empty list means: code that has not run may hold more of them.
+    // A truncated scan has not counted them all.
+    if (unlisted != 0 && !result.truncated) {
+        if (!result.note.empty()) result.note += ' ';
+        result.note += UnlistedAccessesText(unlisted);
     }
 
     result.ok = true;

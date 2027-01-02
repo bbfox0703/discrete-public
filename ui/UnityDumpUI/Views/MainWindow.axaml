@@ -3405,7 +3405,7 @@
                   <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                     <TextBlock Text="Class:" VerticalAlignment="Center" Opacity="0.7"/>
                     <!-- AutoCompleteBox dropdown is populated from KnownClasses,
-                         which RefreshKnownTypesAndClasses fills with every
+                         which RefreshKnownTypesAndClassesAsync fills with every
                          ClassFqn seen across hydrated snapshots. Empty until
                          the first Run hydrates at least one snap — the
                          control still works as a plain TextBox until then. -->

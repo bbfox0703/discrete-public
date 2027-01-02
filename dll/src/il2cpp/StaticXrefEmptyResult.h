@@ -7,7 +7,9 @@
 // decision is tested without a runtime.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace Discrete::IL2CPP {
 
@@ -75,6 +77,17 @@ constexpr const char* EmptyXrefText(EmptyXref e) noexcept {
                    "or used by code that hasn't run yet.";
     }
     return "";
+}
+
+// Accesses that are really there but have no row, with rows beside them or without.
+// Code shared by generic methods belongs to no method the runtime names, so leaving
+// them out in silence would pass a partial list off as all of it. Empty for 0.
+inline std::string UnlistedAccessesText(std::size_t count) {
+    if (count == 0) return {};
+    return std::to_string(count) +
+           (count == 1 ? " access is not listed: it is" : " accesses are not listed: they are") +
+           " in code that belongs to no method of this assembly, such as the shared code of "
+           "generic methods, or to another assembly.";
 }
 
 }  // namespace Discrete::IL2CPP

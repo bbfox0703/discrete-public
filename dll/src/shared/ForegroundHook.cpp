@@ -189,14 +189,20 @@ BOOL CALLBACK PickLargestSubclassedProc(HWND hwnd, LPARAM lp) {
     return ::GetPropW(hwnd, kOrigProcProp) ? PickLargestProc(hwnd, lp) : TRUE;
 }
 
+// The window to post a missed focus change to; null while the game is in front, since it
+// then knows its real state.
+HWND BackgroundGameWindow() {
+    if (GameGenuinelyForeground()) return nullptr;
+    std::pair<HWND, long> best{nullptr, 0};
+    ::EnumWindows(&PickLargestSubclassedProc, reinterpret_cast<LPARAM>(&best));
+    return best.first;
+}
+
 // Tell a game that lies in the background that it is active. One that lost the focus
 // before the lock went on has already handled its deactivation and stays paused: the
 // subclass only changes messages still to come.
 void ReplayActivation() {
-    if (GameGenuinelyForeground()) return;
-    std::pair<HWND, long> best{nullptr, 0};
-    ::EnumWindows(&PickLargestSubclassedProc, reinterpret_cast<LPARAM>(&best));
-    HWND window = best.first;
+    HWND window = BackgroundGameWindow();
     // An activated fullscreen game may restore itself over what the user is doing.
     if (!window || ::IsIconic(window)) return;
     // Posted, not sent: a blocked game thread must not hold up the caller.
@@ -206,6 +212,18 @@ void ReplayActivation() {
     ::PostMessageW(window, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
     ::PostMessageW(window, WM_SETFOCUS, 0, 0);
     LogF("[ForegroundHook] Replayed activation to window %p", reinterpret_cast<void*>(window));
+}
+
+// Tell a game that lies in the background that it is not active after all. The lock hid
+// that from it, and Windows does not say it again until the focus next changes, so the
+// game would run on behind the other window.
+void ReplayDeactivation() {
+    HWND window = BackgroundGameWindow();
+    if (!window) return;
+    ::PostMessageW(window, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0);
+    ::PostMessageW(window, WM_ACTIVATEAPP, FALSE, 0);
+    ::PostMessageW(window, WM_KILLFOCUS, 0, 0);
+    LogF("[ForegroundHook] Replayed deactivation to window %p", reinterpret_cast<void*>(window));
 }
 
 // Reverse of SubclassEnumProc: restore the original WNDPROC on every window we
@@ -337,12 +355,13 @@ int SetKeepForeground(bool enable) {
     // Soft-disable: leave the hooks + subclass installed (they gate on g_enabled
     // and pass through when off) to avoid an unhook/unsubclass race with an
     // in-flight call.
-    g_enabled.store(false, std::memory_order_relaxed);
+    const bool wasEnabled = g_enabled.exchange(false, std::memory_order_relaxed);
     // Actively release any confinement we were masking so the cursor is freed the
     // instant the lock goes off. Skip if the game is genuinely foreground — the
     // user is playing and a live in-game clip must be left alone.
     if (g_origClipCursor && !GameGenuinelyForeground())
         g_origClipCursor(nullptr);
+    if (wasEnabled) ReplayDeactivation();
     LogF("[ForegroundHook] Keep-foreground DISABLED");
     return 0;
 }

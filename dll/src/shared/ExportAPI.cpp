@@ -6372,7 +6372,8 @@ void RegisterCoreHandlers() {
         // layout is stable for the session, so memoize by MonoClass*; the dangerous
         // vtable force-setup happens at most once per class. Mutex: the interactive
         // (browse) and bulk (snapshot) pipes can call concurrently.
-        static std::unordered_map<Mono::MonoClass*, Mono::ClassInfoResult> s_walkClassCache;
+        struct WalkedClass { Mono::ClassInfoResult info; std::string assembly; };
+        static std::unordered_map<Mono::MonoClass*, WalkedClass> s_walkClassCache;
         static std::mutex s_walkClassCacheMtx;
 
         // Walk base-class first so derived fields appear last (typical layout).
@@ -6380,11 +6381,16 @@ void RegisterCoreHandlers() {
         std::string selfNs, selfName;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
             Mono::ClassInfoResult res;
+            std::string declaredInAssembly;
             bool cacheHit = false;
             {
                 std::lock_guard<std::mutex> lk(s_walkClassCacheMtx);
                 auto cit = s_walkClassCache.find(*it);
-                if (cit != s_walkClassCache.end()) { res = cit->second; cacheHit = true; }
+                if (cit != s_walkClassCache.end()) {
+                    res = cit->second.info;
+                    declaredInAssembly = cit->second.assembly;
+                    cacheHit = true;
+                }
             }
             Discrete::Log::Write(MagicStrings::LogCategoryWalk,
                 "walkInstance: class=" + formatHex(reinterpret_cast<std::uintptr_t>(*it)) +
@@ -6392,8 +6398,9 @@ void RegisterCoreHandlers() {
             if (!res.ok) {
                 res = Mono::ReadClassInfo(*it);
                 if (res.ok) {
+                    declaredInAssembly = Mono::ClassAssembly(*it);
                     std::lock_guard<std::mutex> lk(s_walkClassCacheMtx);
-                    s_walkClassCache.emplace(*it, res);
+                    s_walkClassCache.emplace(*it, WalkedClass{res, declaredInAssembly});
                 }
             }
             if (!res.ok) continue;
@@ -6409,6 +6416,8 @@ void RegisterCoreHandlers() {
                     {"type",    f.typeName},
                     {"offset",  relOffset},
                     {"from",    res.info.self.name},
+                    {"from_namespace", res.info.self.ns},
+                    {"from_assembly",  declaredInAssembly},
                     {"address", formatHex(fieldAddr)},
                 };
                 if (f.isValueType) entry["is_value_type"] = true;
@@ -9753,19 +9762,25 @@ void RegisterCoreHandlers() {
         // for the rationale: avoids re-running ReadClassInfo's field/method
         // enumeration for recurring classes during deep drilldown). Mutex for
         // concurrent interactive/bulk pipes.
+        struct WalkedClass { IL2CPP::ClassInfoResult info; std::string assembly; };
         static auto& s_walkClassCache = *Discrete::OwnMemory::NewLeaked<
-            Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, IL2CPP::ClassInfoResult>>();   // leaked as s_cache is
+            Discrete::OwnMemory::Map<IL2CPP::Il2CppClass*, WalkedClass>>();   // leaked as s_cache is
         static std::mutex s_walkClassCacheMtx;
 
         json fields = json::array();
         std::string selfNs, selfName;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
             IL2CPP::ClassInfoResult res;
+            std::string declaredInAssembly;
             bool cached = false;
             {
                 std::lock_guard<std::mutex> lk(s_walkClassCacheMtx);
                 auto cit = s_walkClassCache.find(*it);
-                if (cit != s_walkClassCache.end()) { res = cit->second; cached = true; }
+                if (cit != s_walkClassCache.end()) {
+                    res = cit->second.info;
+                    declaredInAssembly = cit->second.assembly;
+                    cached = true;
+                }
             }
             if (!cached) {
                 Discrete::Log::Write(MagicStrings::LogCategoryWalk,
@@ -9777,8 +9792,9 @@ void RegisterCoreHandlers() {
                     " fields=" + std::to_string(res.ok ? res.info.fields.size() : std::size_t(0)) +
                     " name=" + (res.ok ? res.info.self.name : std::string("?")));
                 if (res.ok) {
+                    declaredInAssembly = IL2CPP::ClassAssembly(*it);
                     std::lock_guard<std::mutex> lk(s_walkClassCacheMtx);
-                    s_walkClassCache.emplace(*it, res);
+                    s_walkClassCache.emplace(*it, WalkedClass{res, declaredInAssembly});
                 }
             }
             if (!res.ok) continue;
@@ -9794,6 +9810,8 @@ void RegisterCoreHandlers() {
                     {"type",    f.typeName},
                     {"offset",  relOffset},
                     {"from",    res.info.self.name},
+                    {"from_namespace", res.info.self.ns},
+                    {"from_assembly",  declaredInAssembly},
                     {"address", formatHex(fieldAddr)},
                 };
                 if (f.isValueType) entry["is_value_type"] = true;

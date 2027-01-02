@@ -92,4 +92,22 @@ public class TeleportCoordinateParserTests
         Assert.Equal(1.0,  r.X, 5);
         Assert.Equal(30.0, r.EulerZ, 5);
     }
+
+    [Theory]
+    [InlineData(110.15003967285156, 10.567684173583984, 0.004000000189989805)]   // what a float pose reads as
+    [InlineData(-0.00001, 16777216, 1e-20)]
+    [InlineData(0.1, 1.0 / 3.0, 12345.678901234)]                                // not floats
+    public void FormatExact_PastedBack_IsTheSamePosition(double x, double y, double z)
+    {
+        ParsedCoordinates r = TeleportCoordinateParser.Parse(TeleportCoordinateParser.FormatExact(x, y, z));
+        Assert.True(r.Ok);
+        Assert.Equal(((float)x, (float)y, (float)z), ((float)r.X, (float)r.Y, (float)r.Z));
+        r = TeleportCoordinateParser.Parse(TeleportCoordinateParser.FormatExact(1, 2, 3, x, y, z));
+        Assert.Equal(((float)x, (float)y, (float)z), ((float)r.EulerX, (float)r.EulerY, (float)r.EulerZ));
+    }
+
+    [Fact]
+    public void FormatExact_WritesAFloatAsAFloat()
+        => Assert.Equal("(110.15004, 1, 0.004)",
+                        TeleportCoordinateParser.FormatExact(110.15003967285156, 1, 0.004000000189989805));
 }

@@ -40,7 +40,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
 
         // Seed known-type list with the common managed primitives so the
         // Type-filter autocomplete is useful even before any snapshot is
-        // hydrated. Augmented at hydrate time via RefreshKnownTypesAndClasses.
+        // hydrated. Augmented at hydrate time via RefreshKnownTypesAndClassesAsync.
         foreach (var t in CuratedSeedTypes) KnownTypes.Add(t);
 
         // Re-publish the snapshot pool so the SPC tab tracks adds/removes
@@ -97,30 +97,38 @@ public sealed partial class SpcQueryViewModel : ObservableObject
     /// <summary>Types observed across currently-hydrated snapshots,
     /// merged with the curated seed. Drives the Type-filter
     /// AutoCompleteBox.</summary>
-    public ObservableCollection<string> KnownTypes { get; } = new();
+    public BulkObservableCollection<string> KnownTypes { get; } = new();
 
     /// <summary>Class FQNs observed across currently-hydrated snapshots.
     /// Empty until at least one snapshot is hydrated; AutoCompleteBox
     /// then suggests as the user types. Curated seed isn't useful here —
     /// class names are game-specific.</summary>
-    public ObservableCollection<string> KnownClasses { get; } = new();
+    public BulkObservableCollection<string> KnownClasses { get; } = new();
 
-    /// <summary>Walk every hydrated snapshot's FieldIndex once + populate
-    /// <see cref="KnownTypes"/> + <see cref="KnownClasses"/>. Cheap on
-    /// real data (1 pass over what's already in RAM) — called on every
-    /// successful RunAsync so the autocomplete keeps catching up to
-    /// whatever's loaded.</summary>
-    private void RefreshKnownTypesAndClasses()
+    /// <summary>Collect the type and class names of every loaded snapshot into
+    /// <see cref="KnownTypes"/> + <see cref="KnownClasses"/>, so the autocomplete
+    /// catches up to whatever is loaded.</summary>
+    private async Task RefreshKnownTypesAndClassesAsync()
+    {
+        var loaded = _snapshot.Snapshots.Where(env => env.ClassesLoaded).Select(env => env.Classes).ToList();
+        (List<string> types, List<string> classes) = await Task.Run(() => NamesIn(loaded)).ConfigureAwait(true);
+        // In one change each: the box filters its whole list again on every one.
+        KnownTypes.ReplaceAll(types);
+        KnownClasses.ReplaceAll(classes);
+    }
+
+    // Off the UI thread: it reads every field of every instance. Sorted, so the
+    // dropdown has an order the user can predict.
+    private static (List<string> Types, List<string> Classes) NamesIn(List<List<SnapshotClassEntry>> snapshots)
     {
         var typeSet  = new HashSet<string>(CuratedSeedTypes, StringComparer.Ordinal);
         var classSet = new HashSet<string>(StringComparer.Ordinal);
         // Walk Classes directly (field types + class FQNs are
         // both there) instead of FieldIndex.Values — autocomplete must NOT
         // force-build every loaded snapshot's FieldIndex.
-        foreach (var env in _snapshot.Snapshots)
+        foreach (var snapshot in snapshots)
         {
-            if (!env.ClassesLoaded) continue;
-            foreach (var c in env.Classes)
+            foreach (var c in snapshot)
             {
                 string fqn = string.IsNullOrEmpty(c.Namespace) ? c.Name : $"{c.Namespace}.{c.Name}";
                 if (!string.IsNullOrEmpty(fqn)) classSet.Add(fqn);
@@ -133,15 +141,8 @@ public sealed partial class SpcQueryViewModel : ObservableObject
                             if (!string.IsNullOrEmpty(f.Type)) typeSet.Add(f.Type);
             }
         }
-        // Replace-all semantics — cheap (lists are short) + simple.
-        // Sort alphabetically so the user sees a predictable order in
-        // the dropdown.
-        KnownTypes.Clear();
-        foreach (var t in typeSet.OrderBy(s => s, StringComparer.Ordinal))
-            KnownTypes.Add(t);
-        KnownClasses.Clear();
-        foreach (var c in classSet.OrderBy(s => s, StringComparer.Ordinal))
-            KnownClasses.Add(c);
+        return (typeSet.OrderBy(s => s, StringComparer.Ordinal).ToList(),
+                classSet.OrderBy(s => s, StringComparer.Ordinal).ToList());
     }
 
     /// <summary>Each row in the snapshot-picker list. Wraps an envelope
@@ -420,7 +421,7 @@ public sealed partial class SpcQueryViewModel : ObservableObject
             // Refresh autocomplete pools now that more snapshots are
             // hydrated — picks up Type / Class names the user can then
             // narrow against on subsequent runs.
-            RefreshKnownTypesAndClasses();
+            await RefreshKnownTypesAndClassesAsync().ConfigureAwait(true);
 
             // Off the UI thread — the engine scans every field of every
             // instance across all selected snapshots, which would freeze

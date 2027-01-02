@@ -316,4 +316,39 @@ public sealed class StartedQueryTests : IDisposable
         await UiThread.Until(() => _snap.DiffRows.Count > 0, "the diff that the tick starts").ConfigureAwait(true);
         Assert.Contains("Force-include is ON", _snap.CrossSessionBanner);
     });
+
+    [Fact]
+    public Task ForceIncludeInstances_UntickedDuringTheDiffItStarted_TheLaterDiffStays() => UiThread.Run(async () =>
+    {
+        await _snap.OnGameDbContextAsync("b1", "mono.dll", Ct).ConfigureAwait(true);
+        // No instance is in both, so the diff with the box on has far more to do.
+        SnapshotEnvelope Big(string session, int firstAddress) => new()
+        {
+            ServerId = session, Label = session, CapturedAt = DateTime.UtcNow, CapturedAtUtc = "2026-05-30T10:00:00Z",
+            GameBuildId = "b1", GameSessionId = session, TotalClasses = 1, TotalInstances = 100_000, ClassesLoaded = true,
+            Classes = new List<SnapshotClassEntry>
+            {
+                new()
+                {
+                    Assembly = "asm", Namespace = "G", Name = "Player",
+                    Instances = Enumerable.Range(firstAddress, 100_000).Select(n => new SnapshotInstanceEntry
+                        { Address = "0x" + n.ToString("X", CultureInfo.InvariantCulture), Fields = new List<SnapshotFieldEntry> { Int("_hp", 5) } }).ToList(),
+                },
+            },
+        };
+        SnapshotEnvelope a = Big("one", 0), b = Big("two", 1_000_000);
+        _snap.Snapshots.Add(a);
+        _snap.Snapshots.Add(b);
+        _snap.SelectedSnapshotA = a;
+        _snap.SelectedSnapshotB = b;
+        await _snap.DiffAsync().ConfigureAwait(true);
+
+        _snap.ForceIncludeInstancesCrossSession = true;
+        Task withInstances = _snap.DiffAsync();
+        _snap.ForceIncludeInstancesCrossSession = false;
+        Task last = _snap.DiffAsync();
+        await Task.WhenAll(withInstances, last).ConfigureAwait(true);
+        Assert.Empty(_snap.DiffRows);
+        Assert.DoesNotContain("Force-include is ON", _snap.CrossSessionBanner);
+    });
 }

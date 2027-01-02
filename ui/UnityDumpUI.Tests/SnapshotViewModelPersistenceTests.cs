@@ -424,10 +424,10 @@ public class SnapshotViewModelPersistenceTests : IDisposable
     }
 
     [Fact]
-    public async Task DiffAsync_ForceIncludeInstancesCrossSessionRevealsInstanceRows()
+    public Task DiffAsync_ForceIncludeInstancesCrossSessionRevealsInstanceRows() => UiThread.Run(async () =>
     {
         var vm = BuildVm(out _, out _);
-        await vm.OnGameDbContextAsync("build1", "mono-2.0-bdwgc.dll", Ct);
+        await vm.OnGameDbContextAsync("build1", "mono-2.0-bdwgc.dll", Ct).ConfigureAwait(true);
 
         var a = MakeFreshEnvelope("build1", "session-A", "A");
         var b = MakeFreshEnvelope("build1", "session-B", "B");
@@ -437,12 +437,10 @@ public class SnapshotViewModelPersistenceTests : IDisposable
         vm.SelectedSnapshotB = b;
         vm.ForceIncludeInstancesCrossSession = true;  // fires DiffAsync internally
 
-        // Yield once so the fire-and-forget DiffAsync the toggle kicks
-        // off has a chance to publish DiffRows.
-        await Task.Yield();
+        await UiThread.Until(() => vm.CrossSessionBanner.Length > 0, "the diff that the tick starts").ConfigureAwait(true);
         // Banner reflects the override.
         Assert.Contains("Force-include is ON", vm.CrossSessionBanner);
-    }
+    });
 
     [Fact]
     public async Task DiffAsync_CrossBuildIsUnblockedWithStaticsOnlyAndYellowBanner()

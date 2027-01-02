@@ -110,7 +110,7 @@ public sealed partial class PivotViewModel : ObservableObject
     /// Populated by <see cref="RefreshKnownClassesAndFields"/> after
     /// every successful Run (so the autocomplete grows with each
     /// hydration). Empty until at least one snapshot is hydrated.</summary>
-    public ObservableCollection<string> KnownClasses { get; } = new();
+    public BulkObservableCollection<string> KnownClasses { get; } = new();
 
     /// <summary>Field names observed on instances of the currently-typed
     /// <see cref="ClassFqn"/>. Refreshed in two places — after Run (full
@@ -131,7 +131,7 @@ public sealed partial class PivotViewModel : ObservableObject
     /// <summary>Assemblies seen across hydrated snapshots — drives the
     /// shortlist's assembly AutoCompleteBox so the user can narrow to
     /// e.g. "Assembly-CSharp" before analysing.</summary>
-    public ObservableCollection<string> KnownAssemblies { get; } = new();
+    public BulkObservableCollection<string> KnownAssemblies { get; } = new();
 
     /// <summary>Filtered shortlist shown in the Stage 0 DataGrid. The
     /// unfiltered set lives in <see cref="_allShortlistRows"/>; toggles
@@ -897,6 +897,7 @@ public sealed partial class PivotViewModel : ObservableObject
             RefreshKnownClassesAndFields();
 
             var snaps = selected.Select(r => r.Snapshot).ToList();
+            InterestStatus = $"Ranking the classes of {snaps.Count:N0} snapshot(s)… Large snapshots can take minutes.";
             var sw = Stopwatch.StartNew();
 
             // Pass A + B + preview all iterate every instance — run the whole
@@ -1759,12 +1760,9 @@ public sealed partial class PivotViewModel : ObservableObject
             }
         }
 
-        KnownClasses.Clear();
-        foreach (var c in classSet.OrderBy(s => s, StringComparer.Ordinal))
-            KnownClasses.Add(c);
-        KnownAssemblies.Clear();
-        foreach (var a in asmSet.OrderBy(s => s, StringComparer.Ordinal))
-            KnownAssemblies.Add(a);
+        // In one change each: the box filters its whole list again on every one.
+        KnownClasses.ReplaceAll(classSet.OrderBy(s => s, StringComparer.Ordinal).ToList());
+        KnownAssemblies.ReplaceAll(asmSet.OrderBy(s => s, StringComparer.Ordinal).ToList());
 
         RefreshKnownFieldNamesForClass();
     }
