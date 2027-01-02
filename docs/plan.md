@@ -69,7 +69,7 @@
 | LIVE-7 | CE 內：NaN 參數、generic 參數的註冊、註冊失敗的 AA 不打勾、含 Vector3 的 template `.CT`、Mono 簽章字串的格式 | `E-R4` `E-R6` `E-R7` `E-R12` `E-L5` `E-M5` |
 | LIVE-8 | `unity_invoke.lua` 在 Mono 遊戲；`unity_symbols.lua` 在 Unity 6 的 Mono（Silksong）| [test-matrix.md](test-matrix.md#phase-coverage-gaps) |
 | LIVE-46 | 「Copy CE field (relative root)」：陣列、`List<T>`、字典的元素貼到原本的群組下，位址正確；Send to CE 的呼叫在 main thread 執行；`registerClassSymbols` 的每個 overload 各有符號 | `[OLD-CODE-BUGS-2027-01-01]` |
-| LIVE-49 | 部署與 CE Lua：`build deploy` 在需要提權的 CE 資料夾完成，按 Enter 後視窗關閉；複製失敗時回報失敗；`discrete\x86\` 有 `Discrete-Mono.dll`。humanSuffix 相同的 overload 註冊成 `_2`、`_3`。同一物件的兩個 Address Lookup 記錄各自開關 | `[OLD-CODE-LOW-2027-01-01]` |
+| LIVE-49 | 部署與 CE Lua：`build deploy` 在需要提權的 CE 資料夾完成，按 Enter 後視窗關閉（取消 UAC 時會回報失敗，2027-01-02 已驗過）；`discrete\x86\` 有 `Discrete-Mono.dll`。humanSuffix 相同的 overload 註冊成 `_2`、`_3`。同一物件的兩個 Address Lookup 記錄各自開關 | `[OLD-CODE-LOW-2027-01-01]` |
 
 **任何遊戲（Mono 或 IL2CPP）**
 
